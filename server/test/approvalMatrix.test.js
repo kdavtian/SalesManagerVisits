@@ -21,6 +21,7 @@ const RULES = {
   pivot: R.usesPivot,
   tasksAnyone: R.tasksAnyone,
   partnerDocuments: R.canManagePartnerDocuments,
+  specialPriceReview: R.reviewsSpecialPrices,
 };
 
 test("every rule that reads the table agrees with it, for every role", () => {

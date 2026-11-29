@@ -270,7 +270,7 @@ test("syncProductSalesContributions + recomputeRoundProgress: an order line matc
 
   const { rows: orderRows } = await pool.query(
     `INSERT INTO orders (customer_id, user_id, status, total_amd, discount_pct, discount_amd, approval_status, order_code, payment_method)
-     VALUES ($1, $2, 'confirmed', 1000, 0, 0, 'not_required', $3, 'cash') RETURNING id`,
+     VALUES ($1, $2, 'delivered', 1000, 0, 0, 'not_required', $3, 'cash') RETURNING id`, // plan 1.7: only delivered pieces count
     [customer.id, manager.id, `ITEST-BONUS-PS-${Date.now()}`]
   );
   trackOrder(orderRows[0].id);

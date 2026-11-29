@@ -24,13 +24,14 @@ import { fetchPricedProducts } from "../../products/routes/products.js";
 import { orderedProductIdsOf } from "../../customers/routes/customers.js";
 import { companyFrequentIds } from "../../products/routes/productShortcuts.js";
 import { tierListPrice } from "../../products/tierPricing.js";
+import { customerPrices } from "../../products/customerPrice.js";
 import { compareProducts } from "../../../../client/public/js/productSort.js";
 import { liveDebtMap } from "../../money/liveDebt.js";
 import { creditSnapshot } from "../creditLimit.js";
 import { loadUnrecordedPayments } from "../../money/routes/debtBalances.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import {
-  partnerLinkFor, getAppOrderSettings, activeCampaignsFor, applyCampaigns, appDiscountAmd,
+  partnerLinkFor, getAppOrderSettings, activeCampaignsFor, priceAppOrderLines,
   promisedDateFor, partnerStatus, appProgress, PARTNER_STEPS, maxQtyFor, firstOverLimit, contactFor as contactForId,
 } from "../appOrders.js";
 import { createOrderHandler } from "./orders.js";
@@ -150,14 +151,11 @@ partnerRouter.get("/catalog", async (req, res) => {
   const rows = (await fetchPricedProducts("WHERE p.active", [], "sales_manager")) // costs and the gold price are redacted for this role
     // The customer sees only what we have on the shelf, and never HOW MANY (owner, 2026-10-22): no stock figure leaves this server.
     .filter((p) => p.available_qty !== null && p.available_qty > 0);
-  const individual = new Map();
-  if (customer.customer_tier === "gold") {
-    const { rows: ip } = await pool.query("SELECT product_id, price_amd FROM customer_product_prices WHERE customer_id = $1", [customer.id]);
-    for (const r of ip) individual.set(r.product_id, Number(r.price_amd));
-  }
-  // The customer's own tier price comes from the full product row, never from the redacted one.
+  // The customer's own tier price comes from the full product row, never from the redacted one; the Gold special price and a promo
+  // running today that is lower come from the same rule as every order (plan 1.1, products/customerPrice.js).
   const { rows: full } = await pool.query("SELECT * FROM products WHERE active");
   const fullById = new Map(full.map((p) => [p.id, p]));
+  const prices = await customerPrices(full, { customerId: customer.id, tier: customer.customer_tier });
   // The same display order as every product list in KAD Motors (brand, line, viscosity, specification, size): KAD OS keeps it.
   rows.sort(compareProducts);
   // "Frequent" (the same idea as the new-order screen here): what this customer ordered most, else what the whole company orders most.
@@ -172,7 +170,9 @@ partnerRouter.get("/catalog", async (req, res) => {
       id: p.id, brand: p.brand ?? "", family: p.family ?? "", name: p.name, size: p.unit ?? "", sku: p.sku ?? "",
       image_v: fullById.get(p.id)?.image_path ?? null, // the photo (GET /products/:id/image), so KAD OS can show it
 
-      price: individual.get(p.id) ?? tierListPrice(fullById.get(p.id), customer.customer_tier),
+      price: prices.get(p.id)?.price ?? 0,
+      // a promo price: what the customer would otherwise pay (KAD OS may strike it through); absent otherwise
+      ...(prices.get(p.id)?.promoId ? { regular_price: prices.get(p.id).regular, promo: true } : {}),
       max_qty: maxQtyFor(p.unit, settings), // the most pieces of this product in one order (null = no limit)
     })),
   });
@@ -207,7 +207,7 @@ partnerRouter.get("/offers", async (req, res) => {
 async function loadOrders(customerId, where = "", params = [], limit = 60, offset = 0) {
   const editable = (await getAppOrderSettings()).customer_edit_enabled;
   const { rows } = await pool.query(
-    `SELECT o.id, o.order_code, o.status, o.created_at, o.total_amd::float AS total_amd, o.discount_amd::float AS discount_amd, o.app_discount_pct::float AS app_discount_pct,
+    `SELECT o.id, o.order_code, o.status, o.created_at, o.total_amd::float AS total_amd, o.discount_amd::float AS discount_amd, CASE WHEN o.discount_amd > 0 THEN o.app_discount_pct::float END AS app_discount_pct,
             to_char(o.promised_date, 'YYYY-MM-DD') AS promised_date, o.placed_via_app, o.note, o.payment_term_days, o.approval_status, o.credit_status,
             o.cancelled_at, o.cancel_reason, o.replaced_by_order_id,
             (SELECT r.order_code FROM orders r WHERE r.id = o.replaced_by_order_id) AS replaced_by_code,
@@ -359,31 +359,25 @@ partnerRouter.post("/preview", async (req, res) => {
   const ids = items.map((i) => Number(i.product_id)).filter(Number.isInteger);
   const { rows: products } = await pool.query("SELECT * FROM products WHERE id = ANY($1) AND active", [ids]);
   const byId = new Map(products.map((p) => [p.id, p]));
-  const individual = new Map();
-  if (customer.customer_tier === "gold") {
-    const { rows } = await pool.query("SELECT product_id, price_amd FROM customer_product_prices WHERE customer_id = $1 AND product_id = ANY($2)", [customer.id, ids]);
-    for (const r of rows) individual.set(r.product_id, Number(r.price_amd));
-  }
+  const prices = await customerPrices(products, { customerId: customer.id, tier: customer.customer_tier });
   const lines = [];
   for (const it of items) {
     const p = byId.get(Number(it.product_id));
     const quantity = Number(it.quantity);
     if (!p || !Number.isFinite(quantity) || quantity <= 0) return res.status(400).json({ error: "Every item needs an active catalog product and a positive quantity" });
-    const price = individual.get(p.id) ?? tierListPrice(p, customer.customer_tier);
-    lines.push({ product_id: p.id, name: p.name, quantity, unit_price_amd: price, line_total_amd: price * quantity });
+    const { price, regular, promoId } = prices.get(p.id);
+    lines.push({ product_id: p.id, name: p.name, quantity, unit_price_amd: price, line_total_amd: price * quantity, promo_id: promoId, regular_price_amd: promoId ? regular : null });
   }
-  const settings = await getAppOrderSettings();
-  const priced = applyCampaigns(lines, await activeCampaignsFor(customer.id));
-  const discountPct = settings.discount_enabled ? settings.discount_pct : 0;
-  const discountAmd = appDiscountAmd(priced, discountPct);
+  // the same pricing as the order itself: campaigns, then the app discount, a promo never stacked with either (appOrders.js)
+  const { lines: priced, discountAmd, discountPct, settings } = await priceAppOrderLines(customer.id, lines);
   const subtotal = priced.reduce((s, l) => s + l.line_total_amd, 0);
   res.json({
-    lines: priced.map((l) => ({ product_id: l.product_id, quantity: l.quantity, unit_price: l.unit_price_amd, list_price: l.list_price_amd, total: l.line_total_amd, campaign_id: l.campaign_id })),
+    lines: priced.map((l) => ({ product_id: l.product_id, quantity: l.quantity, unit_price: l.unit_price_amd, list_price: l.list_price_amd, total: l.line_total_amd, campaign_id: l.campaign_id, ...(l.promo_id ? { promo: true, regular_price: l.regular_price_amd } : {}) })),
     subtotal_amd: subtotal,
     app_discount_amd: discountAmd,
     app_discount_pct: discountAmd > 0 ? discountPct : 0,
     total_amd: subtotal - discountAmd,
-    saved_amd: priced.reduce((s, l) => s + (l.list_price_amd ? (l.list_price_amd - l.unit_price_amd) * l.quantity : 0), 0) + discountAmd,
+    saved_amd: priced.reduce((s, l) => s + (l.list_price_amd ? (l.list_price_amd - l.unit_price_amd) * l.quantity : l.promo_id ? (l.regular_price_amd - l.unit_price_amd) * l.quantity : 0), 0) + discountAmd,
     promised_date: await promisedDateFor(new Date(), settings),
   });
 });

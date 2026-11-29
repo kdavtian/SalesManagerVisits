@@ -56,9 +56,6 @@ export function wireAdminRows(ctx) {
     const demandCoverInput = demandForm.querySelector('input[name="cover"]');
     const demandLevelInput = demandForm.querySelector('input[name="level"]');
     const demandSuccess = ctx.root.querySelector("#demand-success");
-    const incentiveForm = ctx.root.querySelector("#incentive-message-form");
-    const incentiveInput = incentiveForm.querySelector('input[name="message"]');
-    const incentiveSuccess = ctx.root.querySelector("#incentive-message-success");
     const pinForm = ctx.root.querySelector("#calculator-pin-form");
     const pinInput = pinForm.querySelector('input[name="pin"]');
     const pinSuccess = ctx.root.querySelector("#calculator-pin-success");
@@ -90,7 +87,6 @@ export function wireAdminRows(ctx) {
       demandLeadInput.value = s.demand_lead_time_days ?? 45;
       demandCoverInput.value = s.demand_cover_days ?? 45;
       demandLevelInput.value = s.demand_service_level_pct ?? 95;
-      incentiveInput.value = s.incentive_message || "";
       askKadToggle.setAttribute("aria-checked", String(s.ask_kad_enabled !== false));
       landingToggle.setAttribute("aria-checked", String(s.landing_calc_enabled !== false));
       landingRateInput.value = s.landing_usd_rate ?? 366;
@@ -402,19 +398,6 @@ export function wireAdminRows(ctx) {
       try {
         await api.updateSettings({ demand_lead_time_days: Number(demandLeadInput.value), demand_cover_days: Number(demandCoverInput.value), demand_service_level_pct: Number(demandLevelInput.value) });
         demandSuccess.hidden = false;
-      } finally {
-        submitBtn.disabled = false;
-      }
-    });
-
-    incentiveForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      incentiveSuccess.hidden = true;
-      const submitBtn = incentiveForm.querySelector('button[type="submit"]');
-      submitBtn.disabled = true;
-      try {
-        await api.updateSettings({ incentive_message: incentiveInput.value });
-        incentiveSuccess.hidden = false;
       } finally {
         submitBtn.disabled = false;
       }

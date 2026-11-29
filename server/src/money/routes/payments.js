@@ -22,6 +22,7 @@ import { photoUpload, uploadDirPath } from "../../shared/upload.js";
 import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
 import { warmUploadCopies } from "../../utils/imageThumbs.js";
 import { createPaymentSlip, saveOwnSignature } from "../../orders/signedActs.js";
+import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
 
 export const paymentsRouter = Router();
 paymentsRouter.use(requireAuth);
@@ -745,6 +746,8 @@ paymentsRouter.post("/:id/return-to-pending", async (req, res) => {
   } finally {
     client.release();
   }
+  // an approved payment reopened: its bonus point is taken back (plan 1.7); re-approving earns it again (never fails this request)
+  await takeBackSourcePoints("payment", req.params.id, { reason: `Payment returned to pending: ${reason.trim()}`.slice(0, 300), actorId: req.user.id });
   res.json(await loadPaymentRow(req.params.id));
   if (payment.cash_counted) notifyCountedDecision(payment, req.user, { reopened: true, reason: String(reason).trim() });
 });
@@ -756,6 +759,7 @@ paymentsRouter.delete("/:id", async (req, res) => {
   const reason = String(req.body?.reason ?? "").trim().slice(0, 300);
   // a payment is deleted for good (archived, but gone from every list): the audit trail says WHY (owner, 2026-11-05)
   if (reason.length < 3) return res.status(400).json({ error: "A reason is required to delete a payment", code: "reason_required" });
+  let deletedId = null;
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -777,13 +781,17 @@ paymentsRouter.delete("/:id", async (req, res) => {
     );
     await client.query("DELETE FROM payments WHERE id = $1", [payment.id]);
     await client.query("COMMIT");
-    res.json({ ok: true });
+    deletedId = payment.id;
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
   } finally {
     client.release();
   }
+  if (deletedId === null) return;
+  // a deleted payment keeps no bonus point (plan 1.7; after the connection is released; never fails this request)
+  await takeBackSourcePoints("payment", deletedId, { reason: `Payment deleted: ${reason}`.slice(0, 300), actorId: req.user.id });
+  res.json({ ok: true });
 });
 
 // What was deleted, newest first (admin / CEO / accountant).

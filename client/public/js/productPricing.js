@@ -15,3 +15,14 @@ export function tierPrice(product, tier) {
   if (tier === "silver" || tier === "gold") return silverRaw ?? bronze;
   return bronze;
 }
+
+// "Special period" (promo) price on an order (owner, 2026-11-29, plan 1.1): the promo is charged only when it is LOWER than what the
+// customer would otherwise pay (their tier price, or a Gold customer's special price). Shared by the order screen and the server
+// (server/src/products/customerPrice.js), so the price the rep sees is the price the server charges.
+// Returns { price, promo } -- promo true when the promo price won; regular = what the customer would otherwise pay.
+export function applyPromo(regular, promoPrice) {
+  const base = Number(regular) || 0;
+  const promo = numOrNull(promoPrice);
+  if (promo !== null && promo > 0 && promo < base) return { price: promo, promo: true, regular: base };
+  return { price: base, promo: false, regular: base };
+}
