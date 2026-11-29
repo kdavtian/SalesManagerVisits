@@ -150,6 +150,8 @@ test("approved / paid bonus claims show in payroll in the month they were approv
   assert.equal(pay.claim_bonuses, 0);
   assert.equal(pay.bonuses, 20000);
   assert.equal(pay.total, before.total + 20000, "not 40,000");
+  assert.equal(pay.paid_claims, 20000, "the recorded payout still counts as paid (Codex review)");
+  assert.equal(pay.balance, before.balance, "a paid duplicate is not shown as owed again");
 
   // the payroll list carries the same numbers
   const list = (await api("admin", `/payroll?month=${MONTH}`)).data;
@@ -165,6 +167,21 @@ test("approved / paid bonus claims show in payroll in the month they were approv
   let nov = (await api("admin", `/people/${staffId}/pay?month=2026-11`)).data;
   assert.equal(nov.bonus_claims[0].duplicate_of_item_id, manual.data.id);
   assert.equal(nov.claim_bonuses, 0);
+  // a second, real October claim of the same amount takes October's manual bonus; November's claim then counts (Codex review: one item
+  // must not cancel claims in two months)
+  const { rows: [r2] } = await pool.query(
+    `INSERT INTO bonus_challenge_rounds (template_id, start_at, end_at, validation_deadline_at, snapshot_rules, status) VALUES ($1, '2026-09-02', '2026-09-30', '2026-10-01', '{}', 'ended') RETURNING id`,
+    [templateId]
+  );
+  await pool.query("INSERT INTO bonus_reward_claims (round_id, user_id, amount_amd, status, approved_by, approved_at) VALUES ($1, $2, 20000, 'approved', $3, '2026-10-10T10:00:00+04:00')", [r2.id, repUser.id, admin.id]);
+  const oct = (await api("admin", `/people/${staffId}/pay?month=${MONTH}`)).data;
+  assert.equal(oct.bonus_claims[0].duplicate_of_item_id, manual.data.id);
+  nov = (await api("admin", `/people/${staffId}/pay?month=2026-11`)).data;
+  assert.equal(nov.bonus_claims[0].duplicate_of_item_id, null);
+  assert.equal(nov.claim_bonuses, 20000);
+  await pool.query("DELETE FROM bonus_reward_claims WHERE round_id = $1", [r2.id]);
+  await pool.query("DELETE FROM bonus_challenge_rounds WHERE id = $1", [r2.id]);
+  nov = (await api("admin", `/people/${staffId}/pay?month=2026-11`)).data;
   await pool.query("UPDATE bonus_reward_claims SET status = 'awaiting_validation' WHERE id = $1", [c1]);
   nov = (await api("admin", `/people/${staffId}/pay?month=2026-11`)).data;
   assert.equal(nov.bonus_claims.length, 0);

@@ -207,7 +207,8 @@ export function computeMonthPay(staff, month, ctx) {
   const claims = markClaimDuplicates([...(ctx.items ?? []), ...(ctx.prevBonusItems ?? [])], ctx.claims ?? []);
   const counted = claims.filter((c) => !c.duplicate_of_item_id);
   const claimBonuses = counted.reduce((s, c) => s + Number(c.amount_amd), 0);
-  const claimsPaid = counted.filter((c) => c.status === "paid").reduce((s, c) => s + Number(c.amount_amd), 0);
+  // a recorded payout is credit even when the entitlement is a duplicate of a hand-typed bonus: the manual item is not proof it was paid
+  const claimsPaid = claims.filter((c) => c.status === "paid").reduce((s, c) => s + Number(c.amount_amd), 0);
   const total = dayPay + commission + premiums + bonuses + claimBonuses - deductions;
   const paidCashflow = Number(ctx.paid) || 0;
   const paid = paidCashflow + claimsPaid;
@@ -353,7 +354,7 @@ export async function claimsOf(staff, month, db = pool) {
 }
 
 export async function payForStaff(staff, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null } = {}) {
-  const [marks, visits, commissionBase, items, paid, claims, prevItems] = await Promise.all([
+  const [marks, visits, commissionBase, items, paid, claims, prevItems, prevClaims] = await Promise.all([
     marksOf(staff.id, month, db),
     staff.visit_based ? visitsOf(staff.user_id, month, db) : new Map(),
     commissionBaseOf(staff, month, db),
@@ -361,7 +362,11 @@ export async function payForStaff(staff, month, { settings, holidays, today = ye
     paidOf(staff, month, db, lines),
     claimsOf(staff, month, db),
     itemsOf(staff.id, prevMonth(month), db),
+    claimsOf(staff, prevMonth(month), db),
   ]);
+  // last month's bonuses already holding last month's claims cannot hold this month's too (one item, one claim, across months). Last month
+  // matches its own items first, so matching its claims against its items alone uses up exactly the items it used.
+  const usedPrev = new Set(markClaimDuplicates(prevItems, prevClaims).map((c) => c.duplicate_of_item_id).filter(Boolean));
   const pay = computeMonthPay(staff, month, {
     today,
     holidays: holidays ?? (await holidaysOf(month, db)),
@@ -372,7 +377,7 @@ export async function payForStaff(staff, month, { settings, holidays, today = ye
     items,
     claims,
     // a claim is matched against this month's manual bonuses first, then last month's (one item holds at most one claim of this month)
-    prevBonusItems: prevItems.filter((i) => i.kind === "bonus"),
+    prevBonusItems: prevItems.filter((i) => i.kind === "bonus" && !usedPrev.has(i.id)),
     paid: paid.paid,
   });
   return { ...pay, items, payments: paid.count };
