@@ -8,6 +8,7 @@ import { pool } from "../db/pool.js";
 import { enabled as pushEnabled } from "../shared/push.js";
 import { notifyUser } from "../shared/notifications.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { plannedForUsers } from "./plannedCustomers.js";
 
 const lastNotifiedDate = new Map(); // user_id -> "YYYY-MM-DD" already notified
 
@@ -19,9 +20,25 @@ export async function checkOverdueReminders() {
   if (!pushEnabled) return;
 
   const today = todayKey();
-  const { rows: plans } = await pool.query(
-    `SELECT user_id, customer_ids FROM visit_plans WHERE plan_date = (now() AT TIME ZONE 'Asia/Yerevan')::date AND status = 'approved'`
+  // Sundays and company holidays are not working days: nobody is reminded (the same days pay leaves out, money/payroll.js).
+  if (new Date(`${today}T00:00:00Z`).getUTCDay() === 0) return;
+  const { rows: holiday } = await pool.query("SELECT 1 FROM company_holidays WHERE holiday_date = $1", [today]);
+  if (holiday.length) return;
+
+  // Everyone with a day plan or a weekly route rule for today, minus a person on a marked day off (staff_days), as pay counts them.
+  const { rows: people } = await pool.query(
+    `SELECT u.id FROM users u
+     WHERE u.status = 'active'
+       AND (EXISTS (SELECT 1 FROM visit_plans p WHERE p.user_id = u.id AND p.plan_date = $1)
+            OR EXISTS (SELECT 1 FROM visit_plan_rules r WHERE r.user_id = u.id AND r.day_of_week = $2 AND r.active))
+       AND NOT EXISTS (SELECT 1 FROM staff_members s JOIN staff_days d ON d.staff_id = s.id
+                       WHERE s.user_id = u.id AND d.day = $1 AND d.status IN ('dayoff', 'birthday_off'))`,
+    [today, new Date(`${today}T00:00:00Z`).getUTCDay()]
   );
+  const waiting = people.map((p) => p.id).filter((id) => lastNotifiedDate.get(id) !== today);
+  // plannedCustomers.js: the approved day plan, else the plan in force before a waiting change, else the weekly rule (plan 1.3)
+  const planned = await plannedForUsers(waiting, today, { today });
+  const plans = waiting.map((id) => ({ user_id: id, customer_ids: planned.get(id)?.ids ?? [] }));
 
   for (const plan of plans) {
     if (lastNotifiedDate.get(plan.user_id) === today) continue;
@@ -43,8 +60,8 @@ export async function checkOverdueReminders() {
 
     const { rows: visitedRows } = await pool.query(
       `SELECT DISTINCT customer_id FROM checkins
-       WHERE user_id = $1 AND customer_id = ANY($2) AND timestamp >= date_trunc('day', now())`,
-      [plan.user_id, eligibleIds]
+       WHERE user_id = $1 AND customer_id = ANY($2) AND (timestamp AT TIME ZONE 'Asia/Yerevan')::date = $3`,
+      [plan.user_id, eligibleIds, today]
     );
     const visited = new Set(visitedRows.map((r) => r.customer_id));
     const remaining = eligibleIds.filter((id) => !visited.has(id));

@@ -5,8 +5,7 @@
 import { pool } from "../../db/pool.js";
 import { notifyUser } from "../../shared/notifications.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
-import { batchExpandAreas } from "../../field/routes/visitPlans.js";
-import { dropRecentlyVisited } from "../../utils/planSkipRecent.js";
+import { plannedForUsers } from "../../field/plannedCustomers.js";
 import { evaluateRep, flagsOf } from "./evaluate.js";
 import { getVaghinakSettings } from "./settings.js";
 import { addressFor, clock, durationHy, pickVariant, QUESTION_CHOICES } from "./phrases.js";
@@ -31,22 +30,11 @@ export async function isWorkingDay(db, day) {
   return rows.length === 0;
 }
 
-// Today's planned customers per rep: an explicit approved visit_plans row wins, else the recurring rule of the weekday.
+// The day's planned customers per rep (field/plannedCustomers.js, the one rule pay and the Home card use too): an approved one-off plan,
+// else the plan in force before a change still waiting for approval, else the weekly rule of the weekday. Map(user_id -> Set of ids).
 export async function plannedForDay(db, userIds, day) {
-  const out = new Map(userIds.map((id) => [id, new Set()]));
-  if (!userIds.length) return out;
-  const { rows: persisted } = await db.query("SELECT user_id, customer_ids, status FROM visit_plans WHERE user_id = ANY($1) AND plan_date = $2", [userIds, day]);
-  const persistedIds = new Set(persisted.map((r) => r.user_id));
-  for (const r of persisted) if (r.status === "approved") for (const id of r.customer_ids ?? []) out.get(r.user_id).add(id);
-  const dow = new Date(`${day}T00:00:00Z`).getUTCDay();
-  const { rows: rules } = await db.query("SELECT * FROM visit_plan_rules WHERE user_id = ANY($1) AND day_of_week = $2 AND active", [userIds, dow]);
-  const areaIds = await batchExpandAreas(rules);
-  for (const rule of rules) {
-    if (persistedIds.has(rule.user_id)) continue;
-    const ids = await dropRecentlyVisited(new Set([...(areaIds.get(rule.id) ?? []), ...(rule.customer_ids ?? [])]), day, { db });
-    for (const id of ids) out.get(rule.user_id).add(id);
-  }
-  return out;
+  const planned = await plannedForUsers(userIds, day, { db, today: day }); // the day Vaghinak works on is live, never a frozen past day
+  return new Map(userIds.map((id) => [id, new Set(planned.get(id)?.ids ?? [])]));
 }
 
 async function todaysCheckins(db, userIds, day) {

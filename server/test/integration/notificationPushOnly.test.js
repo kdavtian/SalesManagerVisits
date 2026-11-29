@@ -25,7 +25,7 @@ test.after(async () => {
 const inbox = async (userId, type) => (await pool.query("SELECT title FROM notifications WHERE user_id = $1 AND type = $2", [userId, type])).rows;
 
 test("the mandatory kinds are the cash, fraud, approval and task alerts, and all are real kinds", () => {
-  assert.deepEqual([...MANDATORY_NOTIFICATION_TYPES].sort(), ["approval_request", "cash_handoff_reviewed", "cash_handoff_submitted", "fraud_alert", "task_assigned"]);
+  assert.deepEqual([...MANDATORY_NOTIFICATION_TYPES].sort(), ["approval_request", "cash_handoff_submitted", "fraud_alert", "task_assigned"]);
   for (const t of MANDATORY_NOTIFICATION_TYPES) assert.ok(NOTIFICATION_TYPES.includes(t), t);
 });
 

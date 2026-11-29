@@ -47,7 +47,8 @@ export const NOTIFICATION_GROUPS = [
       { type: "payment_submitted", roles: ["admin", "accountant"] },
       // cash custody chain (migration 059): the receiver is asked to count and confirm, the sender learns the outcome
       { type: "cash_handoff_submitted", mandatory: true, roles: ["admin", "ceo", "operations_director", "sales_director", "accountant"] },
-      { type: "cash_handoff_reviewed", mandatory: true, roles: ["admin", "ceo", "operations_director", "sales_director", "sales_manager"] },
+      // switchable (owner, 2026-11-29): only the hand-over waiting for MY count is locked; its outcome may be push-silenced (inbox still gets it)
+      { type: "cash_handoff_reviewed", roles: ["admin", "ceo", "operations_director", "sales_director", "sales_manager"] },
       // Monday 09:00: total / overdue debt, change since last week, the biggest movers (debtDigest.js)
       { type: "debt_digest", roles: ["admin", "ceo", "sales_director"] },
       // anti-fraud findings for management and the "hand over your cash" reminder for a rep (antiFraud.js)

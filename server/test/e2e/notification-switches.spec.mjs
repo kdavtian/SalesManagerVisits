@@ -21,11 +21,13 @@ test("a rep gets the kinds of their role, grouped; a switch is saved", async ({ 
   await expect(list.locator("#notif-pref-erp_sync_stale")).toHaveCount(0);
   await page.screenshot({ path: `${process.env.GB_SHOTS ?? "/tmp"}/notif-switches-rep.png`, fullPage: true });
   // plan 1.9 (owner, 2026-11-29): the cash / fraud / approval / task kinds are locked on, with the reason; the rest still switch (push only)
-  for (const kind of ["fraud_alert", "cash_handoff_reviewed", "task_assigned"]) {
+  for (const kind of ["fraud_alert", "task_assigned"]) {
     await expect(list.locator(`#notif-pref-${kind}`)).toBeDisabled();
     await expect(list.locator(`#notif-pref-${kind}`)).toHaveAttribute("aria-checked", "true");
     await expect(list.locator(`#notif-pref-${kind}-note`)).toBeVisible();
   }
+  // the outcome of my hand-over stays switchable (owner, 2026-11-29)
+  await expect(list.locator("#notif-pref-cash_handoff_reviewed")).toBeEnabled();
   await expect(list.locator("#notif-push-only-help")).toBeVisible();
   await list.locator("#notif-pref-order_status_changed").click();
   await expect(list.locator("#notif-pref-order_status_changed")).toHaveAttribute("aria-checked", "false");
