@@ -8,6 +8,7 @@
 //   held by the accountant / on the office desk, or approved by a person  -> received
 //   rejected                                          -> voided ("Rejected in the old module")
 //   deleted in the old module                         -> voided ("Deleted in the old module")
+//   rejected, then approved / pending again           -> the copy is live again (un-voided, books track open: it is matched afresh)
 // A copy someone voided by hand is never brought back.
 import { pool } from "../../db/pool.js";
 import { addEvent, getCutover } from "./service.js";
@@ -19,7 +20,7 @@ export const cashStateFromOld = (old) => cashStateOf({ ...old, on_office_desk: o
 
 export async function runBridge(db = pool) {
   const cutover = await getCutover(db);
-  const stats = { added: 0, updated: 0, voided: 0 };
+  const stats = { added: 0, updated: 0, voided: 0, unvoided: 0 };
   const { rows: old } = await db.query(
     `SELECT p.*, h.role AS holder_role, (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date AS day, c.erp_customer_id AS customer_erp
      FROM payments p LEFT JOIN users h ON h.id = p.current_holder_id LEFT JOIN customers c ON c.id = p.customer_id
@@ -62,6 +63,19 @@ export async function runBridge(db = pool) {
       await db.query("DELETE FROM payment_book_links WHERE payment_id = $1", [copy.id]);
       await addEvent(db, copy.id, null, "voided", { reason: "rejected_in_old_module" });
       stats.voided += 1;
+      continue;
+    }
+    if (!rejected && copy.voided_at) {
+      // voided here only because the old payment was rejected (no person voided it): the old payment is live again, so is the copy
+      // (plan 1.6: otherwise the books track never sees it and the money it books would read as "not in Excel")
+      if (!String(copy.void_reason ?? "").startsWith("Rejected in the old module")) continue;
+      await db.query(
+        `UPDATE customer_payments SET voided_at = NULL, void_reason = NULL, books_state = 'open', books_note = NULL,
+           cash_state = $2, holder_id = $3, account_id = $4, updated_at = now() WHERE id = $1 AND voided_by IS NULL`,
+        [copy.id, state, holder, deskOf(holder)]
+      );
+      await addEvent(db, copy.id, null, "unvoided", { reason: "live_again_in_old_module", status: o.status, cash_state: state });
+      stats.unvoided += 1;
       continue;
     }
     if (!rejected && (copy.cash_state !== state || copy.holder_id !== holder)) {

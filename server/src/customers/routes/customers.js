@@ -19,6 +19,7 @@ import { buildReorderProfile, recentOrdersFor } from "../customerReorder.js";
 import { REORDER_COLUMNS, REORDER_JOIN, withReorderState } from "../../orders/orderRhythm.js";
 import { loadOrdersNewestFirst } from "../../money/debtAging.js";
 import { LIVE_DEBT_CANDIDATE_SQL, liveAdjustments, liveDebtMap, liveDebtOf, liveSummary } from "../../money/liveDebt.js";
+import { BOOKS_BOOKED_SQL, excelStateOf } from "../../money/paymentExcelMatch.js";
 import { buildDebtStatementPdf } from "../../money/debtStatementPdf.js";
 import { cashflowByCustomer, lastPayment } from "../../money/cashflowCopy.js";
 import { getDefaultVisitFrequencyDays, getCheckinRadiusMeters } from "../../shared/settings.js";
@@ -1282,8 +1283,9 @@ customersRouter.get("/:id/app-orders-paid", async (req, res) => {
 // Payments received from one customer, newest first: the Excel Cashflow
 // ("Oil order" rows, erp_cashflow_lines -- the trusted books) plus payments
 // recorded in this app (pending/approved). An app payment that the Excel
-// ledger already holds (same amount, within a few days) is hidden so the
-// same money isn't listed twice.
+// ledger already holds is hidden so the same money isn't listed twice: the one
+// "in Excel" rule of money/paymentExcelMatch.js (since the payments v2 cutover
+// the books track, which also sees 30,000 + 20,000 booked as one 50,000 row).
 customersRouter.get("/:id/payments-received", async (req, res) => {
   const { rows: customerRows } = await pool.query("SELECT id, erp_customer_id, assigned_manager_id FROM customers WHERE id = $1", [req.params.id]);
   const customer = customerRows[0];
@@ -1308,7 +1310,7 @@ customersRouter.get("/:id/payments-received", async (req, res) => {
   const app = (
     await pool.query(
       `SELECT to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date, p.amount_amd, p.status, p.sales_manager_name_snapshot AS manager_name,
-              p.approved_by, p.approved_from_erp, p.pending_handoff_id, ${CASH_PLACE_SELECT}
+              p.approved_by, p.approved_from_erp, p.pending_handoff_id, ${BOOKS_BOOKED_SQL} AS books_booked, ${CASH_PLACE_SELECT}
        FROM payments p ${CASH_PLACE_JOINS}
        WHERE p.customer_id = $1 AND p.status IN ('pending', 'approved') ${appScope}
        ORDER BY p.payment_date DESC, p.id DESC`,
@@ -1321,9 +1323,12 @@ customersRouter.get("/:id/payments-received", async (req, res) => {
   const appRows = [];
   for (const p of app) {
     const ts = new Date(p.date).getTime();
-    const hit = unmatched.find((e) => !e.used && e.amount === Number(p.amount_amd) && Math.abs(e.ts - ts) <= 5 * DAY);
-    if (hit) {
-      hit.used = true;
+    const findLine = () => unmatched.find((e) => !e.used && e.amount === Number(p.amount_amd) && Math.abs(e.ts - ts) <= 5 * DAY);
+    // the books track only hides a payment when the Excel rows are on this list (a viewer who does not see them keeps the app row)
+    const state = excelStateOf({ booksBooked: excel.length ? p.books_booked : null, oldRule: () => Boolean(findLine()) });
+    if (state.inExcel) {
+      const line = findLine();
+      if (line) line.used = true;
       continue;
     }
     // cash_place: where this money is now (shared/cashPlace.js), the same mark as on the Payments screen

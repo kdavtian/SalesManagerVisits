@@ -2,7 +2,9 @@
 //   the Excel debt + the app's delivered orders the Excel does not have yet - the app's payments the Excel does not have yet.
 // The orders: the same rule the signed acts print as "previous debt" (orders/signedActs.js balanceBeforeVisit): an app order older than two
 // weeks before the Excel's latest order and still unmatched is taken as already in the Excel. The payments: the Debt balances rule (below):
-// an app payment of the last 60 days with no Excel cashflow line of the same amount within 5 days (one line per payment).
+// an app payment of the last 60 days the Excel does not hold yet -- since the payments v2 cutover by the books track (one Excel row may book
+// several payments or the reverse), before it by the old rule (an Excel cashflow line of the same amount within 5 days, one line per
+// payment). The one decision is paymentExcelMatch.js excelStateOf.
 // A payment pays the customer's OLDEST unpaid orders first (owner's answer 3), Excel and app orders alike (debtAging.js allocateFifo walks
 // the newest orders until they add up to the debt: the rest is paid). Paying more than the debt leaves an advance (answer 8).
 import { allocateFifo, loadOrdersNewestFirst } from "./debtAging.js";
@@ -10,6 +12,7 @@ import { pool } from "../db/pool.js";
 import { cashflowByCustomer } from "./cashflowCopy.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { netDebt, frozenApplied } from "../shared/netDebt.js";
+import { BOOKS_BOOKED_SQL, excelStateOf } from "./paymentExcelMatch.js";
 
 const EXCEL_GRACE_DAYS = 14;
 const day = (col) => `((${col} AT TIME ZONE 'Asia/Yerevan')::date)`;
@@ -197,9 +200,10 @@ export function liveSummary(live) {
   };
 }
 
-// App payments (pending or approved, not rejected) of the last 60 days that the Excel cashflow does not show yet: the
-// accountant has not entered them. Matched the same way the customer card's "Payments received" sheet does it: same
-// amount, within 5 days, one ERP line per payment. A payment the ERP sync already settled ("From ERP") is recorded.
+// App payments (pending or approved, not rejected) of the last 60 days that the Excel does not hold yet: the accountant has not entered
+// them. "In the Excel" is the one rule of paymentExcelMatch.js (owner, 2026-11-29): the books track decides for payments since the
+// payments v2 cutover (30,000 + 20,000 booked as one 50,000 row = both recorded, nothing subtracted twice); the old rule (same amount,
+// within 5 days, one ERP line per payment) decides the rest. A payment the ERP sync already settled ("From ERP") is recorded.
 // A sales manager only counts their own collections.
 export const UNRECORDED_DAYS = 60;
 const MATCH_DAYS = 5;
@@ -215,7 +219,7 @@ export async function loadUnrecordedPayments(rows, user, db = pool) {
     scope = `AND p.sales_manager_id = $${params.length}`;
   }
   const { rows: appRows } = await db.query(
-    `SELECT p.id, p.customer_id, p.amount_amd, p.client_ref,
+    `SELECT p.id, p.customer_id, p.amount_amd, p.client_ref, ${BOOKS_BOOKED_SQL} AS books_booked,
             to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date
        FROM payments p
       WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND NOT COALESCE(p.approved_from_erp, false)
@@ -247,9 +251,13 @@ export async function loadUnrecordedPayments(rows, user, db = pool) {
   for (const p of appRows) {
     const lines = erpByCustomer.get(erpIdOf.get(p.customer_id)) ?? [];
     const ts = new Date(p.date).getTime();
-    const hit = lines.find((l) => !l.used && l.amount === Number(p.amount_amd) && Math.abs(l.ts - ts) <= MATCH_DAYS * DAY);
-    if (hit) {
-      hit.used = true;
+    const findLine = () => lines.find((l) => !l.used && l.amount === Number(p.amount_amd) && Math.abs(l.ts - ts) <= MATCH_DAYS * DAY);
+    const state = excelStateOf({ booksBooked: p.books_booked, oldRule: () => Boolean(findLine()) });
+    // a cashflow line of the same amount is used up by a payment the Excel holds (as before), so it cannot also "record" an older payment;
+    // a payment the books track calls open uses up nothing (that line belongs to someone else's payment)
+    if (state.inExcel) {
+      const line = findLine();
+      if (line) line.used = true;
       continue;
     }
     const cur = result.get(p.customer_id) ?? { amount: 0, count: 0, items: [] };

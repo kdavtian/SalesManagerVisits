@@ -43,3 +43,4 @@ test/integration/marketGaps.test.js
 test/integration/marketMonthly.test.js
 # plan 0.5: remembers the last sync's counts and switches the one big-drop guard (would refuse other files' syncs)
 test/integration/erpSyncGuard.test.js
+test/integration/paymentExcelState.test.js

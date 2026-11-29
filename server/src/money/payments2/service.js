@@ -38,6 +38,13 @@ export async function voidPayment(db, user, paymentId, reasonRaw) {
       await client.query("ROLLBACK");
       return { status: 409, error: "Already voided" };
     }
+    // a copy of an old-module payment (bridge.js) is the books track's view of a payment that is still live in the old module: only admin /
+    // CEO may void it (plan 1.6), the rep's "my own cash, still in my hands" exception does not apply. Everyone else rejects it in the old
+    // Payments module, and the bridge voids the copy.
+    if (p.source === "bridge" && !canVoidCountedPayment(user.role)) {
+      await client.query("ROLLBACK");
+      return { status: 403, error: "This payment comes from the Payments module: reject it there (only admin or CEO can void it here)" };
+    }
     const ownStillHeld = p.method === "cash" && p.cash_state === "collected" && p.collected_by === user.id && p.holder_id === user.id;
     if (!canVoidCountedPayment(user.role) && !ownStillHeld) {
       await client.query("ROLLBACK");
