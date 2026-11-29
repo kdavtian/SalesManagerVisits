@@ -2,7 +2,7 @@
 // custody moves to the recipient, the accountant's confirmation approves the payments, a short count is kept as a shortfall. One place for
 // the person's confirm (routes/cashHandoffs.js) and the Excel "Balance" record (excelBalanceHandoffs.js), so both do exactly the same.
 // `handoff` is the row read FOR UPDATE and still pending; the caller notifies after its COMMIT.
-import { isTerminalHandoffRole } from "../shared/roles.js";
+import { isTerminalHandoffRole, collectsCashInField } from "../shared/roles.js";
 import { createCashSheet } from "./cashSheets.js";
 
 const getUser = async (id, db) => (await db.query("SELECT id, name, role, position FROM users WHERE id = $1", [id])).rows[0] ?? null;
@@ -16,8 +16,8 @@ export async function confirmHandoffInTx(client, handoff, { confirmerId, counted
     `UPDATE cash_handoffs SET status = 'confirmed', confirmed_by = $1, confirmed_at = now(), counted_amd = $3, discrepancy_note = $4, from_excel = from_excel OR $5 WHERE id = $2`,
     [confirmerId, handoff.id, counted ?? expected, discrepancy ? discrepancyNote : null, fromExcel]
   );
-  // A rep's cash (the first hop) makes the daily cash sheet that replaces the director's paper list; the bot posts it to the accountant.
-  if (sender?.role === "sales_manager") {
+  // A rep's (or a driver's, plan 1.5) cash (the first hop) makes the daily cash sheet that replaces the director's paper list; the bot posts it to the accountant.
+  if (collectsCashInField(sender?.role)) {
     const sheetId = await createCashSheet(client, handoff, { directorId: confirmerId, countedAmd: counted ?? expected });
     // already in the Excel (that is where it came from): the sheet needs no recording
     if (fromExcel && sheetId) await client.query("UPDATE cash_sheets SET recorded_at = now(), recorded_auto = true WHERE id = $1", [sheetId]);

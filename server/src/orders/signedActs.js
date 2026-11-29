@@ -57,10 +57,11 @@ export async function signaturePng(relativePath) {
 // One signed PDF per order. Returns [{ id, order_id, order_code }] (the customer_files rows made).
 // paymentAmd: money collected at the same visit (owner, 2026-10-27: payment and delivery on one blank, all four amounts filled). It is written
 // on the first act; with several orders each act starts from the balance the previous one left.
-export async function createSignedActs({ orderIds, customerId, checkinId = null, customerSignaturePath, signerId, signedAt = new Date(), paymentAmd = null, db = pool }) {
+export async function createSignedActs({ orderIds, customerId, checkinId = null, customerSignaturePath, signerId, signedAt = new Date(), paymentAmd = null, excludePaymentIds = [], db = pool }) {
   const { orders, blank } = await loadBlankOrders(orderIds, db);
   if (!orders.length) return [];
-  let balance = await balanceBeforeVisit(db, customerId, { excludeOrderIds: orders.map((o) => o.id), checkinId });
+  // excludePaymentIds: the payment of THIS delivery (deliveryCollection.js) already exists -- left out, or the act would subtract it twice
+  let balance = await balanceBeforeVisit(db, customerId, { excludeOrderIds: orders.map((o) => o.id), excludePaymentIds, checkinId });
   const { pdf_warning: warning } = await getDocumentTexts(db);
   const { rows: signerRows } = await db.query("SELECT name, name_hy, signature_path FROM users WHERE id = $1", [signerId]);
   const signer = signerRows[0] ?? {};

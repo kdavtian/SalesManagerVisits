@@ -109,7 +109,8 @@ async function findLikelyDuplicate({ customerId, amount, salesManagerId, payment
 // below): whoever the money came from/through is the first custodian in the
 // cash chain (migrations/059), including a director who logged a collection
 // themselves. Everything after that is moved only by routes/cashHandoffs.js.
-export async function insertPayment({ customer, amount, paymentDate, salesManagerId, manager, note, createdBy, clientRef, db = pool }) {
+// holderId: who physically has the notes when it is not the credited rep -- the driver for money paid at delivery (plan 1.5).
+export async function insertPayment({ customer, amount, paymentDate, salesManagerId, manager, note, createdBy, clientRef, holderId = null, db = pool }) {
   const salesChannel = manager.role === "sales_manager" ? manager.position || null : null;
 
   // NOTE: payments has no order_id column -- migrations/050 added one, then
@@ -124,7 +125,7 @@ export async function insertPayment({ customer, amount, paymentDate, salesManage
        (customer_id, customer_name_snapshot, erp_customer_id_snapshot, amount_amd, payment_date,
         sales_manager_id, sales_manager_name_snapshot, sales_channel, note, status, created_by, client_ref,
         current_holder_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $11, $6)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $11, COALESCE($12::int, $6))
      ON CONFLICT (created_by, client_ref) WHERE client_ref IS NOT NULL DO NOTHING
      RETURNING id`,
     [
@@ -139,6 +140,7 @@ export async function insertPayment({ customer, amount, paymentDate, salesManage
       note || null,
       createdBy,
       clientRef || null,
+      holderId,
     ]
   );
 

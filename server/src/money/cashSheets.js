@@ -203,7 +203,7 @@ export async function runCashSheetJobs(now = new Date(), db = pool) {
     const { rows } = await db.query(
       `SELECT h.to_user_id, string_agg(fu.name || ' — ' || to_char(h.amount_amd, 'FM999,999,999,990') || ' AMD', '; ') AS list
        FROM cash_handoffs h JOIN users fu ON fu.id = h.from_user_id
-       WHERE h.status = 'pending' AND fu.role = 'sales_manager' AND (h.submitted_at AT TIME ZONE 'Asia/Yerevan')::date = $1
+       WHERE h.status = 'pending' AND fu.role IN ('sales_manager', 'delivery_manager') AND (h.submitted_at AT TIME ZONE 'Asia/Yerevan')::date = $1
        GROUP BY h.to_user_id`,
       [day]
     );

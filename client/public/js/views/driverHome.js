@@ -1,10 +1,10 @@
 // The delivery driver's Home (owner, 2026-10-23): today's route at a glance, the NEXT stop as one big card (navigate, call, open), and what is
-// going wrong. Numbers + stops come from GET /api/delivery/home. The route planner / signature flow stays on the Route tab (#/delivery).
+// going wrong, and the cash collected at deliveries with its "Hand over" button (plan 1.5). Numbers + stops come from GET /api/delivery/home. The route planner / signature flow stays on the Route tab (#/delivery).
 import { api } from "../api.js";
-import { t } from "../i18n.js";
+import { t, loadAllTexts } from "../i18n.js";
 import { state } from "../state.js";
 import { icons } from "../icons.js";
-import { escapeHtml, formatAmd } from "../util.js";
+import { escapeHtml, formatAmd, showToast } from "../util.js";
 
 const REFRESH_MS = 30000;
 let lastHome = null;
@@ -19,6 +19,18 @@ export function driverAttention(h) {
   if (h.stale_stops > 0) items.push({ level: "amber", text: fill("ops_att_stale", { n: h.stale_stops }), to: "#/delivery" });
   if (h.deliver_over_sla > 0) items.push({ level: "red", text: fill("ops_att_deliver_over", { n: h.deliver_over_sla }), to: "#/delivery" });
   return items;
+}
+
+// Money customers paid at the door (plan 1.5): a payment held by the driver until he hands it over to the sales director / accountant.
+function cashCardHtml(cash) {
+  if (!cash || (!cash.amd && !cash.waiting?.length)) return "";
+  return `<article class="ops-order ops-cash">
+      <header class="ops-order-head"><span class="ops-next-label">${t("ops_driver_cash_title")}</span></header>
+      <strong class="ops-cash-amount text-amount">${formatAmd(cash.amd)}</strong>
+      ${cash.n ? `<p class="muted ops-order-sub">${escapeHtml(fill("ops_driver_cash_sub", { n: cash.n }))}</p>` : ""}
+      ${(cash.waiting || []).map((w) => `<p class="muted ops-order-sub">${escapeHtml(fill("ops_driver_cash_waiting", { name: w.to_name, amount: formatAmd(w.amd) }))}</p>`).join("")}
+      ${cash.amd > 0 && cash.can_hand_over ? `<button type="button" class="btn btn-primary btn-block ops-plan-btn" data-hand-over>${t("ops_driver_cash_hand_over")}</button>` : ""}
+    </article>`;
 }
 
 function paint(box, h) {
@@ -57,6 +69,8 @@ function paint(box, h) {
           : `<button type="button" class="btn btn-primary btn-block ops-plan-btn" data-go="#/delivery">${t("ops_driver_plan")}</button>`
     }
 
+    ${cashCardHtml(h.cash)}
+
     ${
       later.length
         ? `<h2 class="section-title">${t("ops_driver_later")}</h2><div class="ops-attention">${later
@@ -90,7 +104,34 @@ export async function renderDriverHome(root, navigate) {
     </div>`;
   const box = root.querySelector("#ops-body");
   const errorEl = root.querySelector("#ops-error");
-  box.addEventListener("click", (e) => {
+  box.addEventListener("click", async (e) => {
+    const handOver = e.target.closest("[data-hand-over]");
+    if (handOver) {
+      handOver.disabled = true;
+      try {
+        // the list and the receivers come from the server at the moment of the tap (the same rule as the Cash screens)
+        // the hand-over sheet (and its money texts) load only on this tap: a driver's Home stays as light as before
+        const [data, { openHandoverSheet }] = await Promise.all([api.getHandoffAvailable(), import("../handoverSheet.js"), loadAllTexts()]);
+        if (!data.payments.length) {
+          await load();
+          return;
+        }
+        openHandoverSheet({
+          payments: data.payments,
+          recipients: data.recipients,
+          onDone: load,
+          onStale: async (message) => {
+            showToast(message, { ms: 6000 });
+            await load();
+          },
+        });
+      } catch (err) {
+        showToast(err.message, { ms: 6000 });
+      } finally {
+        handOver.disabled = false;
+      }
+      return;
+    }
     const go = e.target.closest("[data-go]");
     if (go) navigate(go.dataset.go);
   });
@@ -122,6 +163,7 @@ export async function renderDriverHome(root, navigate) {
   document.addEventListener("visibilitychange", onVisible);
   window.addEventListener("orders-changed", onChanged);
   window.addEventListener("delivery-changed", onChanged);
+  window.addEventListener("payments-changed", onChanged);
   await load();
   schedule();
   return () => {
@@ -130,5 +172,6 @@ export async function renderDriverHome(root, navigate) {
     document.removeEventListener("visibilitychange", onVisible);
     window.removeEventListener("orders-changed", onChanged);
     window.removeEventListener("delivery-changed", onChanged);
+    window.removeEventListener("payments-changed", onChanged);
   };
 }

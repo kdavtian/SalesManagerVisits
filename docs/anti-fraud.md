@@ -9,7 +9,7 @@ tables in `migrations/151_anti_fraud.sql`, tab in `client/public/js/views/vaghin
 | Kind | What it means | Default limit |
 |---|---|---|
 | `payment_not_in_excel` | recorded in the app, still not in the Excel cashflow (same customer, same amount, within 5 days) | after 3 days |
-| `cash_held_long` / `cash_held_amount` | a rep (or director) holds unhanded cash (payments `pending`, not in a handoff) | older than 3 days / more than 1,000,000 AMD |
+| `cash_held_long` / `cash_held_amount` | a rep, a director or a driver (money paid at delivery, plan 1.5) holds unhanded cash (payments `pending`, not in a handoff); a driver's reminder opens his Home | older than 3 days / more than 1,000,000 AMD |
 | `customer_dispute` | a KAD OS customer pressed the red "I don't see my payments" button (`POST /api/partner/payments/dispute`); management is told, the rep is NOT, and the app offers the office number to call | - |
 | `cash_gap` | the rep records far less than their cash-term (`payment_term_days = 0`) deliveries of the last 30 days suggest, next to the median of the other reps | below 50 % of the peers |
 | `late_recorded` | recorded more than 2 days after the collection date | 2 days |

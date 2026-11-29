@@ -3,7 +3,7 @@
 // reports already run on real data. Old payments before the cutover stay in the old module as the archive (owner: "start fresh").
 //
 // Old status -> the cash track:
-//   held by the rep (or nobody)                      -> collected
+//   held by the rep / the driver (or nobody)         -> collected   (a delivery's payment: collected_by = the driver, plan 1.5)
 //   held by the sales director / CEO / ops / admin   -> counted
 //   held by the accountant / on the office desk, or approved by a person  -> received
 //   rejected                                          -> voided ("Rejected in the old module")
@@ -21,7 +21,8 @@ export async function runBridge(db = pool) {
   const cutover = await getCutover(db);
   const stats = { added: 0, updated: 0, voided: 0 };
   const { rows: old } = await db.query(
-    `SELECT p.*, h.role AS holder_role, (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date AS day, c.erp_customer_id AS customer_erp
+    `SELECT p.*, h.role AS holder_role, (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date AS day, c.erp_customer_id AS customer_erp,
+            (SELECT pod.driver_id FROM pod_records pod WHERE pod.payment_id = p.id ORDER BY pod.id LIMIT 1) AS pod_driver_id
      FROM payments p LEFT JOIN users h ON h.id = p.current_holder_id LEFT JOIN customers c ON c.id = p.customer_id
      WHERE (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date >= $1::date`,
     [cutover]
@@ -44,12 +45,14 @@ export async function runBridge(db = pool) {
       const { rows } = await db.query(
         `INSERT INTO customer_payments (customer_id, customer_name_snapshot, erp_customer_id_snapshot, amount_amd, paid_at, pay_day, method, account_id,
            collected_by, sales_manager_id, cash_state, holder_id, voided_at, void_reason, note, source, legacy_payment_id, created_by, created_at)
-         VALUES ($1, $2, $3, round($4), $5, $6, 'cash', $7, $8, $8, $9, $10, $11, $12, $13, 'bridge', $14, $15, $16) RETURNING id`,
+         VALUES ($1, $2, $3, round($4), $5, $6, 'cash', $7, $17, $8, $9, $10, $11, $12, $13, 'bridge', $14, $15, $16) RETURNING id`,
         [
           o.customer_id, o.customer_name_snapshot, o.erp_customer_id_snapshot ?? o.customer_erp ?? null, o.amount_amd, o.payment_date, o.day,
           deskOf(holder), o.sales_manager_id, state, holder,
           rejected ? o.rejected_at ?? new Date() : null, rejected ? `Rejected in the old module${o.rejection_reason ? `: ${o.rejection_reason}` : ""}` : null,
           o.note, o.id, o.created_by, o.created_at,
+          // money paid at delivery (plan 1.5): the driver collected it, the rep is credited
+          o.pod_driver_id ?? o.sales_manager_id,
         ]
       );
       await addEvent(db, rows[0].id, null, "copied_from_old", { legacy_payment_id: o.id, status: o.status, cash_state: state });

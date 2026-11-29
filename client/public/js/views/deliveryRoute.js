@@ -347,7 +347,7 @@ export async function renderDelivery(root, navigate) {
         ${debtBefore != null ? `<p>${t("delivery_debt_before")}${labelColon()}<span class="text-amount">${formatAmd(debtBefore)}</span></p>` : ""}
         <p>${t("delivery_order_amount")}${labelColon()}<span class="text-amount">${formatAmd(snapshot.order_amount_amd)}</span></p>
         <label class="form-label" for="amount-collected-input">${t("delivery_amount_collected")}</label>
-        <input type="number" id="amount-collected-input" min="0" step="1" value="0" inputmode="numeric" />
+        <input type="number" id="amount-collected-input" min="0" max="100000000" step="1" value="0" inputmode="numeric" />
         <div class="segmented" id="payment-method-row">
           <button type="button" class="chip chip-active" data-method="cash">${t("payment_method_cash")}</button>
           <button type="button" class="chip" data-method="other">${t("payment_method_other")}</button>

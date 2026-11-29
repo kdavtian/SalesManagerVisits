@@ -6,7 +6,7 @@ import { pool } from "../../src/db/pool.js";
 import { runAntiFraud, ensureWeeklySpotChecks, recordCustomerDispute, getWeights, repRisk, riskLevel } from "../../src/money/antiFraud.js";
 
 const ERP = `itest-fraud-${Date.now()}`;
-let admin, rep, rep2, customers, adminCookie, repCookie;
+let admin, rep, rep2, driver, customers, adminCookie, repCookie;
 const createdPayments = [];
 
 async function pay(customer, amount, { daysAgo = 0, status = "pending", holder = rep, createdAgoMin = null, erp = ERP } = {}) {
@@ -26,13 +26,14 @@ test.before(async () => {
   admin = await createUser("admin");
   rep = await createUser("sales_manager");
   rep2 = await createUser("sales_manager");
+  driver = await createUser("delivery_manager");
   adminCookie = await loginAs(admin.email);
   repCookie = await loginAs(rep.email);
   customers = [];
   for (let i = 0; i < 4; i++) customers.push(await createCustomer({ created_by: admin.id, assigned_manager_id: rep.id, erp_customer_id: `${ERP}-${i}` }));
 });
 test.after(async () => {
-  await pool.query("DELETE FROM fraud_alerts WHERE rep_id = ANY($1) OR customer_id = ANY($2)", [[rep.id, rep2.id], customers.map((c) => c.id)]);
+  await pool.query("DELETE FROM fraud_alerts WHERE rep_id = ANY($1) OR customer_id = ANY($2)", [[rep.id, rep2.id, driver.id], customers.map((c) => c.id)]);
   await pool.query("DELETE FROM fraud_spot_checks WHERE rep_id = ANY($1)", [[rep.id, rep2.id]]);
   await pool.query("DELETE FROM erp_cashflow_lines WHERE erp_customer_id LIKE $1", [`${ERP}%`]);
   await pool.query("DELETE FROM fraud_signal_weights");
@@ -74,6 +75,20 @@ test("cash a rep holds for 3 days or above 1,000,000 AMD is a finding; handing i
   await runAntiFraud();
   assert.equal((await alertOf(`chl:${rep.id}`)).status, "auto_resolved");
   assert.equal((await alertOf(`cha:${rep.id}`)).status, "auto_resolved");
+});
+
+test("plan 1.5: a driver holding delivery cash too long is a finding too; his reminder opens his Home; he shows in the risk list", async () => {
+  const id = await pay(customers[2], 50000, { daysAgo: 5, erp: `${ERP}-2`, holder: driver });
+  await runAntiFraud();
+  const long = await alertOf(`chl:${driver.id}`);
+  assert.equal(long?.status, "open");
+  assert.equal(long.rep_id, driver.id);
+  const { rows: notes } = await pool.query("SELECT url FROM notifications WHERE user_id = $1 AND type = 'fraud_alert'", [driver.id]);
+  assert.ok(notes.some((n) => String(n.url).includes("driver-home")), "a driver has no Payments screen");
+  assert.ok((await repRisk()).some((r) => r.rep_id === driver.id));
+  await pool.query("UPDATE payments SET status = 'approved' WHERE id = $1", [id]);
+  await runAntiFraud();
+  assert.equal((await alertOf(`chl:${driver.id}`)).status, "auto_resolved");
 });
 
 test("patterns: many payments within minutes, the same round amount again and again, payments recorded days late", async () => {

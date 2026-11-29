@@ -25,6 +25,8 @@ import {
   seesExcelBalance,
   setsExcelBalanceMode,
   seesAllPayments,
+  collectsCashInField,
+  rolesWhere,
 } from "../../shared/roles.js";
 import { excelBalanceOverview, setExcelBalanceMode } from "../excelBalanceHandoffs.js";
 import { notifyUser } from "../../shared/notifications.js";
@@ -92,8 +94,8 @@ export function checkOnBehalf(actor, sender, recipient) {
   if (!canSubmitHandoffForOthers(actor.role)) {
     return "Not allowed to submit a handoff for another user";
   }
-  if (sender.role !== "sales_manager") {
-    return "A handoff can only be submitted on behalf of a sales manager";
+  if (!collectsCashInField(sender.role)) {
+    return "A handoff can only be submitted on behalf of a sales manager or a driver";
   }
   if (recipient.id !== actor.id && !decidesAnyHandoff(actor.role)) {
     return "You can only declare a handoff into your own custody";
@@ -170,9 +172,12 @@ cashHandoffsRouter.get("/senders", async (req, res) => {
      FROM users u
      LEFT JOIN payments p
        ON p.current_holder_id = u.id AND p.pending_handoff_id IS NULL AND ${CASH_IN_HAND_SQL}
-     WHERE u.role = 'sales_manager'
-     GROUP BY u.id, u.name, u.position
-     ORDER BY u.name`
+     WHERE u.role = ANY($1)
+     GROUP BY u.id, u.name, u.position, u.role
+     HAVING u.role = 'sales_manager' OR COUNT(p.id) > 0
+     ORDER BY u.name`,
+    // the reps, and a driver while he holds delivery cash (plan 1.5)
+    [rolesWhere(collectsCashInField)]
   );
   res.json(rows);
 });

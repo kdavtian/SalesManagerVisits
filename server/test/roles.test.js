@@ -195,6 +195,8 @@ test("seesAllPayments: the money roles only (2026-11-28, 0.13) -- the warehouse 
 
 test("validHandoffRecipientRoles: the exact custody chain", () => {
   assert.deepEqual(validHandoffRecipientRoles("sales_manager"), ["sales_director", "accountant"]);
+  assert.deepEqual(validHandoffRecipientRoles("delivery_manager"), ["sales_director", "accountant"], "plan 1.5: a driver hands delivery cash over like a rep");
+  assert.deepEqual(validHandoffRecipientRoles("warehouse_manager"), []);
   assert.deepEqual(validHandoffRecipientRoles("sales_director"), ["accountant"], "one route (2026-11-23): the director's cash goes to the accountant, no CEO stop");
   assert.deepEqual(validHandoffRecipientRoles("ceo"), ["accountant"]);
   assert.deepEqual(validHandoffRecipientRoles("operations_director"), ["accountant"]);

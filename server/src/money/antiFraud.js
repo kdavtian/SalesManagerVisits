@@ -4,7 +4,7 @@
 //
 // The signals (owner's choice, 1-6):
 //   payment_not_in_excel   a payment recorded in the app is still not in the Excel after N days (default 3)
-//   cash_held_long / cash_held_amount   a rep has held unhanded cash for N days (3) or more than X AMD (1,000,000)
+//   cash_held_long / cash_held_amount   a rep (or a driver, plan 1.5) has held unhanded cash for N days (3) or more than X AMD (1,000,000)
 //   customer_dispute       a KAD OS customer pressed "I don't see my payments" (created in routes/partner.js)
 //   cash_gap               a rep records far less cash than their cash-term deliveries suggest, next to the other reps
 //   late_recorded / burst / repeated_amount   payments recorded days after the collection, many at once, the same round amount again and again
@@ -116,7 +116,13 @@ export function riskLevel(score) {
 export async function repRisk(db = pool) {
   const weights = await getWeights(db);
   const [{ rows: reps }, { rows: alerts }] = await Promise.all([
-    db.query("SELECT id, COALESCE(name_hy, name) AS name FROM users WHERE role = 'sales_manager' AND status = 'active' ORDER BY name"),
+    // the reps, and a driver once he has a finding (he holds delivery cash since plan 1.5)
+    db.query(
+      `SELECT id, COALESCE(name_hy, name) AS name FROM users u WHERE u.status = 'active' AND (u.role = 'sales_manager' OR (u.role = 'delivery_manager'
+         AND EXISTS (SELECT 1 FROM fraud_alerts a WHERE a.rep_id = u.id AND a.status IN ('open', 'confirmed') AND a.created_at > now() - ($1 || ' days')::interval)))
+       ORDER BY name`,
+      [RISK_WINDOW_DAYS]
+    ),
     db.query(
       `SELECT rep_id, kind, severity, status FROM fraud_alerts
         WHERE rep_id IS NOT NULL AND status IN ('open', 'confirmed') AND created_at > now() - ($1 || ' days')::interval`,
@@ -188,11 +194,11 @@ async function detectNotInExcel(db, s, created) {
 // 2) cash held too long / too much
 async function detectCustody(db, s, created) {
   const { rows } = await db.query(
-    `SELECT p.current_holder_id AS holder_id, COALESCE(u.name_hy, u.name) AS holder_name,
+    `SELECT p.current_holder_id AS holder_id, COALESCE(u.name_hy, u.name) AS holder_name, u.role AS holder_role,
             count(*)::int AS n, sum(p.amount_amd) AS total, max(${DAYS_OLD_SQL})::int AS oldest_days
        FROM payments p JOIN users u ON u.id = p.current_holder_id
-      WHERE ${CASH_IN_HAND_SQL} AND p.pending_handoff_id IS NULL AND u.role IN ('sales_manager', 'sales_director') AND u.status = 'active'
-      GROUP BY p.current_holder_id, u.name_hy, u.name`
+      WHERE ${CASH_IN_HAND_SQL} AND p.pending_handoff_id IS NULL AND u.role IN ('sales_manager', 'sales_director', 'delivery_manager') AND u.status = 'active'
+      GROUP BY p.current_holder_id, u.name_hy, u.name, u.role`
   );
   const longKeys = [];
   const amountKeys = [];
@@ -201,12 +207,12 @@ async function detectCustody(db, s, created) {
     if (r.oldest_days >= s.custodyDays) {
       longKeys.push(`chl:${r.holder_id}`);
       const id = await raise(db, { kind: "cash_held_long", severity: r.oldest_days >= s.custodyDays * 2 ? 3 : 2, repId: r.holder_id, amount: r.total, details, dedupeKey: `chl:${r.holder_id}` });
-      if (id) created.push({ id, kind: "cash_held_long", holderId: r.holder_id, ...details });
+      if (id) created.push({ id, kind: "cash_held_long", holderId: r.holder_id, holderRole: r.holder_role, ...details });
     }
     if (Number(r.total) >= s.custodyAmountAmd) {
       amountKeys.push(`cha:${r.holder_id}`);
       const id = await raise(db, { kind: "cash_held_amount", severity: Number(r.total) >= s.custodyAmountAmd * 2 ? 3 : 2, repId: r.holder_id, amount: r.total, details, dedupeKey: `cha:${r.holder_id}` });
-      if (id) created.push({ id, kind: "cash_held_amount", holderId: r.holder_id, ...details });
+      if (id) created.push({ id, kind: "cash_held_amount", holderId: r.holder_id, holderRole: r.holder_role, ...details });
     }
   }
   await clearGone(db, "cash_held_long", longKeys);
@@ -421,7 +427,8 @@ export async function runAntiFraud(now = new Date(), db = pool) {
       await notifyUser(a.holderId, "fraud_alert", {
         title: "Հանձնիր կանխիկը",
         body: `Քո մոտ ${Math.round(a.total).toLocaleString("en-US")} դր կանխիկ կա (${a.count} վճարում, ամենահինը՝ ${a.days} օր)։ Հանձնիր հաշվապահին։`,
-        url: "/#/payments",
+        // a driver has no Payments screen: his Home shows the cash and the "Hand over" button
+        url: a.holderRole === "delivery_manager" ? "/#/driver-home" : "/#/payments",
       }).catch(() => {});
     }
   }
