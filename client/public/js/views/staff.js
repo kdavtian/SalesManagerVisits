@@ -679,7 +679,7 @@ async function renderPerson(root, navigate, id, month0, access) {
     const overlay = openSheet(`
       <h2>${t("st_claim_not_duplicate_title")}</h2>
       <p>${t("st_claim")} · <strong>${nf(claim.amount_amd)}</strong>${claim.title ? ` <small class="muted">${escapeHtml(claim.title)}</small>` : ""}</p>
-      <p class="muted st-small">${t("st_claim_not_duplicate_hint")}</p>
+      <p class="muted st-small st-sheet-hint">${t("st_claim_not_duplicate_hint")}</p>
       <form id="st-notdup-form" class="st-form">
         <label>${t("st_reason")}<input name="reason" maxlength="300" /></label>
         <p class="form-error" id="st-notdup-error" hidden></p>

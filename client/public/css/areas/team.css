@@ -213,3 +213,4 @@
 .st-hist-line { overflow-wrap: anywhere; }
 .st-claim-btn { display: inline-flex; align-items: center; min-height: 44px; margin-top: 2px; padding: 0 2px; border: 0; background: none;
   color: var(--accent); font: inherit; font-size: 0.85rem; text-decoration: underline; cursor: pointer; }
+.st-sheet-hint { margin: 4px 0 12px; }
