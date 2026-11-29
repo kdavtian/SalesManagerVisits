@@ -10,7 +10,7 @@ import { NOT_NO_VISIT_CHANNEL_SQL } from "../../customers/routes/customers.js";
 import { dropRecentlyVisited } from "../../utils/planSkipRecent.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { getStaffSettings, visitsOf, holidaysOf, marksOf } from "../../money/payroll.js";
-import { batchExpandAreas, plannedForUsers, fallbackForChange } from "../plannedCustomers.js";
+import { batchExpandAreas, plannedForUsers, fallbackForChange, addDays } from "../plannedCustomers.js";
 import { MAIN_SCOPE, parseScope, loadChannelMap, inScope, mergeScopeIds, scopesFor } from "../planScopes.js";
 
 export const visitPlansRouter = Router();
@@ -111,7 +111,7 @@ visitPlansRouter.get("/my-day", async (req, res) => {
       [req.user.id, monthStart, today]
     ),
     holidaysOf(month),
-    visitsOf(req.user.id, month, pool, today),
+    visitsOf(req.user.id, month, pool, today, { upTo: addDays(today, -1) }), // today is counted above, live
   ]);
   const pct = own.rows[0]?.min_visit_pct ?? settings.min_visit_pct;
   const ids = planned.get(req.user.id)?.ids ?? [];
@@ -282,8 +282,9 @@ visitPlansRouter.post("/", async (req, res) => {
   const reviewedBy = isReorderOnly ? (existing ? existing.reviewed_by : null) : autoApprove ? req.user.id : null;
   const reviewedAt = isReorderOnly ? (existing ? existing.reviewed_at : new Date()) : autoApprove ? new Date() : null;
 
-  // A change waiting for approval does not empty the day: the plan in force before it keeps counting (plannedCustomers.js).
-  const fallbackIds = fallbackForChange(existing, status);
+  // A change waiting for approval does not empty the day: the plan in force before it keeps counting (plannedCustomers.js). A new row
+  // takes it from here; an existing row recomputes it in the ON CONFLICT branch from the row as it is then (no lost update).
+  const fallbackIds = fallbackForChange(null, status);
 
   const { rows } = await pool.query(
     `INSERT INTO visit_plans (user_id, plan_date, customer_ids, status, created_by, reviewed_by, reviewed_at, fallback_customer_ids)
@@ -293,7 +294,10 @@ visitPlansRouter.post("/", async (req, res) => {
            status = EXCLUDED.status,
            reviewed_by = EXCLUDED.reviewed_by,
            reviewed_at = EXCLUDED.reviewed_at,
-           fallback_customer_ids = EXCLUDED.fallback_customer_ids,
+           -- computed from the row as it is at write time (not the earlier unlocked read): approved -> none; else the plan in force
+           fallback_customer_ids = CASE WHEN EXCLUDED.status = 'approved' THEN NULL
+                                        WHEN visit_plans.status = 'approved' THEN visit_plans.customer_ids
+                                        ELSE visit_plans.fallback_customer_ids END,
            updated_at = now()
      RETURNING *`,
     [targetId, date, customerIds, status, req.user.id, reviewedBy, reviewedAt, fallbackIds]

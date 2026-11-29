@@ -237,11 +237,12 @@ export async function holidaysOf(month, db = pool) {
 // From app_settings.weekly_plan_pay_from on (plan 1.3, owner 2026-11-29) the day's planned list is field/plannedCustomers.js: an approved
 // one-off day plan, else the plan in force before a waiting / refused change, else the weekly route rule (frozen once the day is over).
 // Days before that date keep the old count -- approved one-off plans only -- so months already paid are not recalculated.
-export async function visitsOf(userId, month, db = pool, today = yerevanToday()) {
+// Days after today are not measured (pay shows them as "future"), so they are not resolved either; upTo can stop earlier still.
+export async function visitsOf(userId, month, db = pool, today = yerevanToday(), { upTo = null, payFrom: givenPayFrom = null } = {}) {
   const out = new Map();
   if (!userId) return out;
   const b = monthBounds(month);
-  const payFrom = await weeklyPlanPayFrom(db);
+  const payFrom = givenPayFrom ?? (await weeklyPlanPayFrom(db));
   if (b.start < payFrom) {
     const { rows } = await db.query(
       `SELECT p.plan_date::text AS day, cardinality(p.customer_ids) AS planned,
@@ -254,13 +255,14 @@ export async function visitsOf(userId, month, db = pool, today = yerevanToday())
     for (const r of rows) out.set(r.day, { planned: r.planned, done: r.done });
   }
   const from = b.start > payFrom ? b.start : payFrom;
-  if (from > b.end) return out;
-  const planned = await plannedDaysOf(userId, from, b.end, { db, today });
+  const to = [b.end, today, upTo ?? b.end].sort()[0];
+  if (from > to) return out;
+  const planned = await plannedDaysOf(userId, from, to, { db, today });
   if (!planned.size) return out;
   const { rows: visited } = await db.query(
     `SELECT DISTINCT (timestamp AT TIME ZONE 'Asia/Yerevan')::date::text AS day, customer_id FROM checkins
      WHERE user_id = $1 AND (timestamp AT TIME ZONE 'Asia/Yerevan')::date BETWEEN $2 AND $3`,
-    [userId, from, b.end]
+    [userId, from, to]
   );
   const seen = new Set(visited.map((r) => `${r.day}:${r.customer_id}`));
   for (const [day, ids] of planned) out.set(day, { planned: ids.length, done: ids.filter((id) => seen.has(`${day}:${id}`)).length });

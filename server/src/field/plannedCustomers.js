@@ -82,6 +82,8 @@ async function liveRuleIds(db, userIds, day) {
 // Freezes a finished day's weekly-rule lists (idempotent: the first writer wins, later calls read what it stored). Returns its plans
 // as Map(user_id -> ids[]).
 export async function freezeRuleDay(day, db = pool) {
+  const { rows: done } = await db.query("SELECT plans FROM weekly_plan_days WHERE day = $1", [day]);
+  if (done[0]) return new Map(Object.entries(done[0].plans ?? {}).map(([userId, ids]) => [Number(userId), ids]));
   const live = await liveRuleIds(db, null, day);
   const plans = Object.fromEntries([...live].map(([userId, ids]) => [String(userId), ids]));
   await db.query("INSERT INTO weekly_plan_days (day, plans) VALUES ($1, $2::jsonb) ON CONFLICT (day) DO NOTHING", [day, JSON.stringify(plans)]);

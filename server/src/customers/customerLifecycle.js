@@ -24,14 +24,7 @@ export async function removeFromPlans(db, customerId) {
     "UPDATE visit_plans SET customer_ids = array_remove(customer_ids, $1), fallback_customer_ids = array_remove(fallback_customer_ids, $1) WHERE $1 = ANY(customer_ids) OR $1 = ANY(fallback_customer_ids)",
     [customerId]
   );
-  // frozen weekly-rule days (plannedCustomers.js) list it in JSON: take it out there too
-  await db.query(
-    `UPDATE weekly_plan_days SET plans = (
-       SELECT COALESCE(jsonb_object_agg(e.key, COALESCE((SELECT jsonb_agg(x) FROM jsonb_array_elements(e.value) x WHERE x <> to_jsonb($1::int)), '[]'::jsonb)), '{}'::jsonb)
-       FROM jsonb_each(plans) e)
-     WHERE EXISTS (SELECT 1 FROM jsonb_each(plans) e WHERE e.value @> jsonb_build_array($1::int))`,
-    [customerId]
-  );
+  // frozen weekly-rule days (weekly_plan_days, plannedCustomers.js) are worked, paid history: left as they were
   await db.query("UPDATE visit_plan_rules SET customer_ids = array_remove(customer_ids, $1) WHERE $1 = ANY(customer_ids)", [customerId]);
   await db.query("UPDATE route_plan_set_rules SET customer_ids = array_remove(customer_ids, $1) WHERE $1 = ANY(customer_ids)", [customerId]);
 }

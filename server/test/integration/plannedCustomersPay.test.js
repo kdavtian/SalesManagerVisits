@@ -10,12 +10,13 @@ import { plannedForUsers, plannedDaysOf, effectiveOneOffIds, fallbackForChange }
 import { plannedForDay } from "../../src/team/vaghinak/engine.js";
 import { yerevanToday } from "../../src/utils/yerevanDate.js";
 
-// March 2025, long past: Wednesdays 5, 12, 19, 26; Friday 14. The weekly rule counts from the 10th in this test.
+// March 2025, long past: Wednesdays 5, 12, 19, 26; Friday 14. The weekly rule counts from the 10th in this test (passed to visitsOf,
+// not written to app_settings: test files run in parallel on one database).
 const MONTH = "2025-03";
 const PAY_FROM = "2025-03-10";
 const TODAY = "2025-04-15"; // the whole month is over
 const REP = { fixed_salary_amd: 270000, visit_based: true, min_visit_pct: null, paid_dayoffs_per_month: 0, commission_basis: "none", commission_pct: 0 };
-let rep, repCookie, director, directorCookie, c, oldPayFrom;
+let rep, repCookie, director, directorCookie, c;
 
 async function visitAt(customerId, day) {
   const { rows } = await pool.query(
@@ -30,7 +31,7 @@ const setRule = (dow, ids) =>
      ON CONFLICT (user_id, day_of_week) DO UPDATE SET customer_ids = EXCLUDED.customer_ids, active = true`,
     [rep.id, dow, ids]
   );
-const pay = async (extra = {}) => computeMonthPay(REP, MONTH, { today: TODAY, holidays: new Set(), defaultMinPct: 75, visits: await visitsOf(rep.id, MONTH, pool, TODAY), ...extra });
+const pay = async (extra = {}) => computeMonthPay(REP, MONTH, { today: TODAY, holidays: new Set(), defaultMinPct: 75, visits: await visitsOf(rep.id, MONTH, pool, TODAY, { payFrom: PAY_FROM }), ...extra });
 const dayOf = (p, d) => p.days.find((x) => x.date === d);
 
 test.before(async () => {
@@ -41,13 +42,10 @@ test.before(async () => {
   directorCookie = await loginAs(director.email);
   c = [];
   for (let i = 0; i < 4; i++) c.push((await createCustomer({ created_by: rep.id, assigned_manager_id: rep.id })).id);
-  ({ rows: [{ d: oldPayFrom }] } = await pool.query("SELECT weekly_plan_pay_from::text AS d FROM app_settings WHERE id = 1"));
-  await pool.query("UPDATE app_settings SET weekly_plan_pay_from = $1 WHERE id = 1", [PAY_FROM]);
   await pool.query("DELETE FROM weekly_plan_days WHERE day BETWEEN '2025-03-01' AND '2025-03-31'");
   await setRule(3, c); // every Wednesday: the 4 customers
 });
 test.after(async () => {
-  await pool.query("UPDATE app_settings SET weekly_plan_pay_from = $1 WHERE id = 1", [oldPayFrom]);
   await pool.query("DELETE FROM weekly_plan_days WHERE day BETWEEN '2025-03-01' AND '2025-03-31'");
   await pool.query("DELETE FROM weekly_plan_days WHERE day >= $1::date - 1", [yerevanToday()]);
   await pool.query("DELETE FROM visit_plans WHERE user_id = $1", [rep.id]);
