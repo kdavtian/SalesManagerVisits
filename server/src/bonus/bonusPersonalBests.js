@@ -12,12 +12,14 @@ import { yerevanWeekBounds } from "../utils/yerevanDate.js";
 // personal best if this week beat it -- GREATEST() in the UPSERT means a
 // re-run (the worker calls this every tick) can only ever hold a best
 // steady or raise it, never lower one a later, smaller week's recompute
-// might otherwise imply.
+// might otherwise imply. Counted by the work date (activity_at, plan 1.7):
+// last week is recomputed on every tick all through this week, so work
+// approved a few days late still lands in the week it was done.
 export async function updatePersonalBestsForWeek(weekStartAt, weekEndAt) {
   const { rows } = await pool.query(
     `SELECT user_id, SUM(collectible_delta_scaled) AS collectible_total, SUM(points_delta_scaled) AS points_total
      FROM bonus_point_ledger
-     WHERE created_at >= $1 AND created_at < $2
+     WHERE activity_at >= $1 AND activity_at < $2
      GROUP BY user_id`,
     [weekStartAt, weekEndAt]
   );
