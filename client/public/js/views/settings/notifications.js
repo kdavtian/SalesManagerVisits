@@ -4,9 +4,26 @@ import { api } from "../../api.js";
 import { t } from "../../i18n.js";
 import { state } from "../../state.js";
 import { ROLES } from "../../shared/roles.js";
-import { notificationGroupsFor } from "../../shared/notificationTypes.js";
+import { notificationGroupsFor, isMandatoryNotification } from "../../shared/notificationTypes.js";
 import { deskSelectChips } from "../../deskTable.js";
 import { ICON, groupTitleRow, settingsToggleRow } from "./rows.js";
+
+// One row of a notification kind. A mandatory kind (plan 1.9: cash hand-over, fraud, approval requests, a task given to me) is locked on.
+function kindRow(type, idPrefix, enabled, resetId = null) {
+  const locked = isMandatoryNotification(type);
+  return settingsToggleRow({
+    icon: ICON.bell,
+    label: t(`notification_type_${type}`),
+    value: locked ? t("notif_always_on") : enabled ? t("toggle_on") : t("toggle_off"),
+    id: `${idPrefix}${type}`,
+    checked: locked || enabled,
+    resetId: locked ? null : resetId,
+    color: "red",
+    locked,
+    // "Always on" goes into the note under the label (not the value column), so a long Armenian label keeps its width at 320 px
+    lockedNote: locked ? `${t("notif_always_on")} · ${t("notif_mandatory_reason")}` : "",
+  });
+}
 
 export async function loadNotificationPreferences(slot) {
   let prefs;
@@ -19,28 +36,23 @@ export async function loadNotificationPreferences(slot) {
 
   const byType = new Map(prefs.map((p) => [p.notification_type, p]));
   const groups = notificationGroupsFor(state.user?.role);
-  slot.innerHTML = groups
-    .map(
-      (g) =>
-        groupTitleRow(g.key) +
-        g.types
-          .map((type) => {
-            const p = byType.get(type) ?? { enabled: true, is_override: false };
-            return settingsToggleRow({
-              icon: ICON.bell,
-              label: t(`notification_type_${type}`),
-              value: p.enabled ? t("toggle_on") : t("toggle_off"),
-              id: `notif-pref-${type}`,
-              checked: p.enabled,
-              resetId: p.is_override ? `notif-pref-reset-${type}` : null,
-              color: "red",
-            });
-          })
-          .join("")
-    )
-    .join("");
+  // plan 1.9: a switch silences only the phone alert; the Notifications list always gets it
+  slot.innerHTML =
+    `<p class="muted settings-list-help" id="notif-push-only-help">${t("notif_push_only_help")}</p>` +
+    groups
+      .map(
+        (g) =>
+          groupTitleRow(g.key) +
+          g.types
+            .map((type) => {
+              const p = byType.get(type) ?? { enabled: true, is_override: false };
+              return kindRow(type, "notif-pref-", p.enabled, p.is_override ? `notif-pref-reset-${type}` : null);
+            })
+            .join("")
+      )
+      .join("");
 
-  groups.flatMap((g) => g.types).forEach((type) => {
+  groups.flatMap((g) => g.types).filter((type) => !isMandatoryNotification(type)).forEach((type) => {
     const toggle = slot.querySelector(`#notif-pref-${type}`);
     const valueEl = toggle.closest(".settings-list-row").querySelector(".settings-row-value");
     toggle.addEventListener("click", async () => {
@@ -113,21 +125,13 @@ export async function renderNotificationDefaultsSection(slot) {
           g.types
             .map((type) => {
               const entry = matrix.find((m) => m.role === selectedRole && m.notification_type === type);
-              const enabled = entry?.enabled ?? true;
-              return settingsToggleRow({
-                icon: ICON.bell,
-                label: t(`notification_type_${type}`),
-                value: enabled ? t("toggle_on") : t("toggle_off"),
-                id: `notif-default-${type}`,
-                checked: enabled,
-                color: "red",
-              });
+              return kindRow(type, "notif-default-", entry?.enabled ?? true);
             })
             .join("")
       )
       .join("");
 
-    groups.flatMap((g) => g.types).forEach((type) => {
+    groups.flatMap((g) => g.types).filter((type) => !isMandatoryNotification(type)).forEach((type) => {
       const toggle = toggleList.querySelector(`#notif-default-${type}`);
       const valueEl = toggle.closest(".settings-list-row").querySelector(".settings-row-value");
       toggle.addEventListener("click", async () => {

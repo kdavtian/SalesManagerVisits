@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
-import { NOTIFICATION_TYPES } from "../../shared/notificationPreferences.js";
+import { NOTIFICATION_TYPES, isMandatoryNotification } from "../../shared/notificationPreferences.js";
 import { ROLES } from "../../shared/roles.js";
 
 export const notificationSettingsRouter = Router();
@@ -27,7 +27,8 @@ notificationSettingsRouter.get("/", requireAdmin, async (req, res) => {
       matrix.push({
         role,
         notification_type: type,
-        enabled: overrides.get(`${role}:${type}`) ?? true,
+        enabled: isMandatoryNotification(type) || (overrides.get(`${role}:${type}`) ?? true),
+        mandatory: isMandatoryNotification(type),
       });
     }
   }
@@ -39,6 +40,8 @@ notificationSettingsRouter.put("/", requireAdmin, async (req, res) => {
   if (!ROLES.includes(role) || !isValidType(notification_type) || typeof enabled !== "boolean") {
     return res.status(400).json({ error: "role, notification_type, and a boolean enabled are required" });
   }
+  // a kind nobody may switch off (plan 1.9): nothing is stored, so an old phone's "off" changes nothing
+  if (isMandatoryNotification(notification_type)) return res.status(204).end();
   await pool.query(
     `INSERT INTO notification_settings (scope_type, scope_value, notification_type, enabled)
      VALUES ('role', $1, $2, $3)
@@ -62,11 +65,11 @@ notificationSettingsRouter.get("/mine", async (req, res) => {
   );
   const roleDefaults = new Map(roleRows.map((r) => [r.notification_type, r.enabled]));
   const userOverrides = new Map(userRows.map((r) => [r.notification_type, r.enabled]));
-  const preferences = NOTIFICATION_TYPES.map((type) => ({
-    notification_type: type,
-    enabled: userOverrides.get(type) ?? roleDefaults.get(type) ?? true,
-    is_override: userOverrides.has(type),
-  }));
+  const preferences = NOTIFICATION_TYPES.map((type) =>
+    isMandatoryNotification(type)
+      ? { notification_type: type, enabled: true, is_override: false, mandatory: true }
+      : { notification_type: type, enabled: userOverrides.get(type) ?? roleDefaults.get(type) ?? true, is_override: userOverrides.has(type), mandatory: false }
+  );
   res.json(preferences);
 });
 
@@ -75,6 +78,7 @@ notificationSettingsRouter.put("/mine", async (req, res) => {
   if (!isValidType(notification_type) || typeof enabled !== "boolean") {
     return res.status(400).json({ error: "notification_type and a boolean enabled are required" });
   }
+  if (isMandatoryNotification(notification_type)) return res.status(204).end();
   await pool.query(
     `INSERT INTO notification_settings (scope_type, scope_value, notification_type, enabled)
      VALUES ('user', $1, $2, $3)

@@ -1,6 +1,8 @@
 // Every kind of notification the app sends, grouped as Settings > Notifications shows them, with the roles that can receive each kind
-// (owner, 2026-10-28: "1A" -- every kind can be switched off, by the person and by the admin's per-role defaults; a person sees only
-// the kinds their role gets). Shared by the server (notificationPreferences.js: the list the on/off choices are stored against) and the
+// (owner, 2026-10-28: "1A" -- a person sees only the kinds their role gets).
+// Owner, 2026-11-29 (plan 1.9, replaces the "every kind can be switched off" part of 1A): a switch silences only the PUSH; the in-app
+// inbox always gets the notification. Kinds marked `mandatory` (cash hand-over, fraud, approval requests, a task given to me) cannot be
+// switched off at all: Settings shows them locked "always on" and the server ignores an "off" for them. Shared by the server (notificationPreferences.js: the list the on/off choices are stored against) and the
 // Settings screen. A new kind: add it here with its audience, plus notification_type_<kind> in both i18n files.
 const ALL = ["admin", "ceo", "operations_director", "sales_director", "sales_manager", "warehouse_manager", "delivery_manager", "accountant"];
 const MANAGEMENT = ["admin", "ceo", "operations_director", "sales_director", "accountant"];
@@ -11,7 +13,7 @@ export const NOTIFICATION_GROUPS = [
     // Payments, visit plans and performance plans keep their own kinds below (payment_submitted, plan_submitted, ...).
     key: "requests",
     types: [
-      { type: "approval_request", roles: MANAGEMENT },
+      { type: "approval_request", mandatory: true, roles: MANAGEMENT },
       { type: "approval_result", roles: ALL },
     ],
   },
@@ -44,12 +46,13 @@ export const NOTIFICATION_GROUPS = [
     types: [
       { type: "payment_submitted", roles: ["admin", "accountant"] },
       // cash custody chain (migration 059): the receiver is asked to count and confirm, the sender learns the outcome
-      { type: "cash_handoff_submitted", roles: ["admin", "ceo", "operations_director", "sales_director", "accountant"] },
+      { type: "cash_handoff_submitted", mandatory: true, roles: ["admin", "ceo", "operations_director", "sales_director", "accountant"] },
+      // switchable (owner, 2026-11-29): only the hand-over waiting for MY count is locked; its outcome may be push-silenced (inbox still gets it)
       { type: "cash_handoff_reviewed", roles: ["admin", "ceo", "operations_director", "sales_director", "sales_manager"] },
       // Monday 09:00: total / overdue debt, change since last week, the biggest movers (debtDigest.js)
       { type: "debt_digest", roles: ["admin", "ceo", "sales_director"] },
       // anti-fraud findings for management and the "hand over your cash" reminder for a rep (antiFraud.js)
-      { type: "fraud_alert", roles: ["admin", "ceo", "operations_director", "sales_manager"] },
+      { type: "fraud_alert", mandatory: true, roles: ["admin", "ceo", "operations_director", "sales_manager"] },
       // expense findings and the Monday report (expenseWatch.js)
       { type: "expense_alert", roles: ["admin", "ceo", "operations_director", "accountant"] },
       // documents the customer signs in KAD OS (orders/partnerDocuments.js): signed, disputed, "send me one", past the deadline
@@ -62,7 +65,7 @@ export const NOTIFICATION_GROUPS = [
   {
     key: "work",
     types: [
-      { type: "task_assigned", roles: ALL },
+      { type: "task_assigned", mandatory: true, roles: ALL },
       { type: "task_deadline", roles: ALL },
       { type: "task_completed", roles: ALL },
       // Vaghinak, the AI operations deputy: reminders, questions and day wrap-ups (vaghinak/engine.js)
@@ -101,6 +104,10 @@ export const NOTIFICATION_GROUPS = [
 const RETIRED = ["payment_due_soon"];
 
 export const NOTIFICATION_TYPES = [...NOTIFICATION_GROUPS.flatMap((g) => g.types.map((t) => t.type)), ...RETIRED];
+
+// The kinds nobody can switch off (plan 1.9).
+export const MANDATORY_NOTIFICATION_TYPES = NOTIFICATION_GROUPS.flatMap((g) => g.types.filter((t) => t.mandatory).map((t) => t.type));
+export const isMandatoryNotification = (type) => MANDATORY_NOTIFICATION_TYPES.includes(type);
 
 // The groups (and in each, the kinds) a role can receive; admin sees every kind.
 export function notificationGroupsFor(role) {
