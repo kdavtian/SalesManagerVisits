@@ -8,13 +8,14 @@ export async function getCutover(db = pool) {
 }
 
 // One books-track run at a time (the 10-minute job, the admin's "run now", the run right after an Excel push): two overlapping runs could
-// book the same payment twice or reopen one the other just booked. Waits for a run in progress, then runs `fn`.
+// book the same payment twice or reopen one the other just booked. Waits for a run in progress, then runs `fn(client)` with the
+// connection that holds the lock: the run's own queries go through it, so waiters holding connections cannot starve the lock holder.
 export async function withBooksLock(fn, db = pool) {
   const lock = await db.connect();
   try {
     await lock.query("SELECT pg_advisory_lock(hashtext('payments_books_track'))");
     try {
-      return await fn();
+      return await fn(lock);
     } finally {
       await lock.query("SELECT pg_advisory_unlock(hashtext('payments_books_track'))").catch(() => {});
     }

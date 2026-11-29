@@ -115,5 +115,5 @@ export async function unrecordedCashRows(db = pool) {
  * anti-fraud, the live debt) reads the books track of the same sheet the push just brought, not the one of up to 10 minutes ago.
  */
 export function refreshBooksTrack(db = pool) {
-  return withBooksLock(async () => ({ bridge: await runBridge(db), books: await runBooks(db) }), db);
+  return withBooksLock(async (client) => ({ bridge: await runBridge(client), books: await runBooks(client) }), db);
 }

@@ -19,7 +19,7 @@ import { buildReorderProfile, recentOrdersFor } from "../customerReorder.js";
 import { REORDER_COLUMNS, REORDER_JOIN, withReorderState } from "../../orders/orderRhythm.js";
 import { loadOrdersNewestFirst } from "../../money/debtAging.js";
 import { LIVE_DEBT_CANDIDATE_SQL, liveAdjustments, liveDebtMap, liveDebtOf, liveSummary } from "../../money/liveDebt.js";
-import { BOOKS_BOOKED_SQL, excelStateOf } from "../../money/paymentExcelMatch.js";
+import { BOOKS_BOOKED_SQL, BOOKS_LINKS_SQL, settleWithCashflow } from "../../money/paymentExcelMatch.js";
 import { buildDebtStatementPdf } from "../../money/debtStatementPdf.js";
 import { cashflowByCustomer, lastPayment } from "../../money/cashflowCopy.js";
 import { getDefaultVisitFrequencyDays, getCheckinRadiusMeters } from "../../shared/settings.js";
@@ -1310,7 +1310,7 @@ customersRouter.get("/:id/payments-received", async (req, res) => {
   const app = (
     await pool.query(
       `SELECT to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date, p.amount_amd, p.status, p.sales_manager_name_snapshot AS manager_name,
-              p.approved_by, p.approved_from_erp, p.pending_handoff_id, ${BOOKS_BOOKED_SQL} AS books_booked, ${CASH_PLACE_SELECT}
+              p.approved_by, p.approved_from_erp, p.pending_handoff_id, ${BOOKS_BOOKED_SQL} AS books_booked, ${BOOKS_LINKS_SQL} AS books_links, ${CASH_PLACE_SELECT}
        FROM payments p ${CASH_PLACE_JOINS}
        WHERE p.customer_id = $1 AND p.status IN ('pending', 'approved') ${appScope}
        ORDER BY p.payment_date DESC, p.id DESC`,
@@ -1318,19 +1318,16 @@ customersRouter.get("/:id/payments-received", async (req, res) => {
     )
   ).rows;
 
-  const DAY = 24 * 3600 * 1000;
   const unmatched = excel.map((r) => ({ ts: new Date(r.date).getTime(), amount: Number(r.amount_amd), used: false }));
+  // the books track only hides a payment when the Excel rows are on this list (a viewer who does not see them keeps the app row)
+  const shown = excel.length > 0;
+  const recorded = settleWithCashflow(
+    app.map((p, i) => ({ id: i, amount: Number(p.amount_amd), ts: new Date(p.date).getTime(), fromErp: shown && Boolean(p.approved_from_erp), booksBooked: shown ? p.books_booked : null, links: shown ? p.books_links : null })),
+    unmatched
+  );
   const appRows = [];
-  for (const p of app) {
-    const ts = new Date(p.date).getTime();
-    const findLine = () => unmatched.find((e) => !e.used && e.amount === Number(p.amount_amd) && Math.abs(e.ts - ts) <= 5 * DAY);
-    // the books track only hides a payment when the Excel rows are on this list (a viewer who does not see them keeps the app row)
-    const state = excelStateOf({ fromErp: Boolean(p.approved_from_erp) && excel.length > 0, booksBooked: excel.length ? p.books_booked : null, oldRule: () => Boolean(findLine()) }, { forMoney: true });
-    if (state.inExcel) {
-      const line = findLine();
-      if (line) line.used = true;
-      continue;
-    }
+  for (const [i, p] of app.entries()) {
+    if (recorded.has(i)) continue;
     // cash_place: where this money is now (shared/cashPlace.js), the same mark as on the Payments screen
     appRows.push({ date: p.date, amount_amd: Number(p.amount_amd), source: "app", status: p.status, manager_name: p.manager_name, cash_place: cashPlace(p) });
   }

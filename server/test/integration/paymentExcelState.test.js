@@ -13,7 +13,7 @@ import { runBooks } from "../../src/money/payments2/books.js";
 import { runAntiFraud } from "../../src/money/antiFraud.js";
 import { liveAdjustments, liveBalance } from "../../src/money/liveDebt.js";
 import { evaluateCredit } from "../../src/orders/creditLimit.js";
-import { IN_EXCEL_SQL, EXCEL_MISSING_SQL, excelStateOf } from "../../src/money/paymentExcelMatch.js";
+import { IN_EXCEL_SQL, EXCEL_MISSING_SQL, excelStateOf, settleWithCashflow } from "../../src/money/paymentExcelMatch.js";
 
 const TAG = Date.now().toString(36);
 const today = new Date().toISOString().slice(0, 10);
@@ -202,6 +202,41 @@ test("excelStateOf: ERP first, then the books track, the old rule only when the 
   // money: either copy of the Excel wins, so nothing is subtracted twice
   assert.deepEqual(excelStateOf({ booksBooked: false, oldRule: () => true }, { forMoney: true }), { inExcel: true, by: "old_rule" });
   assert.deepEqual(excelStateOf({ booksBooked: false, oldRule: () => false }, { forMoney: true }), { inExcel: false, by: "books" });
+});
+
+test("one payment booked by two Excel rows (30,000 + 20,000): a later unbooked 30,000 payment cannot borrow one of those rows", async () => {
+  // the Excel debt 100,000 already holds the 50,000; the new 30,000 is not in the Excel yet -> live debt 70,000
+  const c = await shop("parts", 100000);
+  const booked = await oldPayment(c, 50000, { daysAgo: 4 });
+  await excelPayment(c, 30000, 4);
+  await excelPayment(c, 20000, 4);
+  await sync();
+  assert.equal((await copyOf(booked)).books_state, "matched");
+  const fresh = await oldPayment(c, 30000, { daysAgo: 3, status: "pending" });
+  await sync();
+  assert.equal((await copyOf(fresh)).books_state, "open");
+  assert.equal(await liveBalance(pool, c.id), 70000);
+  assert.equal((await evaluateCredit(pool, c.id, 0)).debt, 70000);
+  const received = await apiRequest(`/api/customers/${c.id}/payments-received`, { cookie: cookies.admin });
+  assert.deepEqual(received.data.rows.filter((r) => r.source === "app").map((r) => r.amount_amd), [30000]);
+});
+
+test("settleWithCashflow: rows a booked payment uses are reserved once, other payments use their own line", () => {
+  const day = (d) => new Date(d).getTime();
+  const lines = [{ amount: 30000, ts: day("2026-11-20"), used: false }, { amount: 20000, ts: day("2026-11-20"), used: false }, { amount: 50000, ts: day("2026-11-21"), used: false }];
+  const links = [{ key: "a", amount: 30000, day: "2026-11-20" }, { key: "b", amount: 20000, day: "2026-11-20" }];
+  const shared = [{ key: "c", amount: 50000, day: "2026-11-21" }];
+  const got = settleWithCashflow(
+    [
+      { id: 1, amount: 50000, ts: day("2026-11-20"), booksBooked: true, links },
+      { id: 2, amount: 30000, ts: day("2026-11-21"), booksBooked: true, links: shared },
+      { id: 3, amount: 20000, ts: day("2026-11-21"), booksBooked: true, links: shared },
+      { id: 4, amount: 30000, ts: day("2026-11-22"), booksBooked: false, links: null },
+    ],
+    lines
+  );
+  assert.deepEqual([...got].sort(), [1, 2, 3]);
+  assert.ok(lines.every((l) => l.used));
 });
 
 test("refreshBooksTrack: overlapping runs wait for each other, so a payment is booked once", async () => {

@@ -12,7 +12,7 @@ import { pool } from "../db/pool.js";
 import { cashflowByCustomer } from "./cashflowCopy.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { netDebt, frozenApplied } from "../shared/netDebt.js";
-import { BOOKS_BOOKED_SQL, excelStateOf } from "./paymentExcelMatch.js";
+import { BOOKS_BOOKED_SQL, BOOKS_LINKS_SQL, settleWithCashflow } from "./paymentExcelMatch.js";
 
 const EXCEL_GRACE_DAYS = 14;
 const day = (col) => `((${col} AT TIME ZONE 'Asia/Yerevan')::date)`;
@@ -219,7 +219,7 @@ export async function loadUnrecordedPayments(rows, user, db = pool) {
     scope = `AND p.sales_manager_id = $${params.length}`;
   }
   const { rows: appRows } = await db.query(
-    `SELECT p.id, p.customer_id, p.amount_amd, p.client_ref, ${BOOKS_BOOKED_SQL} AS books_booked,
+    `SELECT p.id, p.customer_id, p.amount_amd, p.client_ref, ${BOOKS_BOOKED_SQL} AS books_booked, ${BOOKS_LINKS_SQL} AS books_links,
             to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date
        FROM payments p
       WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND NOT COALESCE(p.approved_from_erp, false)
@@ -247,18 +247,16 @@ export async function loadUnrecordedPayments(rows, user, db = pool) {
     erpByCustomer.get(l.erp_customer_id).push({ ts: new Date(l.date).getTime(), amount: Number(l.amount_amd), used: false });
   }
   const erpIdOf = new Map(rows.map((r) => [r.internal_customer_id, r.customer_id]));
-  const DAY = 24 * 3600 * 1000;
+  // per customer: which payments the Excel holds (paymentExcelMatch.js settleWithCashflow: each Excel line records one payment's money once)
+  const byCustomer = new Map();
   for (const p of appRows) {
-    const lines = erpByCustomer.get(erpIdOf.get(p.customer_id)) ?? [];
-    const ts = new Date(p.date).getTime();
-    const findLine = () => lines.find((l) => !l.used && l.amount === Number(p.amount_amd) && Math.abs(l.ts - ts) <= MATCH_DAYS * DAY);
-    const state = excelStateOf({ booksBooked: p.books_booked, oldRule: () => Boolean(findLine()) }, { forMoney: true });
-    // a cashflow line of the same amount is used up by a payment the Excel holds (as before), so it cannot also "record" an older payment
-    if (state.inExcel) {
-      const line = findLine();
-      if (line) line.used = true;
-      continue;
-    }
+    if (!byCustomer.has(p.customer_id)) byCustomer.set(p.customer_id, []);
+    byCustomer.get(p.customer_id).push({ id: p.id, amount: Number(p.amount_amd), ts: new Date(p.date).getTime(), booksBooked: p.books_booked, links: p.books_links });
+  }
+  const recorded = new Set();
+  for (const [customerId, list] of byCustomer) for (const id of settleWithCashflow(list, erpByCustomer.get(erpIdOf.get(customerId)) ?? [])) recorded.add(id);
+  for (const p of appRows) {
+    if (recorded.has(p.id)) continue;
     const cur = result.get(p.customer_id) ?? { amount: 0, count: 0, items: [] };
     cur.amount += Number(p.amount_amd);
     cur.count += 1;

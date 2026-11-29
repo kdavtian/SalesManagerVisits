@@ -213,7 +213,7 @@ payments2Router.get("/:id", async (req, res) => {
 
 payments2Router.post("/run", async (req, res) => {
   if (req.user.role !== "admin") return res.status(403).json({ error: "Not allowed" });
-  const { bridge, books } = await runLongWork(() => withBooksLock(async () => ({ bridge: await runBridge(), books: await runBooks() })));
+  const { bridge, books } = await runLongWork(() => withBooksLock(async (client) => ({ bridge: await runBridge(client), books: await runBooks(client) })));
   res.json({ bridge, books });
 });
 

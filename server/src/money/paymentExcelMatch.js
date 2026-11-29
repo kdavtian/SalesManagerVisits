@@ -51,3 +51,44 @@ export function excelStateOf({ fromErp = false, booksBooked = null, oldRule }, {
   if (booksBooked === false) return Boolean(oldRule?.()) ? { inExcel: true, by: "old_rule" } : { inExcel: false, by: "books" };
   return { inExcel: Boolean(oldRule?.()), by: "old_rule" };
 }
+
+// The rows of the workbook's cashflow (erp_cashflow_lines) that the BOOKS TRACK used for a payment, as a json list [{ key, amount, day }]
+// (payment_book_links: one Excel row may book several payments, so the same key can come with several payments). `p` = payments.
+export const BOOKS_LINKS_SQL = `(SELECT json_agg(json_build_object('key', l.entry_key, 'amount', round(l.entry_amount_amd), 'day', to_char(l.entry_date, 'YYYY-MM-DD')))
+    FROM payment_book_links l JOIN customer_payments bk ON bk.id = l.payment_id WHERE bk.legacy_payment_id = p.id AND bk.voided_at IS NULL)`;
+
+/**
+ * Which app payments the Excel holds, for code that adds money up (live debt, "Payments received"): excelStateOf in its money form, with
+ * the customer's cashflow lines used up one by one so the same Excel money never "records" two payments.
+ *   payments: [{ id, amount, ts, fromErp, booksBooked, links }] in the order they should claim lines (oldest first)
+ *   lines:    [{ amount, ts, used }] the customer's cashflow lines (changed in place: used = true)
+ * First the rows the books track booked are reserved (each Excel row once, whatever it books: 30,000 + 20,000 rows for one 50,000 payment,
+ * or one 50,000 row for two payments), so a later payment of 30,000 cannot borrow a row that already books someone else's money.
+ * Returns the Set of ids the Excel holds.
+ */
+export function settleWithCashflow(payments, lines) {
+  const window = EXCEL_MATCH_DAYS * 86400000;
+  const find = (amount, ts) => lines.find((l) => !l.used && l.amount === amount && Math.abs(l.ts - ts) <= window);
+  const take = (amount, ts) => {
+    const l = find(amount, ts);
+    if (l) l.used = true;
+  };
+  const reserved = new Set();
+  for (const p of payments) {
+    if (p.booksBooked !== true) continue;
+    for (const k of p.links ?? []) {
+      if (reserved.has(k.key)) continue;
+      reserved.add(k.key);
+      take(Number(k.amount), new Date(k.day).getTime());
+    }
+  }
+  const recorded = new Set();
+  for (const p of payments) {
+    const state = excelStateOf({ fromErp: p.fromErp, booksBooked: p.booksBooked, oldRule: () => Boolean(find(p.amount, p.ts)) }, { forMoney: true });
+    if (!state.inExcel) continue;
+    recorded.add(p.id);
+    // a payment booked through its links has its rows reserved above; any other "in the Excel" uses up a line of its own amount
+    if (!(state.by === "books" && p.links?.length)) take(p.amount, p.ts);
+  }
+  return recorded;
+}
