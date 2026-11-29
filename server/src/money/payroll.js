@@ -7,6 +7,9 @@
 //       is paid automatically; there is nothing to measure against);  a day marked unpaid, or a day off over the allowance, is not paid.
 //       Today stays open until the % of an existing plan is reached.
 //   commission = pct x (money collected | sales) of the person's channels, minus the excluded channels.
+//   bonus claims (plan 1.8, owner 2026-11-29): a bonus-challenge reward claim that was approved or paid counts in the month it was approved
+//     (Yerevan), read-only from the claim; a paid claim also counts as paid. A claim whose person + month + amount equal a manual "bonus"
+//     item is a probable duplicate (someone typed the same bonus by hand): it is shown flagged and NOT added again.
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 
@@ -148,7 +151,7 @@ export async function unmatchedSalaryLines(month, db = pool, lines = null) {
  * @param staff        a staff_members row
  * @param month        "YYYY-MM"
  * @param ctx          { today: "YYYY-MM-DD", holidays: Set, defaultMinPct, marks: Map(day -> status), visits: Map(day -> {planned, done}),
- *                       commissionBase: number, items: [{kind, amount_amd}], paid: number }
+ *                       commissionBase: number, items: [{id, kind, amount_amd}], claims: [{id, amount_amd, status}], paid: number }
  */
 export function computeMonthPay(staff, month, ctx) {
   const b = monthBounds(month);
@@ -200,8 +203,13 @@ export function computeMonthPay(staff, month, ctx) {
   const premiums = sum("premium");
   const bonuses = sum("bonus");
   const deductions = sum("deduction");
-  const total = dayPay + commission + premiums + bonuses - deductions;
-  const paid = Number(ctx.paid) || 0;
+  const claims = markClaimDuplicates(ctx.items ?? [], ctx.claims ?? []);
+  const counted = claims.filter((c) => !c.duplicate_of_item_id);
+  const claimBonuses = counted.reduce((s, c) => s + Number(c.amount_amd), 0);
+  const claimsPaid = counted.filter((c) => c.status === "paid").reduce((s, c) => s + Number(c.amount_amd), 0);
+  const total = dayPay + commission + premiums + bonuses + claimBonuses - deductions;
+  const paidCashflow = Number(ctx.paid) || 0;
+  const paid = paidCashflow + claimsPaid;
   return {
     month,
     working_days: W,
@@ -216,11 +224,29 @@ export function computeMonthPay(staff, month, ctx) {
     premiums,
     bonuses,
     deductions,
+    // approved / paid bonus-challenge claims of the month (each with duplicate_of_item_id when a manual bonus item already holds it)
+    bonus_claims: claims,
+    claim_bonuses: claimBonuses,
     total,
+    // paid = what Cashflow paid (Salary rows) + the paid bonus claims
     paid,
+    paid_cashflow: paidCashflow,
+    paid_claims: claimsPaid,
     balance: total - paid,
     days,
   };
+}
+
+// Each claim gets duplicate_of_item_id: the id of a manual "bonus" item of the same month with the same amount (the person is the same by
+// construction: both lists are one person's month), or null. One manual item covers at most one claim, so two equal claims and one manual
+// item leave one claim counted.
+export function markClaimDuplicates(items, claims) {
+  const free = items.filter((i) => i.kind === "bonus").map((i) => ({ id: i.id, amount: Math.round(Number(i.amount_amd)) }));
+  return claims.map((c) => {
+    const k = free.findIndex((i) => i.amount === Math.round(Number(c.amount_amd)));
+    const dup = k >= 0 ? free.splice(k, 1)[0].id : null;
+    return { ...c, duplicate_of_item_id: dup };
+  });
 }
 
 // ---- loaders ---------------------------------------------------------------------------------------------------------------
@@ -298,19 +324,36 @@ export async function marksOf(staffId, month, db = pool) {
 export async function itemsOf(staffId, month, db = pool) {
   const b = monthBounds(month);
   const { rows } = await db.query(
-    "SELECT id, kind, amount_amd::float8 AS amount_amd, note, created_at FROM staff_pay_items WHERE staff_id = $1 AND month = $2 ORDER BY created_at, id",
+    "SELECT id, kind, amount_amd::float8 AS amount_amd, note, created_at FROM staff_pay_items WHERE staff_id = $1 AND month = $2 AND deleted_at IS NULL ORDER BY created_at, id",
     [staffId, b.start]
   );
   return rows;
 }
 
+// The person's bonus-challenge reward claims approved (or approved and then paid) in `month`, Yerevan time. A person with no login has none.
+export async function claimsOf(staff, month, db = pool) {
+  if (!staff.user_id) return [];
+  const { rows } = await db.query(
+    `SELECT c.id, c.amount_amd::float8 AS amount_amd, c.status, c.approved_at, c.paid_at, c.payment_reference, t.title
+     FROM bonus_reward_claims c
+     JOIN bonus_challenge_rounds r ON r.id = c.round_id
+     JOIN bonus_challenge_templates t ON t.id = r.template_id
+     WHERE c.user_id = $1 AND c.status IN ('approved', 'paid') AND c.approved_at IS NOT NULL
+       AND to_char(c.approved_at AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM') = $2
+     ORDER BY c.approved_at, c.id`,
+    [staff.user_id, month]
+  );
+  return rows;
+}
+
 export async function payForStaff(staff, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null } = {}) {
-  const [marks, visits, commissionBase, items, paid] = await Promise.all([
+  const [marks, visits, commissionBase, items, paid, claims] = await Promise.all([
     marksOf(staff.id, month, db),
     staff.visit_based ? visitsOf(staff.user_id, month, db) : new Map(),
     commissionBaseOf(staff, month, db),
     itemsOf(staff.id, month, db),
     paidOf(staff, month, db, lines),
+    claimsOf(staff, month, db),
   ]);
   const pay = computeMonthPay(staff, month, {
     today,
@@ -320,6 +363,7 @@ export async function payForStaff(staff, month, { settings, holidays, today = ye
     visits,
     commissionBase,
     items,
+    claims,
     paid: paid.paid,
   });
   return { ...pay, items, payments: paid.count };

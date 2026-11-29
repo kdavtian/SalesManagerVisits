@@ -60,13 +60,20 @@ export async function flushSyncNotices() {
   }
 
   for (const [userId, list] of perUser) {
-    const wanted = [];
-    for (const n of list) if (await isNotificationEnabled(userId, n.type)) wanted.push(n);
+    // every notice reaches the inbox (plan 1.9); the one row is filed under a kind whose push the person keeps on, when there is one, so
+    // switching one kind off does not silence the push of the others bundled with it
+    const wanted = [...list].sort((a, b) => a.order - b.order);
     if (!wanted.length) continue;
-    wanted.sort((a, b) => a.order - b.order);
+    let fileAs = wanted[0].type;
+    for (const n of wanted) {
+      if (await isNotificationEnabled(userId, n.type)) {
+        fileAs = n.type;
+        break;
+      }
+    }
     const single = wanted.length === 1;
     const urls = [...new Set(wanted.map((n) => n.url))];
-    await notifyUser(userId, wanted[0].type, {
+    await notifyUser(userId, fileAs, {
       title: single && wanted[0].title ? wanted[0].title : "Նոր տվյալներ են հասանելի",
       body: wanted.map((n) => n.text).join(" · "),
       url: urls.length === 1 ? urls[0] : wanted.find((n) => n.url === "/#/reports")?.url ?? wanted[0].url,

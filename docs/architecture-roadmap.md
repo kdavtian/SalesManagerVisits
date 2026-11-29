@@ -36,6 +36,8 @@ Put these to the owner again, in full, until answered; record the answer and its
 Answers (owner, 2026-10-28): 1 = **A** (bundle at deploy, when step 10 comes); 2 = safety first, done as steps 1-4; 3 = no fixed pace:
 the owner names the next steps each time ("I will tell what to implement"). Next named: section B, step 5.
 Also answered: notification switches = **1A** (every kind in Settings, grouped, each role sees its own kinds; 1.460.0).
+Changed (owner, 2026-11-29, improvement plan 1.9): a switch silences only the push, the in-app inbox always gets the notification, and the
+cash hand-over, fraud, approval-request and task-assigned kinds cannot be switched off (`mandatory` in `shared/notificationTypes.js`; 1.612.0).
 
 ## 2. Findings (measured 2026-10-28)
 

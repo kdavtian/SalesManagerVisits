@@ -1,0 +1,86 @@
+// Staff pay history (improvement plan 1.8, owner 2026-11-29: "log only"). Who may edit pay does not change (admin, CEO, accountant:
+// canManageStaff); every change to a person's pay settings and every premium / bonus / deduction added or removed is written to staff_audit
+// (migrations/231_staff_audit.sql) with who, when, before, after and the reason when one is given. Admin and the CEO read it in the person's
+// "History" sheet (seesStaffHistory). Writes run inside the caller's transaction, so a change and its log line are saved together or not at all.
+import { pool } from "../db/pool.js";
+
+// The person's fields that change what they are paid: a change to any of them is logged. Name, position, boss, notes and the birthday are not pay.
+export const PAY_FIELDS = [
+  "fixed_salary_amd",
+  "commission_basis",
+  "commission_pct",
+  "commission_channels",
+  "commission_excluded",
+  "visit_based",
+  "min_visit_pct",
+  "paid_dayoffs_per_month",
+  "pay_keys",
+  "start_date",
+  "end_date",
+  "active",
+];
+
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const norm = (k, v) => (v == null ? null : k === "fixed_salary_amd" || k === "commission_pct" ? Number(v) : v instanceof Date ? v.toISOString().slice(0, 10) : v);
+
+// { before, after } holding only the pay fields that `next` really changes on `row` (null when nothing pay-related changes).
+export function payDiff(row, next) {
+  const before = {};
+  const after = {};
+  for (const k of PAY_FIELDS) {
+    if (next[k] === undefined) continue;
+    const a = norm(k, row?.[k]);
+    const b = norm(k, next[k]);
+    if (!same(a, b)) {
+      before[k] = a;
+      after[k] = b;
+    }
+  }
+  return Object.keys(after).length ? { before, after } : null;
+}
+
+// The pay fields of a row (a new person's starting pay, a deleted person's last pay).
+export function payFieldsOf(row) {
+  const out = {};
+  for (const k of PAY_FIELDS) if (row?.[k] !== undefined) out[k] = norm(k, row[k]);
+  return out;
+}
+
+export const cleanReason = (x) => (typeof x === "string" ? x.trim().slice(0, 300) || null : null);
+
+export async function logStaffChange(db, { staffId = null, staffName = null, action, itemId = null, before = null, after = null, reason = null, actor }) {
+  await db.query(
+    `INSERT INTO staff_audit (staff_id, staff_name, action, item_id, before, after, reason, actor_id, actor_name)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT name FROM users WHERE id = $8))`,
+    [staffId, staffName, action, itemId, before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null, cleanReason(reason), actor?.id ?? null]
+  );
+}
+
+// Newest first. Company-wide rule changes (staff_id NULL) are shown on every person's history: they change everybody's pay.
+export async function staffHistory(staffId, { limit = 200, db = pool } = {}) {
+  const { rows } = await db.query(
+    `SELECT a.id, a.staff_id, a.staff_name, a.action, a.item_id, a.before, a.after, a.reason, a.created_at,
+            COALESCE(u.name, a.actor_name) AS actor_name
+     FROM staff_audit a LEFT JOIN users u ON u.id = a.actor_id
+     WHERE a.staff_id = $1 OR a.staff_id IS NULL
+     ORDER BY a.created_at DESC, a.id DESC LIMIT $2`,
+    [staffId, limit]
+  );
+  return rows;
+}
+
+// Runs fn(client) in one transaction.
+export async function inTransaction(fn) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const out = await fn(client);
+    await client.query("COMMIT");
+    return out;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}

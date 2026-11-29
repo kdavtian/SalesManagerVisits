@@ -2,7 +2,8 @@ import { pool } from "../db/pool.js";
 
 // The kinds of notification this app can send, grouped and with their audiences: one list shared with the Settings screen
 // (client/public/js/shared/notificationTypes.js).
-export { NOTIFICATION_TYPES } from "../../../client/public/js/shared/notificationTypes.js";
+import { isMandatoryNotification } from "../../../client/public/js/shared/notificationTypes.js";
+export { NOTIFICATION_TYPES, MANDATORY_NOTIFICATION_TYPES, isMandatoryNotification } from "../../../client/public/js/shared/notificationTypes.js";
 
 // Warehouse Manager: an order just entered their queue.
 export const WAREHOUSE_NOTIFY_ROLES = ["warehouse_manager", "admin"];
@@ -31,8 +32,9 @@ export const PERF_APPROVER_ROLES = ["admin", "ceo", "operations_director", "acco
 // Roles that need to know a new order landed -- the director (or CEO) who
 // may need to review or approve a discount, and the accountant who
 // consolidates orders. Each recipient can still turn this off for
-// themselves in Settings (see isNotificationEnabled) -- being on this list
-// only sets the default to "on", not "forced".
+// the PUSH off for themselves in Settings (see isNotificationEnabled; the
+// inbox row is always written, plan 1.9) -- being on this list only sets
+// the default to "on", not "forced".
 export const ORDER_NOTIFY_ROLES = ["sales_director", "accountant", "ceo", "operations_director"];
 
 // Precedence rule, pulled out of the SQL's ORDER BY so it's testable
@@ -49,7 +51,10 @@ export function resolveNotificationEnabled(rows) {
   return true;
 }
 
+// Whether the PUSH of this kind goes to this person (plan 1.9: the inbox row is written either way, shared/notifications.js).
+// A mandatory kind is always on, whatever a stored "off" (from before 1.9, or an old phone) says.
 export async function isNotificationEnabled(userId, type) {
+  if (isMandatoryNotification(type)) return true;
   const { rows } = await pool.query(
     `SELECT ns.enabled, ns.scope_type
      FROM notification_settings ns

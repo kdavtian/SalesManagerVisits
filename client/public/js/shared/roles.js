@@ -673,6 +673,11 @@ export function canManageStaff(role) {
 export function canSetStaffRules(role) {
   return approves("staffRules", role);
 }
+// The pay history of a person (plan 1.8, owner 2026-11-29): every pay-setting change and premium / bonus / deduction, who and when.
+// Admin and the CEO read it; the accountant edits pay but does not read the log of their own edits.
+export function seesStaffHistory(role) {
+  return role === "admin" || role === "ceo";
+}
 
 // Potential Customer classification (owner, 2026-10-24). Management sets any customer's level; a sales manager only their own customers.
 // Resolving the "counterfeit products" restriction is a management decision.

@@ -1,7 +1,9 @@
-// Single entry point for every notification a user receives: records it in
-// the `notifications` table (what their in-app Notifications page reads
-// from) and, unless they've turned this type off in Settings, also pushes
-// it to their device via Web Push. Trigger sites call this one function
+// Single entry point for every notification a user receives: ALWAYS records it
+// in the `notifications` table (what their in-app Notifications page reads
+// from) and, unless they've turned this type's push off in Settings, also
+// pushes it to their device via Web Push (owner, 2026-11-29, plan 1.9: a
+// switch silences only the push, the inbox always gets it; mandatory kinds
+// cannot be switched off -- see isNotificationEnabled). Trigger sites call this one function
 // instead of separately checking the preference and calling push.js, so
 // there's no way to record an inbox row while forgetting the push (or vice
 // versa) at a given call site.
@@ -10,8 +12,6 @@ import { isNotificationEnabled } from "./notificationPreferences.js";
 import { notifyUser as sendPush } from "./push.js";
 
 export async function notifyUser(userId, type, { title, body, url } = {}) {
-  if (!(await isNotificationEnabled(userId, type))) return;
-
   let rows;
   try {
     ({ rows } = await pool.query(
@@ -39,6 +39,7 @@ export async function notifyUser(userId, type, { title, body, url } = {}) {
   // push-delivery failure; a real DB outage on the INSERT above still
   // throws normally, since that's a genuine failure the caller should see.
   try {
+    if (!(await isNotificationEnabled(userId, type))) return;
     await sendPush(userId, { title, body, url }, rows[0].id);
   } catch (err) {
     console.error(`Push delivery failed for user ${userId}:`, err);
