@@ -8,6 +8,7 @@ import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, showToast } from "../util.js";
 import { refreshAllBadgesFromServer } from "../badges.js";
+import { promoTagHtml } from "../productBrowse.js";
 
 const KINDS = ["discount", "return", "customer_edit", "payment", "cashflow", "visit_plan", "perf_plan", "bonus_claim", "competitor_brand"];
 
@@ -368,7 +369,7 @@ function discountHtml(d) {
           return `
           <div class="req-line${l.below_landing ? " req-line-warn" : ""}">
             <span class="req-line-name">${escapeHtml(l.product_name)}${size ? ` <span class="muted">${escapeHtml(size)}</span>` : ""}
-              <span class="req-line-price muted">${escapeHtml(groupDigits(l.quantity))} × ${changed ? `<s>${escapeHtml(groupDigits(l.list_price_amd))}</s> → ` : ""}${escapeHtml(amd(l.unit_price_amd))}${l.below_landing ? ` · ⚠ ${escapeHtml(t("req_below_landing_short"))}` : ""}</span>
+              <span class="req-line-price muted">${escapeHtml(groupDigits(l.quantity))} × ${changed ? `<s>${escapeHtml(groupDigits(l.list_price_amd))}</s> → ` : ""}${escapeHtml(amd(l.unit_price_amd))}${l.promo ? ` ${promoTagHtml()}` : ""}${l.below_landing ? ` · ⚠ ${escapeHtml(t("req_below_landing_short"))}` : ""}</span>
             </span>
             <span class="req-line-amount">${escapeHtml(amd(l.line_total_amd))}</span>
           </div>`;

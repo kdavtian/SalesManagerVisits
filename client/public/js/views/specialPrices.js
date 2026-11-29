@@ -5,17 +5,19 @@
 // Submit (save). New orders for this customer pick these prices automatically.
 import { api } from "../api.js";
 import { t } from "../i18n.js";
-import { escapeHtml, groupDigits, bindAmdInput, tierBadgeHtml, showToast, openInfoPopup } from "../util.js";
+import { escapeHtml, groupDigits, bindAmdInput, tierBadgeHtml, showToast, openInfoPopup, formatDateTime } from "../util.js";
 import { compareProducts, sortedBrands } from "../productSort.js";
 import { getProductCatalog } from "../productCatalog.js";
 import { searchProducts, debounce } from "../productSearch.js";
 import { tierPrice } from "../productPricing.js";
 import { loadFrequentIds } from "../productFrequent.js";
 import { NON_ENGINE_CATEGORIES, CATEGORY_LABEL_KEY, productCategory, priceDiffChipHtml } from "../productBrowse.js";
-import { canSetCustomerPrices } from "../state.js";
+import { canSetCustomerPrices, state } from "../state.js";
+import { reviewsSpecialPrices } from "../shared/roles.js";
 import { installInlineClearButton } from "../searchBar.js";
 
 const MERCH = "__merch__";
+const REVIEW = "__review__";
 
 export async function renderSpecialPrices(root, navigate, customerId) {
   root.innerHTML = `<div class="detail-view"><p class="loading-state" role="status">${t("loading")}</p></div>`;
@@ -49,6 +51,10 @@ export async function renderSpecialPrices(root, navigate, customerId) {
   };
 
   const view = { chip: "frequent", category: null };
+  // Management (admin, CEO, sales director; plan 1.2): the "To check" chip lists this customer's special prices below net cost or above the
+  // current list price, and opens the same list for every Gold customer.
+  const reviews = reviewsSpecialPrices(state.user?.role);
+  let toReview = new Map(); // product id -> review row
   let searchQuery = "";
   let frequentIds = [];
   let everOrdered = [];
@@ -91,7 +97,7 @@ export async function renderSpecialPrices(root, navigate, customerId) {
   // ---- chips ---------------------------------------------------------------------------------------------------------
   const isMerch = (p) => productCategory(p) === "Merch";
   const brands = sortedBrands(products.filter((p) => !isMerch(p)));
-  const chipKeys = ["special", ...brands, ...(products.some(isMerch) ? [MERCH] : [])];
+  const chipKeys = [...(reviews ? [REVIEW] : []), "special", ...brands, ...(products.some(isMerch) ? [MERCH] : [])];
   const chipProducts = (key) => products.filter((p) => (key === MERCH ? isMerch(p) : p.brand === key && !isMerch(p)));
   const specialCount = () => products.filter((p) => currentSpecial(p) != null).length;
   function renderChips() {
@@ -103,6 +109,7 @@ export async function renderSpecialPrices(root, navigate, customerId) {
       chipKeys
         .map((k) => {
           if (k === "special") return chip(k, `${escapeHtml(t("sp_chip_special"))}${specialCount() ? `<span class="oc-chip-n">${specialCount()}</span>` : ""}`);
+          if (k === REVIEW) return chip(k, `${escapeHtml(t("sp_chip_review"))}${toReview.size ? `<span class="oc-chip-n">${toReview.size}</span>` : ""}`);
           return chip(k, escapeHtml(k === MERCH ? t("category_merch") : k));
         })
         .join("");
@@ -139,6 +146,7 @@ export async function renderSpecialPrices(root, navigate, customerId) {
     if (searchQuery.trim()) return sortProducts(searchProducts(products, searchQuery));
     if (view.chip === "frequent") return frequentList();
     if (view.chip === "special") return sortProducts(products.filter((p) => currentSpecial(p) != null));
+    if (view.chip === REVIEW) return sortProducts(products.filter((p) => toReview.has(p.id)));
     return sortProducts(chipProducts(view.chip));
   }
   function renderCategories(list) {
@@ -161,7 +169,15 @@ export async function renderSpecialPrices(root, navigate, customerId) {
   }
 
   // A brand chip lists one brand; search, Frequent and Special mix brands, so only there the brand is written on the row.
-  const mixedBrands = () => Boolean(searchQuery.trim()) || view.chip === "frequent" || view.chip === "special";
+  const mixedBrands = () => Boolean(searchQuery.trim()) || view.chip === "frequent" || view.chip === "special" || view.chip === REVIEW;
+  const reviewFlagsHtml = (p) => {
+    const r = toReview.get(p.id);
+    if (!r || isDirty(p)) return "";
+    return [r.below_net_cost ? t("sp_flag_below_net") : null, r.above_list ? t("sp_flag_above_list") : null]
+      .filter(Boolean)
+      .map((text) => `<span class="badge badge-warning sp-flag">${escapeHtml(text)}</span>`)
+      .join("");
+  };
   function rowHtml(p) {
     const cur = currentSpecial(p);
     const gold = goldList(p);
@@ -171,6 +187,8 @@ export async function renderSpecialPrices(root, navigate, customerId) {
         <strong>${escapeHtml(p.name)}</strong>
         <span class="muted">${[mixedBrands() ? p.brand : null, p.unit].filter(Boolean).map(escapeHtml).join(" · ")}</span>
         <span class="muted sp-lists">${t("tier_silver")} ${groupDigits(silver)}</span>
+        ${reviewFlagsHtml(p) ? `<span>${reviewFlagsHtml(p)}</span>` : ""}
+        ${special.has(p.id) ? `<button type="button" class="sp-history-btn" data-history="${p.id}">${t("sp_history")} ›</button>` : ""}
       </div>
       <div class="sp-side">
         <div class="sp-field">
@@ -182,6 +200,7 @@ export async function renderSpecialPrices(root, navigate, customerId) {
   }
 
   function wireRow(row, p) {
+    row.querySelector("[data-history]")?.addEventListener("click", () => openHistory(p));
     const input = row.querySelector("[data-price]");
     const slot = row.querySelector(".sp-chip-slot");
     const field = bindAmdInput(input, () => {
@@ -200,6 +219,7 @@ export async function renderSpecialPrices(root, navigate, customerId) {
   function emptyText() {
     if (searchQuery.trim()) return t("no_products_found");
     if (view.chip === "special") return t("sp_none_yet");
+    if (view.chip === REVIEW) return t("sp_review_none");
     return t("no_products_found");
   }
   function render() {
@@ -207,7 +227,75 @@ export async function renderSpecialPrices(root, navigate, customerId) {
     const base = baseList();
     renderCategories(base);
     paintList(view.category ? base.filter((p) => productCategory(p) === view.category) : base);
+    if (view.chip === REVIEW && !searchQuery.trim()) {
+      listEl.insertAdjacentHTML("afterbegin", `<p class="muted">${escapeHtml(t("sp_review_note"))}</p><button type="button" class="btn btn-block" id="sp-review-all">${t("sp_review_all")} ›</button>`);
+      listEl.querySelector("#sp-review-all").addEventListener("click", openReviewAll);
+    }
     updateBar();
+  }
+
+  // ---- history of one price (plan 1.2) -----------------------------------------------------------------------------------
+  const amdOrList = (v) => (v == null ? t("sp_history_list_price") : groupDigits(v));
+  async function openHistory(p) {
+    const popup = openInfoPopup(`<h3>${escapeHtml(t("sp_history_title"))}</h3><p class="muted">${escapeHtml(p.name)}</p><p class="loading-state" role="status">${t("loading")}</p>`);
+    const body = popup.querySelector(".info-popup-body");
+    let rows;
+    try {
+      rows = await api.getSpecialPriceHistory(customerId, p.id);
+    } catch (err) {
+      body.querySelector(".loading-state").outerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
+      return;
+    }
+    const item = (h) => {
+      const costs = [h.net_cost_amd != null ? `${t("sp_history_net")} ${groupDigits(h.net_cost_amd)}` : null, h.landing_cost_amd != null ? `${t("sp_history_landing")} ${groupDigits(h.landing_cost_amd)}` : null].filter(Boolean);
+      const below = h.new_price_amd != null && h.net_cost_amd != null && h.new_price_amd < h.net_cost_amd;
+      const who = [formatDateTime(h.changed_at), h.changed_by_name, t(`sp_history_src_${h.source}`)].filter(Boolean).map(escapeHtml).join(" · ");
+      const price = h.source === "before_history" ? amdOrList(h.new_price_amd) : `${amdOrList(h.old_price_amd)} → ${amdOrList(h.new_price_amd)}`;
+      return `<li class="sp-history-item"><span class="sp-history-price">${escapeHtml(price)}</span><span class="muted">${who}</span>${costs.length ? `<span class="muted">${escapeHtml(costs.join(" · "))}${below ? ` <span class="badge badge-warning sp-flag">${escapeHtml(t("sp_flag_below_net"))}</span>` : ""}</span>` : ""}</li>`;
+    };
+    body.querySelector(".loading-state").outerHTML = rows.length ? `<ul class="sp-history-list">${rows.map(item).join("")}</ul>` : `<p class="empty-state">${t("sp_history_none")}</p>`;
+  }
+
+  // ---- every Gold customer's prices to check (management) --------------------------------------------------------------------
+  async function openReviewAll() {
+    const popup = openInfoPopup(`<h3>${escapeHtml(t("sp_review_all_title"))}</h3><p class="muted">${escapeHtml(t("sp_review_note"))}</p><p class="loading-state" role="status">${t("loading")}</p>`);
+    const body = popup.querySelector(".info-popup-body");
+    let rows;
+    try {
+      rows = await api.getSpecialPricesToReview();
+    } catch (err) {
+      body.querySelector(".loading-state").outerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
+      return;
+    }
+    const groups = new Map();
+    for (const r of rows) {
+      if (!groups.has(r.customer_id)) groups.set(r.customer_id, { name: r.customer_name, rows: [] });
+      groups.get(r.customer_id).rows.push(r);
+    }
+    const line = (r) => {
+      const flags = [r.below_net_cost ? t("sp_flag_below_net") : null, r.above_list ? t("sp_flag_above_list") : null].filter(Boolean);
+      const facts = [`${t("sp_review_price")} ${groupDigits(r.price_amd)}`, r.net_cost_amd != null ? `${t("sp_history_net")} ${groupDigits(r.net_cost_amd)}` : null, r.list_price_amd != null ? `${t("tier_silver")} ${groupDigits(r.list_price_amd)}` : null].filter(Boolean);
+      return `<div class="sp-review-item"><span>${escapeHtml(r.product_name)}${r.unit && !String(r.product_name).toLowerCase().includes(String(r.unit).toLowerCase()) ? ` <span class="muted">${escapeHtml(r.unit)}</span>` : ""}</span><span class="muted">${escapeHtml(facts.join(" · "))}</span><span>${flags.map((f) => `<span class="badge badge-warning sp-flag">${escapeHtml(f)}</span>`).join("")}</span></div>`;
+    };
+    body.querySelector(".loading-state").outerHTML = rows.length
+      ? `<div class="sp-review-list">${[...groups.entries()]
+          .map(([id, g]) => `<section><button type="button" class="sp-review-customer" data-customer="${id}">${escapeHtml(g.name)} (${g.rows.length}) ›</button>${g.rows.map(line).join("")}</section>`)
+          .join("")}</div>`
+      : `<p class="empty-state">${t("sp_review_none")}</p>`;
+    body.querySelectorAll("[data-customer]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        popup.remove();
+        location.hash = `#/customers/${btn.dataset.customer}/special-prices`;
+      })
+    );
+  }
+  async function loadReview() {
+    if (!reviews) return;
+    try {
+      toReview = new Map((await api.getSpecialPricesToReview(customerId)).map((r) => [r.product_id, r]));
+    } catch {
+      toReview = new Map(); // offline: the chip simply shows no number
+    }
   }
 
   // ---- Cancel / Reset / Submit ------------------------------------------------------------------------------------------
@@ -245,6 +333,7 @@ export async function renderSpecialPrices(root, navigate, customerId) {
       for (const r of result) special.set(r.product_id, Number(r.price_amd));
       belowLanding = new Set(result.filter((r) => r.below_landing).map((r) => r.product_id));
       edits.clear();
+      await loadReview();
       showToast(t("sp_saved"));
       const below = [...belowLanding].map((id) => byId.get(id)?.name).filter(Boolean);
       if (below.length) openInfoPopup(`<p>${escapeHtml(t("sp_below_landing_warning"))}</p><p class="muted">${below.slice(0, 8).map(escapeHtml).join(", ")}${below.length > 8 ? "…" : ""}</p>`);
@@ -265,7 +354,7 @@ export async function renderSpecialPrices(root, navigate, customerId) {
 
   render();
   (async () => {
-    const [freq, ever] = await Promise.all([loadFrequentIds(), api.getOrderedProductIds(customerId).catch(() => [])]);
+    const [freq, ever] = await Promise.all([loadFrequentIds(), api.getOrderedProductIds(customerId).catch(() => []), loadReview()]);
     frequentIds = freq;
     everOrdered = ever;
     if (view.chip === "frequent" && !frequentList().length) view.chip = special.size ? "special" : brands[0] ?? "frequent";
