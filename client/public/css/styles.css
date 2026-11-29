@@ -8695,6 +8695,39 @@ button.pd-stock-line { cursor: pointer; }
   background: color-mix(in srgb, var(--success, #1f9d55) 14%, transparent);
   color: var(--success, #1f9d55);
 }
+/* "Promo" tag of an order line charged at a special-period price (plan 1.1): the same red as the promo on the pricelist */
+.promo-tag {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.order-line-meta .promo-tag { margin-left: 6px; }
+.oc-promo-line { display: block; line-height: 1.2; }
+.order-line-meta s { opacity: 0.7; }
+/* Special pricelist: the history line under a price, the "To check" flags and the history / review sheets */
+.sp-history-btn {
+  min-height: 32px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.74rem;
+  text-align: left;
+  cursor: pointer;
+}
+.sp-flag { margin-right: 4px; font-size: 11px; }
+.sp-history-list, .sp-review-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
+.sp-history-item, .sp-review-item { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.2)); }
+.sp-history-item:last-child, .sp-review-item:last-child { border-bottom: 0; }
+.sp-history-price { font-weight: 700; font-variant-numeric: tabular-nums; }
+.sp-review-customer { min-height: 44px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 700; text-align: left; cursor: pointer; }
 .oc-price-line {
   display: inline-flex;
   align-items: center;

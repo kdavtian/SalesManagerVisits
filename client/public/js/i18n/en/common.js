@@ -340,6 +340,7 @@ export const enCommon = {
     special_price_validity_note: "Special prices are only shown while active and valid.",
     price_standard_hint: "regular trade price",
     price_special_period: "Special period",
+    promo_tag: "Promo",
     price_special_period_hint: "limited-time promo price, when running",
     price_retail: "Retail",
     net_cost: "Net cost",

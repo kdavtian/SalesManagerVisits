@@ -340,6 +340,7 @@ export const hyCommon = {
     special_price_validity_note: "Ակցիայի գները ցուցադրվում են միայն ընթացիկ և վավեր ժամանակահատվածում։",
     price_standard_hint: "սովորական վաճառքի գին",
     price_special_period: "Հատուկ շրջան",
+    promo_tag: "Ակցիա",
     price_special_period_hint: "ժամանակավոր ակցիայի գին, երբ գործում է",
     price_retail: "Մանրածախ",
     net_cost: "Զուտ արժեք",

@@ -16,6 +16,7 @@ import { getProductCatalog } from "./productCatalog.js";
 import { packQty, packStepUp, packStepDown, bindStepperButton } from "./stepper.js";
 import { searchProducts, debounce } from "./productSearch.js";
 import { compareProducts } from "./productSort.js";
+import { promoTagHtml } from "./promoTag.js";
 import { documentsSectionHtml, bindDocumentRows } from "./accountingFiles.js";
 import { openFileViewer, fileKindLabel } from "./fileViewer.js";
 import { openPrintBlankSheet } from "./orderBlankPrint.js";
@@ -193,6 +194,9 @@ function orderTimelineHtml(history, currentStatus) {
 // bold, so a multi-line order still fits on one screen.
 // the warehouse manager sees quantities only: the server sends him no amounts (middleware/roleRedaction.js), the sheet shows none
 const showsAmounts = () => seesOrderAmounts(state.user?.role);
+// A line charged at a "special period" promo price (plan 1.1): the regular price struck through and a "Promo" tag, so the rep and the accountant
+// see why it is lower.
+const isPromoLine = (i) => i.regular_price_amd != null && Number(i.regular_price_amd) > Number(i.unit_price_amd);
 function orderLineHtml(i) {
   return `
     <div class="order-line-row">
@@ -201,7 +205,7 @@ function orderLineHtml(i) {
         <span class="order-line-name">${escapeHtml(i.product_name)}${i.size ? ` · ${escapeHtml(i.size)}` : ""}</span>
         ${showsAmounts() ? `<strong class="text-amount">${formatPriceOrFree(Number(i.line_total_amd))}</strong>` : `<strong>&times; ${Number(i.quantity)}</strong>`}
       </div>
-      ${showsAmounts() ? `<span class="order-line-meta">${formatPriceOrFree(Number(i.unit_price_amd))} &times; ${Number(i.quantity)}</span>` : ""}
+      ${showsAmounts() ? `<span class="order-line-meta">${isPromoLine(i) ? `<s>${formatAmd(Number(i.regular_price_amd))}</s> ` : ""}${formatPriceOrFree(Number(i.unit_price_amd))} &times; ${Number(i.quantity)}${isPromoLine(i) ? promoTagHtml() : ""}</span>` : ""}
     </div>`;
 }
 
@@ -302,7 +306,7 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
       <div class="order-detail-side">
       ${
         hasDiscount
-          ? `<p class="muted">${order.placed_via_app && Number(order.app_discount_pct) > 0 ? `${t("kos_app_discount")} ${Number(order.app_discount_pct)}%${labelColon()}` : `${t("price_change_label")}${labelColon()}`}${discountAmd > 0 ? formatAmd(discountAmd) : `${discountPct}%`}</p>`
+          ? `<p class="muted">${order.placed_via_app && Number(order.app_discount_pct) > 0 && discountAmd > 0 ? `${t("kos_app_discount")} ${Number(order.app_discount_pct)}%${labelColon()}` : `${t("price_change_label")}${labelColon()}`}${discountAmd > 0 ? formatAmd(discountAmd) : `${discountPct}%`}</p>`
           : ""
       }
       ${order.placed_via_app && order.promised_date ? `<p class="muted">${t("kos_promise_date")}${labelColon()}${formatDateDMY(order.promised_date)}</p>` : ""}
@@ -827,7 +831,7 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
         <div class="order-product-row order-edit-row ${`${l.product_name}${l.size ?? ""}`.length > 34 ? "order-edit-row-long" : ""}" data-line-index="${i}">
           <div class="order-product-info">
             <strong>${escapeHtml(l.product_name)}${l.size ? ` · ${escapeHtml(l.size)}` : ""}</strong>
-            <span class="muted">${[l.brand, formatAmd(Number(l.unit_price_amd))].filter(Boolean).map(escapeHtml).join(" · ")}</span>
+            <span class="muted">${[l.brand, formatAmd(Number(l.unit_price_amd))].filter(Boolean).map(escapeHtml).join(" · ")}${isPromoLine(l) ? ` ${promoTagHtml()}` : ""}</span>
           </div>
           <div class="order-edit-controls">
             <div class="order-qty-stepper">
