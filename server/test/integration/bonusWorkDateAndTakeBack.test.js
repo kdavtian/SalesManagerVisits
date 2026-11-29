@@ -426,17 +426,33 @@ test("review: deleting the payment that earned the day's carrot lets a valid sam
 });
 
 test("review: an old mid-round watermelon never counts toward its own round, and is withdrawn when the round ends short", async () => {
-  const { rep, customer } = await newRep();
-  const round = await yesterdayRound(rep, { targets: [{ metric: "points", targetScaled: 1 }], watermelonPointValue: 50, rewardAmd: 5000 });
-  const payment = await seedApprovedPayment({ customerId: customer.id, repId: rep.id, paymentDate: yesterday().noon });
-  await ingestCollectionContribution(payment.id);
+  const { rep } = await newRep();
+  const round = await yesterdayRound(rep, { targets: [{ metric: "points", targetScaled: 2 }], watermelonPointValue: 50, rewardAmd: 5000 });
+  // the rep's own points row, dated inside the round (not tied to the shared earning-rule settings other files change)
+  const { rows: ar } = await pool.query(
+    "INSERT INTO bonus_attendance_records (user_id, local_date, occurrence_at, qualifies) VALUES ($1, $2::date, $2, true) RETURNING id",
+    [rep.id, yesterday().noon]
+  );
+  const { rows: earned } = await pool.query(
+    `INSERT INTO bonus_point_ledger (user_id, activity, collectible_delta_scaled, points_delta_scaled, attendance_id, operation_key, activity_at)
+     VALUES ($1, 'cherry', 2, 2, $2, $3, $4) RETURNING id`,
+    [rep.id, ar[0].id, `test:p17:wm:${rep.id}`, yesterday().noon]
+  );
   assert.equal((await recomputeRoundProgress(round))[0].overall_status, "target_reached");
   // what the old code did: a watermelon issued mid-round, dated inside the round
   const { issueWatermelonAward } = await import("../../src/bonus/bonusChallengeAwards.js");
   await issueWatermelonAward(round, rep.id);
 
-  await pool.query("UPDATE payments SET status = 'pending' WHERE id = $1", [payment.id]);
-  await takeBackSourcePoints("payment", payment.id, { reason: "test" });
+  // the earning row is taken back before the deadline
+  const { reverseLedgerEntry } = await import("../../src/bonus/bonusLedger.js");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await reverseLedgerEntry(client, earned[0].id, { reason: "test" });
+    await client.query("COMMIT");
+  } finally {
+    client.release();
+  }
   const final = await processRound(round, new Date(new Date(round.validation_deadline_at).getTime() + 1000));
   assert.equal((await getProgress(round.id, rep.id)).overall_status, "not_achieved", "the watermelon does not hold the rep above target");
   assert.equal(final.claimsCreated, 0);
