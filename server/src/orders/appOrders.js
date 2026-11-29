@@ -194,19 +194,22 @@ export function applyCampaigns(lines, campaigns) {
     if (!hit) return { ...l, campaign_id: null, list_price_amd: null };
     // A promo line (plan 1.1) is judged against the customer's regular price: the campaign takes that price down by its percent, and the
     // customer gets whichever is lower -- the promo or the campaign, never both.
-    const regular = l.promo_id ? Number(l.regular_price_amd) : Number(l.unit_price_amd);
+    const regular = isPromoLine(l) ? Number(l.regular_price_amd) : Number(l.unit_price_amd);
     const price = Math.round(regular * (1 - hit.percent / 100));
-    if (l.promo_id && Number(l.unit_price_amd) <= price) return { ...l, campaign_id: null, list_price_amd: null };
+    if (isPromoLine(l) && Number(l.unit_price_amd) <= price) return { ...l, campaign_id: null, list_price_amd: null };
     return { ...l, list_price_amd: regular, unit_price_amd: price, line_total_amd: price * Number(l.quantity), campaign_id: hit.campaign_id, promo_id: null, regular_price_amd: null };
   });
 }
+
+// A line charged at a promo price carries the price it replaced (regular_price_amd); its promo_id can be gone (the promo was deleted later).
+const isPromoLine = (l) => l.regular_price_amd !== null && l.regular_price_amd !== undefined;
 
 // The app discount never stacks on a promo line either (plan 1.1): where the app discount would take the regular price lower than the
 // promo, the line goes back to its regular price and gets the app discount like any other line.
 export function settlePromosAgainstDiscount(lines, pct) {
   if (!(pct > 0)) return lines;
   return lines.map((l) => {
-    if (!l.promo_id || l.campaign_id) return l;
+    if (!isPromoLine(l) || l.campaign_id) return l;
     const regular = Number(l.regular_price_amd);
     if (Number(l.unit_price_amd) < regular * (1 - pct / 100)) return l;
     return { ...l, unit_price_amd: regular, line_total_amd: regular * Number(l.quantity), promo_id: null, regular_price_amd: null };
@@ -216,7 +219,7 @@ export function settlePromosAgainstDiscount(lines, pct) {
 /** Flat AMD discount for the lines no campaign or promo covers (a campaign or promo price replaces the app discount, they never stack). */
 export function appDiscountAmd(lines, pct) {
   if (!(pct > 0)) return 0;
-  const base = lines.filter((l) => !l.campaign_id && !l.promo_id).reduce((sum, l) => sum + Number(l.line_total_amd), 0);
+  const base = lines.filter((l) => !l.campaign_id && !isPromoLine(l)).reduce((sum, l) => sum + Number(l.line_total_amd), 0);
   return Math.floor((base * pct) / 100);
 }
 

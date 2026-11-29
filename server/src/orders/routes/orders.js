@@ -18,7 +18,7 @@ import { uploadDirPath } from "../../shared/upload.js";
 import { pdfBufferPreview } from "../../shared/pdfPreview.js";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { customerPrices, pricingDay } from "../../products/customerPrice.js";
+import { customerPrices, pricingDay, keepQuotedPromos } from "../../products/customerPrice.js";
 import { saveSpecialPrices } from "../../customers/specialPrices.js";
 import { canCorrectOrders, seesAllActivity, canConfirmOrders, canConfirmSubmittedOrders, canRequestAccountingDocs, canSetAccountingStatus, canSubmitOrdersForOthers, canAssignErpCustomerId, canRecordOrders, seesUnrecordedBadge, canMarkDeliveredWithoutRoute, seesProductCosts, seesOnlyRecentAccountingDocs, seesAmountPapers, ACCOUNTING_DOCS_RECENT_DAYS } from "../../shared/roles.js";
 import { notifyTelegram, escapeHtml } from "../../shared/telegram.js";
@@ -72,7 +72,9 @@ const GENERIC_PATCH_TARGETS = new Set(["confirmed"]);
 // have individual prices: saved ones apply automatically, and a reviewer
 // role (canSetPrices) can set a new one by sending unit_price_amd with
 // price_override: true on the line, which is remembered for that customer.
-async function buildOrderLines(items, { customerId, tier, canSetPrices = false, userId = null, dryRun = false, at = new Date() } = {}) {
+// specialPrices: an array the typed Gold prices are collected into ([{ productId, price }]); the caller saves them (saveTypedPrices) only once
+// the order itself is saved, so an order refused later (credit, downpayment, ...) changes no price.
+async function buildOrderLines(items, { customerId, tier, canSetPrices = false, at = new Date(), specialPrices = null } = {}) {
   const productIds = items.map((i) => Number(i.product_id)).filter(Number.isInteger);
   const { rows: products } = productIds.length
     ? await pool.query("SELECT * FROM products WHERE id = ANY($1)", [productIds])
@@ -131,10 +133,7 @@ async function buildOrderLines(items, { customerId, tier, canSetPrices = false, 
       regular_price_amd: promoId ? resolved.regular : null,
     });
   }
-  // a typed price is remembered as the customer's special price, with its history (plan 1.2, customers/specialPrices.js)
-  if (!dryRun && newIndividual.length) {
-    await saveSpecialPrices({ customerId, changes: newIndividual.map(([productId, price]) => ({ productId, price })), userId, source: "order" });
-  }
+  if (specialPrices) for (const [productId, price] of newIndividual) specialPrices.push({ productId, price });
   // Saved in the products page's order (brand -> family -> viscosity -> spec
   // -> size), whatever order the rep tapped them in, so the order, its PDF
   // and the printed blank all read tidily. order_items are read back by id.
@@ -144,6 +143,16 @@ async function buildOrderLines(items, { customerId, tier, canSetPrices = false, 
 }
 
 class OrderValidationError extends Error {}
+
+// A typed price is remembered as the customer's special price, with its history (plan 1.2, customers/specialPrices.js). After the order is saved.
+async function saveTypedPrices(customerId, changes, userId) {
+  if (!changes.length) return;
+  try {
+    await saveSpecialPrices({ customerId, changes, userId, source: "order" });
+  } catch (err) {
+    console.error("Saving the typed special prices failed:", err);
+  }
+}
 
 // YYMMDD + a 2-digit daily sequence, e.g. the 1st order on 2026-05-30 is
 // "26053001" and the 27th on 2026-07-18 is "26071827".
@@ -316,8 +325,9 @@ export async function createOrderHandler(req, res) {
   const outOfStock = await outOfStockProducts(items, { strictUnknown: Boolean(partner) });
   if (outOfStock.length) return outOfStockResponse(res, outOfStock);
   let lines;
+  const typedPrices = [];
   try {
-    lines = await buildOrderLines(items, { customerId: customer.id, tier: customer.customer_tier, canSetPrices: canConfirmOrders(req.user.role) && !partner, userId: req.user.id });
+    lines = await buildOrderLines(items, { customerId: customer.id, tier: customer.customer_tier, canSetPrices: canConfirmOrders(req.user.role) && !partner, specialPrices: typedPrices });
   } catch (err) {
     if (err instanceof OrderValidationError) return res.status(400).json({ error: err.message });
     throw err;
@@ -375,7 +385,10 @@ export async function createOrderHandler(req, res) {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24) RETURNING *`,
       [customerId, req.user.id, linkedCheckinId, initialStatus, totalAmd, note || null, discountPct, discountAmd, approvalStatus, orderCode, payment_method, client_ref || null,
        creditStatus, credit ? credit.exposure : null, credit ? credit.limit : null, paymentTermDays, downpaymentPct, downpaymentAmd, effort.source, effort.seconds, effort.taps,
-       Boolean(partner), partner && discountAmd > 0 ? appPricing.discountPct : null, promisedDate]
+       Boolean(partner),
+       // the app discount the order was placed under, also when no line could take it (all promo / campaign lines): an edit adding a normal
+       // product then gives it the same discount
+       partner && appPricing.discountPct > 0 ? appPricing.discountPct : null, promisedDate]
     );
     order = rows[0];
     if (selfApprovedDiscount || selfApprovedCredit) order = await recordOwnApproval(client, order, req.user.id, { discount: selfApprovedDiscount, credit: selfApprovedCredit });
@@ -393,6 +406,7 @@ export async function createOrderHandler(req, res) {
     );
     await historyOfOwnApproval(client, order, req.user.id, { discount: selfApprovedDiscount, credit: selfApprovedCredit });
     await client.query("COMMIT");
+    await saveTypedPrices(customer.id, typedPrices, req.user.id);
   } catch (err) {
     await client.query("ROLLBACK");
     // 23505 = unique_violation -- two near-simultaneous retries of the same
@@ -499,7 +513,7 @@ ordersRouter.post("/price-check", async (req, res) => {
   if (!rows[0]) return res.status(404).json({ error: "Customer not found" });
   let lines;
   try {
-    lines = await buildOrderLines(items, { customerId, tier: rows[0].customer_tier, canSetPrices: canConfirmOrders(req.user.role), userId: req.user.id, dryRun: true });
+    lines = await buildOrderLines(items, { customerId, tier: rows[0].customer_tier, canSetPrices: canConfirmOrders(req.user.role) });
   } catch (err) {
     if (err instanceof OrderValidationError) return res.status(400).json({ error: err.message });
     throw err;
@@ -976,6 +990,7 @@ ordersRouter.patch("/:id", async (req, res) => {
   }
 
   let nextLines = null;
+  const typedPrices = []; // Gold prices typed on this edit: saved once the edit is saved
   let nextTotal = order.total_amd;
   let nextDiscountPct = Number(order.discount_pct);
   let nextDiscountAmd = Number(order.discount_amd);
@@ -1033,7 +1048,10 @@ ordersRouter.patch("/:id", async (req, res) => {
     if (outOfStock.length) return outOfStockResponse(res, outOfStock);
     try {
       const { rows: tierRows } = await pool.query("SELECT customer_tier FROM customers WHERE id = $1", [order.customer_id]);
-      nextLines = await buildOrderLines(items, { customerId: order.customer_id, tier: tierRows[0]?.customer_tier, canSetPrices: canConfirmOrders(req.user.role), userId: req.user.id, at: order.created_at });
+      nextLines = await buildOrderLines(items, { customerId: order.customer_id, tier: tierRows[0]?.customer_tier, canSetPrices: canConfirmOrders(req.user.role), at: order.created_at, specialPrices: typedPrices });
+      // a promo price the customer was already quoted stays when the promo was deleted or changed since (plan 1.1, review 2026-11-29)
+      const { rows: quoted } = await pool.query("SELECT product_id, unit_price_amd, promo_id, regular_price_amd FROM order_items WHERE order_id = $1 AND regular_price_amd IS NOT NULL", [order.id]);
+      nextLines = keepQuotedPromos(nextLines, quoted, new Set(items.filter((i) => i.price_override === true).map((i) => Number(i.product_id))));
     } catch (err) {
       if (err instanceof OrderValidationError) return res.status(400).json({ error: err.message });
       throw err;
@@ -1244,6 +1262,7 @@ ordersRouter.patch("/:id", async (req, res) => {
       );
     }
     await client.query("COMMIT");
+    await saveTypedPrices(order.customer_id, typedPrices, req.user.id);
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
@@ -1795,7 +1814,7 @@ ordersRouter.post("/:id/correct", async (req, res) => {
     const { rows: tierRows } = await pool.query("SELECT customer_tier FROM customers WHERE id = $1", [order.customer_id]);
     const priced = await buildOrderLines(
       items.map((i) => ({ product_id: i.product_id, quantity: i.quantity })),
-      { customerId: order.customer_id, tier: tierRows[0]?.customer_tier, dryRun: true, at: order.created_at }
+      { customerId: order.customer_id, tier: tierRows[0]?.customer_tier, at: order.created_at }
     );
     lines = priced.map((l) => {
       const was = keptPrice.get(l.product_id);

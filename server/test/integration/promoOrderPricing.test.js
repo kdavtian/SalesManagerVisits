@@ -149,3 +149,28 @@ test("campaign vs promo: the customer gets the lower one, never both; app discou
   assert.equal(settlePromosAgainstDiscount([promoLine], 2)[0].unit_price_amd, 15000, "2 %: the promo stays");
   assert.equal(appDiscountAmd([promoLine], 2), 0, "no app discount on a promo line");
 });
+
+// Independent review (2026-11-29) fixes
+test("an edit keeps a promo price already quoted when the promo was deleted since", async () => {
+  const p = await createProduct({ unit: "4L", name: `Deleted promo ${stamp}` });
+  await pool.query("UPDATE products SET bronze_price_amd = 20000, silver_price_amd = 18000, stock_qty = 100 WHERE id = $1", [p.id]);
+  const { rows: [promo] } = await pool.query("INSERT INTO product_promos (product_id, promo_price_amd, starts_on, ends_on) VALUES ($1, 13000, '2020-01-01', '2099-12-31') RETURNING id", [p.id]);
+  const r = await apiRequest("/api/orders", { method: "POST", cookie: repCookie, body: { customer_id: bronze.id, payment_method: "invoice", status: "draft", items: [{ product_id: p.id, quantity: 1 }] } });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  trackOrder(r.data.id);
+  await pool.query("DELETE FROM product_promos WHERE id = $1", [promo.id]);
+  const edited = await apiRequest(`/api/orders/${r.data.id}`, { method: "PATCH", cookie: adminCookie, body: { items: [{ product_id: p.id, quantity: 2 }, { product_id: pExpired.id, quantity: 1 }] } });
+  assert.equal(edited.status, 200, JSON.stringify(edited.data));
+  assert.equal(Number(line(edited.data, p).unit_price_amd), 13000, "the quoted promo price stays");
+  assert.equal(Number(line(edited.data, p).regular_price_amd), 20000);
+  assert.equal(Number(line(edited.data, pExpired).unit_price_amd), 20000, "an added product: today's normal price");
+});
+
+test("the warehouse manager receives no regular price on an order", async () => {
+  const r = await repOrder(bronze, [{ product_id: pPromo.id, quantity: 1 }]);
+  trackOrder(r.data.id);
+  const wm = await createUser("warehouse_manager");
+  const res = await apiRequest(`/api/orders/${r.data.id}`, { cookie: await loginAs(wm.email) });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal(JSON.stringify(res.data).includes("regular_price_amd"), false);
+});

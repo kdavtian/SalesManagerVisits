@@ -48,3 +48,19 @@ export async function promosOn(productIds, day, db = pool) {
   for (const r of rows) out.set(r.product_id, { id: r.id, price: Number(r.promo_price_amd) });
   return out;
 }
+
+/**
+ * An edit of an order keeps a promo price the customer was already quoted (review 2026-11-29): the promo may have been deleted or changed
+ * since the order was placed. `quoted`: the order's saved promo lines { product_id, unit_price_amd, promo_id, regular_price_amd };
+ * `overridden`: product ids whose price a director typed on this edit (theirs wins). Only where the quoted price is still lower.
+ */
+export function keepQuotedPromos(lines, quoted, overridden = new Set()) {
+  const byProduct = new Map(quoted.map((q) => [Number(q.product_id), q]));
+  return lines.map((l) => {
+    const q = byProduct.get(Number(l.product_id));
+    if (!q || overridden.has(Number(l.product_id))) return l;
+    const price = Number(q.unit_price_amd);
+    if (!(price < Number(l.unit_price_amd))) return l;
+    return { ...l, unit_price_amd: price, line_total_amd: price * Number(l.quantity), promo_id: q.promo_id ?? null, regular_price_amd: Number(q.regular_price_amd) };
+  });
+}

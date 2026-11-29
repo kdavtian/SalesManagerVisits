@@ -305,7 +305,7 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
       <div class="order-detail-side">
       ${
         hasDiscount
-          ? `<p class="muted">${order.placed_via_app && Number(order.app_discount_pct) > 0 ? `${t("kos_app_discount")} ${Number(order.app_discount_pct)}%${labelColon()}` : `${t("price_change_label")}${labelColon()}`}${discountAmd > 0 ? formatAmd(discountAmd) : `${discountPct}%`}</p>`
+          ? `<p class="muted">${order.placed_via_app && Number(order.app_discount_pct) > 0 && discountAmd > 0 ? `${t("kos_app_discount")} ${Number(order.app_discount_pct)}%${labelColon()}` : `${t("price_change_label")}${labelColon()}`}${discountAmd > 0 ? formatAmd(discountAmd) : `${discountPct}%`}</p>`
           : ""
       }
       ${order.placed_via_app && order.promised_date ? `<p class="muted">${t("kos_promise_date")}${labelColon()}${formatDateDMY(order.promised_date)}</p>` : ""}

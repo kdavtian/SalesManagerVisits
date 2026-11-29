@@ -156,3 +156,17 @@ test("migration 231 gives each existing special price one starting history row",
     client.release();
   }
 });
+
+test("an order refused after pricing changes no special price and writes no history (review 2026-11-29)", async () => {
+  const director = await createUser("sales_director");
+  const p10 = await createProduct({ unit: "1L" });
+  await pool.query("UPDATE products SET bronze_price_amd = 6000, silver_price_amd = 5500, stock_qty = 50 WHERE id = $1", [p10.id]);
+  const res = await apiRequest("/api/orders", {
+    method: "POST",
+    cookie: await loginAs(director.email),
+    body: { customer_id: gold.id, payment_method: "invoice", downpayment_amd: 999999, items: [{ product_id: p10.id, quantity: 1, unit_price_amd: 5000, price_override: true }] },
+  });
+  assert.equal(res.status, 400, JSON.stringify(res.data));
+  const { rows } = await pool.query("SELECT 1 FROM customer_product_prices WHERE customer_id = $1 AND product_id = $2 UNION ALL SELECT 1 FROM customer_product_price_history WHERE customer_id = $1 AND product_id = $2", [gold.id, p10.id]);
+  assert.equal(rows.length, 0);
+});

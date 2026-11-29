@@ -207,7 +207,7 @@ partnerRouter.get("/offers", async (req, res) => {
 async function loadOrders(customerId, where = "", params = [], limit = 60, offset = 0) {
   const editable = (await getAppOrderSettings()).customer_edit_enabled;
   const { rows } = await pool.query(
-    `SELECT o.id, o.order_code, o.status, o.created_at, o.total_amd::float AS total_amd, o.discount_amd::float AS discount_amd, o.app_discount_pct::float AS app_discount_pct,
+    `SELECT o.id, o.order_code, o.status, o.created_at, o.total_amd::float AS total_amd, o.discount_amd::float AS discount_amd, CASE WHEN o.discount_amd > 0 THEN o.app_discount_pct::float END AS app_discount_pct,
             to_char(o.promised_date, 'YYYY-MM-DD') AS promised_date, o.placed_via_app, o.note, o.payment_term_days, o.approval_status, o.credit_status,
             o.cancelled_at, o.cancel_reason, o.replaced_by_order_id,
             (SELECT r.order_code FROM orders r WHERE r.id = o.replaced_by_order_id) AS replaced_by_code,
