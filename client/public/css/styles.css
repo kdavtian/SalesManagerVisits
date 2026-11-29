@@ -9753,6 +9753,11 @@ input.ghost-active::placeholder { color: var(--text-dim); opacity: 0.75; }
   font-weight: 700;
 }
 
+.ops-cash-short {
+  color: var(--danger);
+  font-weight: 600;
+}
+
 .ops-plan-btn {
   min-height: 56px;
 }
