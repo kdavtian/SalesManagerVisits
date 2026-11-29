@@ -15,7 +15,8 @@ import { tierPrice, applyPromo } from "../productPricing.js";
 import { loadReorderProfile, reorderRhythmText } from "../reorder.js";
 import { loadFrequentIds } from "../productFrequent.js";
 import { openWishSheet } from "../wishSheet.js";
-import { NON_ENGINE_CATEGORIES, CATEGORY_LABEL_KEY, productCategory, isAvailable, priceDiffChipHtml, promoTagHtml } from "../productBrowse.js";
+import { NON_ENGINE_CATEGORIES, CATEGORY_LABEL_KEY, productCategory, isAvailable, priceDiffChipHtml } from "../productBrowse.js";
+import { promoTagHtml } from "../promoTag.js";
 import { installInlineClearButton } from "../searchBar.js";
 import { textMatches } from "../shared/searchKey.js";
 

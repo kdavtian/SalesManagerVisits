@@ -8,7 +8,7 @@ import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, showToast } from "../util.js";
 import { refreshAllBadgesFromServer } from "../badges.js";
-import { promoTagHtml } from "../productBrowse.js";
+import { promoTagHtml } from "../promoTag.js";
 
 const KINDS = ["discount", "return", "customer_edit", "payment", "cashflow", "visit_plan", "perf_plan", "bonus_claim", "competitor_brand"];
 

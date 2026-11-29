@@ -16,7 +16,7 @@ import { getProductCatalog } from "./productCatalog.js";
 import { packQty, packStepUp, packStepDown, bindStepperButton } from "./stepper.js";
 import { searchProducts, debounce } from "./productSearch.js";
 import { compareProducts } from "./productSort.js";
-import { promoTagHtml } from "./productBrowse.js";
+import { promoTagHtml } from "./promoTag.js";
 import { documentsSectionHtml, bindDocumentRows } from "./accountingFiles.js";
 import { openFileViewer, fileKindLabel } from "./fileViewer.js";
 import { openPrintBlankSheet } from "./orderBlankPrint.js";

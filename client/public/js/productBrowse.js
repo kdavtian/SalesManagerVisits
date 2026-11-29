@@ -1,5 +1,4 @@
-import { groupDigits, escapeHtml } from "./util.js";
-import { t } from "./i18n.js";
+import { groupDigits } from "./util.js";
 
 // Pieces shared by every screen that browses the product catalog the way the New order screen does (chips, search,
 // categories, stars): New order and the gold customers' Special pricelist.
@@ -33,11 +32,6 @@ export function isAvailable(product) {
 }
 
 // "−2,000" / "+17,000" / "0" -- the difference of a price to the Silver price.
-// The small "Promo" tag of an order line charged at a "special period" price (plan 1.1): the order screens and the order card.
-export function promoTagHtml() {
-  return `<span class="promo-tag">${escapeHtml(t("promo_tag"))}</span>`;
-}
-
 export function priceDiffChipHtml(price, silver) {
   if (!(Number(silver) > 0) || price == null) return "";
   const diff = Math.round(Number(price) - Number(silver));
