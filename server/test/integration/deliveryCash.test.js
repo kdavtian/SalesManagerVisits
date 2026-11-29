@@ -29,6 +29,14 @@ test.before(async () => {
   product = await createProduct();
 });
 test.after(async () => {
+  try {
+    await cleanUp();
+  } finally {
+    // a clean-up error must not leave the server and the pool open: the file would never end (a CI shard waited 20 minutes)
+    await stopTestServer();
+  }
+});
+async function cleanUp() {
   const ids = (await pool.query("SELECT id FROM payments WHERE customer_id = $1", [customer.id])).rows.map((r) => r.id);
   await pool.query("DELETE FROM customer_payments WHERE legacy_payment_id = ANY($1) OR customer_id = $2", [ids, customer.id]);
   const mine = Object.values(users).map((u) => u.id);
@@ -45,8 +53,7 @@ test.after(async () => {
   await pool.query("DELETE FROM pod_records WHERE order_id IN (SELECT id FROM orders WHERE customer_id = $1)", [customer.id]);
   await pool.query("DELETE FROM erp_customer_data WHERE erp_customer_id = $1", [ERP]);
   await cleanupAll();
-  await stopTestServer();
-});
+}
 
 async function packedOrder(total = 1000) {
   const { rows } = await pool.query(

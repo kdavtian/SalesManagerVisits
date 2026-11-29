@@ -43,3 +43,6 @@ test/integration/marketGaps.test.js
 test/integration/marketMonthly.test.js
 # plan 0.5: remembers the last sync's counts and switches the one big-drop guard (would refuse other files' syncs)
 test/integration/erpSyncGuard.test.js
+# runs the payments v2 bridge (copies EVERY payment in the database: other files' users then cannot be deleted) and reads the live debt,
+# which depends on the newest Excel dates of the whole database (plan 1.5, driver cash)
+test/integration/deliveryCash.test.js
