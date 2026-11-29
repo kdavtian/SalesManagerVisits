@@ -186,6 +186,7 @@ test("driver hand-over -> custody moves to the sales director (no cash sheet); t
   const home = await apiRequest("/api/delivery/home", { cookie: cookies.delivery_manager });
   assert.equal(home.data.cash.amd, 0);
   assert.equal(home.data.cash.waiting.length, 1);
+  assert.equal(home.data.cash.shortfall_amd, 0);
 
   const confirmed = await apiRequest(`/api/cash-handoffs/${sent.data.id}/confirm`, { method: "POST", cookie: cookies.sales_director, body: {} });
   assert.equal(confirmed.status, 200);

@@ -23,7 +23,8 @@ export const OPS_SHELLS = {
       { hash: "#/orders", label: "nav_orders", icon: "cart" },
       { hash: "#/tasks", label: "qa_tasks", icon: "tasks" },
     ],
-    allowed: [/^#\/dashboard/, /^#\/delivery/, /^#\/orders/, /^#\/tasks/, /^#\/staff/, /^#\/notifications/, /^#\/settings/],
+    // cash-handoffs: his hand-overs, their confirmations / refusals and his shortfalls (delivery cash, plan 1.5; the notifications link there)
+    allowed: [/^#\/dashboard/, /^#\/delivery/, /^#\/orders/, /^#\/tasks/, /^#\/staff/, /^#\/notifications/, /^#\/settings/, /^#\/cash-handoffs/],
   },
 };
 

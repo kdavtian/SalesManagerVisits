@@ -38,6 +38,12 @@ test("driver: cash in hand on his Home, hand it over to the sales director, then
     expect(rows).toEqual([{ to_user_id: director.id }]);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(1);
+    // his hand-overs (where the confirmation / refusal notifications lead) open in the driver's app, not bounced back to Home
+    await card.locator('[data-go="#/cash-handoffs"]').click();
+    await expect(page).toHaveURL(/#\/cash-handoffs/);
+    await expect(page.locator("#back-btn")).toBeVisible({ timeout: 10000 });
+    await page.waitForTimeout(500);
+    expect(new URL(page.url()).hash).toBe("#/cash-handoffs");
   } finally {
     await pool.query("UPDATE payments SET pending_handoff_id = NULL WHERE id = ANY($1)", [payments.map((p) => p.id)]);
     await pool.query("DELETE FROM cash_handoff_items WHERE payment_id = ANY($1)", [payments.map((p) => p.id)]);

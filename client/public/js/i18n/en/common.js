@@ -1543,6 +1543,7 @@ export const enCommon = {
     ops_driver_cash_title: "Cash in hand",
     ops_driver_cash_sub: "{n} payment(s) from deliveries, not handed over yet",
     ops_driver_cash_hand_over: "Hand over cash",
+    ops_driver_cash_history: "My hand-overs",
     ops_driver_cash_waiting: "Waiting for {name} to count: {amount}",
     cf_f_currency: "Currency",
     cf_account_kind_cash: "Cash",

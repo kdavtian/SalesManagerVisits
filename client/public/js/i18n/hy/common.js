@@ -1544,6 +1544,7 @@ export const hyCommon = {
     ops_driver_cash_title: "Կանխիկը Ձեր մոտ",
     ops_driver_cash_sub: "{n} վճարում առաքումներից, դեռ չհանձնված",
     ops_driver_cash_hand_over: "Հանձնել կանխիկը",
+    ops_driver_cash_history: "Իմ հանձնումները",
     ops_driver_cash_waiting: "Սպասում է {name}-ի հաստատմանը՝ {amount}",
     cf_f_currency: "Արժույթ",
     cf_account_kind_cash: "Կանխիկ",

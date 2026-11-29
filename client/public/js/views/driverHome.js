@@ -23,13 +23,15 @@ export function driverAttention(h) {
 
 // Money customers paid at the door (plan 1.5): a payment held by the driver until he hands it over to the sales director / accountant.
 function cashCardHtml(cash) {
-  if (!cash || (!cash.amd && !cash.waiting?.length)) return "";
+  if (!cash || (!cash.amd && !cash.waiting?.length && !cash.shortfall_amd)) return "";
   return `<article class="ops-order ops-cash">
       <header class="ops-order-head"><span class="ops-next-label">${t("ops_driver_cash_title")}</span></header>
       ${cash.amd > 0 ? `<strong class="ops-cash-amount text-amount">${formatAmd(cash.amd)}</strong>` : ""}
       ${cash.n ? `<p class="muted ops-order-sub">${escapeHtml(fill("ops_driver_cash_sub", { n: cash.n }))}</p>` : ""}
       ${(cash.waiting || []).map((w) => `<p class="muted ops-order-sub">${escapeHtml(fill("ops_driver_cash_waiting", { name: w.to_name, amount: formatAmd(w.amd) }))}</p>`).join("")}
+      ${cash.shortfall_amd > 0 ? `<p class="text-danger ops-order-sub">${escapeHtml(t("shortfall_on_you").replace("{amount}", formatAmd(cash.shortfall_amd)))}</p>` : ""}
       ${cash.amd > 0 && cash.can_hand_over ? `<button type="button" class="btn btn-primary btn-block ops-plan-btn" data-hand-over>${t("ops_driver_cash_hand_over")}</button>` : ""}
+      <button type="button" class="btn btn-block" data-go="#/cash-handoffs">${t("ops_driver_cash_history")}</button>
     </article>`;
 }
 
