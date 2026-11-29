@@ -23,10 +23,12 @@ function matchTarget(item, productTargets) {
 // information; an order cancelled after it was counted (cancelling sends it
 // back to draft) becomes 'cancelled' with 0 pieces, so it drops out of the
 // round instead of staying counted. Rows are kept, not deleted, for history.
-function contributionFor(item) {
+// A delivery after the round's grace deadline does not count for it, whenever the hourly tick happens to run.
+function contributionFor(item, round) {
   const net = Math.max(0, Math.trunc(Number(item.quantity) - Number(item.returned)));
   if (item.status === "draft") return { status: "cancelled", netPieces: 0 };
-  if (item.status === "delivered" || item.status === "recorded") return { status: "qualifying", netPieces: net };
+  const deliveredInTime = item.delivered_at && new Date(item.delivered_at) < new Date(round.validation_deadline_at);
+  if ((item.status === "delivered" || item.status === "recorded") && deliveredInTime) return { status: "qualifying", netPieces: net };
   return { status: "excluded", netPieces: net };
 }
 
@@ -42,7 +44,10 @@ export async function syncProductSalesContributions(round) {
   const { rows: items } = await pool.query(
     `SELECT oi.id AS order_item_id, oi.order_id, oi.product_id, oi.product_name, oi.quantity, o.user_id, o.created_at, o.status,
             COALESCE((SELECT SUM(ri.quantity) FROM order_return_items ri JOIN order_returns r ON r.id = ri.return_id
-                       WHERE ri.order_item_id = oi.id AND r.kind = 'return' AND r.status IN ('approved', 'done')), 0) AS returned
+                       WHERE ri.order_item_id = oi.id AND r.kind = 'return' AND r.status IN ('approved', 'done')), 0) AS returned,
+            -- when the goods reached the customer: the first delivered (or recorded, for an order the Excel recorded directly) step
+            COALESCE((SELECT MIN(h.changed_at) FROM order_status_history h
+                       WHERE h.order_id = o.id AND h.new_status IN ('delivered', 'recorded')), o.updated_at) AS delivered_at
      FROM order_items oi
      JOIN orders o ON o.id = oi.order_id
      WHERE o.user_id = ANY($1) AND o.created_at >= $2 AND o.created_at < $3
@@ -55,7 +60,7 @@ export async function syncProductSalesContributions(round) {
   for (const item of items) {
     const target = matchTarget(item, productTargets);
     if (!target) continue;
-    const { status, netPieces } = contributionFor(item);
+    const { status, netPieces } = contributionFor(item, round);
     await pool.query(
       `INSERT INTO bonus_product_challenge_contributions (round_id, user_id, product_target_id, order_id, order_item_id, net_pieces, status, occurrence_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

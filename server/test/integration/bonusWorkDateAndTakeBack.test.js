@@ -33,6 +33,7 @@ import {
   createProduct,
   trackOrder,
   trackPayment,
+  trackCheckin,
   loginAs,
   apiRequest,
   cleanupAll,
@@ -355,6 +356,15 @@ test("product challenge: only delivered pieces count, minus returns; an order ca
   assert.equal(await pieces(), 12);
   assert.equal((await getProgress(round.id, rep.id)).overall_status, "target_reached");
 
+  // delivered only after the round's grace deadline: never counts for it
+  const late = await seedOrder({ customerId: customer.id, repId: rep.id, status: "delivered", quantity: 7, productId: product.id, productName: product.name });
+  await pool.query("DELETE FROM order_status_history WHERE order_id = $1", [late.order.id]);
+  await pool.query("INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) VALUES ($1, 'packed_stock_out', 'delivered', $2)", [
+    late.order.id,
+    new Date(new Date(round.validation_deadline_at).getTime() + 3600000),
+  ]);
+  assert.equal(await pieces(), 12, "a delivery after the deadline is not counted");
+
   // cancelled after it was counted (cancelling sends the order back to draft)
   await pool.query("UPDATE orders SET status = 'draft' WHERE id = $1", [submitted.order.id]);
   assert.equal(await pieces(), 3);
@@ -483,5 +493,31 @@ test("review: work approved before the deadline counts even if the ledger row is
 
   // approved after the deadline: does not count
   await pool.query("UPDATE payments SET approved_at = $2 WHERE id = $1", [payment.id, new Date(deadline.getTime() + 60000)]);
+  assert.equal((await recomputeRoundProgress(round))[0].overall_status, "in_progress");
+});
+
+test("codex review: a late-synced office arrival counts by when its check-in reached the server, not when the sweep posted it", async () => {
+  const { rep, customer } = await newRep();
+  const round = await yesterdayRound(rep, { targets: [{ metric: "cherry", targetScaled: 2 }] });
+  const deadline = new Date(round.validation_deadline_at);
+  const { rows: ch } = await pool.query(
+    `INSERT INTO checkins (customer_id, user_id, lat, lng, distance_meters, within_range, outcomes, "timestamp", created_at)
+     VALUES ($1, $2, 40.18, 44.51, 10, true, ARRAY['no_order'], $3, $4) RETURNING id`,
+    [customer.id, rep.id, yesterday().noon, new Date(deadline.getTime() - 60000)]
+  );
+  trackCheckin(ch[0].id);
+  const { rows: ar } = await pool.query(
+    "INSERT INTO bonus_attendance_records (user_id, local_date, checkin_id, occurrence_at, qualifies) VALUES ($1, $2::date, $3, $2, true) RETURNING id",
+    [rep.id, yesterday().noon, ch[0].id]
+  );
+  await pool.query(
+    `INSERT INTO bonus_point_ledger (user_id, activity, collectible_delta_scaled, points_delta_scaled, attendance_id, operation_key, activity_at, created_at)
+     VALUES ($1, 'cherry', 2, 2, $2, $3, $4, $5)`,
+    [rep.id, ar[0].id, `test:p17:cherry-late:${rep.id}`, yesterday().noon, new Date(deadline.getTime() + 600000)]
+  );
+  assert.equal((await recomputeRoundProgress(round))[0].overall_status, "target_reached");
+
+  // reached the server only after the deadline: does not count
+  await pool.query("UPDATE checkins SET created_at = $2 WHERE id = $1", [ch[0].id, new Date(deadline.getTime() + 60000)]);
   assert.equal((await recomputeRoundProgress(round))[0].overall_status, "in_progress");
 });
