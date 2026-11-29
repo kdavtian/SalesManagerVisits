@@ -19,6 +19,7 @@ import { lastGoodCounts, checkSyncDrop, refuseDrop, getSyncGuard, acceptNextSync
 import { recordSyncRun, getSyncStatus, createSyncRequest, pickPendingRequest, finishRequest } from "../erpSyncStatus.js";
 import { runAutoTasks } from "../../money/debtCollectionTasks.js";
 import { runAntiFraud } from "../../money/antiFraud.js";
+import { refreshBooksTrack } from "../../money/payments2/books.js";
 import { runExpenseWatch } from "../../money/expenseWatch.js";
 import { resolvePlaces } from "../../customers/places.js";
 import { refreshOrderRhythm } from "../../orders/orderRhythm.js";
@@ -576,8 +577,12 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
   // New debt figures just landed: give reps a "collect the debt" task where due.
   if (process.env.NODE_ENV !== "test") {
     runAutoTasks(new Date(), { viaSync: true }).catch((err) => console.error("Automatic tasks failed:", err.message));
-    // New cashflow rows landed: payments that are still missing (or have just appeared) are re-checked at once.
-    runAntiFraud().catch((err) => console.error("Anti-fraud run failed:", err.message));
+    // New cashflow rows landed: payments that are still missing (or have just appeared) are re-checked at once, after the books track
+    // has seen the same push (plan 1.6: "is it in the Excel?" reads the books track)
+    refreshBooksTrack()
+      .catch((err) => console.error("Books track run failed:", err.message))
+      .then(() => runAntiFraud())
+      .catch((err) => console.error("Anti-fraud run failed:", err.message));
   }
 
   // Push the current product catalog and wholesale customers to Platform (the
@@ -637,7 +642,10 @@ erpSyncRouter.post("/cashflow-ledger", syncKeyLimiter, requireSyncKey, refuseWhi
     // the new cashflow rows are the data the expense watch (and "is it in the Excel?") reads
     if (process.env.NODE_ENV !== "test") {
       runExpenseWatch().catch((err) => console.error("Expense watch failed:", err.message));
-      runAntiFraud().catch((err) => console.error("Anti-fraud run failed:", err.message));
+      refreshBooksTrack()
+        .catch((err) => console.error("Books track run failed:", err.message))
+        .then(() => runAntiFraud())
+        .catch((err) => console.error("Anti-fraud run failed:", err.message));
       syncExcelBalance().catch((err) => console.error("Excel Balance sync failed:", err.message));
     }
     res.json(applied);
