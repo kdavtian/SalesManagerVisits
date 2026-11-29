@@ -9634,8 +9634,23 @@ input.ghost-active::placeholder { color: var(--text-dim); opacity: 0.75; }
 
 .ops-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* minmax(0, 1fr): a long Armenian label wraps instead of pushing the right column off a 320 px screen */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+
+.ops-tile > span:last-child {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+/* the hand-over sheet's receiver picker ("name · role") stays inside a 320 px screen (driver Home, Payments, Cash hand-overs) */
+#handover-sheet-recipient {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .ops-tile {
@@ -9741,6 +9756,17 @@ input.ghost-active::placeholder { color: var(--text-dim); opacity: 0.75; }
 
 .ops-next-sum {
   margin: 0;
+}
+
+/* Driver home: cash collected at deliveries (plan 1.5) */
+.ops-cash-amount {
+  font-size: 1.6rem;
+  font-weight: 700;
+}
+
+.ops-cash-short {
+  color: var(--danger);
+  font-weight: 600;
 }
 
 .ops-plan-btn {

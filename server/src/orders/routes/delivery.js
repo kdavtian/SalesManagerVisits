@@ -8,7 +8,8 @@ import fs from "node:fs";
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { canPlanRoutes, canDeliverOrders, seesUnrecordedBadge, canSubmitPaymentsForOthers, canManageAppOrders } from "../../shared/roles.js";
+import { canPlanRoutes, canDeliverOrders, seesUnrecordedBadge, canSubmitPaymentsForOthers, canManageAppOrders, validHandoffRecipientRoles } from "../../shared/roles.js";
+import { holderCash } from "../../money/cashCustody.js";
 import { getArrivalSettings, saveArrivalSettings, validateArrivalPatch, handleArrivalPing, deliverOnArrival } from "../driverArrival.js";
 import { notifyUser } from "../../shared/notifications.js";
 import { DRIVER_NOTIFY_ROLES, DELIVERY_OUTCOME_NOTIFY_ROLES } from "../../shared/notificationPreferences.js";
@@ -17,7 +18,7 @@ import { signatureUpload, uploadDirPath } from "../../shared/upload.js";
 import { lockSignedOrders, createSignedActs, balanceBeforeVisit } from "../signedActs.js";
 import { getDocumentTexts } from "../../shared/documentTexts.js";
 import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
-import { insertPayment } from "../../money/routes/payments.js";
+import { parseCollectedAmount, createDeliveryPayment } from "../deliveryCollection.js";
 import { getAppOrderSettings } from "../appOrders.js";
 import { orderWaiting } from "../../reports/opsReports.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
@@ -80,6 +81,8 @@ deliveryRouter.get("/home", async (req, res) => {
     orderWaiting(),
   ]);
   const open = stops.filter((s) => !s.completed_at);
+  // Cash in the driver's hands (plan 1.5): collected at deliveries and not handed over, and his hand-overs still waiting to be counted.
+  const cash = await holderCash(req.user.id);
   res.json({
     stops,
     total: stops.length,
@@ -88,6 +91,7 @@ deliveryRouter.get("/home", async (req, res) => {
     unrouted_packed: unrouted.n,
     stale_stops: stale.n,
     deliver_over_sla: list.filter((w) => w.step === "deliver" && w.over_sla).length,
+    cash: { ...cash, can_hand_over: validHandoffRecipientRoles(req.user.role).length > 0 },
   });
 });
 
@@ -401,7 +405,7 @@ deliveryRouter.post("/orders/:id/confirm", (req, res, next) => {
   const driverName = driverRows[0]?.name || "Driver";
 
   const { rows } = await pool.query(
-    `SELECT o.*, c.name AS customer_name, c.erp_customer_id
+    `SELECT o.*, c.name AS customer_name, c.erp_customer_id, c.assigned_manager_id
      FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = $1`,
     [req.params.id]
   );
@@ -415,7 +419,13 @@ deliveryRouter.post("/orders/:id/confirm", (req, res, next) => {
     return res.status(409).json({ error: `Cannot confirm delivery for an order that is "${order.status}"` });
   }
 
-  const amountCollected = Number(req.body.amount_collected_amd) || 0;
+  // Negative, non-numeric or absurd amounts are refused (plan 1.5); it used to take any number, a minus included.
+  const parsed = parseCollectedAmount(req.body.amount_collected_amd);
+  if (parsed.error) {
+    cleanupUpload();
+    return res.status(400).json({ error: parsed.error });
+  }
+  const amountCollected = parsed.amount;
   const paymentMethod = amountCollected > 0 && ["cash", "other"].includes(req.body.payment_method) ? req.body.payment_method : null;
   // Excel debt + delivered app orders / app payments Excel does not show yet (signedActs.balanceBeforeVisit), this order left out.
   const debtBefore = await balanceBeforeVisit(pool, order.customer_id, { excludeOrderIds: [order.id] });
@@ -423,6 +433,7 @@ deliveryRouter.post("/orders/:id/confirm", (req, res, next) => {
   const signaturePath = path.join("signatures", req.file.filename);
 
   const client = await pool.connect();
+  let paymentId = null;
   try {
     await client.query("BEGIN");
     // The status===packed_stock_out check above is only a pre-check --
@@ -442,12 +453,22 @@ deliveryRouter.post("/orders/:id/confirm", (req, res, next) => {
       cleanupUpload();
       return res.status(409).json({ error: `Cannot confirm delivery for an order that is "${order.status}"` });
     }
-    await client.query(
+    const { rows: podRows } = await client.query(
       `INSERT INTO pod_records
          (order_id, driver_id, driver_name_snapshot, signature_path, debt_balance_before_amd, order_amount_amd, amount_collected_amd, new_balance_after_amd, payment_method)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING id, driver_id, delivered_at, amount_collected_amd, payment_method`,
       [order.id, req.user.id, driverName, signaturePath, debtBefore, order.total_amd, amountCollected, newBalance, paymentMethod]
     );
+    // Cash paid at the door is a payment right away, held by this driver until he hands it over (deliveryCollection.js). "Other" (a card,
+    // a transfer) is not notes in his pocket: it stays for the accountant's "Create payment record" once she sees the money arrive.
+    if (amountCollected > 0 && paymentMethod === "cash") {
+      paymentId = await createDeliveryPayment(client, {
+        pod: podRows[0],
+        customer: { id: order.customer_id, name: order.customer_name, erp_customer_id: order.erp_customer_id, assigned_manager_id: order.assigned_manager_id },
+        createdBy: req.user.id,
+      });
+    }
     await client.query("UPDATE route_stops SET completed_at = now() WHERE order_id = $1 AND completed_at IS NULL", [order.id]);
     await client.query(
       `INSERT INTO order_status_history (order_id, old_status, new_status, reason, changed_by)
@@ -460,17 +481,19 @@ deliveryRouter.post("/orders/:id/confirm", (req, res, next) => {
   } catch (err) {
     await client.query("ROLLBACK");
     cleanupUpload();
+    // the delivery's payment could not be made (deliveryCollection.js): nothing was saved, the driver sees why and can try again
+    if (err.status) return res.status(err.status).json({ error: err.message });
     throw err;
   } finally {
     client.release();
   }
 
-  const updatedOrder = { ...order, status: "delivered" };
-  res.json(updatedOrder);
+  const { assigned_manager_id: _rep, ...orderRow } = order;
+  res.json({ ...orderRow, status: "delivered", payment_id: paymentId });
 
   (async () => {
     try {
-      await createSignedActs({ orderIds: [order.id], customerId: order.customer_id, customerSignaturePath: signaturePath, signerId: req.user.id, paymentAmd: amountCollected > 0 ? amountCollected : null });
+      await createSignedActs({ orderIds: [order.id], customerId: order.customer_id, customerSignaturePath: signaturePath, signerId: req.user.id, paymentAmd: amountCollected > 0 ? amountCollected : null, excludePaymentIds: paymentId ? [paymentId] : [] });
     } catch (err) {
       console.error("Signed act PDF failed:", err);
     }
@@ -572,58 +595,31 @@ deliveryRouter.post("/pod-records/:id/create-payment", async (req, res) => {
   if (pod.payment_id) {
     return res.status(409).json({ error: "Payment already created for this delivery" });
   }
-  if (!pod.assigned_manager_id) {
+  if (!pod.assigned_manager_id && !pod.driver_id) {
     return res.status(409).json({ error: "This customer has no assigned sales manager to credit the payment to" });
   }
 
-  const { rows: managerRows } = await pool.query("SELECT id, name, position, role FROM users WHERE id = $1", [pod.assigned_manager_id]);
-  const manager = managerRows[0];
-  if (!manager) return res.status(409).json({ error: "Assigned sales manager not found" });
-
-  const customer = { id: pod.customer_id, name: pod.customer_name, erp_customer_id: pod.erp_customer_id };
-  const note = pod.payment_method ? `Delivery collection (${pod.payment_method})` : "Delivery collection";
-
+  // Since plan 1.5 a delivery makes its own payment; this button is left for the older proofs that have none. Same rule as a delivery
+  // (deliveryCollection.js): credited to the customer's rep, held by the driver who took the money -- not by the rep, as it used to be.
   const client = await pool.connect();
   let paymentId;
   try {
     await client.query("BEGIN");
-    // Passing this transaction's own client into insertPayment (db: client)
-    // is what makes the insert and the pod_records.payment_id UPDATE below
-    // commit or roll back together -- a failure between the two can't leave
-    // an orphaned, un-linked payment that would let someone create a SECOND
-    // payment for the same delivery.
-    paymentId = await insertPayment({
-      customer,
-      amount,
-      paymentDate: pod.delivered_at,
-      salesManagerId: pod.assigned_manager_id,
-      manager,
-      note,
+    // pod_records.payment_id IS NULL is re-checked inside this transaction (createDeliveryPayment): two accountants tapping at the same
+    // instant both pass the pre-check above, only the one that wins the UPDATE keeps its payment; the other rolls back.
+    paymentId = await createDeliveryPayment(client, {
+      pod,
+      customer: { id: pod.customer_id, name: pod.customer_name, erp_customer_id: pod.erp_customer_id, assigned_manager_id: pod.assigned_manager_id },
       createdBy: req.user.id,
-      clientRef: `pod-${pod.id}`,
-      db: client,
     });
-    if (!paymentId) throw new Error("Payment creation returned no id");
-    // The pod.payment_id check above is only a pre-check -- two accountants
-    // tapping "Create payment" on the same delivery at the same instant
-    // would both pass it and both insert a payment (payments' own
-    // client_ref uniqueness is scoped to (created_by, client_ref), so two
-    // DIFFERENT accountants racing wouldn't even collide there). Re-checking
-    // payment_id IS NULL here, inside the same transaction as the insert
-    // above, is the actual guard: only the request that wins this UPDATE
-    // keeps its insert -- the loser's whole transaction (payment included)
-    // rolls back instead of leaving a second, orphaned payment record.
-    const { rowCount } = await client.query(
-      "UPDATE pod_records SET payment_id = $1 WHERE id = $2 AND payment_id IS NULL",
-      [paymentId, pod.id]
-    );
-    if (!rowCount) {
+    if (!paymentId) {
       await client.query("ROLLBACK");
       return res.status(409).json({ error: "Payment already created for this delivery" });
     }
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");
+    if (err.status) return res.status(err.status).json({ error: err.message });
     throw err;
   } finally {
     client.release();

@@ -17,6 +17,8 @@ export async function confirmHandoffInTx(client, handoff, { confirmerId, counted
     [confirmerId, handoff.id, counted ?? expected, discrepancy ? discrepancyNote : null, fromExcel]
   );
   // A rep's cash (the first hop) makes the daily cash sheet that replaces the director's paper list; the bot posts it to the accountant.
+  // Not a driver's (plan 1.5): the sheet's Sales part lists every order its sender delivered that day, which for a driver is his whole
+  // route (invoice orders, other reps' customers), not what he collected; his cash goes on with the director's own hand-over.
   if (sender?.role === "sales_manager") {
     const sheetId = await createCashSheet(client, handoff, { directorId: confirmerId, countedAmd: counted ?? expected });
     // already in the Excel (that is where it came from): the sheet needs no recording

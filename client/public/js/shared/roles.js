@@ -380,8 +380,13 @@ export function seesAllPayments(role) {
 // declared by the sender and confirmed by the receiver (migrations/059_cash_handoffs.sql). The CEO / operations director are no longer a
 // stop on the way: a director's cash goes to the accountant. Cash one of them still holds from before can only go on to the accountant.
 // The accountant (the end of the route) never sends.
+// Drivers too (improvement plan 1.5, owner 2026-11-29): money a customer pays at delivery is a payment held by the driver, who hands it
+// over the same way a rep does.
+export function collectsCashInField(role) {
+  return role === "sales_manager" || role === "delivery_manager";
+}
 export function validHandoffRecipientRoles(fromRole) {
-  if (fromRole === "sales_manager") return ["sales_director", "accountant"];
+  if (collectsCashInField(fromRole)) return ["sales_director", "accountant"];
   if (fromRole === "sales_director" || fromRole === "ceo" || fromRole === "operations_director") return ["accountant"];
   return [];
 }
