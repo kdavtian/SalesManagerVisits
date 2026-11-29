@@ -364,8 +364,10 @@ staffRouter.put("/claims/:claimId/not-duplicate", async (req, res) => {
   const claimId = Number(req.params.claimId);
   const value = req.body?.not_duplicate;
   if (!Number.isInteger(claimId) || typeof value !== "boolean") return res.status(400).json({ error: "A claim and a boolean not_duplicate are required" });
-  const found = await inTransaction((db) => setClaimNotDuplicate(db, claimId, value, { reason: cleanReason(req.body?.reason), actor: req.user }));
-  found ? res.json({ ok: true }) : res.status(404).json({ error: "Not found" });
+  const out = await inTransaction((db) => setClaimNotDuplicate(db, claimId, value, { reason: cleanReason(req.body?.reason), actor: req.user }));
+  if (out === "not_found") return res.status(404).json({ error: "Not found" });
+  if (out === "not_counted") return res.status(409).json({ error: "Only an approved or paid claim counts in payroll" });
+  res.json({ ok: true });
 });
 
 // The person's pay history (admin / CEO only).

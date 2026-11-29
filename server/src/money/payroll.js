@@ -244,14 +244,14 @@ export function computeMonthPay(staff, month, ctx) {
 // Each claim gets duplicate_of_item_id: the id of a manual "bonus" item with the same amount (the person is the same by construction: both
 // lists are one person's; the items are this month's and the previous month's bonuses), or null. One manual item covers at most one claim, so two equal claims and one manual
 // item leave one claim counted.
-// A claim admin / the CEO marked "not a duplicate" (payroll_not_duplicate) is always counted and holds no item.
+// A claim admin / the CEO marked "not a duplicate" (payroll_not_duplicate) is always counted, but it still holds (reserved_item_id) the item
+// it would have matched: marking one claim adds that claim and never moves the flag onto another claim of the same amount, this month or next.
 export function markClaimDuplicates(items, claims) {
   const free = items.filter((i) => i.kind === "bonus").map((i) => ({ id: i.id, amount: Math.round(Number(i.amount_amd)) }));
   return claims.map((c) => {
-    if (c.payroll_not_duplicate) return { ...c, duplicate_of_item_id: null };
     const k = free.findIndex((i) => i.amount === Math.round(Number(c.amount_amd)));
-    const dup = k >= 0 ? free.splice(k, 1)[0].id : null;
-    return { ...c, duplicate_of_item_id: dup };
+    const held = k >= 0 ? free.splice(k, 1)[0].id : null;
+    return c.payroll_not_duplicate ? { ...c, duplicate_of_item_id: null, reserved_item_id: held } : { ...c, duplicate_of_item_id: held };
   });
 }
 
@@ -389,7 +389,7 @@ export async function payForStaff(staff, month, { settings, holidays, today = ye
   ]);
   // last month's bonuses already holding last month's claims cannot hold this month's too (one item, one claim, across months). Last month
   // matches its own items first, so matching its claims against its items alone uses up exactly the items it used.
-  const usedPrev = new Set(markClaimDuplicates(prevItems, prevClaims).map((c) => c.duplicate_of_item_id).filter(Boolean));
+  const usedPrev = new Set(markClaimDuplicates(prevItems, prevClaims).map((c) => c.duplicate_of_item_id ?? c.reserved_item_id).filter(Boolean));
   const pay = computeMonthPay(staff, month, {
     today,
     holidays: holidays ?? (await holidaysOf(month, db)),

@@ -64,6 +64,12 @@ test("pure rules: only real pay changes are diffed; a claim equal to a manual bo
   assert.equal(pay.paid_claims, 15000);
   assert.equal(pay.paid, 16000);
   assert.equal(pay.balance, pay.total - 16000);
+  // "not a duplicate": the marked claim counts but still holds its item, so the flag never moves onto an equal claim (review)
+  const marked = markClaimDuplicates([{ id: 7, kind: "bonus", amount_amd: 10000 }], [
+    { id: 1, amount_amd: 10000, payroll_not_duplicate: true },
+    { id: 2, amount_amd: 10000 },
+  ]);
+  assert.deepEqual(marked.map((c) => [c.duplicate_of_item_id, c.reserved_item_id ?? null]), [[null, 7], [null, null]]);
 });
 
 test("who may edit pay is unchanged; every pay change is logged with who, before, after and the reason", async () => {
@@ -158,6 +164,18 @@ test("approved / paid bonus claims show in payroll in the month they were approv
   for (const who of ["accountant", "director", "rep"]) assert.equal((await mark(who, true)).status, 403, who);
   assert.equal((await api("admin", "/claims/999999999/not-duplicate", "PUT", { not_duplicate: true })).status, 404);
   assert.equal((await api("admin", `/claims/${c1}/not-duplicate`, "PUT", { not_duplicate: "yes" })).status, 400);
+  // a claim payroll does not count (pending) cannot be marked
+  const { rows: [r3] } = await pool.query(
+    `INSERT INTO bonus_challenge_rounds (template_id, start_at, end_at, validation_deadline_at, snapshot_rules, status) VALUES ($1, '2026-08-01', '2026-08-31', '2026-09-01', '{}', 'ended') RETURNING id`,
+    [templateId]
+  );
+  const { rows: [pending] } = await pool.query("INSERT INTO bonus_reward_claims (round_id, user_id, amount_amd) VALUES ($1, $2, 5000) RETURNING id", [r3.id, repUser.id]);
+  assert.equal((await api("admin", `/claims/${pending.id}/not-duplicate`, "PUT", { not_duplicate: true })).status, 409);
+  // a claim of a login that is on nobody's staff row: 404 (its log line would otherwise show on everyone's History)
+  const { rows: [orphan] } = await pool.query("INSERT INTO bonus_reward_claims (round_id, user_id, amount_amd, status, approved_at) VALUES ($1, $2, 5000, 'approved', now()) RETURNING id", [r3.id, director.id]);
+  assert.equal((await api("admin", `/claims/${orphan.id}/not-duplicate`, "PUT", { not_duplicate: true })).status, 404);
+  await pool.query("DELETE FROM bonus_reward_claims WHERE round_id = $1", [r3.id]);
+  await pool.query("DELETE FROM bonus_challenge_rounds WHERE id = $1", [r3.id]);
   assert.equal((await api("admin", `/people/${staffId}/pay?month=${MONTH}`)).data.can_mark_claims, true);
   assert.equal((await api("accountant", `/people/${staffId}/pay?month=${MONTH}`)).data.can_mark_claims, false);
   assert.equal((await mark("ceo", true, "Q3 bonus and the challenge are two bonuses")).status, 200);
