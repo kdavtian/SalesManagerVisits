@@ -13,6 +13,7 @@ import { shelfRecordedSql } from "../../field/shelfData.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
 import { canManagePotentialAll, canResolveCounterfeit, canConfirmOrders, seesAllActivity, canReassignCustomers, canDeleteOrEditDirectly, canAssignErpCustomerId, canEditOwnSalesChannel, seesFinancialExports, seesCustomerErpData, canSetCreditTerms, canCloseCustomers, seesAmountPapers, seesOnlyRecentAccountingDocs, ACCOUNTING_DOCS_RECENT_DAYS, seesAllPayments } from "../../shared/roles.js";
 import { creditSnapshot } from "../../orders/creditLimit.js";
+import { saveSpecialPrices } from "../specialPrices.js";
 import { debtHoldInfo } from "../../money/debtAge.js";
 import { visitPriorities } from "../../field/visitPriorities.js";
 import { buildReorderProfile, recentOrdersFor } from "../customerReorder.js";
@@ -1406,27 +1407,13 @@ customersRouter.put("/:id/product-prices", async (req, res) => {
       set.push([productId, Math.round(price)]);
     }
   }
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    if (clear.length) await client.query("DELETE FROM customer_product_prices WHERE customer_id = $1 AND product_id = ANY($2)", [id, clear]);
-    if (set.length) {
-      await client.query(
-        `INSERT INTO customer_product_prices (customer_id, product_id, price_amd, set_by, updated_at)
-         SELECT $1, x.product_id, x.price, $4, now()
-           FROM unnest($2::int[], $3::numeric[]) AS x(product_id, price)
-           JOIN products p ON p.id = x.product_id
-         ON CONFLICT (customer_id, product_id) DO UPDATE SET price_amd = EXCLUDED.price_amd, set_by = EXCLUDED.set_by, updated_at = now()`,
-        [id, set.map((x) => x[0]), set.map((x) => x[1]), req.user.id]
-      );
-    }
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw err;
-  } finally {
-    client.release();
-  }
+  // every change is kept with who, when and the costs at that moment (plan 1.2; customers/specialPrices.js)
+  await saveSpecialPrices({
+    customerId: id,
+    changes: [...clear.map((productId) => ({ productId, price: null })), ...set.map(([productId, price]) => ({ productId, price }))],
+    userId: req.user.id,
+    source: "pricelist",
+  });
   const { rows } = await pool.query(`SELECT cpp.product_id, cpp.price_amd, COALESCE(p.landing_cost_amd > 0 AND cpp.price_amd > 0 AND cpp.price_amd < p.landing_cost_amd, false) AS below_landing
      FROM customer_product_prices cpp JOIN products p ON p.id = cpp.product_id WHERE cpp.customer_id = $1`, [id]);
   res.json(rows.map((r) => ({ product_id: r.product_id, price_amd: Number(r.price_amd), below_landing: r.below_landing })));

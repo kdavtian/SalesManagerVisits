@@ -11,11 +11,12 @@ import { canConfirmOrders } from "../shared/roles.js";
 import { compareProducts, sortedBrands } from "../productSort.js";
 import { getProductCatalog } from "../productCatalog.js";
 import { searchProducts, debounce } from "../productSearch.js";
-import { tierPrice } from "../productPricing.js";
+import { tierPrice, applyPromo } from "../productPricing.js";
 import { loadReorderProfile, reorderRhythmText } from "../reorder.js";
 import { loadFrequentIds } from "../productFrequent.js";
 import { openWishSheet } from "../wishSheet.js";
 import { NON_ENGINE_CATEGORIES, CATEGORY_LABEL_KEY, productCategory, isAvailable, priceDiffChipHtml } from "../productBrowse.js";
+import { promoTagHtml } from "../promoTag.js";
 import { installInlineClearButton } from "../searchBar.js";
 import { textMatches } from "../shared/searchKey.js";
 
@@ -153,10 +154,22 @@ export async function renderOrderCreate(root, navigate, customerId, checkinId, o
       /* offline -- list price shown; server still applies the saved one */
     }
   }
-  const basePrice = (product) => (individualPrices.has(product.id) ? individualPrices.get(product.id) : tierPrice(product, tier));
+  // What the customer would pay without a promo: the Gold special price, else the tier price. A "special period" promo running today wins
+  // when it is lower (plan 1.1; the server applies the same rule, productPricing.js applyPromo).
+  const regularPrice = (product) => (individualPrices.has(product.id) ? individualPrices.get(product.id) : tierPrice(product, tier));
+  const pricing = (product) => applyPromo(regularPrice(product), product.effective_special_amd);
+  const basePrice = (product) => pricing(product).price;
   const catalogById = new Map(products.map((p) => [p.id, p]));
-  // Gold customer's special price: a chip with the difference to the Silver price (Customer settings -> Special pricelist)
-  const specialChip = (product, price) => (tier === "gold" && individualPrices.has(product.id) ? priceDiffChipHtml(price, tierPrice(product, "silver")) : "");
+  // A promo price carries a small "Promo" tag on its own line under the name (the rep sees why it is lower; next to the price it crowds a
+  // 320 px row); otherwise a Gold customer's special price gets a chip with the difference to the Silver price (Customer settings ->
+  // Special pricelist).
+  const isPromoPrice = (product, price) => {
+    const p = pricing(product);
+    return p.promo && Number(price) === p.price;
+  };
+  const promoLineHtml = (product, price) => (product && isPromoPrice(product, price) ? `<span class="oc-promo-line">${promoTagHtml()}</span>` : "");
+  const specialChip = (product, price) =>
+    !isPromoPrice(product, price) && tier === "gold" && individualPrices.has(product.id) ? priceDiffChipHtml(price, tierPrice(product, "silver")) : "";
 
   // Keyed by product id. No product can be sold out of catalog (decision C6), so every line is a real catalog
   // product. The cart survives every chip/search change, so items can come from several brands.
@@ -471,6 +484,7 @@ export async function renderOrderCreate(root, navigate, customerId, checkinId, o
             <span class="muted oc-meta-text">${[brandInRows ? product.brand : null, product.unit].filter(Boolean).map(escapeHtml).join(" · ")}${usual ? ` × ${usual.quantity}` : ""}</span>
             <span class="oc-price-line">${specialChip(product, price)}<span class="oc-price">${formatPriceOrFree(price)}</span></span>
           </span>
+          ${promoLineHtml(product, price)}
           ${usual?.due ? `<span class="order-due-tag">${t("usual_item_due")}</span>` : ""}
           ${warning && !outOfStock ? `<span class="order-stock-warning">${warning.text}</span>` : ""}
         </div>
@@ -788,6 +802,7 @@ export async function renderOrderCreate(root, navigate, customerId, checkinId, o
                 <span class="muted oc-meta-text">${product?.unit ? escapeHtml(product.unit) : ""}</span>
                 <span class="oc-price-line">${product ? specialChip(product, line.unit_price_amd) : ""}${canSetPrices ? `<input class="order-price-input amd-input oc-price-input" data-price-input inputmode="numeric" aria-label="${t("custom_price")}" value="${groupDigits(line.unit_price_amd)}">` : `<span class="oc-price">${formatPriceOrFree(line.unit_price_amd)}</span>`}<strong class="oc-line-total">${formatAmd(line.unit_price_amd * line.quantity)}</strong></span>
               </span>
+              ${promoLineHtml(product, line.unit_price_amd)}
               ${warning ? `<span class="order-stock-warning${warning.level === "danger" ? " order-stock-danger" : ""}">${warning.text}</span>` : ""}
             </div>
             <div class="order-qty-stepper">
