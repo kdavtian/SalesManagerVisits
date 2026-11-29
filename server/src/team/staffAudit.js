@@ -1,6 +1,6 @@
 // Staff pay history (improvement plan 1.8, owner 2026-11-29: "log only"). Who may edit pay does not change (admin, CEO, accountant:
 // canManageStaff); every change to a person's pay settings and every premium / bonus / deduction added or removed is written to staff_audit
-// (migrations/231_staff_audit.sql) with who, when, before, after and the reason when one is given. Admin and the CEO read it in the person's
+// (migrations/232_staff_audit.sql) with who, when, before, after and the reason when one is given. Admin and the CEO read it in the person's
 // "History" sheet (seesStaffHistory). Writes run inside the caller's transaction, so a change and its log line are saved together or not at all.
 import { pool } from "../db/pool.js";
 
