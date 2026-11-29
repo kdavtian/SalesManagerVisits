@@ -75,10 +75,11 @@ test("cash handovers: the rep unticks one payment and hands over the rest; the u
 test("payment sheet: X closes it, no Close button, Approve on top full width with Reject under it", async ({ page, fixtures }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const rep = await fixtures.createUser("sales_manager");
-  const accountant = await fixtures.createUser("accountant");
+  // the CEO: may approve AND reject cash still in the rep's hands (cash someone counted is rejected by admin / CEO only, plan 0.16)
+  const ceo = await fixtures.createUser("ceo");
   const customer = await fixtures.createCustomer({ created_by: rep.id });
-  const p = await fixtures.createPayment({ customer_id: customer.id, customer_name_snapshot: customer.name, sales_manager_id: rep.id, current_holder_id: accountant.id, amount_amd: 36000 });
-  await loginViaUi(page, accountant.email);
+  const p = await fixtures.createPayment({ customer_id: customer.id, customer_name_snapshot: customer.name, sales_manager_id: rep.id, amount_amd: 36000 });
+  await loginViaUi(page, ceo.email);
   await page.goto("/#/payments");
   await page.locator(`.pay-row[data-payment-id="${p.id}"] .payment-row-main`).click();
   const actions = page.locator("#payment-detail-actions");

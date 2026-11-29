@@ -152,6 +152,12 @@ test("payment collected: a photo of the paper slip confirms it; without anything
       await page.locator("#slip-photo-input").setInputFiles({ name: "slip.jpg", mimeType: "image/jpeg", buffer: jpg });
       await expect(page.locator("#slip-thumb-grid .photo-thumb")).toHaveCount(1);
     }
+    // the shelf rule (owner, 2026-11-20): from the shop's second visit the shelf is marked or the rep writes why not -- not this test's subject
+    // (asked only when shown: the rule's own tests are checkin-shelf.spec.mjs and the server's shelf tests)
+    if (await page.locator("#shelf-skip-btn").isVisible()) {
+      await page.locator("#shelf-skip-btn").click();
+      await page.locator("#shelf-skip-reason").fill("Shelf closed for stocktaking");
+    }
     const responseP = page.waitForResponse((res) => res.url().endsWith("/api/checkins") && res.request().method() === "POST");
     await page.locator("#checkin-submit").click();
     if (!withPhoto) {

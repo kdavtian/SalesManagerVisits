@@ -4,16 +4,18 @@ import { test, expect, loginViaUi } from "./fixtures.mjs";
 // reason (no browser pop-ups), the wheel date picker, a return from Back shows no loading flash.
 test("Payments page: banner, group totals, two-tap approve, inline reason, wheel date", async ({ page, fixtures }) => {
   const manager = await fixtures.createUser("sales_manager");
-  const accountant = await fixtures.createUser("accountant");
+  // the CEO approves and rejects cash still in the rep's hands (an accountant holding it may approve, but counted cash is rejected by
+  // admin / CEO only, plan 0.16)
+  const reviewer = await fixtures.createUser("ceo");
   const customer = await fixtures.createCustomer({ created_by: manager.id, name: "E2E Pay Polish Shop" });
   const mk = (amount, daysAgo) =>
-    fixtures.createPayment({ customer_id: customer.id, customer_name_snapshot: customer.name, sales_manager_id: manager.id, current_holder_id: accountant.id, amount_amd: amount, payment_date: new Date(Date.now() - daysAgo * 86400000).toISOString() });
+    fixtures.createPayment({ customer_id: customer.id, customer_name_snapshot: customer.name, sales_manager_id: manager.id, amount_amd: amount, payment_date: new Date(Date.now() - daysAgo * 86400000).toISOString() });
   const first = await mk(25000, 0);
   await mk(40000, 6);
   const dialogs = [];
   page.on("dialog", (d) => { dialogs.push(d.type()); d.dismiss(); });
   await page.setViewportSize({ width: 390, height: 844 });
-  await loginViaUi(page, accountant.email);
+  await loginViaUi(page, reviewer.email);
   await page.goto("/#/payments");
   await expect(page.locator(`[data-payment-id="${first.id}"]`).first()).toBeVisible({ timeout: 10000 });
 

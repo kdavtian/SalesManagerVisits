@@ -40,7 +40,8 @@ test("@smoke a direct link loads its text areas before the screen is drawn, the 
   const atFirstScreen = await loaded();
   for (const area of ["common", "customers", "settings"]) expect(atFirstScreen, area).toContain(area);
   await expect.poll(async () => (await loaded()).length, { timeout: 10000 }).toBe(9);
-  const raw = await page.evaluate(() => document.body.innerText.match(/\b[a-z]+_[a-z0-9_]+\b/g) ?? []);
+  // other tests' users are named "E2E <role>" (fixtures.mjs) and show up in lists: data, not a raw text name
+  const raw = await page.evaluate(() => document.body.innerText.replace(/\bE2E \S+/g, "").match(/\b[a-z]+_[a-z0-9_]+\b/g) ?? []);
   expect(raw).toEqual([]);
   await page.goto("/#/dashboard");
   await page.reload();
@@ -66,7 +67,8 @@ test("@smoke a screen opened while the other text areas are still loading waits 
   await expect(page.locator("#customer-search")).toBeVisible({ timeout: 10000 });
   // drawn only once every area was in
   expect(await page.evaluate(async () => (await import("/js/i18n.js")).loadedTextAreas().length)).toBe(9);
-  const raw = await page.evaluate(() => document.body.innerText.match(/\b[a-z]+_[a-z0-9_]+\b|\{n\}/g) ?? []);
+  // other tests' users are named "E2E <role>" (fixtures.mjs) and show up in the customer list: data, not a raw text name
+  const raw = await page.evaluate(() => document.body.innerText.replace(/\bE2E \S+/g, "").match(/\b[a-z]+_[a-z0-9_]+\b|\{n\}/g) ?? []);
   expect(raw).toEqual([]);
 });
 
