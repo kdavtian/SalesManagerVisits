@@ -203,3 +203,14 @@
 .vg-switches { display: grid; gap: 12px; padding: 12px 14px; }
 .vg-switch { display: grid; gap: 6px; font-size: 0.9rem; }
 .vg-switch .map-filter-chip { min-height: 44px; }
+/* plan 1.8: bonus claims in the month's items, the pay history sheet */
+.st-claim small { display: block; overflow-wrap: anywhere; }
+.st-claim-flag { display: block; color: var(--warning); font-size: 0.78rem; line-height: 1.3; }
+.st-claim-dup strong { color: var(--text-dim); }
+.st-hist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow-y: auto; }
+.st-hist-item { padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; font-size: 0.86rem; display: flex; flex-direction: column; gap: 2px; }
+.st-hist-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.st-hist-line { overflow-wrap: anywhere; }
+.st-claim-btn { display: inline-flex; align-items: center; min-height: 44px; margin-top: 2px; padding: 0 2px; border: 0; background: none;
+  color: var(--accent); font: inherit; font-size: 0.85rem; text-decoration: underline; cursor: pointer; }
+.st-sheet-hint { margin: 4px 0 12px; }

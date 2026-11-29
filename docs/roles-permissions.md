@@ -124,6 +124,7 @@ Everything below is limited to `ceo` + `admin`; the sales director cannot do it.
 - Ledger (Cashflow) changes at any age and the decisions on change requests (`isCashflowManagement`).
 - KAD OS app-order perks and which account belongs to which customer (`canManageAppOrders`).
 - Staff rules (`canSetStaffRules`).
+- Reading a person's pay history: every pay-setting change and premium / bonus / deduction added or removed, who, when, why (`seesStaffHistory`; 2026-11-29, improvement plan 1.8 "log only": who may edit pay is unchanged, admin / CEO / accountant).
 - Changing an order after the customer signed for it, and deleting / replacing documents others added (`canManageSignedDocuments`, `canChangeSignedOrder`).
 - The Pivot report over every data source (`usesPivot`).
 - Giving tasks to anyone in the company (`tasksAnyone`).

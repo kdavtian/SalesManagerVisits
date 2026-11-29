@@ -28,6 +28,47 @@ const monthTitle = (m) => {
 };
 const signed = (n) => `${n < 0 ? "−" : ""}${nf(Math.abs(n))}`;
 
+// ---- pay history (plan 1.8) ----
+function histValue(k, v) {
+  if (v === null || v === undefined || v === "") return "—";
+  if (typeof v === "boolean") return t(v ? "st_yes" : "st_no");
+  if (Array.isArray(v)) return v.length ? v.join(", ") : "—";
+  if (k.endsWith("_amd")) return nf(v); // money fields of the log: salary, item amount
+  if (k === "commission_pct" || k === "min_visit_pct") return `${v}%`;
+  if (k === "kind") return t(`st_item_${v}`);
+  if (k === "commission_basis") return t(`st_basis_${v}`);
+  return String(v);
+}
+const HIST_FIELD_KEY = {
+  fixed_salary_amd: "st_fixed_salary", commission_basis: "st_commission_basis", commission_pct: "st_commission_pct", commission_channels: "st_commission_channels",
+  commission_excluded: "st_commission_excluded", visit_based: "st_visit_based", min_visit_pct: "st_min_visit", paid_dayoffs_per_month: "st_dayoffs",
+  pay_keys: "st_pay_keys", start_date: "st_start", end_date: "st_end", active: "st_active", user_id: "st_login", position: "st_position",
+};
+const histField = (k) => (HIST_FIELD_KEY[k] ? t(HIST_FIELD_KEY[k]) : k);
+function historyEntry(e) {
+  const when = new Date(e.created_at).toLocaleString(getLang() === "hy" ? "hy-AM" : "en-GB", { timeZone: "Asia/Yerevan", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const b = e.before ?? {};
+  const a = e.after ?? {};
+  let lines = [];
+  if (e.action === "pay_settings_changed" || e.action === "rules_changed" || e.action === "pay_key_linked") {
+    lines = Object.keys(a).filter((k) => !["entry_id", "date"].includes(k) && (e.action !== "pay_key_linked" || k === "pay_keys")).map((k) => `${histField(k)}: ${escapeHtml(histValue(k, b[k]))} → <strong>${escapeHtml(histValue(k, a[k]))}</strong>`);
+  } else if (e.action === "item_added" || e.action === "item_deleted") {
+    const it = e.action === "item_added" ? a : b;
+    lines = [`${escapeHtml(histValue("kind", it.kind))} · <strong>${it.kind === "deduction" ? "−" : ""}${escapeHtml(nf(it.amount_amd))}</strong> · ${escapeHtml(it.month ?? "")}${it.note ? ` · ${escapeHtml(it.note)}` : ""}`];
+  } else if (e.action === "claim_not_duplicate" || e.action === "claim_duplicate_again") {
+    lines = [`${escapeHtml(t("st_claim"))} · <strong>${escapeHtml(nf(a.amount_amd))}</strong>`];
+  } else if (e.action === "person_created" || e.action === "person_deleted") {
+    const p = e.action === "person_created" ? a : b;
+    lines = [`${histField("fixed_salary_amd")}: <strong>${escapeHtml(histValue("fixed_salary_amd", p.fixed_salary_amd))}</strong>${p.commission_basis && p.commission_basis !== "none" ? ` · ${histField("commission_pct")}: ${escapeHtml(histValue("commission_pct", p.commission_pct))}` : ""}`];
+  }
+  return `<li class="st-hist-item" data-action="${escapeHtml(e.action)}">
+    <div class="st-hist-head"><strong>${escapeHtml(t(`st_hist_a_${e.action}`))}</strong><span class="muted">${escapeHtml(when)}</span></div>
+    ${lines.map((l) => `<div class="st-hist-line">${l}</div>`).join("")}
+    ${e.reason ? `<div class="st-hist-line muted">${escapeHtml(t("st_reason"))}: ${escapeHtml(e.reason)}</div>` : ""}
+    <div class="st-hist-line muted">${escapeHtml(e.actor_name ?? "—")}</div>
+  </li>`;
+}
+
 function monthBar(month) {
   return `<div class="st-monthbar">
     <button type="button" class="btn st-month-btn" data-month="-1" aria-label="${escapeHtml(t("st_month_prev"))}">‹</button>
@@ -344,6 +385,7 @@ async function renderMain(root, navigate, month0, access, tab0) {
         <label>${t("st_start")}<input name="start_date" type="date" value="${v.start_date ?? ""}" /></label>
         <label>${t("st_end")}<input name="end_date" type="date" value="${v.end_date ?? ""}" /></label>
         <label class="checkbox-row"><input type="checkbox" name="active" ${v.active ? "checked" : ""} /> ${t("st_active")}</label>
+        ${p ? `<label>${t("st_change_reason")}<input name="reason" maxlength="300" /></label>` : ""}
         <p class="form-error" id="st-form-error" hidden></p>
         <div class="sheet-actions">
           <button type="button" class="btn" id="st-cancel">${t("cancel")}</button>
@@ -397,6 +439,8 @@ async function renderMain(root, navigate, month0, access, tab0) {
         start_date: f.get("start_date") || null,
         end_date: f.get("end_date") || null,
         active: f.get("active") === "on",
+        // why pay changed: kept in the person's History (plan 1.8); ignored when nothing pay-related changes
+        reason: f.get("reason") || undefined,
       };
       const btn = e.target.querySelector('button[type="submit"]');
       btn.disabled = true;
@@ -465,10 +509,12 @@ async function renderPerson(root, navigate, id, month0, access) {
           ${p.commission_basis !== "none" ? line(`${t("st_commission")} <small class="muted">${fill("st_commission_line", { pct: d.commission.pct, base: nf(d.commission.base_amd) })}</small>`, nf(d.commission.amount)) : ""}
           ${d.premiums ? line(t("st_premiums"), nf(d.premiums)) : ""}
           ${d.bonuses ? line(t("st_bonuses"), nf(d.bonuses)) : ""}
+          ${d.claim_bonuses ? line(t("st_claim_bonuses"), nf(d.claim_bonuses)) : ""}
           ${d.deductions ? line(t("st_deductions"), `−${nf(d.deductions)}`) : ""}
           ${line(t("st_total"), nf(d.total), "st-line-total")}
-          ${line(`${t("st_paid_cashflow")} <span role="button" tabindex="0" class="settings-inline-hint-icon" id="st-paid-hint" aria-expanded="false" aria-controls="st-paid-text" aria-label="${t("more_info")}">!</span>`, nf(d.paid))}
+          ${line(`${t("st_paid_cashflow")} <span role="button" tabindex="0" class="settings-inline-hint-icon" id="st-paid-hint" aria-expanded="false" aria-controls="st-paid-text" aria-label="${t("more_info")}">!</span>`, nf(d.paid_cashflow ?? d.paid))}
           <p class="muted st-small" id="st-paid-text" hidden>${fill("st_paid_count", { n: d.payments })}. ${t("st_paid_hint")}</p>
+          ${d.paid_claims ? line(t("st_paid_claims"), nf(d.paid_claims)) : ""}
           ${line(t("st_balance"), signed(d.balance), `st-line-total ${d.balance > 0 ? "cf-out" : "cf-in"}`)}
         </div>
         <h2 class="section-title">${t("st_calendar")}</h2>
@@ -477,11 +523,30 @@ async function renderPerson(root, navigate, id, month0, access) {
         <div class="st-legend">${["paid", "unpaid", "dayoff_paid", "dayoff_unpaid"].map((s) => `<span><i class="st-dot st-dot-${STATE_CLASS[s]}"></i>${t(`st_state_${s}`)}</span>`).join("")}</div>
         <h2 class="section-title">${t("st_items")}</h2>
         <div id="st-items">${d.items.map((i) => `<div class="st-line"><span>${t(`st_item_${i.kind}`)}${i.note ? ` <small class="muted">${escapeHtml(i.note)}</small>` : ""}</span>
-          <strong>${i.kind === "deduction" ? "−" : ""}${nf(i.amount_amd)}${d.can_manage ? ` <button type="button" class="st-x" data-del="${i.id}" aria-label="${escapeHtml(t("delete"))}">×</button>` : ""}</strong></div>`).join("")}</div>
+          <strong>${i.kind === "deduction" ? "−" : ""}${nf(i.amount_amd)}${d.can_manage ? ` <button type="button" class="st-x" data-del="${i.id}" aria-label="${escapeHtml(t("delete"))}">×</button>` : ""}</strong></div>`).join("")}
+          ${(d.bonus_claims ?? []).map((c) => claimLine(c, d.can_mark_claims)).join("")}</div>
         ${d.can_manage ? `<button type="button" class="btn btn-block" id="st-add-item">${t("st_add_item")}</button>` : ""}
+        ${d.can_see_history ? `<button type="button" class="btn btn-block" id="st-history">${t("st_history")}</button>` : ""}
         <p class="form-error" id="st-error" hidden></p>
       </div>`;
     wire(d);
+  }
+
+  // A bonus-challenge claim (plan 1.8): read-only, from the claim; a probable duplicate of a manual bonus is flagged and not counted.
+  // Admin / CEO (canMark) can say "not a duplicate" (owner, 2026-11-29): the claim then counts, and the mark can be undone.
+  function claimLine(c, canMark) {
+    const dup = c.duplicate_of_item_id;
+    const sub = [c.title, t(`st_claim_${c.status}`)].filter(Boolean).map(escapeHtml).join(" · ");
+    const action = !canMark
+      ? ""
+      : dup
+        ? `<button type="button" class="st-claim-btn" data-notdup="${c.id}">${escapeHtml(t("st_claim_not_duplicate"))}</button>`
+        : c.payroll_not_duplicate
+          ? `<button type="button" class="st-claim-btn" data-dupagain="${c.id}">${escapeHtml(t("st_claim_undo_not_duplicate"))}</button>`
+          : "";
+    return `<div class="st-line st-claim${dup ? " st-claim-dup" : ""}" data-claim="${c.id}"><span>${t("st_claim")} <small class="muted">${sub}</small>${
+      dup ? `<small class="st-claim-flag">${escapeHtml(t("st_claim_duplicate"))}</small>` : ""
+    }${c.payroll_not_duplicate ? `<small class="muted">${escapeHtml(t("st_claim_marked_separate"))}</small>` : ""}${action}</span><strong>${dup ? `<s>${nf(c.amount_amd)}</s>` : nf(c.amount_amd)}</strong></div>`;
   }
 
   const weekday = (n) => {
@@ -523,17 +588,22 @@ async function renderPerson(root, navigate, id, month0, access) {
         if (day && day.state !== "off") openDaySheet(d, day);
       })
     );
-    root.querySelectorAll("[data-del]").forEach((b) =>
+    root.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => openDeleteSheet(d.items.find((i) => String(i.id) === b.dataset.del))));
+    root.querySelector("#st-add-item")?.addEventListener("click", () => openItemSheet(fail));
+    root.querySelector("#st-history")?.addEventListener("click", () => openHistorySheet(d.person));
+    root.querySelectorAll("[data-notdup]").forEach((b) => b.addEventListener("click", () => openNotDuplicateSheet(d.bonus_claims.find((c) => String(c.id) === b.dataset.notdup))));
+    root.querySelectorAll("[data-dupagain]").forEach((b) =>
       b.addEventListener("click", async () => {
+        b.disabled = true;
         try {
-          await api.deleteStaffItem(b.dataset.del);
+          await api.setClaimNotDuplicate(b.dataset.dupagain, false);
           paint();
         } catch (err) {
+          b.disabled = false;
           fail(err);
         }
       })
     );
-    root.querySelector("#st-add-item")?.addEventListener("click", () => openItemSheet(fail));
   }
 
   function openDaySheet(d, day) {
@@ -569,6 +639,85 @@ async function renderPerson(root, navigate, id, month0, access) {
         }
       })
     );
+  }
+
+  // Removing an item asks first and takes an optional reason (it is kept in the history, plan 1.8).
+  function openDeleteSheet(item) {
+    if (!item) return;
+    const overlay = openSheet(`
+      <h2>${t("st_delete_item_title")}</h2>
+      <p>${t(`st_item_${item.kind}`)} · <strong>${item.kind === "deduction" ? "−" : ""}${nf(item.amount_amd)}</strong>${item.note ? ` <small class="muted">${escapeHtml(item.note)}</small>` : ""}</p>
+      <form id="st-del-form" class="st-form">
+        <label>${t("st_reason")}<input name="reason" maxlength="300" /></label>
+        <p class="form-error" id="st-del-error" hidden></p>
+        <div class="sheet-actions">
+          <button type="button" class="btn" id="st-del-cancel">${t("cancel")}</button>
+          <button type="submit" class="btn btn-danger">${t("delete")}</button>
+        </div>
+      </form>`);
+    overlay.querySelector("#st-del-cancel").addEventListener("click", () => overlay.remove());
+    overlay.querySelector("#st-del-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('[type="submit"]');
+      btn.disabled = true;
+      try {
+        await api.deleteStaffItem(item.id, new FormData(e.target).get("reason") ?? "");
+        overlay.remove();
+        paint();
+      } catch (err) {
+        const el = overlay.querySelector("#st-del-error");
+        el.textContent = err.message;
+        el.hidden = false;
+        btn.disabled = false;
+      }
+    });
+  }
+
+  // "Not a duplicate": asks first (the claim will be paid on top of the hand-typed bonus), with an optional reason kept in History.
+  function openNotDuplicateSheet(claim) {
+    if (!claim) return;
+    const overlay = openSheet(`
+      <h2>${t("st_claim_not_duplicate_title")}</h2>
+      <p>${t("st_claim")} · <strong>${nf(claim.amount_amd)}</strong>${claim.title ? ` <small class="muted">${escapeHtml(claim.title)}</small>` : ""}</p>
+      <p class="muted st-small st-sheet-hint">${t("st_claim_not_duplicate_hint")}</p>
+      <form id="st-notdup-form" class="st-form">
+        <label>${t("st_reason")}<input name="reason" maxlength="300" /></label>
+        <p class="form-error" id="st-notdup-error" hidden></p>
+        <div class="sheet-actions">
+          <button type="button" class="btn" id="st-notdup-cancel">${t("cancel")}</button>
+          <button type="submit" class="btn btn-primary">${t("st_claim_not_duplicate")}</button>
+        </div>
+      </form>`);
+    overlay.querySelector("#st-notdup-cancel").addEventListener("click", () => overlay.remove());
+    overlay.querySelector("#st-notdup-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('[type="submit"]');
+      btn.disabled = true;
+      try {
+        await api.setClaimNotDuplicate(claim.id, true, new FormData(e.target).get("reason") ?? "");
+        overlay.remove();
+        paint();
+      } catch (err) {
+        const el = overlay.querySelector("#st-notdup-error");
+        el.textContent = err.message;
+        el.hidden = false;
+        btn.disabled = false;
+      }
+    });
+  }
+
+  // Admin / CEO: every pay change of this person, newest first (plan 1.8).
+  async function openHistorySheet(person) {
+    const overlay = openSheet(`<h2>${t("st_history")} · ${escapeHtml(person.name)}</h2><div id="st-hist-body"><p class="loading-state" role="status">${t("loading")}</p></div>
+      <div class="sheet-actions"><button type="button" class="btn" id="st-hist-close">${t("close")}</button></div>`);
+    overlay.querySelector("#st-hist-close").addEventListener("click", () => overlay.remove());
+    const box = overlay.querySelector("#st-hist-body");
+    try {
+      const { entries } = await api.getStaffHistory(person.id);
+      box.innerHTML = entries.length ? `<ul class="st-hist">${entries.map(historyEntry).join("")}</ul>` : `<p class="muted">${t("st_history_empty")}</p>`;
+    } catch (err) {
+      box.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
+    }
   }
 
   function openItemSheet(fail) {
