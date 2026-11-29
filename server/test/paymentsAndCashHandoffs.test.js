@@ -78,11 +78,13 @@ test("checkOnBehalf: a role without canSubmitHandoffForOthers cannot act for any
   assert.equal(checkOnBehalf(actor, sender, recipient), "Not allowed to submit a handoff for another user");
 });
 
-test("checkOnBehalf: on-behalf-of is only valid when the sender is a sales_manager", () => {
+test("checkOnBehalf: on-behalf-of is only valid when the sender is a sales_manager or a driver (plan 1.5)", () => {
   const actor = { id: 1, role: "sales_director" };
   const sender = { id: 2, role: "sales_director" };
   const recipient = { id: 1, role: "sales_director" };
-  assert.equal(checkOnBehalf(actor, sender, recipient), "A handoff can only be submitted on behalf of a sales manager");
+  assert.equal(checkOnBehalf(actor, sender, recipient), "A handoff can only be submitted on behalf of a sales manager or a driver");
+  assert.equal(checkOnBehalf(actor, { id: 3, role: "delivery_manager" }, recipient), null, "a driver's delivery cash");
+  assert.equal(checkOnBehalf(actor, { id: 4, role: "warehouse_manager" }, recipient), "A handoff can only be submitted on behalf of a sales manager or a driver");
 });
 
 test("checkOnBehalf: the actor must be the recipient (declaring into their own custody), unless admin", () => {
