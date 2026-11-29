@@ -232,6 +232,9 @@ export function brandAvailabilityIcon(ctx, c) {
 // brand summary or task flags loading) -- those used to re-run fitBounds
 // and yank the map to a zoomed-out view a moment after it had settled.
 export function applyFilter(ctx, { refit = true } = {}) {
+  // A background repaint (task / debt flags, brand summary, live data) rebuilds the pins, and taking a pin off the map closes its card:
+  // the shop the person just opened ("Show on map", a side-table row) lost its card a moment later. Reopen it after the rebuild.
+  const reopenMarker = refit ? null : ctx.lastCustomers.find(({ marker }) => marker.isPopupOpen?.())?.marker ?? null;
   ctx.paintRepLegend();
   ctx.markerLayer.clearLayers();
   ctx.customerMarkerLayer.clearLayers();
@@ -325,6 +328,7 @@ export function applyFilter(ctx, { refit = true } = {}) {
   } else {
     markersToAdd.forEach((m) => m.addTo(ctx.customerMarkerLayer));
   }
+  if (reopenMarker && markersToAdd.includes(reopenMarker) && !reopenMarker.isPopupOpen()) reopenMarker.openPopup();
   ctx.renderSideList(sideListEntries);
   ctx.lastMatches = sideListEntries;
   // The grouped search panel lists exactly what is on the map now (same filters + search), so repaint it with the pins.

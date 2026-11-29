@@ -37,12 +37,25 @@ export async function loadSideDebt(ctx) {
   }
 }
 
-export function focusCustomerPin(ctx, id) {
+// The last row tapped per map (the map's ctx), so a deferred focus of an earlier tap never opens over a newer one.
+const pendingFocus = new WeakMap();
+// The desktop Map side table's row tap. Uses two private fields of the vendored leaflet.markercluster (_inZoomAnimation, __parent._zoom,
+// the same test its own zoomToShowLayer makes): re-check them when that bundle is upgraded; without them it falls back to zoomToShowLayer.
+export function focusCustomerPin(ctx, id, { deferred = false } = {}) {
+  // the last row tapped wins: a deferred focus of an earlier tap never opens over it
+  if (!deferred) pendingFocus.set(ctx, id);
+  else if (pendingFocus.get(ctx) !== id) return;
   const entry = ctx.lastCustomers.find(({ c }) => c.id === id);
   if (!entry) return;
   const { c, marker } = entry;
+  // the map is still zooming (a wheel or +/- just before the tap): its centre is reset when the zoom ends, so focus after it
+  if (ctx.map._animatingZoom) {
+    ctx.map.once("zoomend", () => focusCustomerPin(ctx, id, { deferred: true }));
+    return;
+  }
   // centre the pin, then open its popup (a grouped pin first zooms until it stands alone)
   const open = () => {
+    if (pendingFocus.get(ctx) !== id) return;
     ctx.map.panTo([c.lat, c.lng], { animate: false });
     marker.openPopup();
   };
@@ -52,7 +65,7 @@ export function focusCustomerPin(ctx, id) {
   // not drawn yet can be neither opened nor found by it, so the row tap did nothing (the desktop Map table's flake, 2026-11-29). Wait
   // for that redraw to end, then focus.
   if (clustered && layer._inZoomAnimation) {
-    layer.once("animationend", () => focusCustomerPin(ctx, id));
+    layer.once("animationend", () => focusCustomerPin(ctx, id, { deferred: true }));
     return;
   }
   // a pin that already stands alone at this zoom (its group splits below it) but is off screen: centre it at once and open it. The
