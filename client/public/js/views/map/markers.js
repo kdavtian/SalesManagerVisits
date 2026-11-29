@@ -46,8 +46,23 @@ export function focusCustomerPin(ctx, id) {
     ctx.map.panTo([c.lat, c.lng], { animate: false });
     marker.openPopup();
   };
-  if (typeof ctx.customerMarkerLayer.zoomToShowLayer === "function" && ctx.customerMarkerLayer.hasLayer(marker)) {
-    ctx.customerMarkerLayer.zoomToShowLayer(marker, open);
+  const layer = ctx.customerMarkerLayer;
+  const clustered = typeof layer.zoomToShowLayer === "function" && layer.hasLayer(marker);
+  // The grouping library is still redrawing its pins after a zoom (on a busy device that outlasts the map's own animation): a pin it has
+  // not drawn yet can be neither opened nor found by it, so the row tap did nothing (the desktop Map table's flake, 2026-11-29). Wait
+  // for that redraw to end, then focus.
+  if (clustered && layer._inZoomAnimation) {
+    layer.once("animationend", () => focusCustomerPin(ctx, id));
+    return;
+  }
+  // a pin that already stands alone at this zoom (its group splits below it) but is off screen: centre it at once and open it. The
+  // library would pan and wait for "moveend", which can come before it has drawn the pin -- and then it never opens the card.
+  const standsAlone = marker.__parent && marker.__parent._zoom < Math.round(ctx.map.getZoom());
+  if (clustered && standsAlone && !marker.getElement?.()) {
+    ctx.map.setView([c.lat, c.lng], ctx.map.getZoom(), { animate: false });
+    marker.openPopup();
+  } else if (clustered) {
+    layer.zoomToShowLayer(marker, open);
   } else {
     ctx.map.setView([c.lat, c.lng], Math.max(ctx.map.getZoom(), 16));
     open();
