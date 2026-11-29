@@ -7,6 +7,23 @@ export async function getCutover(db = pool) {
   return rows[0]?.d ?? "2026-11-01";
 }
 
+// One books-track run at a time (the 10-minute job, the admin's "run now", the run right after an Excel push): two overlapping runs could
+// book the same payment twice or reopen one the other just booked. Waits for a run in progress, then runs `fn(client)` with the
+// connection that holds the lock: the run's own queries go through it, so waiters holding connections cannot starve the lock holder.
+export async function withBooksLock(fn, db = pool) {
+  const lock = await db.connect();
+  try {
+    await lock.query("SELECT pg_advisory_lock(hashtext('payments_books_track'))");
+    try {
+      return await fn(lock);
+    } finally {
+      await lock.query("SELECT pg_advisory_unlock(hashtext('payments_books_track'))").catch(() => {});
+    }
+  } finally {
+    lock.release();
+  }
+}
+
 export async function isLive(db = pool) {
   const { rows } = await db.query("SELECT payments_v2_live FROM app_settings WHERE id = 1");
   return Boolean(rows[0]?.payments_v2_live);
@@ -37,6 +54,13 @@ export async function voidPayment(db, user, paymentId, reasonRaw) {
     if (p.voided_at) {
       await client.query("ROLLBACK");
       return { status: 409, error: "Already voided" };
+    }
+    // a copy of an old-module payment (bridge.js) is the books track's view of a payment that is still live in the old module: only admin /
+    // CEO may void it (plan 1.6), the rep's "my own cash, still in my hands" exception does not apply. Everyone else rejects it in the old
+    // Payments module, and the bridge voids the copy.
+    if (p.source === "bridge" && !canVoidCountedPayment(user.role)) {
+      await client.query("ROLLBACK");
+      return { status: 403, error: "This payment comes from the Payments module: reject it there (only admin or CEO can void it here)" };
     }
     const ownStillHeld = p.method === "cash" && p.cash_state === "collected" && p.collected_by === user.id && p.holder_id === user.id;
     if (!canVoidCountedPayment(user.role) && !ownStillHeld) {

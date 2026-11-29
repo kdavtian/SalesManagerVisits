@@ -127,13 +127,16 @@ test("rejected or deleted in the old module: the copy is voided with the reason"
   assert.equal(gone.void_reason, "Deleted in the old module");
 });
 
-test("void: the rep fixes his own payment while he still holds the cash; once counted only admin / CEO; a reason is required", async () => {
+test("void: a copy of an old-module payment is voided only by admin / CEO (plan 1.6), counted or not; a reason is required", async () => {
   const legacy = await oldPayment(15000);
   await runBridge();
   const mine = await copyOf(legacy);
-  const noReason = await apiRequest(`/api/payments2/${mine.id}/void`, { method: "POST", cookie: cookies.sales_manager, body: { reason: "" } });
+  const noReason = await apiRequest(`/api/payments2/${mine.id}/void`, { method: "POST", cookie: cookies.admin, body: { reason: "" } });
   assert.equal(noReason.status, 400);
-  const ok = await apiRequest(`/api/payments2/${mine.id}/void`, { method: "POST", cookie: cookies.sales_manager, body: { reason: "typed twice" } });
+  // the rep still holds the cash, but the old payment is live: he rejects it in the Payments module, not here
+  const rep = await apiRequest(`/api/payments2/${mine.id}/void`, { method: "POST", cookie: cookies.sales_manager, body: { reason: "typed twice" } });
+  assert.equal(rep.status, 403);
+  const ok = await apiRequest(`/api/payments2/${mine.id}/void`, { method: "POST", cookie: cookies.admin, body: { reason: "typed twice" } });
   assert.equal(ok.status, 200);
   assert.ok(ok.data.voided_at);
 

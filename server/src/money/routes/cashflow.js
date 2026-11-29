@@ -9,6 +9,7 @@ import { pool, runLongWork } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { canSeeCashflow, canEditCashflow, isCashflowManagement, canManageCashCategories, CASH_EDIT_WINDOW_DAYS } from "../../shared/roles.js";
 import { readCashWorkbook, applyCashLedger, cleanEntry } from "../cashflow.js";
+import { refreshBooksTrack } from "../payments2/books.js";
 import { bankRouter } from "./bankStatements.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 
@@ -163,6 +164,8 @@ cashflowRouter.post("/import", (req, res, next) => {
     res.json(await runLongWork(() => applyCashLedger(rows, { via: "upload", userId: req.user.id, fileName: req.file.originalname })));
     // the Balance rows of the new sheet are the cash handovers the Excel recorded (excelBalanceHandoffs.js)
     if (process.env.NODE_ENV !== "test") runLongWork(() => syncExcelBalance()).catch((e) => console.error("Excel Balance sync failed:", e.message));
+    // the books track reads this table: re-run it now, not in up to 10 minutes (plan 1.6)
+    if (process.env.NODE_ENV !== "test") refreshBooksTrack().catch((e) => console.error("Books track run failed:", e.message));
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
