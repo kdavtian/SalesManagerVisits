@@ -68,17 +68,17 @@ export async function applyCorrection(client, { orderId, before, lines, goneLine
   }
   if (goneLineIds.length) await client.query("DELETE FROM order_items WHERE order_id = $1 AND id = ANY($2::int[])", [orderId, goneLineIds]);
   for (const line of lines) {
-    const values = [line.product_name, line.brand, line.unit_price_amd, line.quantity, line.line_total_amd, line.campaign_id ?? null, line.list_price_amd ?? null];
+    const values = [line.product_name, line.brand, line.unit_price_amd, line.quantity, line.line_total_amd, line.campaign_id ?? null, line.list_price_amd ?? null, line.promo_id ?? null, line.regular_price_amd ?? null];
     if (line.keepLineId) {
       await client.query(
-        `UPDATE order_items SET product_name = $3, brand = $4, unit_price_amd = $5, quantity = $6, line_total_amd = $7, campaign_id = $8, list_price_amd = $9
+        `UPDATE order_items SET product_name = $3, brand = $4, unit_price_amd = $5, quantity = $6, line_total_amd = $7, campaign_id = $8, list_price_amd = $9, promo_id = $10, regular_price_amd = $11
          WHERE id = $2 AND order_id = $1`,
         [orderId, line.keepLineId, ...values]
       );
     } else {
       await client.query(
-        `INSERT INTO order_items (order_id, product_id, product_name, brand, unit_price_amd, quantity, line_total_amd, campaign_id, list_price_amd)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        `INSERT INTO order_items (order_id, product_id, product_name, brand, unit_price_amd, quantity, line_total_amd, campaign_id, list_price_amd, promo_id, regular_price_amd)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
         [orderId, line.product_id, ...values]
       );
     }

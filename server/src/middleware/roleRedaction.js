@@ -6,7 +6,7 @@ import { seesOrderAmounts, seesTierPrices } from "../shared/roles.js";
 
 // order and invoice money
 const ORDER_MONEY = [
-  "total_amd", "line_total_amd", "unit_price_amd", "list_price_amd", "discount_amd", "discount_pct", "app_discount_pct", "downpayment_amd",
+  "total_amd", "line_total_amd", "unit_price_amd", "list_price_amd", "discount_amd", "discount_pct", "app_discount_pct", "regular_price_amd", "downpayment_amd",
   "downpayment_pct", "subtotal_amd", "credit_exposure_amd", "credit_limit_snapshot_amd", "revenue_amd", "pricing_check",
 ];
 // the tier prices (bronze = unit_price_amd, which is also in ORDER_MONEY), promotions and costs

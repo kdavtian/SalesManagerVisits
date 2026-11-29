@@ -131,7 +131,7 @@ const LOADERS = {
     );
     if (!o) return null;
     const { rows: items } = await db.query(
-      `SELECT oi.product_id, oi.product_name, oi.quantity, oi.unit_price_amd, oi.list_price_amd, oi.line_total_amd, p.unit AS size
+      `SELECT oi.product_id, oi.product_name, oi.quantity, oi.unit_price_amd, oi.list_price_amd, oi.regular_price_amd, oi.line_total_amd, p.unit AS size
        FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = $1 ORDER BY oi.id`,
       [id]
     );
@@ -167,7 +167,9 @@ const LOADERS = {
           product_name: l.product_name,
           size: l.size,
           quantity: n(l.quantity),
-          list_price_amd: l.list_price_amd === null ? null : Math.round(Number(l.list_price_amd)),
+          // a campaign line's list price, or a promo line's regular price (plan 1.1): shown struck through before the price charged
+          list_price_amd: l.list_price_amd !== null ? Math.round(Number(l.list_price_amd)) : l.regular_price_amd !== null ? Math.round(Number(l.regular_price_amd)) : null,
+          promo: l.regular_price_amd !== null && l.list_price_amd === null,
           unit_price_amd: Math.round(Number(l.unit_price_amd)),
           line_total_amd: Math.round(Number(l.line_total_amd)),
           below_landing: belowLanding.has(Number(l.product_id)),

@@ -81,7 +81,7 @@ export async function fetchPricedProducts(where, params, role) {
      LEFT JOIN LATERAL (
        SELECT id, promo_price_amd, starts_on, ends_on FROM product_promos
        WHERE product_id = p.id AND (now() AT TIME ZONE 'Asia/Yerevan')::date BETWEEN starts_on AND ends_on
-       ORDER BY created_at DESC LIMIT 1
+       ORDER BY created_at DESC, id DESC LIMIT 1
      ) promo ON true
      ${where}
      ORDER BY p.brand NULLS LAST, p.family NULLS LAST, p.name`,
