@@ -1203,6 +1203,7 @@ export const hyCommon = {
     job_excel_balance: "Excel-ի Balance → կանխիկի հանձնումներ",
     job_expense_watch: "Ծախսերի հսկողություն",
     job_overdue_visit_reminders: "Հիշեցում՝ չայցելած պլանային կետեր",
+    job_weekly_plan_freeze: "Շաբաթական երթուղի՝ ավարտված օրի ամրագրում աշխատավարձի համար",
     health_push: "Push ծանուցումներ",
     health_telegram: "Telegram ծանուցումներ",
     health_erp_key: "ERP համաժամացման բանալի",

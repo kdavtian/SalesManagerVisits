@@ -1202,6 +1202,7 @@ export const enCommon = {
     job_excel_balance: "Excel Balance → cash handovers",
     job_expense_watch: "Expense watch",
     job_overdue_visit_reminders: "Reminder: planned stops not visited",
+    job_weekly_plan_freeze: "Weekly route plan: freeze the finished day for pay",
     health_push: "Push notifications",
     health_telegram: "Telegram alerts",
     health_erp_key: "ERP sync key",

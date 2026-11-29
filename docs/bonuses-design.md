@@ -63,7 +63,9 @@ default in every environment, including production, right now).
 
 - **GPS validation is already reused, not reinvented.** A checkin's
   `within_range` (computed server-side from `distance_meters` against the
-  admin-configurable `checkin_radius_meters`) is already exactly the
+  admin-configurable `checkin_radius_meters`, forgiving the phone's reported
+  GPS error up to 100 m exactly as the check-in refusal does -- plan 1.4,
+  owner 2026-11-29) is already exactly the
   "server-evaluated valid GPS, never a client boolean" the brief asks for.
   There is no existing "accuracy" or "fix age" concept in this app to
   reuse — none was added, since `within_range` already satisfies the
@@ -548,7 +550,7 @@ already validates thoroughly.
 Owner decisions of 2026-11-29 (improvement plan Phase 1, money rules):
 
 - **Rounds count by the work date.** `bonus_point_ledger.activity_at`
-  (migration 231) holds when the work happened: the visit / collection /
+  (migration 234) holds when the work happened: the visit / collection /
   delivery time of the source contribution (`occurrence_at`), the office
   arrival for a cherry, the last moment of its round for a watermelon. A
   reversal copies its original's `activity_at`. Round progress sums
