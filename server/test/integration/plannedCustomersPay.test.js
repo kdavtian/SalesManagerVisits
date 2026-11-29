@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, trackCheckin } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { computeMonthPay, visitsOf } from "../../src/money/payroll.js";
-import { plannedForUsers, plannedDaysOf, effectiveOneOffIds, fallbackForChange, freezeRuleDay } from "../../src/field/plannedCustomers.js";
+import { plannedForUsers, plannedDaysOf, effectiveOneOffIds, fallbackForChange, freezeRuleDay, freezeFinishedDays } from "../../src/field/plannedCustomers.js";
 import { removeFromPlans } from "../../src/customers/customerLifecycle.js";
 import { plannedForDay } from "../../src/team/vaghinak/engine.js";
 import { yerevanToday } from "../../src/utils/yerevanDate.js";
@@ -43,11 +43,11 @@ test.before(async () => {
   directorCookie = await loginAs(director.email);
   c = [];
   for (let i = 0; i < 4; i++) c.push((await createCustomer({ created_by: rep.id, assigned_manager_id: rep.id })).id);
-  await pool.query("DELETE FROM weekly_plan_days WHERE day BETWEEN '2025-03-01' AND '2025-03-31'");
+  await pool.query("DELETE FROM weekly_plan_days WHERE day BETWEEN '2025-03-01' AND '2025-05-31'");
   await setRule(3, c); // every Wednesday: the 4 customers
 });
 test.after(async () => {
-  await pool.query("DELETE FROM weekly_plan_days WHERE day BETWEEN '2025-03-01' AND '2025-03-31'");
+  await pool.query("DELETE FROM weekly_plan_days WHERE day BETWEEN '2025-03-01' AND '2025-05-31'");
   await pool.query("DELETE FROM weekly_plan_days WHERE day >= $1::date - 1", [yerevanToday()]);
   await pool.query("DELETE FROM visit_plans WHERE user_id = $1", [rep.id]);
   await pool.query("DELETE FROM visit_plan_rules WHERE user_id = $1", [rep.id]);
@@ -173,4 +173,25 @@ test("pay does not resolve days after today (they are 'future' whatever they hol
   const mid = await visitsOf(rep.id, MONTH, pool, "2025-03-20", { payFrom: PAY_FROM });
   assert.ok(![...mid.keys()].some((d) => d > "2025-03-20"), "nothing after today");
   assert.ok(mid.has("2025-03-19"));
+});
+
+test("a weekly rule counts only customers the rep may check in at (a reassigned one is left out)", async () => {
+  const other = await createUser("sales_manager");
+  const theirs = (await createCustomer({ created_by: other.id, assigned_manager_id: other.id })).id;
+  await setRule(2, [c[0], theirs]); // Tuesdays: one own customer and one now assigned to someone else
+  await pool.query("DELETE FROM weekly_plan_days WHERE day = '2025-05-13'");
+  const days = await plannedDaysOf(rep.id, "2025-05-13", "2025-05-13", { today: "2025-06-01" });
+  assert.deepEqual(days.get("2025-05-13"), [c[0]], "the other rep's customer is not in the pay denominator");
+  await pool.query("DELETE FROM visit_plan_rules WHERE user_id = $1 AND day_of_week = 2", [rep.id]);
+});
+
+test("the job freezes today from 23:30 Yerevan, so a rule edit after midnight cannot reach the finished day", async () => {
+  await setRule(5, [c[0], c[1]]); // Friday 2025-05-16
+  await pool.query("DELETE FROM weekly_plan_days WHERE day BETWEEN '2025-05-15' AND '2025-05-16'");
+  assert.deepEqual((await freezeFinishedDays(new Date("2025-05-16T19:00:00Z"))).frozen, ["2025-05-15"], "23:00: only yesterday");
+  assert.deepEqual((await freezeFinishedDays(new Date("2025-05-16T19:40:00Z"))).frozen, ["2025-05-15", "2025-05-16"], "23:40: today too");
+  await setRule(5, [c[0]]); // edited after midnight
+  const days = await plannedDaysOf(rep.id, "2025-05-16", "2025-05-16", { today: "2025-05-17" });
+  assert.deepEqual(days.get("2025-05-16").sort(), [c[0], c[1]].sort());
+  await pool.query("DELETE FROM visit_plan_rules WHERE user_id = $1 AND day_of_week = 5", [rep.id]);
 });

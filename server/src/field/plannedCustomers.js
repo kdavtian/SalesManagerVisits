@@ -10,6 +10,7 @@
 import { pool } from "../db/pool.js";
 import { dropRecentlyVisited, getPlanSkipRecentVisitDays } from "../utils/planSkipRecent.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { mayReachCustomerRow } from "../customers/customerAccess.js";
 
 // Pay counts the weekly rule from this day on (app_settings.weekly_plan_pay_from); earlier days keep the old count (approved one-off
 // plans only) so months already paid are never recalculated.
@@ -63,6 +64,29 @@ export function fallbackForChange(existing, newStatus) {
   return effectiveOneOffIds(existing);
 }
 
+// A weekly rule may still list a customer reassigned to another rep, or an area holding other reps' customers: only the customers the
+// person may check in at (customers/customerAccess.js: their own and the offices; management reaches all) count, or a rep would lose a
+// day's pay for visits the server refuses. byUser: Map(user_id -> ids iterable) -> Map(user_id -> ids[]).
+async function onlyReachable(db, byUser) {
+  const all = [...new Set([...byUser.values()].flatMap((ids) => [...ids]))];
+  const out = new Map();
+  if (!all.length) {
+    for (const userId of byUser.keys()) out.set(userId, []);
+    return out;
+  }
+  const [{ rows: customers }, { rows: users }] = await Promise.all([
+    db.query("SELECT id, assigned_manager_id, checkin_for_all FROM customers WHERE id = ANY($1)", [all]),
+    db.query("SELECT id, role FROM users WHERE id = ANY($1)", [[...byUser.keys()]]),
+  ]);
+  const byId = new Map(customers.map((c) => [c.id, c]));
+  const roleOf = new Map(users.map((u) => [u.id, u.role]));
+  for (const [userId, ids] of byUser) {
+    const user = { id: userId, role: roleOf.get(userId) };
+    out.set(userId, [...ids].filter((id) => byId.has(id) && mayReachCustomerRow(user, byId.get(id))));
+  }
+  return out;
+}
+
 // The weekly rule of `day`, computed now. userIds = null -> everybody with an active rule that weekday. Map(user_id -> ids[]).
 async function liveRuleIds(db, userIds, day) {
   const { rows: rules } = userIds
@@ -72,10 +96,8 @@ async function liveRuleIds(db, userIds, day) {
   if (!rules.length) return out;
   const areaIds = await batchExpandAreas(rules, db);
   const windowDays = await getPlanSkipRecentVisitDays(db);
-  for (const rule of rules) {
-    const all = new Set([...(areaIds.get(rule.id) ?? []), ...(rule.customer_ids ?? [])]);
-    out.set(rule.user_id, await dropRecentlyVisited(all, day, { db, windowDays }));
-  }
+  const reachable = await onlyReachable(db, new Map(rules.map((rule) => [rule.user_id, new Set([...(areaIds.get(rule.id) ?? []), ...(rule.customer_ids ?? [])])])));
+  for (const rule of rules) out.set(rule.user_id, await dropRecentlyVisited(reachable.get(rule.user_id) ?? [], day, { db, windowDays }));
   return out;
 }
 
@@ -91,11 +113,20 @@ export async function freezeRuleDay(day, db = pool) {
   return new Map(Object.entries(rows[0]?.plans ?? {}).map(([userId, ids]) => [Number(userId), ids]));
 }
 
-// The background job: yesterday is over, freeze it (a missed run is caught up by the first reader of that day).
-export async function freezeYesterday(now = new Date(), db = pool) {
-  const yesterday = addDays(yerevanToday(now), -1);
-  await freezeRuleDay(yesterday, db);
-  return { day: yesterday };
+// The background job (every 15 minutes). From 23:30 Yerevan time today's list is frozen while today's rules are still the ones the rep
+// worked by, so a rule edit or route plan set switch after midnight cannot reach the finished day; yesterday is caught up if that was
+// missed (and the first reader of a day freezes it too).
+export const FREEZE_TODAY_FROM_MIN = 23 * 60 + 30;
+export async function freezeFinishedDays(now = new Date(), db = pool) {
+  const today = yerevanToday(now);
+  const local = new Date(now.getTime() + 4 * 60 * 60 * 1000);
+  const frozen = [addDays(today, -1)];
+  await freezeRuleDay(frozen[0], db);
+  if (local.getUTCHours() * 60 + local.getUTCMinutes() >= FREEZE_TODAY_FROM_MIN) {
+    await freezeRuleDay(today, db);
+    frozen.push(today);
+  }
+  return { frozen };
 }
 
 // Weekly-rule lists of several days: Map(day -> Map(user_id -> ids[])). Past days frozen, today live, future days a forecast.
@@ -116,8 +147,9 @@ async function ruleIdsForDays(db, userIds, days, today) {
     const byWeekday = new Map();
     for (const rule of rules) {
       if (!byWeekday.has(rule.day_of_week)) byWeekday.set(rule.day_of_week, new Map());
-      byWeekday.get(rule.day_of_week).set(rule.user_id, [...new Set([...(areaIds.get(rule.id) ?? []), ...(rule.customer_ids ?? [])])]);
+      byWeekday.get(rule.day_of_week).set(rule.user_id, new Set([...(areaIds.get(rule.id) ?? []), ...(rule.customer_ids ?? [])]));
     }
+    for (const [dow, byUser] of byWeekday) byWeekday.set(dow, await onlyReachable(db, byUser));
     for (const d of future) out.set(d, byWeekday.get(weekdayOf(d)) ?? new Map());
   }
   return out;

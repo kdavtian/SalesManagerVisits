@@ -7,7 +7,7 @@ import { enabled as pushEnabled } from "../shared/push.js";
 import { runReconciliationSweep } from "../bonus/bonusReconciliation.js";
 import { runChallengeEngineTick } from "../bonus/bonusChallengeWorker.js";
 import { checkOverdueReminders } from "../field/overdueReminders.js";
-import { freezeYesterday } from "../field/plannedCustomers.js";
+import { freezeFinishedDays } from "../field/plannedCustomers.js";
 import { runOpsJobs } from "../reports/opsJobs.js";
 import { runCashSheetJobs } from "../money/cashSheets.js";
 import { checkDailySummary } from "../reports/dailySummary.js";
@@ -83,8 +83,8 @@ export const JOBS = [
   // the 1st of a month from 10:00: last month's market summary for admin / CEO (reports/market/monthlyReport.js)
   { name: "market-monthly-report", everyMs: HOUR, run: (now) => checkMonthlyMarketReport(now) },
   { name: "overdue-visit-reminders", everyMs: 2 * HOUR, run: () => checkOverdueReminders(), ...needsPush },
-  // a finished day's weekly-route-rule customers are frozen for pay, so a later rule change does not rewrite it (plannedCustomers.js)
-  { name: "weekly-plan-freeze", everyMs: HOUR, run: (now) => freezeYesterday(now) },
+  // a finished day's weekly-route-rule customers are frozen for pay (from 23:30), so a later rule change does not rewrite it (plannedCustomers.js)
+  { name: "weekly-plan-freeze", everyMs: 15 * MINUTE, run: (now) => freezeFinishedDays(now) },
 ];
 
 let scheduler = null;
