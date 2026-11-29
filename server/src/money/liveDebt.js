@@ -2,7 +2,9 @@
 //   the Excel debt + the app's delivered orders the Excel does not have yet - the app's payments the Excel does not have yet.
 // The orders: the same rule the signed acts print as "previous debt" (orders/signedActs.js balanceBeforeVisit): an app order older than two
 // weeks before the Excel's latest order and still unmatched is taken as already in the Excel. The payments: the Debt balances rule (below):
-// an app payment of the last 60 days with no Excel cashflow line of the same amount within 5 days (one line per payment).
+// an app payment of the last 60 days the Excel does not hold yet -- since the payments v2 cutover by the books track (one Excel row may book
+// several payments or the reverse), before it by the old rule (an Excel cashflow line of the same amount within 5 days, one line per
+// payment). The one decision is paymentExcelMatch.js excelStateOf.
 // A payment pays the customer's OLDEST unpaid orders first (owner's answer 3), Excel and app orders alike (debtAging.js allocateFifo walks
 // the newest orders until they add up to the debt: the rest is paid). Paying more than the debt leaves an advance (answer 8).
 import { allocateFifo, loadOrdersNewestFirst } from "./debtAging.js";
@@ -10,6 +12,7 @@ import { pool } from "../db/pool.js";
 import { cashflowByCustomer } from "./cashflowCopy.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { netDebt, frozenApplied } from "../shared/netDebt.js";
+import { BOOKS_BOOKED_SQL, BOOKS_LINKS_SQL, settleWithCashflow } from "./paymentExcelMatch.js";
 
 const EXCEL_GRACE_DAYS = 14;
 const day = (col) => `((${col} AT TIME ZONE 'Asia/Yerevan')::date)`;
@@ -197,9 +200,10 @@ export function liveSummary(live) {
   };
 }
 
-// App payments (pending or approved, not rejected) of the last 60 days that the Excel cashflow does not show yet: the
-// accountant has not entered them. Matched the same way the customer card's "Payments received" sheet does it: same
-// amount, within 5 days, one ERP line per payment. A payment the ERP sync already settled ("From ERP") is recorded.
+// App payments (pending or approved, not rejected) of the last 60 days that the Excel does not hold yet: the accountant has not entered
+// them. "In the Excel" is the one rule of paymentExcelMatch.js (owner, 2026-11-29) in its money form: booked by the books track (since the
+// payments v2 cutover: 30,000 + 20,000 booked as one 50,000 row = both recorded) OR matched by the old rule (same amount, within 5 days,
+// one ERP line per payment) -- what either copy of the Excel holds is never subtracted from the Excel debt a second time. A payment the ERP sync already settled ("From ERP") is recorded.
 // A sales manager only counts their own collections.
 export const UNRECORDED_DAYS = 60;
 const MATCH_DAYS = 5;
@@ -215,7 +219,7 @@ export async function loadUnrecordedPayments(rows, user, db = pool) {
     scope = `AND p.sales_manager_id = $${params.length}`;
   }
   const { rows: appRows } = await db.query(
-    `SELECT p.id, p.customer_id, p.amount_amd, p.client_ref,
+    `SELECT p.id, p.customer_id, p.amount_amd, p.client_ref, ${BOOKS_BOOKED_SQL} AS books_booked, ${BOOKS_LINKS_SQL} AS books_links,
             to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date
        FROM payments p
       WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND NOT COALESCE(p.approved_from_erp, false)
@@ -243,15 +247,16 @@ export async function loadUnrecordedPayments(rows, user, db = pool) {
     erpByCustomer.get(l.erp_customer_id).push({ ts: new Date(l.date).getTime(), amount: Number(l.amount_amd), used: false });
   }
   const erpIdOf = new Map(rows.map((r) => [r.internal_customer_id, r.customer_id]));
-  const DAY = 24 * 3600 * 1000;
+  // per customer: which payments the Excel holds (paymentExcelMatch.js settleWithCashflow: each Excel line records one payment's money once)
+  const byCustomer = new Map();
   for (const p of appRows) {
-    const lines = erpByCustomer.get(erpIdOf.get(p.customer_id)) ?? [];
-    const ts = new Date(p.date).getTime();
-    const hit = lines.find((l) => !l.used && l.amount === Number(p.amount_amd) && Math.abs(l.ts - ts) <= MATCH_DAYS * DAY);
-    if (hit) {
-      hit.used = true;
-      continue;
-    }
+    if (!byCustomer.has(p.customer_id)) byCustomer.set(p.customer_id, []);
+    byCustomer.get(p.customer_id).push({ id: p.id, amount: Number(p.amount_amd), ts: new Date(p.date).getTime(), booksBooked: p.books_booked, links: p.books_links });
+  }
+  const recorded = new Set();
+  for (const [customerId, list] of byCustomer) for (const id of settleWithCashflow(list, erpByCustomer.get(erpIdOf.get(customerId)) ?? [])) recorded.add(id);
+  for (const p of appRows) {
+    if (recorded.has(p.id)) continue;
     const cur = result.get(p.customer_id) ?? { amount: 0, count: 0, items: [] };
     cur.amount += Number(p.amount_amd);
     cur.count += 1;

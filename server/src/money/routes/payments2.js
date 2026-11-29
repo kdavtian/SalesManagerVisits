@@ -19,8 +19,10 @@ import { Router } from "express";
 import { pool, runLongWork } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { canManageCashDesks, canRecordBankPayments, canVoidCountedPayment, seesPaymentBooks } from "../../shared/roles.js";
-import { IN_EXCEL_SQL } from "../paymentExcelMatch.js";
-import { getCutover, isLive, voidPayment } from "../payments2/service.js";
+import { OLD_RULE_IN_EXCEL_SQL } from "../paymentExcelMatch.js";
+// the admin's "old rule vs books track" list compares the books track with the OLD rule (paymentExcelMatch.js now lets the books track decide)
+const OLD_IN_EXCEL_SQL = `(COALESCE(p.approved_from_erp, false) OR ${OLD_RULE_IN_EXCEL_SQL})`;
+import { getCutover, isLive, voidPayment, withBooksLock } from "../payments2/service.js";
 import { runBridge } from "../payments2/bridge.js";
 import { runBooks, unrecordedCashRows } from "../payments2/books.js";
 import { changeCustomer, closeDebtTasksFor, recordByHand, resolveLine } from "../payments2/bankPayments.js";
@@ -50,9 +52,9 @@ payments2Router.get("/status", async (req, res) => {
     // the same payment, judged by the old module ("in Excel") and by the new rule (booked)
     pool.query(
       `SELECT cp.id, cp.legacy_payment_id, cp.customer_name_snapshot AS customer, cp.erp_customer_id_snapshot AS erp, cp.amount_amd::float8 AS amount,
-              to_char(cp.pay_day, 'YYYY-MM-DD') AS day, cp.books_state, cp.books_note, ${IN_EXCEL_SQL} AS old_in_excel, p.status AS old_status
+              to_char(cp.pay_day, 'YYYY-MM-DD') AS day, cp.books_state, cp.books_note, ${OLD_IN_EXCEL_SQL} AS old_in_excel, p.status AS old_status
        FROM customer_payments cp JOIN payments p ON p.id = cp.legacy_payment_id
-       WHERE cp.voided_at IS NULL AND (${IN_EXCEL_SQL}) <> (cp.books_state <> 'open')
+       WHERE cp.voided_at IS NULL AND (${OLD_IN_EXCEL_SQL}) <> (cp.books_state <> 'open')
        ORDER BY cp.pay_day DESC, cp.id DESC LIMIT 100`
     ),
     unrecordedCashRows(),
@@ -211,7 +213,7 @@ payments2Router.get("/:id", async (req, res) => {
 
 payments2Router.post("/run", async (req, res) => {
   if (req.user.role !== "admin") return res.status(403).json({ error: "Not allowed" });
-  const { bridge, books } = await runLongWork(async () => ({ bridge: await runBridge(), books: await runBooks() }));
+  const { bridge, books } = await runLongWork(() => withBooksLock(async (client) => ({ bridge: await runBridge(client), books: await runBooks(client) })));
   res.json({ bridge, books });
 });
 
