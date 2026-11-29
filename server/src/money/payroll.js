@@ -8,8 +8,9 @@
 //       Today stays open until the % of an existing plan is reached.
 //   commission = pct x (money collected | sales) of the person's channels, minus the excluded channels.
 //   bonus claims (plan 1.8, owner 2026-11-29): a bonus-challenge reward claim that was approved or paid counts in the month it was approved
-//     (Yerevan), read-only from the claim; a paid claim also counts as paid. A claim whose person + month + amount equal a manual "bonus"
-//     item is a probable duplicate (someone typed the same bonus by hand): it is shown flagged and NOT added again.
+//     (Yerevan), read-only from the claim; a paid claim also counts as paid. A claim whose person + amount equal a manual "bonus" item of
+//     that month or the month before (the challenge month, typed before the claim was approved) is a probable duplicate: shown flagged and
+//     NOT added again.
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 
@@ -203,7 +204,7 @@ export function computeMonthPay(staff, month, ctx) {
   const premiums = sum("premium");
   const bonuses = sum("bonus");
   const deductions = sum("deduction");
-  const claims = markClaimDuplicates(ctx.items ?? [], ctx.claims ?? []);
+  const claims = markClaimDuplicates([...(ctx.items ?? []), ...(ctx.prevBonusItems ?? [])], ctx.claims ?? []);
   const counted = claims.filter((c) => !c.duplicate_of_item_id);
   const claimBonuses = counted.reduce((s, c) => s + Number(c.amount_amd), 0);
   const claimsPaid = counted.filter((c) => c.status === "paid").reduce((s, c) => s + Number(c.amount_amd), 0);
@@ -237,8 +238,8 @@ export function computeMonthPay(staff, month, ctx) {
   };
 }
 
-// Each claim gets duplicate_of_item_id: the id of a manual "bonus" item of the same month with the same amount (the person is the same by
-// construction: both lists are one person's month), or null. One manual item covers at most one claim, so two equal claims and one manual
+// Each claim gets duplicate_of_item_id: the id of a manual "bonus" item with the same amount (the person is the same by construction: both
+// lists are one person's; the items are this month's and the previous month's bonuses), or null. One manual item covers at most one claim, so two equal claims and one manual
 // item leave one claim counted.
 export function markClaimDuplicates(items, claims) {
   const free = items.filter((i) => i.kind === "bonus").map((i) => ({ id: i.id, amount: Math.round(Number(i.amount_amd)) }));
@@ -248,6 +249,11 @@ export function markClaimDuplicates(items, claims) {
     return { ...c, duplicate_of_item_id: dup };
   });
 }
+
+const prevMonth = (month) => {
+  const [y, m] = month.split("-").map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+};
 
 // ---- loaders ---------------------------------------------------------------------------------------------------------------
 
@@ -347,13 +353,14 @@ export async function claimsOf(staff, month, db = pool) {
 }
 
 export async function payForStaff(staff, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null } = {}) {
-  const [marks, visits, commissionBase, items, paid, claims] = await Promise.all([
+  const [marks, visits, commissionBase, items, paid, claims, prevItems] = await Promise.all([
     marksOf(staff.id, month, db),
     staff.visit_based ? visitsOf(staff.user_id, month, db) : new Map(),
     commissionBaseOf(staff, month, db),
     itemsOf(staff.id, month, db),
     paidOf(staff, month, db, lines),
     claimsOf(staff, month, db),
+    itemsOf(staff.id, prevMonth(month), db),
   ]);
   const pay = computeMonthPay(staff, month, {
     today,
@@ -364,6 +371,8 @@ export async function payForStaff(staff, month, { settings, holidays, today = ye
     commissionBase,
     items,
     claims,
+    // a claim is matched against this month's manual bonuses first, then last month's (one item holds at most one claim of this month)
+    prevBonusItems: prevItems.filter((i) => i.kind === "bonus"),
     paid: paid.paid,
   });
   return { ...pay, items, payments: paid.count };

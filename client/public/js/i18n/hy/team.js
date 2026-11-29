@@ -312,6 +312,7 @@ export const hyTeam = {
     st_history_empty: "Վարձի փոփոխություններ դեռ չկան",
     st_delete_item_title: "Հեռացնե՞լ այս տողը",
     st_reason: "Պատճառ",
+    st_change_reason: "Վարձի փոփոխության պատճառ (ըստ ցանկության, պահվում է Պատմությունում)",
     st_yes: "Այո",
     st_no: "Ոչ",
     st_hist_a_person_created: "Ավելացվել է անձնակազմում",

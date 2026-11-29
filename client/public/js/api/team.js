@@ -65,6 +65,6 @@ export const teamApi = {
   deleteStaffPerson: (id) => request(`/staff/people/${id}`, { method: "DELETE" }),
   markStaffDay: (id, day, data) => json(`/staff/people/${id}/days/${day}`, "PUT", data),
   addStaffItem: (id, data) => json(`/staff/people/${id}/items`, "POST", data),
-  deleteStaffItem: (itemId, reason = "") => request(`/staff/items/${itemId}${reason ? `?reason=${encodeURIComponent(reason)}` : ""}`, { method: "DELETE" }),
+  deleteStaffItem: (itemId, reason = "") => json(`/staff/items/${itemId}`, "DELETE", { reason }),
   getStaffHistory: (id) => request(`/staff/people/${id}/history`, { fresh: true }),
 };

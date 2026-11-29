@@ -4,8 +4,11 @@
 // "History" sheet (seesStaffHistory). Writes run inside the caller's transaction, so a change and its log line are saved together or not at all.
 import { pool } from "../db/pool.js";
 
-// The person's fields that change what they are paid: a change to any of them is logged. Name, position, boss, notes and the birthday are not pay.
+// The person's fields that change what they are paid: a change to any of them is logged. The login decides which visits and bonus claims
+// count, the position which Cashflow salary rows are theirs. Name, boss, notes and the birthday are not pay.
 export const PAY_FIELDS = [
+  "user_id",
+  "position",
   "fixed_salary_amd",
   "commission_basis",
   "commission_pct",
@@ -54,6 +57,21 @@ export async function logStaffChange(db, { staffId = null, staffName = null, act
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT name FROM users WHERE id = $8))`,
     [staffId, staffName, action, itemId, before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null, cleanReason(reason), actor?.id ?? null]
   );
+}
+
+export async function staffNameOf(db, staffId) {
+  const { rows } = await db.query("SELECT name FROM staff_members WHERE id = $1", [staffId]);
+  return rows[0]?.name ?? null;
+}
+
+// Every pay item of a person, removed ones included: written into the log when the person is deleted (the items go with the person's row).
+export async function allItemsOf(db, staffId) {
+  const { rows } = await db.query(
+    `SELECT id, kind, amount_amd::float8 AS amount_amd, to_char(month, 'YYYY-MM') AS month, note, deleted_at IS NOT NULL AS removed
+     FROM staff_pay_items WHERE staff_id = $1 ORDER BY month, id`,
+    [staffId]
+  );
+  return rows;
 }
 
 // Newest first. Company-wide rule changes (staff_id NULL) are shown on every person's history: they change everybody's pay.

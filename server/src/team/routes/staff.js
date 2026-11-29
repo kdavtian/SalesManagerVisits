@@ -8,7 +8,7 @@ import { seesAllStaff, canManageStaff, canSetStaffRules, seesCompanyStructure, s
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { isRealBirthday } from "../birthdays.js";
 import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines } from "../../money/payroll.js";
-import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason } from "../staffAudit.js";
+import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf } from "../staffAudit.js";
 
 export const staffRouter = Router();
 staffRouter.use(requireAuth);
@@ -220,9 +220,10 @@ staffRouter.delete("/people/:id", async (req, res) => {
   if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   const id = Number(req.params.id);
   const found = await inTransaction(async (db) => {
+    const items = await allItemsOf(db, id); // removed with the person's row (ON DELETE CASCADE): kept here, in the log
     const { rows } = await db.query(`DELETE FROM staff_members WHERE id = $1 RETURNING ${PERSON_COLS}`, [id]);
     if (!rows[0]) return false;
-    await logStaffChange(db, { staffId: id, staffName: rows[0].name, action: "person_deleted", before: payFieldsOf(rows[0]), reason: req.body?.reason, actor: req.user });
+    await logStaffChange(db, { staffId: id, staffName: rows[0].name, action: "person_deleted", before: { ...payFieldsOf(rows[0]), items }, reason: req.body?.reason, actor: req.user });
     return true;
   });
   found ? res.json({ ok: true }) : res.status(404).json({ error: "Not found" });
@@ -365,7 +366,3 @@ staffRouter.get("/people/:id/history", async (req, res) => {
   res.json({ entries: await staffHistory(id) });
 });
 
-async function nameOf(db, staffId) {
-  const { rows } = await db.query("SELECT name FROM staff_members WHERE id = $1", [staffId]);
-  return rows[0]?.name ?? null;
-}

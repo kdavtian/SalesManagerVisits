@@ -43,7 +43,7 @@ function histValue(k, v) {
 const HIST_FIELD_KEY = {
   fixed_salary_amd: "st_fixed_salary", commission_basis: "st_commission_basis", commission_pct: "st_commission_pct", commission_channels: "st_commission_channels",
   commission_excluded: "st_commission_excluded", visit_based: "st_visit_based", min_visit_pct: "st_min_visit", paid_dayoffs_per_month: "st_dayoffs",
-  pay_keys: "st_pay_keys", start_date: "st_start", end_date: "st_end", active: "st_active",
+  pay_keys: "st_pay_keys", start_date: "st_start", end_date: "st_end", active: "st_active", user_id: "st_login", position: "st_position",
 };
 const histField = (k) => (HIST_FIELD_KEY[k] ? t(HIST_FIELD_KEY[k]) : k);
 function historyEntry(e) {
@@ -384,6 +384,7 @@ async function renderMain(root, navigate, month0, access, tab0) {
         <label>${t("st_start")}<input name="start_date" type="date" value="${v.start_date ?? ""}" /></label>
         <label>${t("st_end")}<input name="end_date" type="date" value="${v.end_date ?? ""}" /></label>
         <label class="checkbox-row"><input type="checkbox" name="active" ${v.active ? "checked" : ""} /> ${t("st_active")}</label>
+        ${p ? `<label>${t("st_change_reason")}<input name="reason" maxlength="300" /></label>` : ""}
         <p class="form-error" id="st-form-error" hidden></p>
         <div class="sheet-actions">
           <button type="button" class="btn" id="st-cancel">${t("cancel")}</button>
@@ -437,6 +438,8 @@ async function renderMain(root, navigate, month0, access, tab0) {
         start_date: f.get("start_date") || null,
         end_date: f.get("end_date") || null,
         active: f.get("active") === "on",
+        // why pay changed: kept in the person's History (plan 1.8); ignored when nothing pay-related changes
+        reason: f.get("reason") || undefined,
       };
       const btn = e.target.querySelector('button[type="submit"]');
       btn.disabled = true;

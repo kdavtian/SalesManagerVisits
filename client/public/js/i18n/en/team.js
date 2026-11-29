@@ -315,6 +315,7 @@ export const enTeam = {
     st_history_empty: "No pay changes recorded yet",
     st_delete_item_title: "Remove this item?",
     st_reason: "Reason",
+    st_change_reason: "Reason for a pay change (optional, kept in History)",
     st_yes: "Yes",
     st_no: "No",
     st_hist_a_person_created: "Added to staff",

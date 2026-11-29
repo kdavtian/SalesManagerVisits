@@ -99,7 +99,7 @@ test("a removed item is kept (hidden from pay, logged with the reason); a second
   assert.equal(add.status, 201);
   assert.equal((await api("admin", `/people/${staffId}/pay?month=${MONTH}`)).data.premiums, 30000);
   assert.equal((await api("director", `/items/${add.data.id}?reason=x`, "DELETE")).status, 403);
-  assert.equal((await api("accountant", `/items/${add.data.id}?reason=${encodeURIComponent("typed twice")}`, "DELETE")).status, 200);
+  assert.equal((await api("accountant", `/items/${add.data.id}`, "DELETE", { reason: "typed twice" })).status, 200);
   assert.equal((await api("accountant", `/items/${add.data.id}`, "DELETE")).status, 404, "already removed");
   assert.equal((await api("admin", `/people/${staffId}/pay?month=${MONTH}`)).data.premiums, 0, "hidden from the month");
   const { rows } = await pool.query("SELECT deleted_at IS NOT NULL AS gone, delete_reason, deleted_by FROM staff_pay_items WHERE id = $1", [add.data.id]);
@@ -161,8 +161,13 @@ test("approved / paid bonus claims show in payroll in the month they were approv
   await pool.query("UPDATE bonus_reward_claims SET approved_at = '2026-10-31T21:30:00Z' WHERE id = $1", [c1]); // 01:30 on 1 Nov in Yerevan
   assert.equal((await api("admin", `/people/${staffId}/pay?month=${MONTH}`)).data.bonus_claims.length, 0);
   assert.equal((await api("admin", `/people/${staffId}/pay?month=2026-11`)).data.bonus_claims.length, 1);
+  // November's claim and October's hand-typed bonus of the same amount: the challenge month typed before the approval -- not twice
+  let nov = (await api("admin", `/people/${staffId}/pay?month=2026-11`)).data;
+  assert.equal(nov.bonus_claims[0].duplicate_of_item_id, manual.data.id);
+  assert.equal(nov.claim_bonuses, 0);
   await pool.query("UPDATE bonus_reward_claims SET status = 'awaiting_validation' WHERE id = $1", [c1]);
-  assert.equal((await api("admin", `/people/${staffId}/pay?month=2026-11`)).data.bonus_claims.length, 0);
+  nov = (await api("admin", `/people/${staffId}/pay?month=2026-11`)).data;
+  assert.equal(nov.bonus_claims.length, 0);
 });
 
 test("deleting a person keeps their pay history", async () => {
@@ -170,4 +175,17 @@ test("deleting a person keeps their pay history", async () => {
   const { rows } = await pool.query("SELECT action FROM staff_audit WHERE staff_id = $1 ORDER BY id", [staffId]);
   assert.ok(rows.length >= 4);
   assert.equal(rows.at(-1).action, "person_deleted");
+  // the person's items (removed ones too) go with the person's row, so they are written into the log first
+  const { rows: [last] } = await pool.query("SELECT before FROM staff_audit WHERE staff_id = $1 AND action = 'person_deleted'", [staffId]);
+  assert.ok(last.before.items.some((i) => i.kind === "premium" && i.amount_amd === 30000 && i.removed === true));
+  assert.ok(last.before.items.some((i) => i.kind === "bonus" && i.amount_amd === 20000 && i.removed === false));
+});
+
+test("a login or position change is logged as a pay change (it decides which visits, claims and salary rows count)", async () => {
+  const created = await api("admin", "/people", "POST", { name: "ITest Audit Two", position: "ITestAudit P1", fixed_salary_amd: 100000 });
+  const id = created.data.id;
+  assert.equal((await api("admin", `/people/${id}`, "PUT", { position: "ITestAudit P2", user_id: director.id })).status, 200);
+  const e = (await api("admin", `/people/${id}/history`)).data.entries.find((x) => x.action === "pay_settings_changed");
+  assert.deepEqual(e.after, { user_id: director.id, position: "ITestAudit P2" });
+  await api("admin", `/people/${id}`, "DELETE");
 });
