@@ -678,6 +678,10 @@ export function canSetStaffRules(role) {
 export function seesStaffHistory(role) {
   return role === "admin" || role === "ceo";
 }
+// "Not a duplicate" on a bonus claim payroll flagged as typed by hand too (owner, 2026-11-29): admin and the CEO.
+export function marksClaimNotDuplicate(role) {
+  return role === "admin" || role === "ceo";
+}
 
 // Potential Customer classification (owner, 2026-10-24). Management sets any customer's level; a sales manager only their own customers.
 // Resolving the "counterfeit products" restriction is a management decision.

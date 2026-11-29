@@ -153,6 +153,27 @@ test("approved / paid bonus claims show in payroll in the month they were approv
   assert.equal(pay.paid_claims, 20000, "the recorded payout still counts as paid (Codex review)");
   assert.equal(pay.balance, before.balance, "a paid duplicate is not shown as owed again");
 
+  // "Not a duplicate" (owner, 2026-11-29): admin / CEO only; the claim then counts on top of the manual bonus; logged; can be undone
+  const mark = (who, value, reason) => api(who, `/claims/${c1}/not-duplicate`, "PUT", { not_duplicate: value, reason });
+  for (const who of ["accountant", "director", "rep"]) assert.equal((await mark(who, true)).status, 403, who);
+  assert.equal((await api("admin", "/claims/999999999/not-duplicate", "PUT", { not_duplicate: true })).status, 404);
+  assert.equal((await api("admin", `/claims/${c1}/not-duplicate`, "PUT", { not_duplicate: "yes" })).status, 400);
+  assert.equal((await api("admin", `/people/${staffId}/pay?month=${MONTH}`)).data.can_mark_claims, true);
+  assert.equal((await api("accountant", `/people/${staffId}/pay?month=${MONTH}`)).data.can_mark_claims, false);
+  assert.equal((await mark("ceo", true, "Q3 bonus and the challenge are two bonuses")).status, 200);
+  let marked = (await api("admin", `/people/${staffId}/pay?month=${MONTH}`)).data;
+  assert.equal(marked.bonus_claims[0].duplicate_of_item_id, null);
+  assert.equal(marked.bonus_claims[0].payroll_not_duplicate, true);
+  assert.equal(marked.claim_bonuses, 20000);
+  assert.equal(marked.total, before.total + 40000, "the manual bonus and the claim both count");
+  const logged = (await history()).find((e) => e.action === "claim_not_duplicate");
+  assert.deepEqual([logged.after.claim_id, logged.after.not_duplicate, logged.reason], [c1, true, "Q3 bonus and the challenge are two bonuses"]);
+  assert.equal((await mark("admin", false)).status, 200);
+  marked = (await api("admin", `/people/${staffId}/pay?month=${MONTH}`)).data;
+  assert.equal(marked.bonus_claims[0].duplicate_of_item_id, manual.data.id, "undone: a duplicate again");
+  assert.equal(marked.total, before.total + 20000);
+  assert.ok((await history()).some((e) => e.action === "claim_duplicate_again"));
+
   // the payroll list carries the same numbers
   const list = (await api("admin", `/payroll?month=${MONTH}`)).data;
   const row = list.rows.find((r) => r.id === staffId);

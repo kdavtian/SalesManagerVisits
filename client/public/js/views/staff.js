@@ -55,6 +55,8 @@ function historyEntry(e) {
   } else if (e.action === "item_added" || e.action === "item_deleted") {
     const it = e.action === "item_added" ? a : b;
     lines = [`${escapeHtml(histValue("kind", it.kind))} · <strong>${it.kind === "deduction" ? "−" : ""}${escapeHtml(nf(it.amount_amd))}</strong> · ${escapeHtml(it.month ?? "")}${it.note ? ` · ${escapeHtml(it.note)}` : ""}`];
+  } else if (e.action === "claim_not_duplicate" || e.action === "claim_duplicate_again") {
+    lines = [`${escapeHtml(t("st_claim"))} · <strong>${escapeHtml(nf(a.amount_amd))}</strong>`];
   } else if (e.action === "person_created" || e.action === "person_deleted") {
     const p = e.action === "person_created" ? a : b;
     lines = [`${histField("fixed_salary_amd")}: <strong>${escapeHtml(histValue("fixed_salary_amd", p.fixed_salary_amd))}</strong>${p.commission_basis && p.commission_basis !== "none" ? ` · ${histField("commission_pct")}: ${escapeHtml(histValue("commission_pct", p.commission_pct))}` : ""}`];
@@ -522,7 +524,7 @@ async function renderPerson(root, navigate, id, month0, access) {
         <h2 class="section-title">${t("st_items")}</h2>
         <div id="st-items">${d.items.map((i) => `<div class="st-line"><span>${t(`st_item_${i.kind}`)}${i.note ? ` <small class="muted">${escapeHtml(i.note)}</small>` : ""}</span>
           <strong>${i.kind === "deduction" ? "−" : ""}${nf(i.amount_amd)}${d.can_manage ? ` <button type="button" class="st-x" data-del="${i.id}" aria-label="${escapeHtml(t("delete"))}">×</button>` : ""}</strong></div>`).join("")}
-          ${(d.bonus_claims ?? []).map(claimLine).join("")}</div>
+          ${(d.bonus_claims ?? []).map((c) => claimLine(c, d.can_mark_claims)).join("")}</div>
         ${d.can_manage ? `<button type="button" class="btn btn-block" id="st-add-item">${t("st_add_item")}</button>` : ""}
         ${d.can_see_history ? `<button type="button" class="btn btn-block" id="st-history">${t("st_history")}</button>` : ""}
         <p class="form-error" id="st-error" hidden></p>
@@ -531,12 +533,20 @@ async function renderPerson(root, navigate, id, month0, access) {
   }
 
   // A bonus-challenge claim (plan 1.8): read-only, from the claim; a probable duplicate of a manual bonus is flagged and not counted.
-  function claimLine(c) {
+  // Admin / CEO (canMark) can say "not a duplicate" (owner, 2026-11-29): the claim then counts, and the mark can be undone.
+  function claimLine(c, canMark) {
     const dup = c.duplicate_of_item_id;
     const sub = [c.title, t(`st_claim_${c.status}`)].filter(Boolean).map(escapeHtml).join(" · ");
+    const action = !canMark
+      ? ""
+      : dup
+        ? `<button type="button" class="st-claim-btn" data-notdup="${c.id}">${escapeHtml(t("st_claim_not_duplicate"))}</button>`
+        : c.payroll_not_duplicate
+          ? `<button type="button" class="st-claim-btn" data-dupagain="${c.id}">${escapeHtml(t("st_claim_undo_not_duplicate"))}</button>`
+          : "";
     return `<div class="st-line st-claim${dup ? " st-claim-dup" : ""}" data-claim="${c.id}"><span>${t("st_claim")} <small class="muted">${sub}</small>${
       dup ? `<small class="st-claim-flag">${escapeHtml(t("st_claim_duplicate"))}</small>` : ""
-    }</span><strong>${dup ? `<s>${nf(c.amount_amd)}</s>` : nf(c.amount_amd)}</strong></div>`;
+    }${c.payroll_not_duplicate ? `<small class="muted">${escapeHtml(t("st_claim_marked_separate"))}</small>` : ""}${action}</span><strong>${dup ? `<s>${nf(c.amount_amd)}</s>` : nf(c.amount_amd)}</strong></div>`;
   }
 
   const weekday = (n) => {
@@ -581,6 +591,19 @@ async function renderPerson(root, navigate, id, month0, access) {
     root.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => openDeleteSheet(d.items.find((i) => String(i.id) === b.dataset.del))));
     root.querySelector("#st-add-item")?.addEventListener("click", () => openItemSheet(fail));
     root.querySelector("#st-history")?.addEventListener("click", () => openHistorySheet(d.person));
+    root.querySelectorAll("[data-notdup]").forEach((b) => b.addEventListener("click", () => openNotDuplicateSheet(d.bonus_claims.find((c) => String(c.id) === b.dataset.notdup))));
+    root.querySelectorAll("[data-dupagain]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        try {
+          await api.setClaimNotDuplicate(b.dataset.dupagain, false);
+          paint();
+        } catch (err) {
+          b.disabled = false;
+          fail(err);
+        }
+      })
+    );
   }
 
   function openDaySheet(d, day) {
@@ -643,6 +666,39 @@ async function renderPerson(root, navigate, id, month0, access) {
         paint();
       } catch (err) {
         const el = overlay.querySelector("#st-del-error");
+        el.textContent = err.message;
+        el.hidden = false;
+        btn.disabled = false;
+      }
+    });
+  }
+
+  // "Not a duplicate": asks first (the claim will be paid on top of the hand-typed bonus), with an optional reason kept in History.
+  function openNotDuplicateSheet(claim) {
+    if (!claim) return;
+    const overlay = openSheet(`
+      <h2>${t("st_claim_not_duplicate_title")}</h2>
+      <p>${t("st_claim")} · <strong>${nf(claim.amount_amd)}</strong>${claim.title ? ` <small class="muted">${escapeHtml(claim.title)}</small>` : ""}</p>
+      <p class="muted st-small">${t("st_claim_not_duplicate_hint")}</p>
+      <form id="st-notdup-form" class="st-form">
+        <label>${t("st_reason")}<input name="reason" maxlength="300" /></label>
+        <p class="form-error" id="st-notdup-error" hidden></p>
+        <div class="sheet-actions">
+          <button type="button" class="btn" id="st-notdup-cancel">${t("cancel")}</button>
+          <button type="submit" class="btn btn-primary">${t("st_claim_not_duplicate")}</button>
+        </div>
+      </form>`);
+    overlay.querySelector("#st-notdup-cancel").addEventListener("click", () => overlay.remove());
+    overlay.querySelector("#st-notdup-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('[type="submit"]');
+      btn.disabled = true;
+      try {
+        await api.setClaimNotDuplicate(claim.id, true, new FormData(e.target).get("reason") ?? "");
+        overlay.remove();
+        paint();
+      } catch (err) {
+        const el = overlay.querySelector("#st-notdup-error");
         el.textContent = err.message;
         el.hidden = false;
         btn.disabled = false;

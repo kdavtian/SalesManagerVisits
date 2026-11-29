@@ -59,6 +59,29 @@ export async function logStaffChange(db, { staffId = null, staffName = null, act
   );
 }
 
+// Sets a claim's "not a duplicate" mark and logs it on the person whose login holds the claim. Returns false when the claim is unknown.
+export async function setClaimNotDuplicate(db, claimId, value, { reason = null, actor }) {
+  const { rows } = await db.query("SELECT id, user_id, amount_amd, payroll_not_duplicate FROM bonus_reward_claims WHERE id = $1 FOR UPDATE", [claimId]);
+  const c = rows[0];
+  if (!c) return false;
+  if (c.payroll_not_duplicate === value) return true;
+  await db.query(
+    "UPDATE bonus_reward_claims SET payroll_not_duplicate = $2, payroll_not_duplicate_by = $3, payroll_not_duplicate_at = now() WHERE id = $1",
+    [claimId, value, actor?.id ?? null]
+  );
+  const { rows: people } = await db.query("SELECT id, name FROM staff_members WHERE user_id = $1", [c.user_id]);
+  await logStaffChange(db, {
+    staffId: people[0]?.id ?? null,
+    staffName: people[0]?.name ?? null,
+    action: value ? "claim_not_duplicate" : "claim_duplicate_again",
+    before: { claim_id: c.id, amount_amd: Number(c.amount_amd), not_duplicate: c.payroll_not_duplicate },
+    after: { claim_id: c.id, amount_amd: Number(c.amount_amd), not_duplicate: value },
+    reason,
+    actor,
+  });
+  return true;
+}
+
 export async function staffNameOf(db, staffId) {
   const { rows } = await db.query("SELECT name FROM staff_members WHERE id = $1", [staffId]);
   return rows[0]?.name ?? null;

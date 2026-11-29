@@ -211,3 +211,5 @@
 .st-hist-item { padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; font-size: 0.86rem; display: flex; flex-direction: column; gap: 2px; }
 .st-hist-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .st-hist-line { overflow-wrap: anywhere; }
+.st-claim-btn { display: inline-flex; align-items: center; min-height: 44px; margin-top: 2px; padding: 0 2px; border: 0; background: none;
+  color: var(--accent); font: inherit; font-size: 0.85rem; text-decoration: underline; cursor: pointer; }

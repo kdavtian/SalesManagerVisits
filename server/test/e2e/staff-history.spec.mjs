@@ -69,6 +69,28 @@ test("bonus claims in the month, remove with a reason, the History sheet (admin)
     if (SHOTS) await page.locator("#st-items").screenshot({ path: `${SHOTS}/items-claims-hy-${width}.png` });
   }
 
+  // "Not a duplicate" (owner, 2026-11-29): the admin says the claim is a separate bonus; it then counts, and can be undone
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await openPerson(page, s.id, "hy");
+    await page.locator(".st-claim [data-notdup]").click();
+    await expect(page.locator("#st-notdup-form")).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/not-duplicate-sheet-hy-${width}.png` });
+    await page.locator("#st-notdup-cancel").click();
+  }
+  await page.locator(".st-claim [data-notdup]").click();
+  await page.locator('#st-notdup-form [name="reason"]').fill("Երկու տարբեր բոնուս");
+  await page.locator('#st-notdup-form button[type="submit"]').click();
+  await expect(page.locator(".st-claim")).not.toHaveClass(/st-claim-dup/);
+  await expect(page.locator(".st-claim [data-dupagain]")).toBeVisible();
+  if (SHOTS) await page.locator("#st-items").screenshot({ path: `${SHOTS}/items-not-duplicate-hy-320.png` });
+  const { rows: [nd] } = await pool.query("SELECT payroll_not_duplicate FROM bonus_reward_claims WHERE round_id = $1", [roundId]);
+  expect(nd.payroll_not_duplicate).toBe(true);
+  await page.locator(".st-claim [data-dupagain]").click();
+  await expect(page.locator(".st-claim")).toHaveClass(/st-claim-dup/);
+
   // remove the premium: a sheet asks first, with a reason
   await page.setViewportSize({ width: 390, height: 844 });
   const premiumRow = page.locator("#st-items .st-line", { hasText: "30,000" });
@@ -104,4 +126,5 @@ test("bonus claims in the month, remove with a reason, the History sheet (admin)
   await openPerson(page, s.id, "en");
   await expect(page.locator("#st-add-item")).toBeVisible();
   await expect(page.locator("#st-history")).toHaveCount(0);
+  await expect(page.locator(".st-claim [data-notdup]")).toHaveCount(0);
 });

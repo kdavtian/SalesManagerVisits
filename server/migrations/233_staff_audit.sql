@@ -21,3 +21,9 @@ CREATE INDEX IF NOT EXISTS staff_audit_staff_idx ON staff_audit (staff_id, creat
 ALTER TABLE staff_pay_items ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 ALTER TABLE staff_pay_items ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
 ALTER TABLE staff_pay_items ADD COLUMN IF NOT EXISTS delete_reason TEXT;
+
+-- "Not a duplicate" (owner, 2026-11-29): admin / CEO mark a flagged bonus claim as a separate real bonus, so payroll counts it even when a
+-- hand-typed bonus of the same amount exists. The mark and its undo are logged in staff_audit.
+ALTER TABLE bonus_reward_claims ADD COLUMN IF NOT EXISTS payroll_not_duplicate BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE bonus_reward_claims ADD COLUMN IF NOT EXISTS payroll_not_duplicate_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE bonus_reward_claims ADD COLUMN IF NOT EXISTS payroll_not_duplicate_at TIMESTAMPTZ;

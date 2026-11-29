@@ -4,11 +4,11 @@
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { seesAllStaff, canManageStaff, canSetStaffRules, seesCompanyStructure, seesStaffHistory } from "../../shared/roles.js";
+import { seesAllStaff, canManageStaff, canSetStaffRules, seesCompanyStructure, seesStaffHistory, marksClaimNotDuplicate } from "../../shared/roles.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { isRealBirthday } from "../birthdays.js";
 import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines } from "../../money/payroll.js";
-import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf } from "../staffAudit.js";
+import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf, setClaimNotDuplicate } from "../staffAudit.js";
 
 export const staffRouter = Router();
 staffRouter.use(requireAuth);
@@ -284,7 +284,7 @@ staffRouter.get("/people/:id/pay", async (req, res) => {
   const person = scope.rows.find((r) => r.id === id);
   const month = monthOf(String(req.query.month ?? ""));
   const pay = await payForStaff(person, month);
-  res.json({ person, can_mark: canMarkFor(req.user, scope, id), can_manage: canManageStaff(req.user.role), can_see_history: seesStaffHistory(req.user.role), min_visit_pct: person.min_visit_pct ?? (await getStaffSettings()).min_visit_pct, ...pay });
+  res.json({ person, can_mark: canMarkFor(req.user, scope, id), can_manage: canManageStaff(req.user.role), can_see_history: seesStaffHistory(req.user.role), can_mark_claims: marksClaimNotDuplicate(req.user.role), min_visit_pct: person.min_visit_pct ?? (await getStaffSettings()).min_visit_pct, ...pay });
 });
 
 // Mark (or clear, status = null) one day.
@@ -355,6 +355,16 @@ staffRouter.delete("/items/:itemId", async (req, res) => {
     });
     return true;
   });
+  found ? res.json({ ok: true }) : res.status(404).json({ error: "Not found" });
+});
+
+// "Not a duplicate" (owner, 2026-11-29): admin / CEO mark a flagged bonus claim as a separate real bonus (true) or undo it (false).
+staffRouter.put("/claims/:claimId/not-duplicate", async (req, res) => {
+  if (!marksClaimNotDuplicate(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const claimId = Number(req.params.claimId);
+  const value = req.body?.not_duplicate;
+  if (!Number.isInteger(claimId) || typeof value !== "boolean") return res.status(400).json({ error: "A claim and a boolean not_duplicate are required" });
+  const found = await inTransaction((db) => setClaimNotDuplicate(db, claimId, value, { reason: cleanReason(req.body?.reason), actor: req.user }));
   found ? res.json({ ok: true }) : res.status(404).json({ error: "Not found" });
 });
 

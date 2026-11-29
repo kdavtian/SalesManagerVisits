@@ -244,9 +244,11 @@ export function computeMonthPay(staff, month, ctx) {
 // Each claim gets duplicate_of_item_id: the id of a manual "bonus" item with the same amount (the person is the same by construction: both
 // lists are one person's; the items are this month's and the previous month's bonuses), or null. One manual item covers at most one claim, so two equal claims and one manual
 // item leave one claim counted.
+// A claim admin / the CEO marked "not a duplicate" (payroll_not_duplicate) is always counted and holds no item.
 export function markClaimDuplicates(items, claims) {
   const free = items.filter((i) => i.kind === "bonus").map((i) => ({ id: i.id, amount: Math.round(Number(i.amount_amd)) }));
   return claims.map((c) => {
+    if (c.payroll_not_duplicate) return { ...c, duplicate_of_item_id: null };
     const k = free.findIndex((i) => i.amount === Math.round(Number(c.amount_amd)));
     const dup = k >= 0 ? free.splice(k, 1)[0].id : null;
     return { ...c, duplicate_of_item_id: dup };
@@ -362,7 +364,7 @@ export async function itemsOf(staffId, month, db = pool) {
 export async function claimsOf(staff, month, db = pool) {
   if (!staff.user_id) return [];
   const { rows } = await db.query(
-    `SELECT c.id, c.amount_amd::float8 AS amount_amd, c.status, c.approved_at, c.paid_at, c.payment_reference, t.title
+    `SELECT c.id, c.amount_amd::float8 AS amount_amd, c.status, c.approved_at, c.paid_at, c.payment_reference, t.title, c.payroll_not_duplicate
      FROM bonus_reward_claims c
      JOIN bonus_challenge_rounds r ON r.id = c.round_id
      JOIN bonus_challenge_templates t ON t.id = r.template_id
