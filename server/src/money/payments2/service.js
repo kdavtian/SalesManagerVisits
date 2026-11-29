@@ -7,6 +7,22 @@ export async function getCutover(db = pool) {
   return rows[0]?.d ?? "2026-11-01";
 }
 
+// One books-track run at a time (the 10-minute job, the admin's "run now", the run right after an Excel push): two overlapping runs could
+// book the same payment twice or reopen one the other just booked. Waits for a run in progress, then runs `fn`.
+export async function withBooksLock(fn, db = pool) {
+  const lock = await db.connect();
+  try {
+    await lock.query("SELECT pg_advisory_lock(hashtext('payments_books_track'))");
+    try {
+      return await fn();
+    } finally {
+      await lock.query("SELECT pg_advisory_unlock(hashtext('payments_books_track'))").catch(() => {});
+    }
+  } finally {
+    lock.release();
+  }
+}
+
 export async function isLive(db = pool) {
   const { rows } = await db.query("SELECT payments_v2_live FROM app_settings WHERE id = 1");
   return Boolean(rows[0]?.payments_v2_live);

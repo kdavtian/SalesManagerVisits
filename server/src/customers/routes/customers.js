@@ -1325,7 +1325,7 @@ customersRouter.get("/:id/payments-received", async (req, res) => {
     const ts = new Date(p.date).getTime();
     const findLine = () => unmatched.find((e) => !e.used && e.amount === Number(p.amount_amd) && Math.abs(e.ts - ts) <= 5 * DAY);
     // the books track only hides a payment when the Excel rows are on this list (a viewer who does not see them keeps the app row)
-    const state = excelStateOf({ booksBooked: excel.length ? p.books_booked : null, oldRule: () => Boolean(findLine()) });
+    const state = excelStateOf({ fromErp: Boolean(p.approved_from_erp) && excel.length > 0, booksBooked: excel.length ? p.books_booked : null, oldRule: () => Boolean(findLine()) }, { forMoney: true });
     if (state.inExcel) {
       const line = findLine();
       if (line) line.used = true;

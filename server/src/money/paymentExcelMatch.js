@@ -10,7 +10,12 @@
 //      The books track accepts sums: one Excel row = several payments (30,000 + 20,000 booked as one 50,000 row) or the reverse.
 //   3. otherwise (payments before the cutover, a payment the bridge has not copied yet, a copy voided by a person, a stale Cash table):
 //      the OLD rule -- the workbook's cashflow (erp_cashflow_lines) has a row for the same customer, the same amount, within 5 days.
-// The SQL below (`p` = the alias of payments) and excelStateOf() in JS are the same rule; liveDebt.js uses the JS one.
+// The SQL below (`p` = the alias of payments) and excelStateOf() in JS are the same rule.
+// MONEY (live debt, the credit check, KAD OS "unrecorded", the card's "Payments received"): excelStateOf(..., { forMoney: true }) counts a
+// payment as in the Excel when EITHER copy of the workbook holds it (books track booked OR the old rule). The Excel debt comes with the
+// cashflow lines in one sync, while the books track reads the Cash table (another push) and re-runs after it, so for a few minutes, or
+// while the Cash push is late, it can still say "open" for money the debt already holds: subtracting it then would subtract it twice
+// (owner: "nothing double-subtracts"). The grouped case still counts once: 30,000 + 20,000 booked as one 50,000 row is booked.
 // A payment younger than 3 days is not called missing yet.
 export const EXCEL_GRACE_DAYS = 3;
 export const EXCEL_MATCH_DAYS = 5;
@@ -23,7 +28,7 @@ const CUTOVER_SQL = "COALESCE((SELECT s.payments_cutover FROM app_settings s WHE
 // Step 2: true = booked, false = open, NULL = the books track has no result for this payment (then step 3 decides).
 export const BOOKS_BOOKED_SQL = `(SELECT bk.books_state <> 'open' FROM customer_payments bk
     WHERE bk.legacy_payment_id = p.id AND bk.voided_at IS NULL AND bk.pay_day >= ${CUTOVER_SQL}
-      AND (bk.books_state <> 'open' OR (SELECT MAX(ce.entry_date) FROM cash_entries ce WHERE ce.origin = 'excel') >= bk.pay_day))`;
+      AND (bk.books_state <> 'open' OR (SELECT MAX(ce.entry_date) FROM cash_entries ce WHERE ce.origin = 'excel' AND ce.entry_date <= (now() AT TIME ZONE 'Asia/Yerevan')::date) >= bk.pay_day))`;
 export const IN_EXCEL_SQL = `(COALESCE(p.approved_from_erp, false) OR COALESCE(${BOOKS_BOOKED_SQL}, ${OLD_RULE_IN_EXCEL_SQL}))`;
 export const DAYS_OLD_SQL = `((now() AT TIME ZONE 'Asia/Yerevan')::date - ${PAYMENT_DAY})`;
 // "Not in Excel": recorded in the app, older than the grace days, and the workbook still shows nothing like it. ONE condition for the
@@ -35,10 +40,14 @@ export const EXCEL_MISSING_SQL = `(p.status <> 'rejected' AND p.erp_customer_id_
  *   fromErp     payments.approved_from_erp
  *   booksBooked BOOKS_BOOKED_SQL's value (true / false / null)
  *   oldRule     () => boolean, the old one-line-per-payment match, only asked when the books track has no result
+ *   forMoney    true for the live debt and anything that adds money up: the old rule is also asked when the books track says open, and
+ *               either "in the Excel" wins (never subtract or list twice what the Excel debt already holds; see above)
  * Returns { inExcel, by: 'erp' | 'books' | 'old_rule' }.
  */
-export function excelStateOf({ fromErp = false, booksBooked = null, oldRule }) {
+export function excelStateOf({ fromErp = false, booksBooked = null, oldRule }, { forMoney = false } = {}) {
   if (fromErp) return { inExcel: true, by: "erp" };
-  if (booksBooked === true || booksBooked === false) return { inExcel: booksBooked, by: "books" };
+  if (booksBooked === true) return { inExcel: true, by: "books" };
+  if (booksBooked === false && !forMoney) return { inExcel: false, by: "books" };
+  if (booksBooked === false) return Boolean(oldRule?.()) ? { inExcel: true, by: "old_rule" } : { inExcel: false, by: "books" };
   return { inExcel: Boolean(oldRule?.()), by: "old_rule" };
 }

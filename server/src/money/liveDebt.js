@@ -201,9 +201,9 @@ export function liveSummary(live) {
 }
 
 // App payments (pending or approved, not rejected) of the last 60 days that the Excel does not hold yet: the accountant has not entered
-// them. "In the Excel" is the one rule of paymentExcelMatch.js (owner, 2026-11-29): the books track decides for payments since the
-// payments v2 cutover (30,000 + 20,000 booked as one 50,000 row = both recorded, nothing subtracted twice); the old rule (same amount,
-// within 5 days, one ERP line per payment) decides the rest. A payment the ERP sync already settled ("From ERP") is recorded.
+// them. "In the Excel" is the one rule of paymentExcelMatch.js (owner, 2026-11-29) in its money form: booked by the books track (since the
+// payments v2 cutover: 30,000 + 20,000 booked as one 50,000 row = both recorded) OR matched by the old rule (same amount, within 5 days,
+// one ERP line per payment) -- what either copy of the Excel holds is never subtracted from the Excel debt a second time. A payment the ERP sync already settled ("From ERP") is recorded.
 // A sales manager only counts their own collections.
 export const UNRECORDED_DAYS = 60;
 const MATCH_DAYS = 5;
@@ -252,9 +252,8 @@ export async function loadUnrecordedPayments(rows, user, db = pool) {
     const lines = erpByCustomer.get(erpIdOf.get(p.customer_id)) ?? [];
     const ts = new Date(p.date).getTime();
     const findLine = () => lines.find((l) => !l.used && l.amount === Number(p.amount_amd) && Math.abs(l.ts - ts) <= MATCH_DAYS * DAY);
-    const state = excelStateOf({ booksBooked: p.books_booked, oldRule: () => Boolean(findLine()) });
-    // a cashflow line of the same amount is used up by a payment the Excel holds (as before), so it cannot also "record" an older payment;
-    // a payment the books track calls open uses up nothing (that line belongs to someone else's payment)
+    const state = excelStateOf({ booksBooked: p.books_booked, oldRule: () => Boolean(findLine()) }, { forMoney: true });
+    // a cashflow line of the same amount is used up by a payment the Excel holds (as before), so it cannot also "record" an older payment
     if (state.inExcel) {
       const line = findLine();
       if (line) line.used = true;

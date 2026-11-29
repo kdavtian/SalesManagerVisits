@@ -4,7 +4,8 @@
 // customer: their account ("Source") and Excel row number are kept on the link, so "why is this booked" always has an answer.
 import { pool } from "../../db/pool.js";
 import { planMatches, MATCH_DAYS } from "./matching.js";
-import { addEvent, getCutover } from "./service.js";
+import { addEvent, getCutover, withBooksLock } from "./service.js";
+import { runBridge } from "./bridge.js";
 
 const roundAmd = (n) => Math.round(Number(n) || 0);
 const ymd = (d) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10));
@@ -107,4 +108,12 @@ export async function unrecordedCashRows(db = pool) {
   );
   const usedBy = new Map(used.map((u) => [u.entry_key, roundAmd(u.used)]));
   return excel.map((r) => ({ ...r, free: r.amount - (usedBy.get(r.key) ?? 0) })).filter((r) => r.free > 0);
+}
+
+/**
+ * The copy + the books track, at once and under the one lock (plan 1.6): run right after an Excel push, so "is it in the Excel?" (the chip,
+ * anti-fraud, the live debt) reads the books track of the same sheet the push just brought, not the one of up to 10 minutes ago.
+ */
+export function refreshBooksTrack(db = pool) {
+  return withBooksLock(async () => ({ bridge: await runBridge(db), books: await runBooks(db) }), db);
 }

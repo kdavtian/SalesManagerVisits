@@ -22,7 +22,7 @@ import { canManageCashDesks, canRecordBankPayments, canVoidCountedPayment, seesP
 import { OLD_RULE_IN_EXCEL_SQL } from "../paymentExcelMatch.js";
 // the admin's "old rule vs books track" list compares the books track with the OLD rule (paymentExcelMatch.js now lets the books track decide)
 const OLD_IN_EXCEL_SQL = `(COALESCE(p.approved_from_erp, false) OR ${OLD_RULE_IN_EXCEL_SQL})`;
-import { getCutover, isLive, voidPayment } from "../payments2/service.js";
+import { getCutover, isLive, voidPayment, withBooksLock } from "../payments2/service.js";
 import { runBridge } from "../payments2/bridge.js";
 import { runBooks, unrecordedCashRows } from "../payments2/books.js";
 import { changeCustomer, closeDebtTasksFor, recordByHand, resolveLine } from "../payments2/bankPayments.js";
@@ -213,7 +213,7 @@ payments2Router.get("/:id", async (req, res) => {
 
 payments2Router.post("/run", async (req, res) => {
   if (req.user.role !== "admin") return res.status(403).json({ error: "Not allowed" });
-  const { bridge, books } = await runLongWork(async () => ({ bridge: await runBridge(), books: await runBooks() }));
+  const { bridge, books } = await runLongWork(() => withBooksLock(async () => ({ bridge: await runBridge(), books: await runBooks() })));
   res.json({ bridge, books });
 });
 

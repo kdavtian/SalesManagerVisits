@@ -69,11 +69,12 @@ export async function runBridge(db = pool) {
       // voided here only because the old payment was rejected (no person voided it): the old payment is live again, so is the copy
       // (plan 1.6: otherwise the books track never sees it and the money it books would read as "not in Excel")
       if (!String(copy.void_reason ?? "").startsWith("Rejected in the old module")) continue;
-      await db.query(
+      const back = await db.query(
         `UPDATE customer_payments SET voided_at = NULL, void_reason = NULL, books_state = 'open', books_note = NULL,
-           cash_state = $2, holder_id = $3, account_id = $4, updated_at = now() WHERE id = $1 AND voided_by IS NULL`,
+           cash_state = $2, holder_id = $3, account_id = $4, updated_at = now() WHERE id = $1 AND voided_by IS NULL AND voided_at IS NOT NULL`,
         [copy.id, state, holder, deskOf(holder)]
       );
+      if (!back.rowCount) continue; // another run brought it back already
       await addEvent(db, copy.id, null, "unvoided", { reason: "live_again_in_old_module", status: o.status, cash_state: state });
       stats.unvoided += 1;
       continue;
