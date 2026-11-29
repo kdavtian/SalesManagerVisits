@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, apiRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { notifyUser } from "../../src/shared/notifications.js";
+import { syncNotification } from "../../src/erp/syncNotifier.js";
 import { isNotificationEnabled, MANDATORY_NOTIFICATION_TYPES, NOTIFICATION_TYPES } from "../../src/shared/notificationPreferences.js";
 
 let rep, admin, cookies = {};
@@ -66,4 +67,18 @@ test("a mandatory kind cannot be switched off: a stored or sent 'off' is ignored
   assert.deepEqual([cell("approval_request").enabled, cell("approval_request").mandatory], [true, true]);
   assert.equal(cell("debt_digest").enabled, false);
   assert.equal(await isNotificationEnabled(rep.id, "approval_request"), true);
+});
+
+test("a sync batch: the inbox row holds every notice, the push only the kinds still on (Codex review)", () => {
+  const reports = { type: "sync_reports_ready", text: "New reports", url: "/#/reports" };
+  const task = { type: "task_assigned", text: "Call 3 debtors", url: "/#/tasks", title: "New task" };
+  const both = syncNotification([reports, task], new Set(["task_assigned"]));
+  assert.equal(both.type, "task_assigned", "filed under a kind whose push is on");
+  assert.equal(both.content.body, "New reports · Call 3 debtors", "the inbox keeps both");
+  assert.deepEqual(both.content.push, { title: "New task", body: "Call 3 debtors", url: "/#/tasks" }, "the push carries only the task, and opens Tasks");
+  const none = syncNotification([reports], new Set());
+  assert.equal(none.content.push, null, "everything switched off: inbox only, no push");
+  assert.equal(none.type, "sync_reports_ready");
+  const all = syncNotification([reports, task], new Set(["sync_reports_ready", "task_assigned"]));
+  assert.equal(all.content.push.body, all.content.body);
 });

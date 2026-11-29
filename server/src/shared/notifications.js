@@ -11,7 +11,9 @@ import { pool } from "../db/pool.js";
 import { isNotificationEnabled } from "./notificationPreferences.js";
 import { notifyUser as sendPush } from "./push.js";
 
-export async function notifyUser(userId, type, { title, body, url } = {}) {
+// push (optional): what the phone alert says when it differs from the inbox row (a bundle that holds kinds the person switched off, see
+// erp/syncNotifier.js); null = no push at all. Left out = the push says the same as the inbox row.
+export async function notifyUser(userId, type, { title, body, url, push } = {}) {
   let rows;
   try {
     ({ rows } = await pool.query(
@@ -39,8 +41,8 @@ export async function notifyUser(userId, type, { title, body, url } = {}) {
   // push-delivery failure; a real DB outage on the INSERT above still
   // throws normally, since that's a genuine failure the caller should see.
   try {
-    if (!(await isNotificationEnabled(userId, type))) return;
-    await sendPush(userId, { title, body, url }, rows[0].id);
+    if (push === null || !(await isNotificationEnabled(userId, type))) return;
+    await sendPush(userId, push ?? { title, body, url }, rows[0].id);
   } catch (err) {
     console.error(`Push delivery failed for user ${userId}:`, err);
   }
