@@ -444,6 +444,13 @@ export async function reverseSourceContribution(sourceTable, sourceId, { reason,
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    // lock order: earning unit first, then the contribution -- the same order as ingest/reinstatement, so a take-back racing a
+    // re-approval of the same payment waits instead of deadlocking
+    const { rows: peek } = await client.query("SELECT earning_unit_id FROM bonus_source_contributions WHERE source_table = $1 AND source_id = $2", [
+      sourceTable,
+      sourceId,
+    ]);
+    if (peek[0]) await lockEarningUnitById(client, peek[0].earning_unit_id);
     const { rows } = await client.query("SELECT * FROM bonus_source_contributions WHERE source_table = $1 AND source_id = $2 FOR UPDATE", [
       sourceTable,
       sourceId,
@@ -492,11 +499,36 @@ export async function reverseSourceContribution(sourceTable, sourceId, { reason,
 // back to pending or deleted, an order cancelled or returned in full. Called by those routes right after their own transaction commits;
 // never fails them (a failure is logged and the hourly reconciliation sweep takes the points back instead). No contribution = no-op.
 export async function takeBackSourcePoints(sourceTable, sourceId, { reason, actorId = null } = {}) {
+  let result;
   try {
-    return await reverseSourceContribution(sourceTable, Number(sourceId), { reason, actorId, ifAny: true });
+    result = await reverseSourceContribution(sourceTable, Number(sourceId), { reason, actorId, ifAny: true });
   } catch (err) {
     console.error(`takeBackSourcePoints ${sourceTable}:${sourceId} failed:`, err.message);
     return null;
+  }
+  if (result?.ledger && !result.alreadyReversed) await recreditSiblings(result.contribution);
+  return result;
+}
+
+// One carrot / apple per rep, customer and day: a second payment or delivery that day was recorded with 0 points because the first
+// one took the day's credit. When the first one is taken back, the day's credit is free again and a still-valid sibling earns it
+// (e.g. one of two same-day payments deleted as a duplicate: the other one keeps the rep's carrot). The sibling is marked 'reversed'
+// and run through its ingest again, which re-credits it only if it still qualifies (approved / delivered).
+async function recreditSiblings(contribution) {
+  if (contribution.source_table !== "payment" && contribution.source_table !== "order") return;
+  try {
+    const { rows } = await pool.query(
+      `UPDATE bonus_source_contributions SET status = 'reversed'
+       WHERE earning_unit_id = $1 AND id <> $2 AND source_table = $3 AND status = 'confirmed' AND contributes_scaled = 0
+       RETURNING source_id`,
+      [contribution.earning_unit_id, contribution.id, contribution.source_table]
+    );
+    for (const { source_id: id } of rows) {
+      if (contribution.source_table === "payment") await ingestCollectionContribution(id);
+      else await ingestOrderDelivery(id);
+    }
+  } catch (err) {
+    console.error(`recreditSiblings for contribution ${contribution.id} failed:`, err.message);
   }
 }
 

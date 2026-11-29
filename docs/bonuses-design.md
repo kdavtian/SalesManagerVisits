@@ -554,8 +554,13 @@ Owner decisions of 2026-11-29 (improvement plan Phase 1, money rules):
   reversal copies its original's `activity_at`. Round progress sums
   `activity_at` in `[start_at, end_at)` for rows posted before
   `validation_deadline_at`, so money collected on 31 Oct and approved on
-  2 Nov counts for October while October is in its grace days, and the
-  final count does not depend on when the hourly tick runs. Weekly
+  2 Nov counts for October while October is in its grace days. "Posted
+  before the deadline" is judged by when the work qualified (a payment's
+  `approved_at`, a check-in's arrival on the server, a delivery's time; a
+  take-back by its posting time), and the challenge tick runs the
+  reconciliation sweep right before it closes a round, so the final count
+  does not depend on when the hourly jobs happen to run. A round's own
+  watermelons never count toward that round. Weekly
   personal bests also count by `activity_at` (last week is recomputed on
   every tick through this week). A BEFORE INSERT trigger fills an empty
   `activity_at` with `created_at`, so older insert paths keep working.
@@ -568,7 +573,11 @@ Owner decisions of 2026-11-29 (improvement plan Phase 1, money rules):
   approved or gone; order not delivered/recorded, returned in full, or
   gone). A payment approved again / an order delivered again earns once
   more: the same contribution is confirmed again and a new ledger row is
-  posted with its own operation key (`…:againN`). Rejecting a payment
+  posted with its own operation key (`…:againN`). When the payment/order
+  that held the day's carrot/apple for a customer is taken back, a
+  still-valid same-day sibling that got 0 is credited instead. The sweep
+  runs take-backs first and skips (logs) a failing item instead of
+  stopping. Rejecting a payment
   needs no hook: only a pending payment can be rejected, and a pending
   payment holds no point. There is no "void" status for payments.
 - **Product challenges count delivered pieces.** An order line counts

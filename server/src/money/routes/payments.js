@@ -709,6 +709,7 @@ paymentsRouter.delete("/:id", async (req, res) => {
   const reason = String(req.body?.reason ?? "").trim().slice(0, 300);
   // a payment is deleted for good (archived, but gone from every list): the audit trail says WHY (owner, 2026-11-05)
   if (reason.length < 3) return res.status(400).json({ error: "A reason is required to delete a payment", code: "reason_required" });
+  let deletedId = null;
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -730,15 +731,17 @@ paymentsRouter.delete("/:id", async (req, res) => {
     );
     await client.query("DELETE FROM payments WHERE id = $1", [payment.id]);
     await client.query("COMMIT");
-    // a deleted payment keeps no bonus point (plan 1.7; never fails this request)
-    await takeBackSourcePoints("payment", payment.id, { reason: `Payment deleted: ${reason}`.slice(0, 300), actorId: req.user.id });
-    res.json({ ok: true });
+    deletedId = payment.id;
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
   } finally {
     client.release();
   }
+  if (deletedId === null) return;
+  // a deleted payment keeps no bonus point (plan 1.7; after the connection is released; never fails this request)
+  await takeBackSourcePoints("payment", deletedId, { reason: `Payment deleted: ${reason}`.slice(0, 300), actorId: req.user.id });
+  res.json({ ok: true });
 });
 
 // What was deleted, newest first (admin / CEO / accountant).

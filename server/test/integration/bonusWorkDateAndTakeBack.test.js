@@ -406,3 +406,66 @@ test("plan 1.10: the old Monthly leaders board is retired; past close-outs stay 
   assert.equal(history.status, 200);
   assert.ok(Array.isArray(history.data));
 });
+
+test("review: deleting the payment that earned the day's carrot lets a valid same-day payment earn it", async () => {
+  const { rep, customer } = await newRep();
+  const first = await seedApprovedPayment({ customerId: customer.id, repId: rep.id, paymentDate: new Date() });
+  const second = await seedApprovedPayment({ customerId: customer.id, repId: rep.id, paymentDate: new Date() });
+  const third = await seedApprovedPayment({ customerId: customer.id, repId: rep.id, paymentDate: new Date() });
+  await ingestCollectionContribution(first.id); // half a carrot (no GPS visit)
+  await ingestCollectionContribution(second.id); // the other half: the day is full
+  const { contribution } = await ingestCollectionContribution(third.id);
+  assert.equal(contribution.contributes_scaled, 0, "the day's credit was already taken");
+  assert.equal(await carrotTotal(rep.id), 2);
+
+  const res = await apiRequest(`/api/payments/${first.id}`, { method: "DELETE", body: { reason: "duplicate entry" }, cookie: adminCookie });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal(await carrotTotal(rep.id), 2, "the third approved payment now holds the freed half");
+  const { rows } = await pool.query("SELECT status, contributes_scaled FROM bonus_source_contributions WHERE source_table = 'payment' AND source_id = $1", [third.id]);
+  assert.deepEqual(rows[0], { status: "confirmed", contributes_scaled: 1 });
+});
+
+test("review: an old mid-round watermelon never counts toward its own round, and is withdrawn when the round ends short", async () => {
+  const { rep, customer } = await newRep();
+  const round = await yesterdayRound(rep, { targets: [{ metric: "points", targetScaled: 1 }], watermelonPointValue: 50, rewardAmd: 5000 });
+  const payment = await seedApprovedPayment({ customerId: customer.id, repId: rep.id, paymentDate: yesterday().noon });
+  await ingestCollectionContribution(payment.id);
+  assert.equal((await recomputeRoundProgress(round))[0].overall_status, "target_reached");
+  // what the old code did: a watermelon issued mid-round, dated inside the round
+  const { issueWatermelonAward } = await import("../../src/bonus/bonusChallengeAwards.js");
+  await issueWatermelonAward(round, rep.id);
+
+  await pool.query("UPDATE payments SET status = 'pending' WHERE id = $1", [payment.id]);
+  await takeBackSourcePoints("payment", payment.id, { reason: "test" });
+  const final = await processRound(round, new Date(new Date(round.validation_deadline_at).getTime() + 1000));
+  assert.equal((await getProgress(round.id, rep.id)).overall_status, "not_achieved", "the watermelon does not hold the rep above target");
+  assert.equal(final.claimsCreated, 0);
+  const { rows } = await pool.query("SELECT COALESCE(SUM(points_delta_scaled), 0)::int AS n FROM bonus_point_ledger WHERE user_id = $1 AND activity = 'watermelon'", [
+    rep.id,
+  ]);
+  assert.equal(rows[0].n, 0, "withdrawn");
+});
+
+test("review: work approved before the deadline counts even if the ledger row is written after it", async () => {
+  const { rep, customer } = await newRep();
+  const round = await yesterdayRound(rep, { targets: [{ metric: "carrot", targetScaled: 1 }] });
+  const payment = await seedApprovedPayment({ customerId: customer.id, repId: rep.id, paymentDate: yesterday().noon });
+  await ingestCollectionContribution(payment.id);
+  // the approval happened before the deadline; the sweep wrote the earning row after it (simulated: the first row is taken back
+  // now, and the late row is posted with a created_at past the deadline)
+  const deadline = new Date(round.validation_deadline_at);
+  await pool.query("UPDATE payments SET approved_at = $2 WHERE id = $1", [payment.id, new Date(deadline.getTime() - 60000)]);
+  await pool.query("UPDATE payments SET status = 'pending' WHERE id = $1", [payment.id]);
+  const { contribution } = await takeBackSourcePoints("payment", payment.id, { reason: "test" });
+  await pool.query("UPDATE payments SET status = 'approved' WHERE id = $1", [payment.id]);
+  await pool.query(
+    `INSERT INTO bonus_point_ledger (user_id, activity, collectible_delta_scaled, points_delta_scaled, source_contribution_id, operation_key, activity_at, created_at)
+     VALUES ($1, 'carrot', 1, 1, $2, $3, $4, $5)`,
+    [rep.id, contribution.id, `test:p17:late:${payment.id}`, yesterday().noon, new Date(deadline.getTime() + 600000)]
+  );
+  assert.equal((await recomputeRoundProgress(round))[0].overall_status, "target_reached");
+
+  // approved after the deadline: does not count
+  await pool.query("UPDATE payments SET approved_at = $2 WHERE id = $1", [payment.id, new Date(deadline.getTime() + 60000)]);
+  assert.equal((await recomputeRoundProgress(round))[0].overall_status, "in_progress");
+});

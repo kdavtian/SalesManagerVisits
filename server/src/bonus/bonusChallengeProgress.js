@@ -17,14 +17,29 @@
 // hourly tick happens to run.
 import { pool } from "../db/pool.js";
 
+//
+// "Posted before the deadline" is judged by when the work QUALIFIED, not by
+// when the hourly sweep happened to write the ledger row: a payment by its
+// approval time, a visit by when the check-in reached the server, a delivery
+// by its delivery time. A take-back counts by when it was posted. The round's
+// own watermelons never count toward the round itself.
 async function confirmedForMetric(userId, metric, round) {
   const column = metric === "points" ? "points_delta_scaled" : "collectible_delta_scaled";
-  const activityFilter = metric === "points" ? "" : "AND activity = $5";
-  const base = [userId, round.start_at, round.end_at, round.validation_deadline_at];
+  const activityFilter = metric === "points" ? "" : "AND l.activity = $6";
+  const base = [userId, round.start_at, round.end_at, round.validation_deadline_at, round.id];
   const params = metric === "points" ? base : [...base, metric];
   const { rows } = await pool.query(
-    `SELECT COALESCE(SUM(${column}), 0) AS total FROM bonus_point_ledger
-     WHERE user_id = $1 AND activity_at >= $2 AND activity_at < $3 AND created_at < $4 ${activityFilter}`,
+    `SELECT COALESCE(SUM(l.${column}), 0) AS total
+     FROM bonus_point_ledger l
+     LEFT JOIN bonus_source_contributions sc ON sc.id = l.source_contribution_id
+     LEFT JOIN payments p ON sc.source_table = 'payment' AND p.id = sc.source_id
+     LEFT JOIN checkins ch ON sc.source_table = 'checkin' AND ch.id = sc.source_id
+     WHERE l.user_id = $1 AND l.activity_at >= $2 AND l.activity_at < $3 ${activityFilter}
+       AND (CASE WHEN l.reversal_of_id IS NULL AND sc.id IS NOT NULL
+                 THEN LEAST(l.created_at, COALESCE(p.approved_at, ch.created_at, CASE WHEN sc.source_table = 'order' THEN sc.occurrence_at END, l.created_at))
+                 ELSE l.created_at END) < $4
+       AND (l.challenge_award_id IS NULL
+            OR l.challenge_award_id NOT IN (SELECT a.id FROM bonus_challenge_awards a WHERE a.round_id = $5))`,
     params
   );
   return Math.max(0, Number(rows[0].total));

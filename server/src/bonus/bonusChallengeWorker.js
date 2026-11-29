@@ -17,6 +17,7 @@ import { issueWatermelonAward, withdrawWatermelonAward } from "./bonusChallengeA
 import { createClaimsForFinalizedRound } from "./bonusRewardClaims.js";
 import { updatePersonalBestsForWeek, lastCompletedWeekBounds } from "./bonusPersonalBests.js";
 import { awardFirstBalancedBasketBadge } from "./bonusBadges.js";
+import { runReconciliationSweep } from "./bonusReconciliation.js";
 
 
 // Recomputes progress for one round and, once its validation_deadline_at
@@ -90,6 +91,15 @@ export async function runChallengeEngineTick(now = new Date()) {
   }
 
   const activeRounds = await listActiveRounds();
+  // a round about to close: post every approval / delivery / visit first, so work approved just before the deadline is in the
+  // final count (the reconciliation job runs on its own hourly timer)
+  if (activeRounds.some((r) => now >= new Date(r.validation_deadline_at))) {
+    try {
+      await runReconciliationSweep();
+    } catch (err) {
+      console.error("runChallengeEngineTick: reconciliation before finalizing failed:", err.message);
+    }
+  }
   let roundsRecomputed = 0;
   let awardsIssued = 0;
   let roundsFinalized = 0;
