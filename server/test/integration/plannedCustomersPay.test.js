@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, trackCheckin } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { computeMonthPay, visitsOf } from "../../src/money/payroll.js";
-import { plannedForUsers, plannedDaysOf, effectiveOneOffIds, fallbackForChange } from "../../src/field/plannedCustomers.js";
+import { plannedForUsers, plannedDaysOf, effectiveOneOffIds, fallbackForChange, freezeRuleDay } from "../../src/field/plannedCustomers.js";
+import { removeFromPlans } from "../../src/customers/customerLifecycle.js";
 import { plannedForDay } from "../../src/team/vaghinak/engine.js";
 import { yerevanToday } from "../../src/utils/yerevanDate.js";
 
@@ -153,4 +154,23 @@ test("Home card: today's weekly rule with a waiting change still shows the rule'
   assert.equal(r.data.required, 3);
   await pool.query("DELETE FROM visit_plans WHERE user_id = $1 AND plan_date = $2", [rep.id, today]);
   if (dow !== 3) await pool.query("DELETE FROM visit_plan_rules WHERE user_id = $1 AND day_of_week = $2", [rep.id, dow]);
+});
+
+test("a frozen day is read back, not recomputed; deleting a customer does not rewrite it (paid history)", async () => {
+  await pay(); // freezes the month's past days
+  const before = await freezeRuleDay("2025-03-12");
+  assert.equal(before.get(rep.id).length, 4);
+  await setRule(3, [c[0]]);
+  assert.deepEqual((await freezeRuleDay("2025-03-12")).get(rep.id), before.get(rep.id), "a second freeze returns what was stored");
+  await removeFromPlans(pool, c[3]); // what deleting a customer does to plans
+  const { rows: [row] } = await pool.query("SELECT plans FROM weekly_plan_days WHERE day = '2025-03-12'");
+  assert.ok(row.plans[String(rep.id)].includes(c[3]), "the frozen past day still lists the deleted customer");
+  assert.equal(dayOf(await pay(), "2025-03-12").planned, 4, "so a paid day is not recalculated");
+  await setRule(3, c);
+});
+
+test("pay does not resolve days after today (they are 'future' whatever they hold)", async () => {
+  const mid = await visitsOf(rep.id, MONTH, pool, "2025-03-20", { payFrom: PAY_FROM });
+  assert.ok(![...mid.keys()].some((d) => d > "2025-03-20"), "nothing after today");
+  assert.ok(mid.has("2025-03-19"));
 });
