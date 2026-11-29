@@ -9,7 +9,7 @@ import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { canPlanRoutes, canDeliverOrders, seesUnrecordedBadge, canSubmitPaymentsForOthers, canManageAppOrders, validHandoffRecipientRoles } from "../../shared/roles.js";
-import { CASH_IN_HAND_SQL } from "../../money/cashCustody.js";
+import { holderCash } from "../../money/cashCustody.js";
 import { getArrivalSettings, saveArrivalSettings, validateArrivalPatch, handleArrivalPing, deliverOnArrival } from "../driverArrival.js";
 import { notifyUser } from "../../shared/notifications.js";
 import { DRIVER_NOTIFY_ROLES, DELIVERY_OUTCOME_NOTIFY_ROLES } from "../../shared/notificationPreferences.js";
@@ -81,20 +81,8 @@ deliveryRouter.get("/home", async (req, res) => {
     orderWaiting(),
   ]);
   const open = stops.filter((s) => !s.completed_at);
-  // Cash in the driver's hands (plan 1.5): what he collected at deliveries and has not handed over, and his hand-overs still waiting to be
-  // counted. The same "in hand" rule as the Cash screen and the hand-over list (cashCustody.js).
-  const [{ rows: [inHand] }, { rows: waiting }] = await Promise.all([
-    pool.query(
-      `SELECT COALESCE(SUM(p.amount_amd), 0)::float8 AS amd, count(*)::int AS n FROM payments p
-       WHERE p.current_holder_id = $1 AND p.pending_handoff_id IS NULL AND ${CASH_IN_HAND_SQL}`,
-      [req.user.id]
-    ),
-    pool.query(
-      `SELECT h.id, tu.name AS to_name, h.amount_amd::float8 AS amd FROM cash_handoffs h JOIN users tu ON tu.id = h.to_user_id
-       WHERE h.from_user_id = $1 AND h.status = 'pending' ORDER BY h.submitted_at`,
-      [req.user.id]
-    ),
-  ]);
+  // Cash in the driver's hands (plan 1.5): collected at deliveries and not handed over, and his hand-overs still waiting to be counted.
+  const cash = await holderCash(req.user.id);
   res.json({
     stops,
     total: stops.length,
@@ -103,12 +91,7 @@ deliveryRouter.get("/home", async (req, res) => {
     unrouted_packed: unrouted.n,
     stale_stops: stale.n,
     deliver_over_sla: list.filter((w) => w.step === "deliver" && w.over_sla).length,
-    cash: {
-      amd: Math.round(inHand.amd),
-      n: inHand.n,
-      can_hand_over: validHandoffRecipientRoles(req.user.role).length > 0,
-      waiting: waiting.map((w) => ({ id: w.id, to_name: w.to_name, amd: Math.round(w.amd) })),
-    },
+    cash: { ...cash, can_hand_over: validHandoffRecipientRoles(req.user.role).length > 0 },
   });
 });
 
@@ -477,8 +460,9 @@ deliveryRouter.post("/orders/:id/confirm", (req, res, next) => {
        RETURNING id, driver_id, delivered_at, amount_collected_amd, payment_method`,
       [order.id, req.user.id, driverName, signaturePath, debtBefore, order.total_amd, amountCollected, newBalance, paymentMethod]
     );
-    // Money paid at the door is a payment right away, held by this driver until he hands it over (deliveryCollection.js).
-    if (amountCollected > 0) {
+    // Cash paid at the door is a payment right away, held by this driver until he hands it over (deliveryCollection.js). "Other" (a card,
+    // a transfer) is not notes in his pocket: it stays for the accountant's "Create payment record" once she sees the money arrive.
+    if (amountCollected > 0 && paymentMethod === "cash") {
       paymentId = await createDeliveryPayment(client, {
         pod: podRows[0],
         customer: { id: order.customer_id, name: order.customer_name, erp_customer_id: order.erp_customer_id, assigned_manager_id: order.assigned_manager_id },
@@ -497,6 +481,8 @@ deliveryRouter.post("/orders/:id/confirm", (req, res, next) => {
   } catch (err) {
     await client.query("ROLLBACK");
     cleanupUpload();
+    // the delivery's payment could not be made (deliveryCollection.js): nothing was saved, the driver sees why and can try again
+    if (err.status) return res.status(err.status).json({ error: err.message });
     throw err;
   } finally {
     client.release();

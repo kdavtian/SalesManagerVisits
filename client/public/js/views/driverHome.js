@@ -26,7 +26,7 @@ function cashCardHtml(cash) {
   if (!cash || (!cash.amd && !cash.waiting?.length)) return "";
   return `<article class="ops-order ops-cash">
       <header class="ops-order-head"><span class="ops-next-label">${t("ops_driver_cash_title")}</span></header>
-      <strong class="ops-cash-amount text-amount">${formatAmd(cash.amd)}</strong>
+      ${cash.amd > 0 ? `<strong class="ops-cash-amount text-amount">${formatAmd(cash.amd)}</strong>` : ""}
       ${cash.n ? `<p class="muted ops-order-sub">${escapeHtml(fill("ops_driver_cash_sub", { n: cash.n }))}</p>` : ""}
       ${(cash.waiting || []).map((w) => `<p class="muted ops-order-sub">${escapeHtml(fill("ops_driver_cash_waiting", { name: w.to_name, amount: formatAmd(w.amd) }))}</p>`).join("")}
       ${cash.amd > 0 && cash.can_hand_over ? `<button type="button" class="btn btn-primary btn-block ops-plan-btn" data-hand-over>${t("ops_driver_cash_hand_over")}</button>` : ""}

@@ -290,6 +290,8 @@ async function detectPatterns(db, s, created) {
     `SELECT p1.created_by AS rep_id, ((p1.created_at AT TIME ZONE 'Asia/Yerevan')::date)::text AS day, count(*)::int AS n, sum(p2.amount_amd) AS total
        FROM payments p1 JOIN payments p2 ON p2.created_by = p1.created_by AND p2.created_at BETWEEN p1.created_at AND p1.created_at + ($2 || ' minutes')::interval
       WHERE p1.created_at > now() - interval '14 days' AND p1.status <> 'rejected' AND p2.status <> 'rejected'
+        -- a driver's delivery payments (plan 1.5) come one per stop by design: several shops of one market in minutes is no burst
+        AND COALESCE(p1.client_ref, '') NOT LIKE 'pod-%' AND COALESCE(p2.client_ref, '') NOT LIKE 'pod-%'
       GROUP BY p1.id, p1.created_by, p1.created_at HAVING count(*) >= $1`,
     [s.burstCount, s.burstMinutes]
   );

@@ -123,8 +123,11 @@ test("delivery with cash -> one pending payment held by the driver, credited to 
   assert.equal((await paymentsOfOrder(orderId)).length, 1);
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM payments WHERE customer_id = $1 AND amount_amd = 600", [customer.id])).rows[0].n, 1);
 
-  // live debt: + the delivered order - the money paid at the door (before: neither)
-  if (before != null) assert.equal(await balanceBeforeVisit(pool, customer.id), before + 1000 - 600);
+  // live debt: the money paid at the door counts at once (it used to wait for the accountant's button)
+  const now = await balanceBeforeVisit(pool, customer.id);
+  const withoutIt = await balanceBeforeVisit(pool, customer.id, { excludePaymentIds: [p.id] });
+  assert.ok(before != null && now != null);
+  assert.equal(withoutIt - now, 600);
 
   // the driver's Home shows the cash in hand
   const home = await apiRequest("/api/delivery/home", { cookie: cookies.delivery_manager });
@@ -146,7 +149,21 @@ test("a delivery without money makes no payment", async () => {
   assert.equal((await paymentsOfOrder(orderId)).length, 0);
 });
 
-test("driver hand-over -> custody moves to the sales director, a cash sheet is made; the director passes it on to the accountant", async () => {
+test("'Other' (card / transfer) at delivery makes no driver-held cash: the accountant records it, and then it is hers", async () => {
+  const orderId = await packedOrder(1200);
+  const res = await deliver(orderId, 1200, "other");
+  assert.equal(res.status, 200);
+  assert.equal(res.data.payment_id, null);
+  assert.equal((await paymentsOfOrder(orderId)).length, 0);
+  const podId = (await pool.query("SELECT id FROM pod_records WHERE order_id = $1", [orderId])).rows[0].id;
+  const made = await apiRequest(`/api/delivery/pod-records/${podId}/create-payment`, { method: "POST", cookie: cookies.accountant });
+  assert.equal(made.status, 201);
+  const p = (await pool.query("SELECT current_holder_id, sales_manager_id FROM payments WHERE id = $1", [made.data.payment_id])).rows[0];
+  assert.equal(p.current_holder_id, users.accountant.id);
+  assert.equal(p.sales_manager_id, users.sales_manager.id);
+});
+
+test("driver hand-over -> custody moves to the sales director (no cash sheet); the director passes it on to the accountant", async () => {
   const avail = await apiRequest("/api/cash-handoffs/available", { cookie: cookies.delivery_manager });
   assert.equal(avail.status, 200);
   assert.deepEqual(avail.data.recipient_roles, ["sales_director", "accountant"]);
@@ -167,7 +184,7 @@ test("driver hand-over -> custody moves to the sales director, a cash sheet is m
   assert.equal(confirmed.status, 200);
   const held = await pool.query("SELECT DISTINCT current_holder_id, status FROM payments WHERE id = ANY($1)", [ids]);
   assert.deepEqual(held.rows, [{ current_holder_id: users.sales_director.id, status: "pending" }]);
-  assert.equal((await pool.query("SELECT count(*)::int AS n FROM cash_sheets WHERE handoff_id = $1", [sent.data.id])).rows[0].n, 1, "a driver's first hop makes a cash sheet like a rep's");
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM cash_sheets WHERE handoff_id = $1", [sent.data.id])).rows[0].n, 0, "no cash sheet: its Sales part would list the driver's whole route");
 
   // the director lists the driver among the people whose cash he can declare only while the driver holds some
   const senders = await apiRequest("/api/cash-handoffs/senders", { cookie: cookies.sales_director });

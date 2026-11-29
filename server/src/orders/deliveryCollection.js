@@ -8,6 +8,7 @@ import { insertPayment } from "../money/routes/payments.js";
 // More than this at one delivery is a typing slip (an extra zero or three), not a payment: refused, the driver corrects it.
 export const MAX_DELIVERY_COLLECTION_AMD = 100_000_000;
 
+// Only CASH makes the payment at delivery (delivery.js); "other" waits for the accountant's button.
 // The amount typed on the delivery sheet -> whole AMD, or { error } (400). Empty = nothing collected.
 export function parseCollectedAmount(raw) {
   if (raw === undefined || raw === null || String(raw).trim() === "") return { amount: 0 };
@@ -41,7 +42,9 @@ export async function createDeliveryPayment(db, { pod, customer, createdBy }) {
     note: pod.payment_method ? `Delivery collection (${pod.payment_method})` : "Delivery collection",
     createdBy,
     clientRef: `pod-${pod.id}`,
-    holderId: pod.driver_id,
+    // cash: the driver has the notes. "Other" (card / transfer; only the accountant's button makes those): she records what reached
+    // the company, so it is hers, as any payment she enters herself.
+    holderId: pod.payment_method === "other" ? createdBy : pod.driver_id,
     db,
   });
   if (!paymentId) throw new Error("Payment creation returned no id");
