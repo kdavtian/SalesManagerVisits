@@ -34,6 +34,8 @@ export async function setCheckinAllowanceEnabled(enabled) {
   return rows[0].checkin_allowance_enabled;
 }
 
+// No screen edits or shows this any more (the old Monthly leaders board was retired, plan 1.10, 2026-11-29); kept only for phones on
+// the previous app for a few hours after a deploy -- remove with the summary's my_points / points_leaderboard stubs in a later release.
 export async function getIncentiveMessage() {
   const { rows } = await pool.query("SELECT incentive_message FROM app_settings WHERE id = 1");
   return rows[0]?.incentive_message ?? null;

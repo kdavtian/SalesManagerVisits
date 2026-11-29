@@ -27,13 +27,15 @@ export async function postLedgerEntry(
     operationKey,
     reason = null,
     createdBy = null,
+    // when the work happened (plan 1.7): rounds and personal bests count by this, not by created_at; empty = now (the DB trigger)
+    activityAt = null,
   }
 ) {
   const { row, alreadyExisted } = await insertIdempotent(client, {
     insertSql: `INSERT INTO bonus_point_ledger (
          user_id, activity, collectible_delta_scaled, points_delta_scaled, rule_version_id,
-         source_contribution_id, attendance_id, challenge_award_id, operation_key, reason, created_by
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         source_contribution_id, attendance_id, challenge_award_id, operation_key, reason, created_by, activity_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        RETURNING *`,
     insertParams: [
       userId,
@@ -47,6 +49,7 @@ export async function postLedgerEntry(
       operationKey,
       reason,
       createdBy,
+      activityAt,
     ],
     conflictSelectSql: "SELECT * FROM bonus_point_ledger WHERE operation_key = $1",
     conflictSelectParams: [operationKey],
@@ -58,7 +61,8 @@ export async function postLedgerEntry(
 // back via reversal_of_id -- never edits or deletes the original, per the
 // table's append-only convention. Idempotent the same way as
 // postLedgerEntry: a repeated reversal request for the same original row
-// computes the same operation_key and no-ops.
+// computes the same operation_key and no-ops. The reversal keeps the
+// original's activity_at, so it lowers the same period that earned it.
 export async function reverseLedgerEntry(client, originalLedgerId, { reason, actorId = null } = {}) {
   const { rows } = await client.query("SELECT * FROM bonus_point_ledger WHERE id = $1", [originalLedgerId]);
   const original = rows[0];
@@ -66,8 +70,8 @@ export async function reverseLedgerEntry(client, originalLedgerId, { reason, act
   const { row, alreadyExisted } = await insertIdempotent(client, {
     insertSql: `INSERT INTO bonus_point_ledger (
          user_id, activity, collectible_delta_scaled, points_delta_scaled, rule_version_id,
-         source_contribution_id, attendance_id, challenge_award_id, reversal_of_id, operation_key, reason, created_by
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         source_contribution_id, attendance_id, challenge_award_id, reversal_of_id, operation_key, reason, created_by, activity_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING *`,
     insertParams: [
       original.user_id,
@@ -82,6 +86,7 @@ export async function reverseLedgerEntry(client, originalLedgerId, { reason, act
       `reversal:${originalLedgerId}`,
       reason ?? `Reversal of ledger entry ${originalLedgerId}`,
       actorId,
+      original.activity_at,
     ],
     conflictSelectSql: "SELECT * FROM bonus_point_ledger WHERE operation_key = $1",
     conflictSelectParams: [`reversal:${originalLedgerId}`],

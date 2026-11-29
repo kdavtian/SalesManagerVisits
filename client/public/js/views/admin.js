@@ -420,30 +420,22 @@ export async function renderQuickActionVisibilitySection(container) {
   });
 }
 
-function previousMonthStart() {
-  const now = new Date();
-  const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
-}
-
 function formatMonthLabel(monthStr) {
   const [y, m] = monthStr.split("-");
   return new Date(Number(y), Number(m) - 1, 1).toLocaleDateString(undefined, { year: "numeric", month: "long" });
 }
 
+// The old "Monthly leaders" close-out was retired (plan 1.10, owner 2026-11-29): the Bonuses points board is the one that pays. Past
+// close-outs stay readable here; there is no close-out button any more.
 export async function renderPointsCloseoutSection(container) {
-  const lastMonth = previousMonthStart();
   container.innerHTML = `
     <div class="card">
-      <p class="muted">${t("closeout_hint")}</p>
-      <button type="button" class="btn btn-primary" id="close-out-btn">${t("close_out_month")} (${escapeHtml(formatMonthLabel(lastMonth))})</button>
-      <p class="form-error" id="closeout-error" hidden></p>
+      <p class="muted">${t("closeout_retired_hint")}</p>
     </div>
     <div class="card-list" id="closeout-history"></div>
   `;
 
   const historyEl = container.querySelector("#closeout-history");
-  const errorEl = container.querySelector("#closeout-error");
 
   async function loadHistory() {
     const rows = await api.listMonthlyCloseouts();
@@ -466,28 +458,13 @@ export async function renderPointsCloseoutSection(container) {
               <strong>${escapeHtml(formatMonthLabel(String(month).slice(0, 7)))}</strong>
               <span class="muted">${top ? `🏆 ${escapeHtml(top.user_name)}` : ""}</span>
             </div>
-            <span class="badge badge-accent">${top ? `${top.total_points} pts` : ""}</span>
+            <span class="badge badge-accent">${top ? `${top.total_points} ${t("points_short")}` : ""}</span>
           </div>
         </div>
       `;
       })
       .join("");
   }
-
-  container.querySelector("#close-out-btn").addEventListener("click", async (e) => {
-    errorEl.hidden = true;
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    try {
-      await api.closeOutMonth(lastMonth);
-      loadHistory();
-    } catch (err) {
-      errorEl.textContent = err.message;
-      errorEl.hidden = false;
-    } finally {
-      btn.disabled = false;
-    }
-  });
 
   loadHistory();
 }
