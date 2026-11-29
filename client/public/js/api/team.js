@@ -65,5 +65,7 @@ export const teamApi = {
   deleteStaffPerson: (id) => request(`/staff/people/${id}`, { method: "DELETE" }),
   markStaffDay: (id, day, data) => json(`/staff/people/${id}/days/${day}`, "PUT", data),
   addStaffItem: (id, data) => json(`/staff/people/${id}/items`, "POST", data),
-  deleteStaffItem: (itemId) => request(`/staff/items/${itemId}`, { method: "DELETE" }),
+  deleteStaffItem: (itemId, reason = "") => json(`/staff/items/${itemId}`, "DELETE", { reason }),
+  getStaffHistory: (id) => request(`/staff/people/${id}/history`, { fresh: true }),
+  setClaimNotDuplicate: (claimId, notDuplicate, reason = "") => json(`/staff/claims/${claimId}/not-duplicate`, "PUT", { not_duplicate: notDuplicate, reason }),
 };

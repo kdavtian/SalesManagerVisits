@@ -60,16 +60,30 @@ export async function flushSyncNotices() {
   }
 
   for (const [userId, list] of perUser) {
-    const wanted = [];
-    for (const n of list) if (await isNotificationEnabled(userId, n.type)) wanted.push(n);
+    // every notice reaches the inbox (plan 1.9); the push carries only the kinds the person keeps on (its text and where it opens), and
+    // the row is filed under one of those kinds, so a switched-off kind neither rides along in another's push nor silences it
+    const wanted = [...list].sort((a, b) => a.order - b.order);
     if (!wanted.length) continue;
-    wanted.sort((a, b) => a.order - b.order);
-    const single = wanted.length === 1;
-    const urls = [...new Set(wanted.map((n) => n.url))];
-    await notifyUser(userId, wanted[0].type, {
-      title: single && wanted[0].title ? wanted[0].title : "Նոր տվյալներ են հասանելի",
-      body: wanted.map((n) => n.text).join(" · "),
-      url: urls.length === 1 ? urls[0] : wanted.find((n) => n.url === "/#/reports")?.url ?? wanted[0].url,
-    }).catch((err) => console.error("Sync notification failed:", err.message));
+    const on = new Set();
+    for (const n of wanted) if (await isNotificationEnabled(userId, n.type)) on.add(n.type);
+    const { type, content } = syncNotification(wanted, on);
+    await notifyUser(userId, type, content).catch((err) => console.error("Sync notification failed:", err.message));
   }
+}
+
+// The one notification of a person's batch (pure): the inbox row holds every notice; the push only the kinds in `on` (null when none), and
+// the row is filed under the first kind that is on.
+export function syncNotification(wanted, on) {
+  const pushed = wanted.filter((n) => on.has(n.type));
+  return { type: (pushed[0] ?? wanted[0]).type, content: { ...bundle(wanted), push: pushed.length ? bundle(pushed) : null } };
+}
+
+// One notification for a set of notices: its own title when there is only one, the texts joined, the one link they share (else Reports).
+function bundle(notices) {
+  const urls = [...new Set(notices.map((n) => n.url))];
+  return {
+    title: notices.length === 1 && notices[0].title ? notices[0].title : "Նոր տվյալներ են հասանելի",
+    body: notices.map((n) => n.text).join(" · "),
+    url: urls.length === 1 ? urls[0] : notices.find((n) => n.url === "/#/reports")?.url ?? notices[0].url,
+  };
 }

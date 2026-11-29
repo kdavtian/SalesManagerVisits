@@ -8,6 +8,10 @@
 //       the weekly route rule counts too, not only one-off day plans;  a day marked unpaid, or a day off over the allowance, is not paid.
 //       Today stays open until the % of an existing plan is reached.
 //   commission = pct x (money collected | sales) of the person's channels, minus the excluded channels.
+//   bonus claims (plan 1.8, owner 2026-11-29): a bonus-challenge reward claim that was approved or paid counts in the month it was approved
+//     (Yerevan), read-only from the claim; a paid claim also counts as paid. A claim whose person + amount equal a manual "bonus" item of
+//     that month or the month before (the challenge month, typed before the claim was approved) is a probable duplicate: shown flagged and
+//     NOT added again.
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { plannedDaysOf, weeklyPlanPayFrom } from "../field/plannedCustomers.js";
@@ -150,7 +154,7 @@ export async function unmatchedSalaryLines(month, db = pool, lines = null) {
  * @param staff        a staff_members row
  * @param month        "YYYY-MM"
  * @param ctx          { today: "YYYY-MM-DD", holidays: Set, defaultMinPct, marks: Map(day -> status), visits: Map(day -> {planned, done}),
- *                       commissionBase: number, items: [{kind, amount_amd}], paid: number }
+ *                       commissionBase: number, items: [{id, kind, amount_amd}], claims: [{id, amount_amd, status}], paid: number }
  */
 export function computeMonthPay(staff, month, ctx) {
   const b = monthBounds(month);
@@ -202,8 +206,14 @@ export function computeMonthPay(staff, month, ctx) {
   const premiums = sum("premium");
   const bonuses = sum("bonus");
   const deductions = sum("deduction");
-  const total = dayPay + commission + premiums + bonuses - deductions;
-  const paid = Number(ctx.paid) || 0;
+  const claims = markClaimDuplicates([...(ctx.items ?? []), ...(ctx.prevBonusItems ?? [])], ctx.claims ?? []);
+  const counted = claims.filter((c) => !c.duplicate_of_item_id);
+  const claimBonuses = counted.reduce((s, c) => s + Number(c.amount_amd), 0);
+  // a recorded payout is credit even when the entitlement is a duplicate of a hand-typed bonus: the manual item is not proof it was paid
+  const claimsPaid = claims.filter((c) => c.status === "paid").reduce((s, c) => s + Number(c.amount_amd), 0);
+  const total = dayPay + commission + premiums + bonuses + claimBonuses - deductions;
+  const paidCashflow = Number(ctx.paid) || 0;
+  const paid = paidCashflow + claimsPaid;
   return {
     month,
     working_days: W,
@@ -218,12 +228,37 @@ export function computeMonthPay(staff, month, ctx) {
     premiums,
     bonuses,
     deductions,
+    // approved / paid bonus-challenge claims of the month (each with duplicate_of_item_id when a manual bonus item already holds it)
+    bonus_claims: claims,
+    claim_bonuses: claimBonuses,
     total,
+    // paid = what Cashflow paid (Salary rows) + the paid bonus claims
     paid,
+    paid_cashflow: paidCashflow,
+    paid_claims: claimsPaid,
     balance: total - paid,
     days,
   };
 }
+
+// Each claim gets duplicate_of_item_id: the id of a manual "bonus" item with the same amount (the person is the same by construction: both
+// lists are one person's; the items are this month's and the previous month's bonuses), or null. One manual item covers at most one claim, so two equal claims and one manual
+// item leave one claim counted.
+// A claim admin / the CEO marked "not a duplicate" (payroll_not_duplicate) is always counted, but it still holds (reserved_item_id) the item
+// it would have matched: marking one claim adds that claim and never moves the flag onto another claim of the same amount, this month or next.
+export function markClaimDuplicates(items, claims) {
+  const free = items.filter((i) => i.kind === "bonus").map((i) => ({ id: i.id, amount: Math.round(Number(i.amount_amd)) }));
+  return claims.map((c) => {
+    const k = free.findIndex((i) => i.amount === Math.round(Number(c.amount_amd)));
+    const held = k >= 0 ? free.splice(k, 1)[0].id : null;
+    return c.payroll_not_duplicate ? { ...c, duplicate_of_item_id: null, reserved_item_id: held } : { ...c, duplicate_of_item_id: held };
+  });
+}
+
+const prevMonth = (month) => {
+  const [y, m] = month.split("-").map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+};
 
 // ---- loaders ---------------------------------------------------------------------------------------------------------------
 
@@ -319,20 +354,42 @@ export async function marksOf(staffId, month, db = pool) {
 export async function itemsOf(staffId, month, db = pool) {
   const b = monthBounds(month);
   const { rows } = await db.query(
-    "SELECT id, kind, amount_amd::float8 AS amount_amd, note, created_at FROM staff_pay_items WHERE staff_id = $1 AND month = $2 ORDER BY created_at, id",
+    "SELECT id, kind, amount_amd::float8 AS amount_amd, note, created_at FROM staff_pay_items WHERE staff_id = $1 AND month = $2 AND deleted_at IS NULL ORDER BY created_at, id",
     [staffId, b.start]
   );
   return rows;
 }
 
+// The person's bonus-challenge reward claims approved (or approved and then paid) in `month`, Yerevan time. A person with no login has none.
+export async function claimsOf(staff, month, db = pool) {
+  if (!staff.user_id) return [];
+  const { rows } = await db.query(
+    `SELECT c.id, c.amount_amd::float8 AS amount_amd, c.status, c.approved_at, c.paid_at, c.payment_reference, t.title, c.payroll_not_duplicate
+     FROM bonus_reward_claims c
+     JOIN bonus_challenge_rounds r ON r.id = c.round_id
+     JOIN bonus_challenge_templates t ON t.id = r.template_id
+     WHERE c.user_id = $1 AND c.status IN ('approved', 'paid') AND c.approved_at IS NOT NULL
+       AND to_char(c.approved_at AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM') = $2
+     ORDER BY c.approved_at, c.id`,
+    [staff.user_id, month]
+  );
+  return rows;
+}
+
 export async function payForStaff(staff, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null } = {}) {
-  const [marks, visits, commissionBase, items, paid] = await Promise.all([
+  const [marks, visits, commissionBase, items, paid, claims, prevItems, prevClaims] = await Promise.all([
     marksOf(staff.id, month, db),
     staff.visit_based ? visitsOf(staff.user_id, month, db, today) : new Map(),
     commissionBaseOf(staff, month, db),
     itemsOf(staff.id, month, db),
     paidOf(staff, month, db, lines),
+    claimsOf(staff, month, db),
+    itemsOf(staff.id, prevMonth(month), db),
+    claimsOf(staff, prevMonth(month), db),
   ]);
+  // last month's bonuses already holding last month's claims cannot hold this month's too (one item, one claim, across months). Last month
+  // matches its own items first, so matching its claims against its items alone uses up exactly the items it used.
+  const usedPrev = new Set(markClaimDuplicates(prevItems, prevClaims).map((c) => c.duplicate_of_item_id ?? c.reserved_item_id).filter(Boolean));
   const pay = computeMonthPay(staff, month, {
     today,
     holidays: holidays ?? (await holidaysOf(month, db)),
@@ -341,6 +398,9 @@ export async function payForStaff(staff, month, { settings, holidays, today = ye
     visits,
     commissionBase,
     items,
+    claims,
+    // a claim is matched against this month's manual bonuses first, then last month's (one item holds at most one claim of this month)
+    prevBonusItems: prevItems.filter((i) => i.kind === "bonus" && !usedPrev.has(i.id)),
     paid: paid.paid,
   });
   return { ...pay, items, payments: paid.count };

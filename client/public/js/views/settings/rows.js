@@ -50,17 +50,19 @@ export function settingsRow({ icon, label, value, id, interactive = true, color 
   `;
 }
 
-export function settingsToggleRow({ icon, label, value, id, checked, resetId, color = "gray", hintBtnId, hintTextId }) {
+// locked: a switch nobody may turn off (plan 1.9, mandatory notification kinds): shown on, disabled, with `lockedNote` under the label.
+export function settingsToggleRow({ icon, label, value, id, checked, resetId, color = "gray", hintBtnId, hintTextId, locked = false, lockedNote = "" }) {
   return `
-    <div class="settings-list-row settings-toggle-row">
+    <div class="settings-list-row settings-toggle-row${locked ? " settings-toggle-locked" : ""}">
       <span class="settings-row-icon settings-row-icon-${color}">${icon}</span>
       <span class="settings-row-label">
         ${label}
         ${hintBtnId ? `${hintIcon(hintTextId, hintBtnId)}` : ""}
         ${resetId ? `<button type="button" class="settings-reset-link" id="${resetId}">${t("reset_to_default")}</button>` : ""}
+        ${locked && lockedNote ? `<small class="settings-locked-note muted" id="${id}-note">${lockedNote}</small>` : ""}
       </span>
       <span class="settings-row-value muted">${value}</span>
-      <button type="button" class="toggle-switch" id="${id}" role="switch" aria-checked="${checked}" aria-label="${label}">
+      <button type="button" class="toggle-switch" id="${id}" role="switch" aria-checked="${checked}" aria-label="${label}"${locked ? ` disabled aria-disabled="true"${lockedNote ? ` aria-describedby="${id}-note"` : ""}` : ""}>
         <span class="toggle-thumb"></span>
       </button>
     </div>

@@ -5,7 +5,6 @@
 // Both never throw: a failed push must not undo or fail the decision that caused it (same rule as shared/notifications.js).
 import { pool } from "../../db/pool.js";
 import { notifyUser } from "../../shared/notifications.js";
-import { isNotificationEnabled } from "../../shared/notificationPreferences.js";
 import { seesProductCosts } from "../../shared/roles.js";
 import { bullets } from "../../utils/bullets.js";
 import { mayDecide, requestUrl } from "./rules.js";
@@ -33,9 +32,9 @@ export async function notifyApprovers({ kind, id, type = "approval_request", tit
   try {
     const users = await activeUsers(pool);
     const allowed = users.filter((u) => u.id !== requesterId && mayDecide(kind, u, facts) && onlyThese(u));
-    // only the people who really get it (a person can switch the kind off): a caller skips its own push for them
-    const approvers = [];
-    for (const u of allowed) if (await isNotificationEnabled(u.id, type)) approvers.push(u);
+    // everybody allowed gets it in the inbox (plan 1.9: a switch silences only the push, notifyUser decides that), so a caller skips its
+    // own plain notification for all of them
+    const approvers = allowed;
     const requester = await userName(pool, requesterId);
     const body = bullets([...lines, requester ? `Ով է խնդրում՝ ${requester}` : null]);
     await Promise.all(

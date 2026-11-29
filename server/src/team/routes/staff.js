@@ -4,10 +4,11 @@
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { seesAllStaff, canManageStaff, canSetStaffRules, seesCompanyStructure } from "../../shared/roles.js";
+import { seesAllStaff, canManageStaff, canSetStaffRules, seesCompanyStructure, seesStaffHistory, marksClaimNotDuplicate } from "../../shared/roles.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { isRealBirthday } from "../birthdays.js";
 import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines } from "../../money/payroll.js";
+import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf, setClaimNotDuplicate } from "../staffAudit.js";
 
 export const staffRouter = Router();
 staffRouter.use(requireAuth);
@@ -119,7 +120,15 @@ staffRouter.put("/settings", async (req, res) => {
   if (!canSetStaffRules(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   const pct = Math.round(Number(req.body?.min_visit_pct));
   if (!(pct >= 1 && pct <= 100)) return res.status(400).json({ error: "Visit % must be 1-100" });
-  res.json({ ...(await saveStaffSettings({ min_visit_pct: pct })), can_edit: true });
+  const saved = await inTransaction(async (db) => {
+    const before = await getStaffSettings(db);
+    const next = await saveStaffSettings({ min_visit_pct: pct }, db);
+    if (before.min_visit_pct !== next.min_visit_pct) {
+      await logStaffChange(db, { action: "rules_changed", before: { min_visit_pct: before.min_visit_pct }, after: { min_visit_pct: next.min_visit_pct }, reason: req.body?.reason, actor: req.user });
+    }
+    return next;
+  });
+  res.json({ ...saved, can_edit: true });
 });
 
 // The company structure for people who only see themselves in Staff (warehouse manager, driver): names, positions and who reports to
@@ -164,11 +173,15 @@ staffRouter.post("/people", async (req, res) => {
   const v = c.value;
   try {
     const keys = Object.keys(v);
-    const { rows } = await pool.query(
-      `INSERT INTO staff_members (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")}) RETURNING id`,
-      keys.map((k) => v[k])
-    );
-    res.status(201).json({ id: rows[0].id });
+    const id = await inTransaction(async (db) => {
+      const { rows } = await db.query(
+        `INSERT INTO staff_members (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")}) RETURNING ${PERSON_COLS}`,
+        keys.map((k) => v[k])
+      );
+      await logStaffChange(db, { staffId: rows[0].id, staffName: rows[0].name, action: "person_created", after: payFieldsOf(rows[0]), reason: req.body?.reason, actor: req.user });
+      return rows[0].id;
+    });
+    res.status(201).json({ id });
   } catch (err) {
     if (dup(err)) return res.status(409).json({ error: "This login is already linked to another person" });
     if (err.code === "23503") return res.status(400).json({ error: "Unknown boss or login" });
@@ -186,8 +199,15 @@ staffRouter.put("/people/:id", async (req, res) => {
   const keys = Object.keys(v);
   if (!keys.length) return res.status(400).json({ error: "Nothing to change" });
   try {
-    const { rowCount } = await pool.query(`UPDATE staff_members SET ${keys.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now() WHERE id = $${keys.length + 1}`, [...keys.map((k) => v[k]), id]);
-    if (!rowCount) return res.status(404).json({ error: "Not found" });
+    const found = await inTransaction(async (db) => {
+      const { rows } = await db.query(`SELECT ${PERSON_COLS} FROM staff_members WHERE id = $1 FOR UPDATE`, [id]);
+      if (!rows[0]) return false;
+      await db.query(`UPDATE staff_members SET ${keys.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now() WHERE id = $${keys.length + 1}`, [...keys.map((k) => v[k]), id]);
+      const diff = payDiff(rows[0], v);
+      if (diff) await logStaffChange(db, { staffId: id, staffName: v.name ?? rows[0].name, action: "pay_settings_changed", ...diff, reason: req.body?.reason, actor: req.user });
+      return true;
+    });
+    if (!found) return res.status(404).json({ error: "Not found" });
     res.json({ ok: true });
   } catch (err) {
     if (dup(err)) return res.status(409).json({ error: "This login is already linked to another person" });
@@ -198,8 +218,15 @@ staffRouter.put("/people/:id", async (req, res) => {
 
 staffRouter.delete("/people/:id", async (req, res) => {
   if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
-  const { rowCount } = await pool.query("DELETE FROM staff_members WHERE id = $1", [Number(req.params.id)]);
-  rowCount ? res.json({ ok: true }) : res.status(404).json({ error: "Not found" });
+  const id = Number(req.params.id);
+  const found = await inTransaction(async (db) => {
+    const items = await allItemsOf(db, id); // removed with the person's row (ON DELETE CASCADE): kept here, in the log
+    const { rows } = await db.query(`DELETE FROM staff_members WHERE id = $1 RETURNING ${PERSON_COLS}`, [id]);
+    if (!rows[0]) return false;
+    await logStaffChange(db, { staffId: id, staffName: rows[0].name, action: "person_deleted", before: { ...payFieldsOf(rows[0]), items }, reason: req.body?.reason, actor: req.user });
+    return true;
+  });
+  found ? res.json({ ok: true }) : res.status(404).json({ error: "Not found" });
 });
 
 // ---- payroll ---------------------------------------------------------------------------------------------------------------------
@@ -232,11 +259,20 @@ staffRouter.post("/people/:id/pay-keys", async (req, res) => {
   const line = (await salaryLines()).find((l) => l.id === entryId);
   if (!line) return res.status(404).json({ error: "Payment not found" });
   if (!line.key) return res.status(400).json({ error: "This payment has no text to link by: write the person's position in its Info" });
-  const { rowCount } = await pool.query(
-    "UPDATE staff_members SET pay_keys = CASE WHEN $2 = ANY(pay_keys) THEN pay_keys ELSE array_append(pay_keys, $2) END WHERE id = $1",
-    [id, line.key.slice(0, 120)]
-  );
-  if (!rowCount) return res.status(404).json({ error: "Not found" });
+  const key = line.key.slice(0, 120);
+  const found = await inTransaction(async (db) => {
+    const { rows } = await db.query("SELECT name, pay_keys FROM staff_members WHERE id = $1 FOR UPDATE", [id]);
+    if (!rows[0]) return false;
+    const before = rows[0].pay_keys ?? [];
+    if (before.includes(key)) return true;
+    await db.query("UPDATE staff_members SET pay_keys = array_append(pay_keys, $2), updated_at = now() WHERE id = $1", [id, key]);
+    await logStaffChange(db, {
+      staffId: id, staffName: rows[0].name, action: "pay_key_linked",
+      before: { pay_keys: before }, after: { pay_keys: [...before, key], entry_id: entryId, amount_amd: -line.amt, date: line.date }, actor: req.user,
+    });
+    return true;
+  });
+  if (!found) return res.status(404).json({ error: "Not found" });
   res.json({ ok: true, key: line.key });
 });
 
@@ -248,7 +284,7 @@ staffRouter.get("/people/:id/pay", async (req, res) => {
   const person = scope.rows.find((r) => r.id === id);
   const month = monthOf(String(req.query.month ?? ""));
   const pay = await payForStaff(person, month);
-  res.json({ person, can_mark: canMarkFor(req.user, scope, id), can_manage: canManageStaff(req.user.role), min_visit_pct: person.min_visit_pct ?? (await getStaffSettings()).min_visit_pct, ...pay });
+  res.json({ person, can_mark: canMarkFor(req.user, scope, id), can_manage: canManageStaff(req.user.role), can_see_history: seesStaffHistory(req.user.role), can_mark_claims: marksClaimNotDuplicate(req.user.role), min_visit_pct: person.min_visit_pct ?? (await getStaffSettings()).min_visit_pct, ...pay });
 });
 
 // Mark (or clear, status = null) one day.
@@ -281,19 +317,64 @@ staffRouter.post("/people/:id/items", async (req, res) => {
   const b = monthBounds(String(req.body?.month ?? ""));
   const amount = Math.round(Number(amt));
   if (!b || !ITEM_KINDS.includes(kind) || !(amount > 0)) return res.status(400).json({ error: "Month, kind and a positive amount are required" });
+  const cleanNote = typeof note === "string" ? note.trim().slice(0, 300) || null : null;
   try {
-    const { rows } = await pool.query(
-      "INSERT INTO staff_pay_items (staff_id, month, kind, amount_amd, note, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-      [id, b.start, kind, amount, typeof note === "string" ? note.trim().slice(0, 300) || null : null, req.user.id]
-    );
-    res.status(201).json({ id: rows[0].id });
+    const itemId = await inTransaction(async (db) => {
+      const { rows } = await db.query(
+        "INSERT INTO staff_pay_items (staff_id, month, kind, amount_amd, note, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+        [id, b.start, kind, amount, cleanNote, req.user.id]
+      );
+      await logStaffChange(db, {
+        staffId: id, staffName: await nameOf(db, id), action: "item_added", itemId: rows[0].id,
+        after: { kind, amount_amd: amount, month: b.start.slice(0, 7), note: cleanNote }, reason: req.body?.reason, actor: req.user,
+      });
+      return rows[0].id;
+    });
+    res.status(201).json({ id: itemId });
   } catch (err) {
     if (err.code === "23503") return res.status(404).json({ error: "Not found" });
     throw err;
   }
 });
+// A removed item is kept (soft delete, plan 1.8): hidden from the month's pay, still in the history with who removed it and why.
+// The reason comes in the body or as ?reason= (an older phone sends neither: still allowed, logged without a reason).
 staffRouter.delete("/items/:itemId", async (req, res) => {
   if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
-  const { rowCount } = await pool.query("DELETE FROM staff_pay_items WHERE id = $1", [Number(req.params.itemId)]);
-  rowCount ? res.json({ ok: true }) : res.status(404).json({ error: "Not found" });
+  const reason = cleanReason(req.body?.reason ?? req.query.reason);
+  const found = await inTransaction(async (db) => {
+    const { rows } = await db.query(
+      `UPDATE staff_pay_items SET deleted_at = now(), deleted_by = $2, delete_reason = $3 WHERE id = $1 AND deleted_at IS NULL
+       RETURNING id, staff_id, kind, amount_amd::float8 AS amount_amd, to_char(month, 'YYYY-MM') AS month, note`,
+      [Number(req.params.itemId), req.user.id, reason]
+    );
+    const it = rows[0];
+    if (!it) return false;
+    await logStaffChange(db, {
+      staffId: it.staff_id, staffName: await nameOf(db, it.staff_id), action: "item_deleted", itemId: it.id,
+      before: { kind: it.kind, amount_amd: it.amount_amd, month: it.month, note: it.note }, reason, actor: req.user,
+    });
+    return true;
+  });
+  found ? res.json({ ok: true }) : res.status(404).json({ error: "Not found" });
 });
+
+// "Not a duplicate" (owner, 2026-11-29): admin / CEO mark a flagged bonus claim as a separate real bonus (true) or undo it (false).
+staffRouter.put("/claims/:claimId/not-duplicate", async (req, res) => {
+  if (!marksClaimNotDuplicate(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const claimId = Number(req.params.claimId);
+  const value = req.body?.not_duplicate;
+  if (!Number.isInteger(claimId) || typeof value !== "boolean") return res.status(400).json({ error: "A claim and a boolean not_duplicate are required" });
+  const out = await inTransaction((db) => setClaimNotDuplicate(db, claimId, value, { reason: cleanReason(req.body?.reason), actor: req.user }));
+  if (out === "not_found") return res.status(404).json({ error: "Not found" });
+  if (out === "not_counted") return res.status(409).json({ error: "Only an approved or paid claim counts in payroll" });
+  res.json({ ok: true });
+});
+
+// The person's pay history (admin / CEO only).
+staffRouter.get("/people/:id/history", async (req, res) => {
+  if (!seesStaffHistory(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Bad id" });
+  res.json({ entries: await staffHistory(id) });
+});
+
