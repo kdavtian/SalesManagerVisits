@@ -20,7 +20,11 @@ export async function customerDeleteBlockers(db, customerId) {
 // The plans that list customers in a plain integer array (Postgres cannot foreign-key those): a customer that is deleted or closed
 // leaves them, or it lingers as a ghost stop on a rep's plan.
 export async function removeFromPlans(db, customerId) {
-  await db.query("UPDATE visit_plans SET customer_ids = array_remove(customer_ids, $1) WHERE $1 = ANY(customer_ids)", [customerId]);
+  await db.query(
+    "UPDATE visit_plans SET customer_ids = array_remove(customer_ids, $1), fallback_customer_ids = array_remove(fallback_customer_ids, $1) WHERE $1 = ANY(customer_ids) OR $1 = ANY(fallback_customer_ids)",
+    [customerId]
+  );
+  // frozen weekly-rule days (weekly_plan_days, plannedCustomers.js) are worked, paid history: left as they were
   await db.query("UPDATE visit_plan_rules SET customer_ids = array_remove(customer_ids, $1) WHERE $1 = ANY(customer_ids)", [customerId]);
   await db.query("UPDATE route_plan_set_rules SET customer_ids = array_remove(customer_ids, $1) WHERE $1 = ANY(customer_ids)", [customerId]);
 }
@@ -48,7 +52,8 @@ export async function closeCustomer(pool, customerId, userId, reason) {
     // Only what is still ahead: past visit plans are history (payroll / KPI adherence count their stops), and a saved route plan set
     // that is not active keeps the customer (a closed one is skipped when that set is activated, and is back there after a reopen).
     await client.query(
-      "UPDATE visit_plans SET customer_ids = array_remove(customer_ids, $1) WHERE $1 = ANY(customer_ids) AND plan_date >= (now() AT TIME ZONE 'Asia/Yerevan')::date",
+      `UPDATE visit_plans SET customer_ids = array_remove(customer_ids, $1), fallback_customer_ids = array_remove(fallback_customer_ids, $1)
+       WHERE ($1 = ANY(customer_ids) OR $1 = ANY(fallback_customer_ids)) AND plan_date >= (now() AT TIME ZONE 'Asia/Yerevan')::date`,
       [customerId]
     );
     await client.query("UPDATE visit_plan_rules SET customer_ids = array_remove(customer_ids, $1) WHERE $1 = ANY(customer_ids)", [customerId]);

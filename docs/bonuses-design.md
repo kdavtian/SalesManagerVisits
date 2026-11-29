@@ -38,6 +38,8 @@ default in every environment, including production, right now).
   untouched, preserved for historical record-keeping. The two systems
   (old points/closeout, new Bonuses ledger) are intentionally
   independent — no data migration between them.
+  **Superseded 2026-11-29 (plan 1.10):** the old board is retired — see
+  ["Work date, take-back, rewards at finalization"](#work-date-take-back-rewards-at-finalization-plan-17--110-2026-11-29).
 
 - **"Collection" = the `payments` table only, not `checkins.amount_collected_amd`.**
   This app has two separate, unreconciled money-collection mechanisms:
@@ -61,7 +63,9 @@ default in every environment, including production, right now).
 
 - **GPS validation is already reused, not reinvented.** A checkin's
   `within_range` (computed server-side from `distance_meters` against the
-  admin-configurable `checkin_radius_meters`) is already exactly the
+  admin-configurable `checkin_radius_meters`, forgiving the phone's reported
+  GPS error up to 100 m exactly as the check-in refusal does -- plan 1.4,
+  owner 2026-11-29) is already exactly the
   "server-evaluated valid GPS, never a client boolean" the brief asks for.
   There is no existing "accuracy" or "fix age" concept in this app to
   reuse — none was added, since `within_range` already satisfies the
@@ -348,7 +352,8 @@ the shape follows existing conventions directly:
   entry point stays invisible everywhere until an admin turns the module
   on, matching every prior phase's "inert by default" requirement.
 
-- **Monthly Leaders is left untouched, not removed.** The brief says to
+- **Monthly Leaders is left untouched, not removed.** *(Superseded
+  2026-11-29, plan 1.10: retired — see the section at the end.)* The brief says to
   replace the Home *presentation*, but doing that safely means fully
   understanding and re-testing an existing, live, unrelated feature
   (`points_leaderboard`/`monthly_points_closeouts`) under real time
@@ -495,12 +500,9 @@ in production:
    where it left off (idempotent `operation_key`s mean nothing double-fires
    on the next tick after a pause).
 
-One scope gap carried forward from Phase 6, still open: "Monthly Leaders"
-was deliberately left in place rather than replacing the Home
-presentation, so both exist side by side until someone makes an explicit
-call to retire the old one. It doesn't block turning the flag on — Monthly
-Leaders staying visible alongside the new Bonuses entry point is a
-presentation choice, not a data-integrity risk.
+The scope gap carried forward from Phase 6 ("Monthly Leaders" left in
+place beside the new Bonuses entry point) was closed on 2026-11-29 (plan
+1.10): the owner retired the old board — see the section at the end.
 
 ## Admin creation wizard (post-Phase-8 follow-up)
 
@@ -542,3 +544,71 @@ it duplicated the review-step assertions node:test integration coverage
 doesn't reach (real click-through, real network requests) without adding
 a second, slower e2e spec for a UI wizard whose payload the API layer
 already validates thoroughly.
+
+## Work date, take-back, rewards at finalization (plan 1.7 / 1.10, 2026-11-29)
+
+Owner decisions of 2026-11-29 (improvement plan Phase 1, money rules):
+
+- **Rounds count by the work date.** `bonus_point_ledger.activity_at`
+  (migration 234) holds when the work happened: the visit / collection /
+  delivery time of the source contribution (`occurrence_at`), the office
+  arrival for a cherry, the last moment of its round for a watermelon. A
+  reversal copies its original's `activity_at`. Round progress sums
+  `activity_at` in `[start_at, end_at)` for rows posted before
+  `validation_deadline_at`, so money collected on 31 Oct and approved on
+  2 Nov counts for October while October is in its grace days. "Posted
+  before the deadline" is judged by when the work qualified (a payment's
+  `approved_at`, a check-in's arrival on the server, a delivery's time; a
+  take-back by its posting time), and the challenge tick runs the
+  reconciliation sweep right before it closes a round, so the final count
+  does not depend on when the hourly jobs happen to run. A round's own
+  watermelons never count toward that round. Weekly
+  personal bests also count by `activity_at` (last week is recomputed on
+  every tick through this week). A BEFORE INSERT trigger fills an empty
+  `activity_at` with `created_at`, so older insert paths keep working.
+- **Points are taken back.** `reverseSourceContribution` is now called:
+  an approved payment sent back to pending or deleted
+  (`money/routes/payments.js`, right after the commit), an order cancelled
+  or returned in full (`orders/orderReturns.js`; a partial return keeps
+  the delivery point). The hourly reconciliation sweep's
+  `takeBackStalePoints` catches any missed call (payment no longer
+  approved or gone; order not delivered/recorded, returned in full, or
+  gone). A payment approved again / an order delivered again earns once
+  more: the same contribution is confirmed again and a new ledger row is
+  posted with its own operation key (`…:againN`). When the payment/order
+  that held the day's carrot/apple for a customer is taken back, a
+  still-valid same-day sibling that got 0 is credited instead. The sweep
+  runs take-backs first and skips (logs) a failing item instead of
+  stopping. Rejecting a payment
+  needs no hook: only a pending payment can be rejected, and a pending
+  payment holds no point. There is no "void" status for payments.
+- **Product challenges count delivered pieces.** An order line counts
+  (`qualifying`) once the order is `delivered` or `recorded`, minus the
+  pieces of approved/received returns; an order still on its way is kept
+  as `excluded` (not counted); an order cancelled after counting (cancel
+  sends it back to `draft`) becomes `cancelled` with 0 pieces. Rows are
+  kept for history.
+- **Rewards at finalization.** The watermelon, the balanced-basket badge
+  and the cash claim are issued only when the round is finalized after its
+  grace days; a mid-round `target_reached` is information only. The round
+  is flipped to `ended` last, so a failure mid-finalization is finished by
+  the next tick. A watermelon issued mid-round by the old code is reversed
+  at finalization if the final count is below target.
+- **From the current round on.** Rounds already `ended` are never
+  recomputed: their progress, awards and claims stay as they were. Rounds
+  still active (in progress or in grace) when this shipped are counted by
+  the new rules from the next tick. Lifetime totals (the Bonuses board)
+  do drop when the sweep takes back points of payments already sent back
+  or deleted before this release.
+- **Old "Monthly Leaders" retired (plan 1.10).** The Home points card and
+  the Monthly Leaders board are removed; the admin close-out button is
+  gone (`POST /api/dashboard/points/close-out` answers 410
+  `closeout_retired`); the incentive-message setting (only shown above the
+  old board) is removed from Settings (column kept). Past close-outs stay
+  readable in Settings → Bonuses → "Monthly leaders (archive)" and
+  `GET /api/dashboard/points/closeouts`; `monthly_points_closeouts` is not
+  dropped. `/api/dashboard/summary` still returns an empty
+  `points_leaderboard` and a zero `my_points` for phones on the previous
+  app — remove them in a later release. No payroll/premium code read the
+  old board's results. The Bonuses points board (`#/bonuses`) is the one
+  that pays; it shows only while `bonuses_enabled` is on.

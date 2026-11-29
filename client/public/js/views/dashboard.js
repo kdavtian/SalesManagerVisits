@@ -296,42 +296,8 @@ export async function renderDashboard(root, navigate) {
     </div>
 
     ${
-      // Points are a sales-rep competition (see the leaderboard's role
-      // filter server-side) -- everyone else was being shown a permanent
-      // "0 points" card for a contest they aren't in.
-      state.user.role === "sales_manager"
-        ? `<div class="card points-card">
-            <div class="points-card-main">
-              <span class="progress-label">🏆 ${t("points_this_month")}</span>
-              <span class="points-value">${summary.my_points.total_points}</span>
-            </div>
-            <div class="points-breakdown muted">
-              ${summary.my_points.visit_points} ${t("points_from_visits")} · ${summary.my_points.photo_points} ${t("points_from_photos")} · ${summary.my_points.customer_points} ${t("points_from_customers")}
-            </div>
-          </div>`
-        : ""
-    }
-
-    ${
-      summary.points_leaderboard?.length
-        ? `<div class="leaderboard-toggle" id="leaderboard-toggle" role="button" tabindex="0" aria-expanded="false" aria-controls="leaderboard-section" aria-label="${t("toggle_leaderboard_aria")}">
-           <div class="section-heading-row leaderboard-heading-row">
-             <h2 class="section-title section-title-inline">${t("points_leaderboard")}</h2>
-             <span class="muted leaderboard-prize-hint">${escapeHtml(settings.incentive_message || t("points_leaderboard_prize_hint"))}</span>
-           </div>
-           <span class="leaderboard-toggle-chevron" aria-hidden="true">${icons.chevronDown}</span>
-           </div>
-           <div class="leaderboard-collapse" id="leaderboard-section">
-             <div class="leaderboard-collapse-inner">
-               <div class="card-list" id="points-leaderboard"></div>
-             </div>
-           </div>`
-        : ""
-    }
-
-    ${
-      // Management's own "who's going where today" glance, right under the
-      // Monthly Leaders board -- canViewTeamLocations-gated (admin/ceo/
+      // Management's own "who's going where today" glance --
+      // canViewTeamLocations-gated (admin/ceo/
       // sales_director/operations_director, same as the Map's own
       // team-locations view), so teamTodayPlans is always null for every
       // other role and this whole block is skipped for them.
@@ -447,22 +413,6 @@ export async function renderDashboard(root, navigate) {
     });
   }
 
-  const leaderboardToggle = container.querySelector("#leaderboard-toggle");
-  const leaderboardSection = container.querySelector("#leaderboard-section");
-  if (leaderboardToggle && leaderboardSection) {
-    const toggleLeaderboard = () => {
-      const expanded = leaderboardToggle.getAttribute("aria-expanded") === "true";
-      leaderboardToggle.setAttribute("aria-expanded", String(!expanded));
-      leaderboardSection.classList.toggle("expanded", !expanded);
-    };
-    leaderboardToggle.addEventListener("click", toggleLeaderboard);
-    leaderboardToggle.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        toggleLeaderboard();
-      }
-    });
-  }
   const teamTodayToggle = container.querySelector("#team-today-toggle");
   const teamTodaySection = container.querySelector("#team-today-section");
   if (teamTodayToggle && teamTodaySection) {
@@ -482,28 +432,6 @@ export async function renderDashboard(root, navigate) {
   container.querySelectorAll("#team-today-plans .today-plan-row").forEach((row) => {
     row.addEventListener("click", () => navigate(`#/customers/${row.dataset.customerId}`));
   });
-
-  const leaderboardEl = container.querySelector("#points-leaderboard");
-  if (leaderboardEl && summary.points_leaderboard?.length) {
-    const board = summary.points_leaderboard;
-    const myIndex = board.findIndex((p) => p.user_id === state.user.id);
-    // Top 5 always show; if the current user isn't in it, their own row is
-    // appended below a divider so nobody has to wonder where they stand --
-    // "seeing the leaderboard but not knowing your own rank" is not
-    // motivating, it's just noise.
-    const top = board.slice(0, 5);
-    const mine = myIndex >= 5 ? board[myIndex] : null;
-    const rowHtml = (p, rank) => `
-        <div class="card leaderboard-row ${p.user_id === state.user.id ? "leaderboard-row-mine" : ""}">
-          <span class="leaderboard-rank">${rank === 0 ? "🏆" : `#${rank + 1}`}</span>
-          <span class="leaderboard-name">${escapeHtml(p.user_name)}</span>
-          <span class="leaderboard-points">${p.total_points} ${t("points_short")}</span>
-        </div>
-      `;
-    leaderboardEl.innerHTML =
-      top.map((p, i) => rowHtml(p, i)).join("") +
-      (mine ? `<div class="leaderboard-divider muted">${t("points_your_rank")}</div>${rowHtml(mine, myIndex)}` : "");
-  }
 
   const activityEl = container.querySelector("#recent-activity");
   if (activityEl) {

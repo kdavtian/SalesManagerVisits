@@ -43,7 +43,6 @@ export const reportsApi = {
   dashboardToday: () => request("/dashboard/today"),
   dashboardTrends: () => request("/dashboard/trends"),
   getRepProgress: (period) => request(`/dashboard/rep-progress?period=${encodeURIComponent(period)}`),
-  closeOutMonth: (month) => json("/dashboard/points/close-out", "POST", { month }),
   listMonthlyCloseouts: (month) => request(`/dashboard/points/closeouts${month ? `?month=${month}` : ""}`),
   getMySalesPerformance: () => request("/sales-performance/me"),
   getSalesPerformanceLeaderboard: (period = "ytd") => request(`/sales-performance/?period=${period}`),

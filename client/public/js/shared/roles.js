@@ -20,6 +20,7 @@ export const APPROVALS = {
   // orders
   orderPricingAny: { roles: ["admin", "ceo", "sales_director"], about: "Approve any discount, price change, line below net cost or below landing cost on an order" },
   orderPricingAboveNetCost: { roles: ["operations_director"], about: "Approve an order discount while every line stays at or above net cost" },
+  specialPriceReview: { roles: ["admin", "ceo", "sales_director"], about: "See the review list of Gold special prices below net cost or above the list price" },
   returns: { roles: ["admin", "ceo", "operations_director", "sales_director", "accountant"], about: "Approve an order return or cancellation" },
   // customers
   customerEdits: { roles: ["admin", "ceo", "operations_director", "sales_director"], about: "Approve a customer card edit request, tier changes included" },
@@ -775,6 +776,11 @@ export function ownsSalesChannels(role) {
 // (for now admin, CEO and the accountant for every kind; per kind later: operations for deliveries / returns, sales for deals).
 export function canManagePartnerDocuments(role) {
   return approves("partnerDocuments", role);
+}
+// The review list of Gold special prices below net cost or above the current list price (owner, 2026-11-29, plan 1.2). Who may SET a special
+// price is unchanged (canConfirmOrders).
+export function reviewsSpecialPrices(role) {
+  return approves("specialPriceReview", role);
 }
 // Read only (owner 2026-11-13: "reps see the documents section"): the sales reps and the sales director also SEE a customer's documents
 // and open them (the customer card, the PDF); sending, cancelling, correcting and answering stay with canManagePartnerDocuments.

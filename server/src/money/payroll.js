@@ -3,12 +3,14 @@
 //   daily rate = fixed salary / the month's working days (Mon-Sat, minus company holidays)
 //   a day is PAID when: the boss marked it completed; or it is a day off inside the person's paid allowance; or nothing marks it and
 //     - the person is visit-based and >= min % of that day's planned visits were done (company default 75 %), or
-//     - the person is not visit-based (a normal working day), or the day has no approved visit plan (owner, 2026-10-23: a forgotten plan
-//       is paid automatically; there is nothing to measure against);  a day marked unpaid, or a day off over the allowance, is not paid.
+//     - the person is not visit-based (a normal working day), or the day has no planned customers (owner, 2026-10-23: a forgotten plan
+//       is paid automatically; there is nothing to measure against). Planned = field/plannedCustomers.js: since 2026-12-01 (plan 1.3)
+//       the weekly route rule counts too, not only one-off day plans;  a day marked unpaid, or a day off over the allowance, is not paid.
 //       Today stays open until the % of an existing plan is reached.
 //   commission = pct x (money collected | sales) of the person's channels, minus the excluded channels.
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { plannedDaysOf, weeklyPlanPayFrom } from "../field/plannedCustomers.js";
 
 export const STAFF_DEFAULTS = Object.freeze({ min_visit_pct: 75 });
 export const MONTHS_EN = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
@@ -181,7 +183,7 @@ export function computeMonthPay(staff, month, ctx) {
       } else state = "dayoff_unpaid";
     } else if (d > ctx.today) state = "future";
     else if (!staff.visit_based) state = "paid";
-    else if (!v || v.planned <= 0) state = "paid"; // no approved plan: paid automatically (owner's rule)
+    else if (!v || v.planned <= 0) state = "paid"; // nothing planned that day: paid automatically (owner's rule)
     else if (pct >= minPct) state = "paid";
     else state = d === ctx.today ? "future" : "unpaid"; // the day is not over yet
     const pays = state === "paid" || state === "dayoff_paid";
@@ -231,20 +233,39 @@ export async function holidaysOf(month, db = pool) {
   return new Set(rows.map((r) => r.d));
 }
 
-// planned = customers of the person's approved visit plan of the day; done = how many of THEM got a rep check-in that day
-export async function visitsOf(userId, month, db = pool) {
+// planned = the customers the person had to visit that day; done = how many of THEM got a check-in by the person that day.
+// From app_settings.weekly_plan_pay_from on (plan 1.3, owner 2026-11-29) the day's planned list is field/plannedCustomers.js: an approved
+// one-off day plan, else the plan in force before a waiting / refused change, else the weekly route rule (frozen once the day is over).
+// Days before that date keep the old count -- approved one-off plans only -- so months already paid are not recalculated.
+// Days after today are not measured (pay shows them as "future"), so they are not resolved either; upTo can stop earlier still.
+export async function visitsOf(userId, month, db = pool, today = yerevanToday(), { upTo = null, payFrom: givenPayFrom = null } = {}) {
   const out = new Map();
   if (!userId) return out;
   const b = monthBounds(month);
-  const { rows } = await db.query(
-    `SELECT p.plan_date::text AS day, cardinality(p.customer_ids) AS planned,
-            (SELECT COUNT(DISTINCT c.customer_id)::int FROM checkins c
-              WHERE c.user_id = p.user_id AND c.customer_id = ANY(p.customer_ids)
-                AND (c.timestamp AT TIME ZONE 'Asia/Yerevan')::date = p.plan_date) AS done
-     FROM visit_plans p WHERE p.user_id = $1 AND p.status = 'approved' AND p.plan_date BETWEEN $2 AND $3`,
-    [userId, b.start, b.end]
+  const payFrom = givenPayFrom ?? (await weeklyPlanPayFrom(db));
+  if (b.start < payFrom) {
+    const { rows } = await db.query(
+      `SELECT p.plan_date::text AS day, cardinality(p.customer_ids) AS planned,
+              (SELECT COUNT(DISTINCT c.customer_id)::int FROM checkins c
+                WHERE c.user_id = p.user_id AND c.customer_id = ANY(p.customer_ids)
+                  AND (c.timestamp AT TIME ZONE 'Asia/Yerevan')::date = p.plan_date) AS done
+       FROM visit_plans p WHERE p.user_id = $1 AND p.status = 'approved' AND p.plan_date BETWEEN $2 AND $3 AND p.plan_date < $4::date`,
+      [userId, b.start, b.end, payFrom]
+    );
+    for (const r of rows) out.set(r.day, { planned: r.planned, done: r.done });
+  }
+  const from = b.start > payFrom ? b.start : payFrom;
+  const to = [b.end, today, upTo ?? b.end].sort()[0];
+  if (from > to) return out;
+  const planned = await plannedDaysOf(userId, from, to, { db, today });
+  if (!planned.size) return out;
+  const { rows: visited } = await db.query(
+    `SELECT DISTINCT (timestamp AT TIME ZONE 'Asia/Yerevan')::date::text AS day, customer_id FROM checkins
+     WHERE user_id = $1 AND (timestamp AT TIME ZONE 'Asia/Yerevan')::date BETWEEN $2 AND $3`,
+    [userId, from, to]
   );
-  for (const r of rows) out.set(r.day, { planned: r.planned, done: r.done });
+  const seen = new Set(visited.map((r) => `${r.day}:${r.customer_id}`));
+  for (const [day, ids] of planned) out.set(day, { planned: ids.length, done: ids.filter((id) => seen.has(`${day}:${id}`)).length });
   return out;
 }
 
@@ -307,7 +328,7 @@ export async function itemsOf(staffId, month, db = pool) {
 export async function payForStaff(staff, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null } = {}) {
   const [marks, visits, commissionBase, items, paid] = await Promise.all([
     marksOf(staff.id, month, db),
-    staff.visit_based ? visitsOf(staff.user_id, month, db) : new Map(),
+    staff.visit_based ? visitsOf(staff.user_id, month, db, today) : new Map(),
     commissionBaseOf(staff, month, db),
     itemsOf(staff.id, month, db),
     paidOf(staff, month, db, lines),

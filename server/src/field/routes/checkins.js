@@ -365,9 +365,11 @@ checkinsRouter.post("/", (req, res, next) => {
   // theirs is saved with within_range = false when far, and never counts as the customer's visit anyway.
   const radiusMeters = await getCheckinRadiusMeters();
   const distance = haversineMeters(latNum, lngNum, customer.lat, customer.lng);
-  const withinRange = distance <= radiusMeters;
-  // The refusal forgives GPS accuracy up to 100 m (owner, 2026-10-13); the real distance and within_range are what get saved.
+  // The refusal forgives GPS accuracy up to 100 m (owner, 2026-10-13). The saved within_range flag ("at the customer") follows the same
+  // forgiven distance (plan 1.4, owner 2026-11-29): a visit the app accepted is not marked "not at the customer" afterwards (bonus points,
+  // fuel km, "End visit", the dashboard, the rep's result screen read it). The raw distance_meters and accuracy_m stay saved for audit.
   const tooFar = creditedDistanceMeters(distance, parseAccuracy(accuracy_m)) > radiusMeters;
+  const withinRange = !tooFar;
   // "At the customer's place" for the tasks a visit closes: what the refusal above accepts (accuracy forgiven), not the raw distance --
   // a rep 150 m away with 80 m of GPS error was let in, and his visit / product-check / no-order tasks (locked, nobody closes them by hand)
   // must close with that check-in. Management checking in from far away is not at the customer, whatever the allowance says.

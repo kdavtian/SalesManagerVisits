@@ -6,16 +6,44 @@
 // product_sales round only reaches "target_reached" when EVERY configured
 // component is met, per the brief's "requires ALL configured components,
 // not an average or sum."
+//
+// Plan 1.7 (owner, 2026-11-29): a round counts the work DONE inside its
+// window (bonus_point_ledger.activity_at -- the visit / collection /
+// delivery time), posted any time up to its grace deadline. Money collected
+// on 31 Oct and approved on 2 Nov counts for October while October is in its
+// grace days; a reversal carries its original's activity_at, so taking
+// points back lowers the same round. Anything posted after the deadline is
+// left out, so the final recompute at finalization is the same whenever the
+// hourly tick happens to run.
 import { pool } from "../db/pool.js";
-import { awardFirstBalancedBasketBadge } from "./bonusBadges.js";
 
-async function confirmedForMetric(userId, metric, startAt, endAt) {
+//
+// "Posted before the deadline" is judged by when the work QUALIFIED, not by
+// when the hourly sweep happened to write the ledger row: a payment by its
+// approval time, a visit or an office arrival by when the check-in reached the server, a delivery
+// by its delivery time. A take-back counts by when it was posted. The round's
+// own watermelons never count toward the round itself.
+async function confirmedForMetric(userId, metric, round) {
   const column = metric === "points" ? "points_delta_scaled" : "collectible_delta_scaled";
-  const activityFilter = metric === "points" ? "" : "AND activity = $4";
-  const params = metric === "points" ? [userId, startAt, endAt] : [userId, startAt, endAt, metric];
+  const activityFilter = metric === "points" ? "" : "AND l.activity = $6";
+  const base = [userId, round.start_at, round.end_at, round.validation_deadline_at, round.id];
+  const params = metric === "points" ? base : [...base, metric];
   const { rows } = await pool.query(
-    `SELECT COALESCE(SUM(${column}), 0) AS total FROM bonus_point_ledger
-     WHERE user_id = $1 AND created_at >= $2 AND created_at < $3 ${activityFilter}`,
+    `SELECT COALESCE(SUM(l.${column}), 0) AS total
+     FROM bonus_point_ledger l
+     LEFT JOIN bonus_source_contributions sc ON sc.id = l.source_contribution_id
+     LEFT JOIN payments p ON sc.source_table = 'payment' AND p.id = sc.source_id
+     LEFT JOIN checkins ch ON sc.source_table = 'checkin' AND ch.id = sc.source_id
+     LEFT JOIN bonus_attendance_records ar ON ar.id = l.attendance_id
+     LEFT JOIN checkins ach ON ach.id = ar.checkin_id
+     WHERE l.user_id = $1 AND l.activity_at >= $2 AND l.activity_at < $3 ${activityFilter}
+       AND (CASE WHEN l.reversal_of_id IS NULL AND sc.id IS NOT NULL
+                 THEN LEAST(l.created_at, COALESCE(p.approved_at, ch.created_at, CASE WHEN sc.source_table = 'order' THEN sc.occurrence_at END, l.created_at))
+                 WHEN l.reversal_of_id IS NULL AND ar.id IS NOT NULL
+                 THEN LEAST(l.created_at, COALESCE(ach.created_at, l.created_at))
+                 ELSE l.created_at END) < $4
+       AND (l.challenge_award_id IS NULL
+            OR l.challenge_award_id NOT IN (SELECT a.id FROM bonus_challenge_awards a WHERE a.round_id = $5))`,
     params
   );
   return Math.max(0, Number(rows[0].total));
@@ -46,7 +74,7 @@ export async function recomputeParticipantProgress(round, userId) {
     }
   } else {
     for (const target of rules.targets) {
-      const confirmedScaled = await confirmedForMetric(userId, target.metric, round.start_at, round.end_at);
+      const confirmedScaled = await confirmedForMetric(userId, target.metric, round);
       const reached = confirmedScaled >= target.target_scaled;
       componentProgress[target.metric] = { confirmed_scaled: confirmedScaled, target_scaled: target.target_scaled };
       if (!reached) allReached = false;
@@ -69,7 +97,8 @@ export async function recomputeParticipantProgress(round, userId) {
      RETURNING *`,
     [round.id, userId, JSON.stringify(componentProgress), overallStatus, reachedAt]
   );
-  if (allReached && rules.type === "balanced_basket") await awardFirstBalancedBasketBadge(userId, round.id);
+  // "target reached" mid-round is information only; the watermelon, the badge and the cash claim are issued when the round is
+  // finalized after its grace days (bonusChallengeWorker.js), from the progress as it stands then.
   return rows[0];
 }
 
