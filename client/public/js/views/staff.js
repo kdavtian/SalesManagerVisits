@@ -29,12 +29,11 @@ const monthTitle = (m) => {
 const signed = (n) => `${n < 0 ? "−" : ""}${nf(Math.abs(n))}`;
 
 // ---- pay history (plan 1.8) ----
-const HIST_MONEY = new Set(["fixed_salary_amd", "amount_amd"]);
 function histValue(k, v) {
   if (v === null || v === undefined || v === "") return "—";
   if (typeof v === "boolean") return t(v ? "st_yes" : "st_no");
   if (Array.isArray(v)) return v.length ? v.join(", ") : "—";
-  if (HIST_MONEY.has(k)) return nf(v);
+  if (k.endsWith("_amd")) return nf(v); // money fields of the log: salary, item amount
   if (k === "commission_pct" || k === "min_visit_pct") return `${v}%`;
   if (k === "kind") return t(`st_item_${v}`);
   if (k === "commission_basis") return t(`st_basis_${v}`);
@@ -55,7 +54,7 @@ function historyEntry(e) {
     lines = Object.keys(a).filter((k) => !["entry_id", "date"].includes(k) && (e.action !== "pay_key_linked" || k === "pay_keys")).map((k) => `${histField(k)}: ${escapeHtml(histValue(k, b[k]))} → <strong>${escapeHtml(histValue(k, a[k]))}</strong>`);
   } else if (e.action === "item_added" || e.action === "item_deleted") {
     const it = e.action === "item_added" ? a : b;
-    lines = [`${escapeHtml(histValue("kind", it.kind))} · <strong>${it.kind === "deduction" ? "−" : ""}${escapeHtml(histValue("amount_amd", it.amount_amd))}</strong> · ${escapeHtml(it.month ?? "")}${it.note ? ` · ${escapeHtml(it.note)}` : ""}`];
+    lines = [`${escapeHtml(histValue("kind", it.kind))} · <strong>${it.kind === "deduction" ? "−" : ""}${escapeHtml(nf(it.amount_amd))}</strong> · ${escapeHtml(it.month ?? "")}${it.note ? ` · ${escapeHtml(it.note)}` : ""}`];
   } else if (e.action === "person_created" || e.action === "person_deleted") {
     const p = e.action === "person_created" ? a : b;
     lines = [`${histField("fixed_salary_amd")}: <strong>${escapeHtml(histValue("fixed_salary_amd", p.fixed_salary_amd))}</strong>${p.commission_basis && p.commission_basis !== "none" ? ` · ${histField("commission_pct")}: ${escapeHtml(histValue("commission_pct", p.commission_pct))}` : ""}`];
