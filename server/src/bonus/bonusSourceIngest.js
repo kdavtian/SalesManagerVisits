@@ -55,6 +55,45 @@ async function scaledPoints(activity, atInstant, collectibleDeltaScaled) {
   return { rule, pointsDeltaScaled: collectibleDeltaScaled * rule.points_per_unit };
 }
 
+// A payment / order whose points were taken back and that qualifies again (re-approved, delivered again): the same contribution row
+// is confirmed again, on the earning unit of its current date, and a NEW ledger row is posted -- the n-th reinstatement has its own
+// operation_key, so a retry of the same reinstatement still never double-posts. Runs inside the caller's transaction.
+async function reinstateReversedContribution(
+  client,
+  contribution,
+  unit,
+  { creditWorthScaled, userId, activity, occurrenceAt, gpsVerified, gpsEvidenceId, operationKeyBase }
+) {
+  const remaining = Math.max(0, unit.max_scaled - unit.confirmed_scaled);
+  const contributesScaled = Math.min(remaining, creditWorthScaled);
+  const { rows: countRows } = await client.query(
+    "SELECT COUNT(*)::int AS n FROM bonus_point_ledger WHERE source_contribution_id = $1 AND reversal_of_id IS NOT NULL",
+    [contribution.id]
+  );
+  await client.query(
+    `UPDATE bonus_source_contributions SET status = 'confirmed', earning_unit_id = $2, contributes_scaled = $3, gps_verified = $4,
+            gps_evidence_id = $5, occurrence_at = $6, confirmed_at = now()
+     WHERE id = $1`,
+    [contribution.id, unit.id, contributesScaled, gpsVerified, gpsEvidenceId, occurrenceAt]
+  );
+  let ledger = null;
+  if (contributesScaled > 0) {
+    await addToEarningUnit(client, unit.id, contributesScaled);
+    const { rule, pointsDeltaScaled } = await scaledPoints(activity, occurrenceAt, contributesScaled);
+    ({ row: ledger } = await postLedgerEntry(client, {
+      userId,
+      activity,
+      collectibleDeltaScaled: contributesScaled,
+      pointsDeltaScaled,
+      ruleVersionId: rule?.id ?? null,
+      sourceContributionId: contribution.id,
+      operationKey: `${operationKeyBase}:again${countRows[0].n}`,
+      activityAt: occurrenceAt,
+    }));
+  }
+  return { ledger };
+}
+
 // Strawberry: a GPS-verified visit. One credited visit per employee/
 // customer/Yerevan-day; a second checkin at the same customer the same day
 // still gets its own (rejected-if-ungated, confirmed-but-zero-if-already-
@@ -110,6 +149,7 @@ export async function ingestVisitContribution(checkinId) {
         ruleVersionId: rule?.id ?? null,
         sourceContributionId: contribution.id,
         operationKey: `checkin:${checkinId}:strawberry`,
+        activityAt: checkin.timestamp,
       }));
     }
     await client.query("COMMIT");
@@ -177,7 +217,18 @@ export async function ingestCollectionContribution(paymentId) {
     });
 
     let ledger = null;
-    if (!alreadyExisted && contributesScaled > 0) {
+    if (alreadyExisted && contribution.status === "reversed") {
+      // approved again after its points were taken back (return-to-pending, then re-approved): earns again, once
+      ({ ledger } = await reinstateReversedContribution(client, contribution, unit, {
+        creditWorthScaled,
+        userId: payment.sales_manager_id,
+        activity: "carrot",
+        occurrenceAt: payment.payment_date,
+        gpsVerified,
+        gpsEvidenceId: evidence?.id ?? null,
+        operationKeyBase: `payment:${paymentId}:carrot`,
+      }));
+    } else if (!alreadyExisted && contributesScaled > 0) {
       await addToEarningUnit(client, unit.id, contributesScaled);
       const { rule, pointsDeltaScaled } = await scaledPoints("carrot", payment.payment_date, contributesScaled);
       ({ row: ledger } = await postLedgerEntry(client, {
@@ -188,6 +239,7 @@ export async function ingestCollectionContribution(paymentId) {
         ruleVersionId: rule?.id ?? null,
         sourceContributionId: contribution.id,
         operationKey: `payment:${paymentId}:carrot`,
+        activityAt: payment.payment_date,
       }));
     }
     await client.query("COMMIT");
@@ -226,6 +278,11 @@ export async function ingestOrderDelivery(orderId) {
       return { contribution: null, ledger: null, reason: "order_not_delivered" };
     }
     const deliveredAt = historyRows[0].changed_at;
+    // cancelled since (back to draft) or returned in full: no delivery point (plan 1.7) -- also stops a sweep from re-earning it
+    if (!(await orderStillEarnsDelivery(orderId, client))) {
+      await client.query("ROLLBACK");
+      return { contribution: null, ledger: null, reason: "order_not_earning" };
+    }
 
     const localDate = yerevanDateOf(deliveredAt);
     const unit = await getEarningUnitForUpdate(client, {
@@ -260,7 +317,18 @@ export async function ingestOrderDelivery(orderId) {
     });
 
     let ledger = null;
-    if (!alreadyExisted && contributesScaled > 0) {
+    if (alreadyExisted && contribution.status === "reversed") {
+      // delivered again after its points were taken back (cancelled / fully returned, then delivered): earns again, once
+      ({ ledger } = await reinstateReversedContribution(client, contribution, unit, {
+        creditWorthScaled: FULL_CREDIT_SCALED,
+        userId: order.user_id,
+        activity: "apple",
+        occurrenceAt: deliveredAt,
+        gpsVerified,
+        gpsEvidenceId: evidence?.id ?? null,
+        operationKeyBase: `order:${orderId}:apple`,
+      }));
+    } else if (!alreadyExisted && contributesScaled > 0) {
       await addToEarningUnit(client, unit.id, contributesScaled);
       const { rule, pointsDeltaScaled } = await scaledPoints("apple", deliveredAt, contributesScaled);
       ({ row: ledger } = await postLedgerEntry(client, {
@@ -271,6 +339,7 @@ export async function ingestOrderDelivery(orderId) {
         ruleVersionId: rule?.id ?? null,
         sourceContributionId: contribution.id,
         operationKey: `order:${orderId}:apple`,
+        activityAt: deliveredAt,
       }));
     }
     await client.query("COMMIT");
@@ -348,6 +417,7 @@ export async function ingestOfficeAttendance(checkinId) {
         ruleVersionId: rule?.id ?? null,
         attendanceId: attendance.id,
         operationKey: `attendance:cherry:${checkin.user_id}:${localDate}`,
+        activityAt: checkin.timestamp,
       }));
     }
     await client.query("COMMIT");
@@ -370,23 +440,31 @@ export async function ingestOfficeAttendance(checkinId) {
 // Not used for the attendance/cherry path today (call reverseLedgerEntry
 // directly against the attendance-linked ledger row for that case) --
 // attendance records have no earning-unit capacity to give back.
-export async function reverseSourceContribution(sourceTable, sourceId, { reason, actorId = null } = {}) {
+export async function reverseSourceContribution(sourceTable, sourceId, { reason, actorId = null, ifAny = false } = {}) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const { rows } = await client.query("SELECT * FROM bonus_source_contributions WHERE source_table = $1 AND source_id = $2", [
+    const { rows } = await client.query("SELECT * FROM bonus_source_contributions WHERE source_table = $1 AND source_id = $2 FOR UPDATE", [
       sourceTable,
       sourceId,
     ]);
     const contribution = rows[0];
-    if (!contribution) throw new Error(`reverseSourceContribution: no contribution for ${sourceTable}:${sourceId}`);
+    if (!contribution) {
+      if (!ifAny) throw new Error(`reverseSourceContribution: no contribution for ${sourceTable}:${sourceId}`);
+      await client.query("ROLLBACK");
+      return { contribution: null, ledger: null, alreadyReversed: false };
+    }
     if (contribution.status === "reversed") {
       await client.query("ROLLBACK");
       return { contribution, ledger: null, alreadyReversed: true };
     }
 
+    // the live (not yet reversed) earning row -- after a reinstatement the contribution has an older, already-reversed one too
     const { rows: ledgerRows } = await client.query(
-      "SELECT * FROM bonus_point_ledger WHERE source_contribution_id = $1 AND reversal_of_id IS NULL",
+      `SELECT l.* FROM bonus_point_ledger l
+       WHERE l.source_contribution_id = $1 AND l.reversal_of_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM bonus_point_ledger r WHERE r.reversal_of_id = l.id)
+       ORDER BY l.id DESC LIMIT 1`,
       [contribution.id]
     );
     let ledger = null;
@@ -407,5 +485,44 @@ export async function reverseSourceContribution(sourceTable, sourceId, { reason,
     throw err;
   } finally {
     client.release();
+  }
+}
+
+// Plan 1.7 (owner, 2026-11-29): the points of a payment or order are taken back when it stops qualifying -- an approved payment sent
+// back to pending or deleted, an order cancelled or returned in full. Called by those routes right after their own transaction commits;
+// never fails them (a failure is logged and the hourly reconciliation sweep takes the points back instead). No contribution = no-op.
+export async function takeBackSourcePoints(sourceTable, sourceId, { reason, actorId = null } = {}) {
+  try {
+    return await reverseSourceContribution(sourceTable, Number(sourceId), { reason, actorId, ifAny: true });
+  } catch (err) {
+    console.error(`takeBackSourcePoints ${sourceTable}:${sourceId} failed:`, err.message);
+    return null;
+  }
+}
+
+// An order stops earning its delivery point when it was cancelled (back to draft) or every piece of it was returned (a return request
+// approved or received). A partial return keeps the delivery point.
+export async function orderStillEarnsDelivery(orderId, db = pool) {
+  const { rows } = await db.query(
+    `SELECT o.status,
+            COALESCE((SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.order_id = o.id), 0)::float8 AS ordered,
+            COALESCE((SELECT SUM(ri.quantity) FROM order_return_items ri JOIN order_returns r ON r.id = ri.return_id
+                       WHERE r.order_id = o.id AND r.kind = 'return' AND r.status IN ('approved', 'done')), 0)::float8 AS returned
+     FROM orders o WHERE o.id = $1`,
+    [orderId]
+  );
+  const o = rows[0];
+  if (!o) return false;
+  if (o.status !== "delivered" && o.status !== "recorded") return false;
+  return !(o.ordered > 0 && o.returned >= o.ordered);
+}
+
+export async function takeBackOrderPointsIfNoLongerEarned(orderId, { reason, actorId = null } = {}) {
+  try {
+    if (await orderStillEarnsDelivery(orderId)) return null;
+    return await takeBackSourcePoints("order", orderId, { reason, actorId });
+  } catch (err) {
+    console.error(`takeBackOrderPointsIfNoLongerEarned ${orderId} failed:`, err.message);
+    return null;
   }
 }

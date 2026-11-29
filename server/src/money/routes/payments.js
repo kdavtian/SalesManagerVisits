@@ -21,6 +21,7 @@ import { photoUpload, uploadDirPath } from "../../shared/upload.js";
 import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
 import { warmUploadCopies } from "../../utils/imageThumbs.js";
 import { createPaymentSlip, saveOwnSignature } from "../../orders/signedActs.js";
+import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
 
 export const paymentsRouter = Router();
 paymentsRouter.use(requireAuth);
@@ -696,6 +697,8 @@ paymentsRouter.post("/:id/return-to-pending", async (req, res) => {
   } finally {
     client.release();
   }
+  // an approved payment reopened: its bonus point is taken back (plan 1.7); re-approving earns it again (never fails this request)
+  await takeBackSourcePoints("payment", req.params.id, { reason: `Payment returned to pending: ${reason.trim()}`.slice(0, 300), actorId: req.user.id });
   res.json(await loadPaymentRow(req.params.id));
 });
 
@@ -727,6 +730,8 @@ paymentsRouter.delete("/:id", async (req, res) => {
     );
     await client.query("DELETE FROM payments WHERE id = $1", [payment.id]);
     await client.query("COMMIT");
+    // a deleted payment keeps no bonus point (plan 1.7; never fails this request)
+    await takeBackSourcePoints("payment", payment.id, { reason: `Payment deleted: ${reason}`.slice(0, 300), actorId: req.user.id });
     res.json({ ok: true });
   } catch (err) {
     await client.query("ROLLBACK");

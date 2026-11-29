@@ -4,8 +4,8 @@
 //      (recurring templates: the current period; 'once' templates: their
 //      single round, per first_round_policy).
 //   2. Processes every active round (see processRound below): recomputes
-//      progress, issues watermelon awards, and finalizes it once its
-//      validation_deadline_at has passed.
+//      progress and, once its validation_deadline_at has passed, finalizes
+//      it and issues its watermelon awards and reward claims.
 // No-ops entirely while app_settings.bonuses_enabled is false, same as
 // bonusReconciliation.js.
 import { pool } from "../db/pool.js";
@@ -13,14 +13,19 @@ import { getBonusesEnabled } from "./bonusSettings.js";
 import { ensureCurrentRound, ensureOnceRound, listActiveRounds } from "./bonusChallengeRounds.js";
 import { recomputeRoundProgress } from "./bonusChallengeProgress.js";
 import { syncProductSalesContributions } from "./bonusProductContributions.js";
-import { issueWatermelonAward } from "./bonusChallengeAwards.js";
+import { issueWatermelonAward, withdrawWatermelonAward } from "./bonusChallengeAwards.js";
 import { createClaimsForFinalizedRound } from "./bonusRewardClaims.js";
 import { updatePersonalBestsForWeek, lastCompletedWeekBounds } from "./bonusPersonalBests.js";
+import { awardFirstBalancedBasketBadge } from "./bonusBadges.js";
 
 
-// Recomputes progress for one round, issues any watermelon awards it
-// triggers, and finalizes it (locks in 'not_achieved', ends the round,
-// creates reward claims) once its validation_deadline_at has passed.
+// Recomputes progress for one round and, once its validation_deadline_at
+// has passed, finalizes it: locks in 'not_achieved', ends the round, and
+// only THEN issues the watermelon awards, the balanced-basket badge and the
+// cash reward claims to whoever reached target (plan 1.7, owner 2026-11-29:
+// rewards at finalization after the grace days, never mid-round -- a
+// mid-round "target reached" stays information only, so a payment sent
+// back or an order cancelled before the deadline still takes it away).
 // Exported on its own -- not just inlined in the tick loop -- so tests that
 // only need "this one round, finalized" as a fixture can call it directly
 // instead of runChallengeEngineTick's full sweep, which scans every
@@ -33,12 +38,6 @@ export async function processRound(round, now = new Date()) {
   const progressRows = await recomputeRoundProgress(round);
 
   let awardsIssued = 0;
-  for (const progress of progressRows) {
-    if (progress.overall_status !== "target_reached") continue;
-    const { alreadyExisted } = await issueWatermelonAward(round, progress.user_id);
-    if (!alreadyExisted) awardsIssued += 1;
-  }
-
   let finalized = false;
   let claimsCreated = 0;
   if (now >= new Date(round.validation_deadline_at)) {
@@ -47,10 +46,22 @@ export async function processRound(round, now = new Date()) {
        WHERE round_id = $1 AND overall_status = 'in_progress'`,
       [round.id]
     );
-    await pool.query("UPDATE bonus_challenge_rounds SET status = 'ended' WHERE id = $1", [round.id]);
-    finalized = true;
+    for (const progress of progressRows) {
+      if (progress.overall_status !== "target_reached") {
+        // a watermelon issued mid-round by the old code (a round that was running when this rule shipped) is taken back when the
+        // final count is below target
+        await withdrawWatermelonAward(round, progress.user_id);
+        continue;
+      }
+      const { alreadyExisted, award } = await issueWatermelonAward(round, progress.user_id);
+      if (award && !alreadyExisted) awardsIssued += 1;
+      if (round.snapshot_rules.type === "balanced_basket") await awardFirstBalancedBasketBadge(progress.user_id, round.id);
+    }
     const { created } = await createClaimsForFinalizedRound(round);
     claimsCreated = created;
+    // ended last: if anything above fails, the round stays active and the next tick finishes it (every step is idempotent)
+    await pool.query("UPDATE bonus_challenge_rounds SET status = 'ended' WHERE id = $1", [round.id]);
+    finalized = true;
   }
 
   return { awardsIssued, finalized, claimsCreated };

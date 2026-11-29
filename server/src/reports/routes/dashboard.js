@@ -2,7 +2,6 @@ import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
 import { seesAllActivity } from "../../shared/roles.js";
-import { notifyTelegram, escapeHtml } from "../../shared/telegram.js";
 import { NOT_NO_VISIT_CHANNEL_SQL } from "../../customers/routes/customers.js";
 import { batchExpandAreas } from "../../field/routes/visitPlans.js";
 import { repVisitSql, FIELD_REP_ROLE } from "../../field/visitCount.js";
@@ -227,45 +226,6 @@ dashboardRouter.get("/summary", async (req, res) => {
     params
   );
 
-  // Points: 1 per customer actually visited that day (repeat visits to the
-  // same customer on the same day don't stack), +1 more if that day's
-  // visit(s) to that customer included a photo. Derived straight from
-  // checkins/checkin_photos rather than a separate ledger, so it can never
-  // drift out of sync with the real visit history.
-  const pointsQuery = pool.query(
-    `WITH daily_visits AS (
-       SELECT ch.user_id, ch.customer_id, date_trunc('day', ch.timestamp) AS visit_day,
-              bool_or(ch.photo_path IS NOT NULL OR EXISTS (SELECT 1 FROM checkin_photos cp WHERE cp.checkin_id = ch.id)) AS has_photo
-       FROM checkins ch
-       WHERE ch.timestamp >= date_trunc('month', now())
-       GROUP BY ch.user_id, ch.customer_id, date_trunc('day', ch.timestamp)
-     ),
-     new_customers AS (
-       SELECT c.created_by AS user_id, count(*)::int AS customer_points
-       FROM customers c
-       WHERE c.created_at >= date_trunc('month', now())
-       GROUP BY c.created_by
-     )
-     SELECT u.id AS user_id, u.name AS user_name,
-       count(dv.*)::int AS visit_points,
-       count(dv.*) FILTER (WHERE dv.has_photo)::int AS photo_points,
-       coalesce(nc.customer_points, 0) AS customer_points,
-       (count(dv.*) + count(dv.*) FILTER (WHERE dv.has_photo) + coalesce(nc.customer_points, 0))::int AS total_points
-     FROM users u
-     LEFT JOIN daily_visits dv ON dv.user_id = u.id
-     LEFT JOIN new_customers nc ON nc.user_id = u.id
-     -- The monthly premium is a sales-rep competition, so the standings
-     -- list sales managers and nobody else. Excluding only 'admin' let
-     -- accountants/drivers/warehouse+delivery managers/directors/CEO onto
-     -- a board they aren't competing on. Kept identical to
-     -- computeMonthlyStandings() below -- a close-out that ranked a
-     -- different population than the live board would be a nasty surprise
-     -- on payout day.
-     WHERE u.role = 'sales_manager' AND u.status = 'active'
-     GROUP BY u.id, u.name, nc.customer_points
-     ORDER BY total_points DESC, u.name`
-  );
-
   // Company-wide roles get the whole team's week-to-date figure (see
   // GET /rep-progress for the per-rep comparison); everyone else gets just their own --
   // same population as /users/plannable (sales managers are the only role
@@ -273,33 +233,16 @@ dashboardRouter.get("/summary", async (req, res) => {
   const weekProgressQuery = (seesAll ? pool.query("SELECT id FROM users WHERE role = 'sales_manager' AND status = 'active'") : Promise.resolve({ rows: [{ id: req.user.id }] }))
     .then((r) => computeWeekProgress(r.rows.map((row) => row.id)));
 
-  const [totals, recentActivity, points, weekProgress] = await Promise.all([
-    totalsQuery,
-    recentActivityQuery,
-    pointsQuery,
-    weekProgressQuery,
-  ]);
-
-  const myPoints = points.rows.find((p) => p.user_id === req.user.id) ?? {
-    total_points: 0,
-    visit_points: 0,
-    photo_points: 0,
-    customer_points: 0,
-  };
+  const [totals, recentActivity, weekProgress] = await Promise.all([totalsQuery, recentActivityQuery, weekProgressQuery]);
 
   res.json({
     totals: { ...totals.rows[0], ...weekProgress },
     recent_activity: recentActivity.rows,
-    my_points: {
-      total_points: myPoints.total_points,
-      visit_points: myPoints.visit_points,
-      photo_points: myPoints.photo_points,
-      customer_points: myPoints.customer_points,
-    },
-    // Every role can *see* the board (management wants the standings too),
-    // but only sales managers appear *on* it -- they're the ones competing
-    // for the monthly premium (see pointsQuery's role filter above).
-    points_leaderboard: points.rows,
+    // The old "Monthly leaders" board was retired (plan 1.10, owner 2026-11-29): the Bonuses points board is the one that pays. These
+    // two empty fields stay only for phones still on the previous app for a few hours after a deploy (their Home reads them); remove
+    // them in a later release.
+    my_points: { total_points: 0, visit_points: 0, photo_points: 0, customer_points: 0 },
+    points_leaderboard: [],
   });
 });
 
@@ -352,108 +295,14 @@ function isValidMonthString(value) {
   return typeof value === "string" && /^\d{4}-\d{2}-01$/.test(value);
 }
 
-// Same visit/photo point rule as the live dashboard query above, but scoped
-// to one specific calendar month instead of "since the start of this
-// month" -- needed to close out a month after it's already ended.
-async function computeMonthlyStandings(month) {
-  const { rows } = await pool.query(
-    `WITH daily_visits AS (
-       SELECT ch.user_id, ch.customer_id, date_trunc('day', ch.timestamp) AS visit_day,
-              bool_or(ch.photo_path IS NOT NULL OR EXISTS (SELECT 1 FROM checkin_photos cp WHERE cp.checkin_id = ch.id)) AS has_photo
-       FROM checkins ch
-       WHERE ch.timestamp >= $1::date AND ch.timestamp < ($1::date + interval '1 month')
-       GROUP BY ch.user_id, ch.customer_id, date_trunc('day', ch.timestamp)
-     ),
-     new_customers AS (
-       SELECT c.created_by AS user_id, count(*)::int AS customer_points
-       FROM customers c
-       WHERE c.created_at >= $1::date AND c.created_at < ($1::date + interval '1 month')
-       GROUP BY c.created_by
-     )
-     SELECT u.id AS user_id, u.name AS user_name,
-       count(dv.*)::int AS visit_points,
-       count(dv.*) FILTER (WHERE dv.has_photo)::int AS photo_points,
-       coalesce(nc.customer_points, 0) AS customer_points,
-       (count(dv.*) + count(dv.*) FILTER (WHERE dv.has_photo) + coalesce(nc.customer_points, 0))::int AS total_points
-     FROM users u
-     LEFT JOIN daily_visits dv ON dv.user_id = u.id
-     LEFT JOIN new_customers nc ON nc.user_id = u.id
-     -- Same population as the live leaderboard in /summary above.
-     WHERE u.role = 'sales_manager' AND u.status = 'active'
-     GROUP BY u.id, u.name, nc.customer_points
-     ORDER BY total_points DESC, u.name`,
-    [month]
-  );
-  return rows;
-}
-
-// Admin-triggered, not scheduled -- there's no job runner in this app, and
-// closing out a month is the kind of thing someone should actually decide
-// to do (right before paying out the bonus), not something that silently
-// fires itself.
-dashboardRouter.post("/points/close-out", requireAdmin, async (req, res) => {
-  const { month } = req.body ?? {};
-  if (!isValidMonthString(month)) {
-    return res.status(400).json({ error: "month must be YYYY-MM-01" });
-  }
-
-  const standings = await computeMonthlyStandings(month);
-  if (!standings.length) return res.json([]);
-
-  const client = await pool.connect();
-  let saved;
-  try {
-    await client.query("BEGIN");
-    saved = [];
-    for (let i = 0; i < standings.length; i++) {
-      const s = standings[i];
-      const { rows } = await client.query(
-        `INSERT INTO monthly_points_closeouts
-           (month, user_id, user_name, total_points, visit_points, photo_points, customer_points, rank, closed_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (month, user_id) DO UPDATE
-           SET user_name = EXCLUDED.user_name, total_points = EXCLUDED.total_points,
-               visit_points = EXCLUDED.visit_points, photo_points = EXCLUDED.photo_points,
-               customer_points = EXCLUDED.customer_points,
-               rank = EXCLUDED.rank, closed_by = EXCLUDED.closed_by, closed_at = now()
-         RETURNING *`,
-        [
-          month,
-          s.user_id,
-          s.user_name,
-          s.total_points,
-          s.visit_points,
-          s.photo_points,
-          s.customer_points,
-          i + 1,
-          req.user.id,
-        ]
-      );
-      saved.push(rows[0]);
-    }
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK");
-    throw err;
-  } finally {
-    client.release();
-  }
-
-  res.status(201).json(saved);
-
-  try {
-    const winner = saved.find((s) => s.rank === 1);
-    if (winner) {
-      notifyTelegram(
-        `🏆 <b>${month.slice(0, 7)} points winner</b>\n${escapeHtml(winner.user_name)} — ${winner.total_points} pts`
-      );
-    }
-  } catch (err) {
-    console.error("Post-closeout notification failed:", err);
-  }
+// The monthly close-out was retired with the old board (plan 1.10, owner 2026-11-29): the Bonuses points board is the one that pays.
+// Past close-outs (monthly_points_closeouts) stay readable below; nothing new is written. An admin phone still on the previous app
+// gets this message instead of a close-out.
+dashboardRouter.post("/points/close-out", requireAdmin, (req, res) => {
+  res.status(410).json({ error: "The monthly close-out is retired: the Bonuses points board is the one that pays", code: "closeout_retired" });
 });
 
-// Anyone who already sees the live leaderboard can browse past close-outs.
+// Past close-outs stay readable (history) for the roles that saw the old board.
 dashboardRouter.get("/points/closeouts", async (req, res) => {
   if (!seesAllActivity(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   const { month } = req.query;

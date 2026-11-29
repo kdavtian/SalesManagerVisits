@@ -13,6 +13,7 @@ import { pool } from "../db/pool.js";
 import { notifyApproversOf, notifyDecisionOf } from "../system/requests/notify.js";
 import { notifyUser } from "../shared/notifications.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { takeBackOrderPointsIfNoLongerEarned } from "../bonus/bonusSourceIngest.js";
 
 export const RETURN_REASONS = ["damaged", "wrong_product", "expired", "changed_mind", "quality", "other"];
 export class ReturnError extends Error {
@@ -253,6 +254,9 @@ export async function decideReturn(user, id, { approve, note, expectStatus = nul
       outcome = "approved_waiting_warehouse";
     }
     await client.query("COMMIT");
+    // cancelled, or every piece returned: the order's delivery bonus point is taken back (plan 1.7; never fails this request)
+    // (not awaited: this transaction's connection is still held here; the call never throws)
+    if (outcome !== "rejected") takeBackOrderPointsIfNoLongerEarned(order.id, { reason: `Order ${ret.kind} #${id}`, actorId: user.id });
     notifyDecisionOf("return", id, { deciderId: user.id, approved: outcome !== "rejected", reason: text, type: "order_status_changed" });
     // a confirmed order cancelled outright: the accountants' group is told not to issue its document (orderGroupPost.js; not awaited)
     if (outcome === "done" && ret.kind === "cancel") syncOrderPostSoon(order.id, { byId: user.id, reason: ret.note ?? null });
@@ -287,6 +291,7 @@ export async function receiveReturn(user, id, body = {}) {
     }
     await client.query("UPDATE order_returns SET status = 'done', received_by = $2, received_at = now(), updated_at = now() WHERE id = $1", [id, user.id]);
     await client.query("COMMIT");
+    takeBackOrderPointsIfNoLongerEarned(order.id, { reason: `Order ${ret.kind} #${id}`, actorId: user.id }); // not awaited (connection held); never throws
     if (ret.kind === "cancel") syncOrderPostSoon(order.id, { byId: user.id, reason: ret.note ?? null });
     if (ret.requested_by) notifyUser(ret.requested_by, "order_status_changed", { title: ret.kind === "return" ? "Վերադարձը ստացվել է պահեստում" : "Պատվերը չեղարկվեց", body: "", url: "/#/returns" }).catch(() => {});
     if (ret.kind === "return") notifyRoles(["accountant"], user.id, { title: "Վերադարձ՝ մուտքագրել Excel-ում", body: "", url: "/#/returns" });

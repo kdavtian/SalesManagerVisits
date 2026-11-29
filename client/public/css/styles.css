@@ -2926,28 +2926,6 @@ label.checkbox-row input[type="checkbox"] {
 }
 
 
-.points-card {
-  margin: 0 0 18px;
-  padding: 14px 18px;
-}
-
-.points-card-main {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.points-value {
-  font-size: 1.6rem;
-  font-weight: 800;
-  color: var(--text);
-}
-
-.points-breakdown {
-  font-size: 0.8rem;
-  margin-top: 4px;
-}
-
 .leaderboard-row {
   display: flex;
   align-items: center;

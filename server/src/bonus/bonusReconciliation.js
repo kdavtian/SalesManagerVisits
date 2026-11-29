@@ -12,7 +12,13 @@
 // touches genuinely new activity, not the whole table.
 import { pool } from "../db/pool.js";
 import { getBonusesEnabled } from "./bonusSettings.js";
-import { ingestVisitContribution, ingestCollectionContribution, ingestOrderDelivery, ingestOfficeAttendance } from "./bonusSourceIngest.js";
+import {
+  ingestVisitContribution,
+  ingestCollectionContribution,
+  ingestOrderDelivery,
+  ingestOfficeAttendance,
+  takeBackSourcePoints,
+} from "./bonusSourceIngest.js";
 
 
 // Generous overlap with the sweep interval so a checkin/payment that syncs
@@ -22,7 +28,7 @@ import { ingestVisitContribution, ingestCollectionContribution, ingestOrderDeliv
 const DEFAULT_LOOKBACK_HOURS = 48;
 
 export async function runReconciliationSweep({ lookbackHours = DEFAULT_LOOKBACK_HOURS } = {}) {
-  if (!(await getBonusesEnabled())) return { checkinsVisits: 0, checkinsAttendance: 0, payments: 0, orders: 0 };
+  if (!(await getBonusesEnabled())) return { checkinsVisits: 0, checkinsAttendance: 0, payments: 0, orders: 0, takenBack: 0 };
 
   const since = new Date(Date.now() - lookbackHours * 60 * 60 * 1000);
 
@@ -53,7 +59,7 @@ export async function runReconciliationSweep({ lookbackHours = DEFAULT_LOOKBACK_
   const { rows: payments } = await pool.query(
     `SELECT p.id FROM payments p
      LEFT JOIN bonus_source_contributions sc ON sc.source_table = 'payment' AND sc.source_id = p.id
-     WHERE p.status = 'approved' AND p.approved_at >= $1 AND sc.id IS NULL`,
+     WHERE p.status = 'approved' AND p.approved_at >= $1 AND (sc.id IS NULL OR sc.status = 'reversed')`,
     [since]
   );
   for (const { id } of payments) await ingestCollectionContribution(id);
@@ -62,15 +68,50 @@ export async function runReconciliationSweep({ lookbackHours = DEFAULT_LOOKBACK_
     `SELECT DISTINCT o.id FROM orders o
      JOIN order_status_history h ON h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'
      LEFT JOIN bonus_source_contributions sc ON sc.source_table = 'order' AND sc.source_id = o.id
-     WHERE h.changed_at >= $1 AND sc.id IS NULL`,
+     WHERE h.changed_at >= $1 AND (sc.id IS NULL OR sc.status = 'reversed') AND o.status IN ('delivered', 'recorded')`,
     [since]
   );
   for (const { id } of orders) await ingestOrderDelivery(id);
+
+  const takenBack = await takeBackStalePoints();
 
   return {
     checkinsVisits: visitCheckins.length,
     checkinsAttendance: attendanceCheckins.length,
     payments: payments.length,
     orders: orders.length,
+    takenBack,
   };
+}
+
+// Plan 1.7 safety net: points still standing for a payment that is no longer approved (sent back to pending, deleted) or an order
+// that no longer earns its delivery point (cancelled = back to draft, returned in full, deleted). The routes take them back at once;
+// this catches a missed or failed call. Not limited to the lookback window: the set is small (live contributions only). `userIds`
+// narrows it to some reps (tests share one database). Returns how many were taken back.
+export async function takeBackStalePoints({ userIds = null } = {}) {
+  const userFilter = userIds ? "AND eu.user_id = ANY($1)" : "";
+  const params = userIds ? [userIds] : [];
+  const { rows: stalePayments } = await pool.query(
+    `SELECT sc.source_id AS id FROM bonus_source_contributions sc
+     JOIN bonus_earning_units eu ON eu.id = sc.earning_unit_id
+     LEFT JOIN payments p ON p.id = sc.source_id
+     WHERE sc.source_table = 'payment' AND sc.status = 'confirmed' AND (p.id IS NULL OR p.status <> 'approved') ${userFilter}`,
+    params
+  );
+  for (const { id } of stalePayments) await takeBackSourcePoints("payment", id, { reason: "Payment no longer approved" });
+
+  const { rows: staleOrders } = await pool.query(
+    `SELECT sc.source_id AS id FROM bonus_source_contributions sc
+     JOIN bonus_earning_units eu ON eu.id = sc.earning_unit_id
+     LEFT JOIN orders o ON o.id = sc.source_id
+     WHERE sc.source_table = 'order' AND sc.status = 'confirmed' ${userFilter}
+       AND (o.id IS NULL OR o.status NOT IN ('delivered', 'recorded')
+            OR (COALESCE((SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.order_id = o.id), 0) > 0
+                AND COALESCE((SELECT SUM(ri.quantity) FROM order_return_items ri JOIN order_returns r ON r.id = ri.return_id
+                               WHERE r.order_id = o.id AND r.kind = 'return' AND r.status IN ('approved', 'done')), 0)
+                    >= (SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.order_id = o.id)))`,
+    params
+  );
+  for (const { id } of staleOrders) await takeBackSourcePoints("order", id, { reason: "Order cancelled or returned" });
+  return stalePayments.length + staleOrders.length;
 }

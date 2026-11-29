@@ -342,15 +342,6 @@ export function paintSettingsMarkup(ctx) {
             ? `
           <div class="card settings-list-group">
             ${settingsToggleRow({ icon: ICON.bolt, label: t("bonuses_enabled_label"), value: "", id: "toggle-bonuses-enabled", checked: false, color: "orange" })}
-            <form id="incentive-message-form" class="settings-list-group-item">
-              <label>
-                <span class="settings-form-label">${ICON.gps}${t("incentive_message_label")}${hintIcon("incentive-message-help-text")}</span>
-                <input type="text" name="message" maxlength="200" placeholder="${t("points_leaderboard_prize_hint")}" />
-              </label>
-              <p class="muted radius-help" id="incentive-message-help-text" hidden>${t("incentive_message_help")}</p>
-              <p class="form-success" id="incentive-message-success" role="status" hidden>${t("saved")}</p>
-              <button type="submit" class="btn btn-primary">${t("save")}</button>
-            </form>
           </div>
         `
             : ""
