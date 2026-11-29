@@ -209,7 +209,9 @@ test("a check-in the server let in because GPS accuracy was forgiven still close
   const res = await apiFormRequest("/api/checkins", { cookie: repCookie, form });
   assert.equal(res.status, 201, JSON.stringify(res.data));
   trackCheckin(res.data.id);
-  assert.equal(res.data.within_range, false, "the raw distance is still saved as it was");
+  // plan 1.4 (owner, 2026-11-29): accepted under the forgiveness = saved as at the customer; the raw distance stays saved
+  assert.equal(res.data.within_range, true, "saved as at the customer");
+  assert.ok(res.data.distance_meters > radius, "the raw distance is still saved as it was");
   await wait(400);
   assert.equal((await status(visitTask.id)).status, "done");
   assert.equal((await status(orderTask.id)).status, "done");

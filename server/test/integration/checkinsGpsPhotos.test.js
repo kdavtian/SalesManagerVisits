@@ -120,7 +120,9 @@ test("POST /api/checkins: GPS accuracy up to 100 m is forgiven when judging the 
     const ok = await post(150);
     assert.equal(ok.status, 201, "a +-150 m fix gets 100 m of credit");
     trackCheckin(ok.data.id);
-    assert.equal(ok.data.within_range, false, "the real distance is still recorded as outside the allowance");
+    // plan 1.4 (owner, 2026-11-29): an accepted visit is saved as at the customer; the real distance is still recorded for audit
+    assert.equal(ok.data.within_range, true, "accepted under the GPS forgiveness = at the customer");
+    assert.ok(ok.data.distance_meters > 300, "the raw distance is kept");
     assert.equal((await post(5000, customer.lat + 0.0048)).status, 422, "credit is capped at 100 m: ~530 m away stays refused however coarse the fix");
   } finally {
     await apiRequest("/api/settings", { method: "PATCH", cookie: adminCookie, body: { checkin_radius_meters: radius } });
