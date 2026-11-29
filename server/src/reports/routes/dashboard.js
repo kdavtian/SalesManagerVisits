@@ -4,10 +4,9 @@ import { requireAuth, requireAdmin } from "../../middleware/auth.js";
 import { seesAllActivity } from "../../shared/roles.js";
 import { notifyTelegram, escapeHtml } from "../../shared/telegram.js";
 import { NOT_NO_VISIT_CHANNEL_SQL } from "../../customers/routes/customers.js";
-import { batchExpandAreas } from "../../field/routes/visitPlans.js";
+import { plannedForUsers } from "../../field/plannedCustomers.js";
 import { repVisitSql, FIELD_REP_ROLE } from "../../field/visitCount.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
-import { dropRecentlyVisited } from "../../utils/planSkipRecent.js";
 import { computeRepProgress, PERIODS } from "../../field/repProgress.js";
 import { KPI_ROLES, kpisCached } from "../dashboardKpis.js";
 
@@ -35,41 +34,14 @@ function weekDatesToToday() {
   return dates;
 }
 
-// How many customers each rep has planned over `dates` (an approved persisted plan wins, else the active recurring rule
-// for that weekday, minus customers visited recently). Shared by the week progress card and the desktop Home's "Today".
+// How many customers each rep has planned over `dates` -- field/plannedCustomers.js, the same planned list pay and the rep's Home card
+// count (an approved one-off plan, else the plan in force before a waiting change, else the weekly rule minus recent visits). Shared by
+// the week progress card and the desktop Home's "Today".
 async function plannedCountsByUser(targetUserIds, dates) {
-  const { rows: persisted } = await pool.query(
-    `SELECT user_id, plan_date::text AS plan_date, customer_ids, status
-     FROM visit_plans
-     WHERE user_id = ANY($1) AND plan_date = ANY($2::date[])`,
-    [targetUserIds, dates]
-  );
-  const persistedByKey = new Map(persisted.map((r) => [`${r.user_id}:${r.plan_date}`, r]));
-
-  const { rows: rules } = await pool.query(
-    "SELECT * FROM visit_plan_rules WHERE user_id = ANY($1) AND active",
-    [targetUserIds]
-  );
-  const areaIdsByRule = await batchExpandAreas(rules);
-  const ruleByUserDay = new Map(rules.map((r) => [`${r.user_id}:${r.day_of_week}`, r]));
-
-  const planned = new Map();
-  for (const userId of targetUserIds) {
-    let n = 0;
-    for (const date of dates) {
-      const persistedRow = persistedByKey.get(`${userId}:${date}`);
-      if (persistedRow) {
-        if (persistedRow.status === "approved") n += (persistedRow.customer_ids ?? []).length;
-        continue;
-      }
-      const dayOfWeek = new Date(`${date}T00:00:00Z`).getUTCDay();
-      const rule = ruleByUserDay.get(`${userId}:${dayOfWeek}`);
-      if (!rule) continue;
-      const areaIds = areaIdsByRule.get(rule.id) ?? new Set();
-      const customerIds = await dropRecentlyVisited(new Set([...areaIds, ...(rule.customer_ids ?? [])]), date);
-      n += customerIds.length;
-    }
-    planned.set(userId, n);
+  const planned = new Map(targetUserIds.map((id) => [id, 0]));
+  for (const date of dates) {
+    const byUser = await plannedForUsers(targetUserIds, date);
+    for (const id of targetUserIds) planned.set(id, planned.get(id) + (byUser.get(id)?.ids.length ?? 0));
   }
   return planned;
 }
@@ -82,7 +54,7 @@ async function plannedCountsByUser(targetUserIds, dates) {
 // active recurring rule" resolution, just batched across every date in the
 // window (and every target user, for the company-wide roles) instead of
 // one date/user per request -- same batching idea as the Route Plans
-// overview endpoint (see batchExpandAreas).
+// overview endpoint (see field/plannedCustomers.js).
 async function computeWeekProgress(targetUserIds) {
   if (!targetUserIds.length) return { planned_to_date: 0, visited_to_date: 0 };
   const planned = await plannedCountsByUser(targetUserIds, weekDatesToToday());

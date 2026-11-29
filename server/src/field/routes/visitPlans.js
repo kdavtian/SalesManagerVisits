@@ -9,7 +9,8 @@ import { repVisitSql } from "../visitCount.js";
 import { NOT_NO_VISIT_CHANNEL_SQL } from "../../customers/routes/customers.js";
 import { dropRecentlyVisited } from "../../utils/planSkipRecent.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
-import { getStaffSettings, visitsOf } from "../../money/payroll.js";
+import { getStaffSettings, visitsOf, holidaysOf, marksOf } from "../../money/payroll.js";
+import { batchExpandAreas, plannedForUsers, fallbackForChange, addDays } from "../plannedCustomers.js";
 import { MAIN_SCOPE, parseScope, loadChannelMap, inScope, mergeScopeIds, scopesFor } from "../planScopes.js";
 
 export const visitPlansRouter = Router();
@@ -57,30 +58,9 @@ async function expandAreas(areas) {
   return [...ids];
 }
 
-// Same expansion as expandAreas(), but for many rules at once -- one query
-// for every customer's region/subregion instead of one query per area per
-// rule per rep, which is what the overview endpoint used to do (a real N+1
-// once a team has more than a couple of recurring rules). Exported for
-// dashboard.js's week-to-date planned-vs-actual figure, which needs the
-// same batch expansion across every rep's rules for the week so far.
-export async function batchExpandAreas(rules) {
-  const result = new Map(rules.map((rule) => [rule.id, new Set()]));
-  if (!rules.some((rule) => Array.isArray(rule.areas) && rule.areas.length)) return result;
-  const { rows: customers } = await pool.query("SELECT id, region, subregion FROM customers WHERE COALESCE(customer_tier, '') <> 'competitor' AND NOT COALESCE(checkin_for_all, false) AND closed_at IS NULL");
-  for (const rule of rules) {
-    if (!Array.isArray(rule.areas) || !rule.areas.length) continue;
-    const ids = result.get(rule.id);
-    for (const area of rule.areas) {
-      if (!area?.region) continue;
-      for (const c of customers) {
-        if (c.region !== area.region) continue;
-        if (area.subregion && c.subregion !== area.subregion) continue;
-        ids.add(c.id);
-      }
-    }
-  }
-  return result;
-}
+// Same expansion as expandAreas(), but for many rules at once -- it lives in plannedCustomers.js (the one "planned customers" module) and
+// is re-exported here for the callers that import it from this file.
+export { batchExpandAreas };
 
 // The target user's plan for a date (defaults to today): an explicit
 // visit_plans row always wins; otherwise an active recurring rule for that
@@ -119,19 +99,22 @@ visitPlansRouter.get("/mine", async (req, res) => {
 // (staff card) or the company default (75 %); a day counts when that share of the PLANNED customers got a check-in. GET /my-day.
 visitPlansRouter.get("/my-day", async (req, res) => {
   const today = yerevanToday();
-  const monthStart = `${today.slice(0, 7)}-01`;
-  const [plan, own, settings, { rows: month }] = await Promise.all([
-    resolveDayPlan(req.user.id, today),
-    pool.query("SELECT min_visit_pct FROM staff_members WHERE user_id = $1 AND active LIMIT 1", [req.user.id]),
+  const month = today.slice(0, 7);
+  const monthStart = `${month}-01`;
+  const [planned, own, settings, { rows: monthVisits }, holidays, visits] = await Promise.all([
+    plannedForUsers([req.user.id], today, { today }), // plannedCustomers.js: the same planned list pay counts
+    pool.query("SELECT id, min_visit_pct FROM staff_members WHERE user_id = $1 AND active LIMIT 1", [req.user.id]),
     getStaffSettings(),
     pool.query(
       `SELECT COUNT(DISTINCT (c.customer_id, (c.timestamp AT TIME ZONE 'Asia/Yerevan')::date))::int AS visits
        FROM checkins c WHERE c.user_id = $1 AND (c.timestamp AT TIME ZONE 'Asia/Yerevan')::date BETWEEN $2 AND $3`,
       [req.user.id, monthStart, today]
     ),
+    holidaysOf(month),
+    visitsOf(req.user.id, month, pool, today, { upTo: addDays(today, -1) }), // today is counted above, live
   ]);
   const pct = own.rows[0]?.min_visit_pct ?? settings.min_visit_pct;
-  const ids = plan?.status === "approved" || plan?.source === "rule" ? (plan.customer_ids ?? []) : [];
+  const ids = planned.get(req.user.id)?.ids ?? [];
   let done = 0;
   let doneIds = [];
   if (ids.length) {
@@ -142,11 +125,13 @@ visitPlansRouter.get("/my-day", async (req, res) => {
     doneIds = rows.map((r) => r.customer_id);
     done = doneIds.length;
   }
-  const visits = await visitsOf(req.user.id, today.slice(0, 7));
+  // the month's plan days, as pay sees them: Sundays, company holidays and the person's days off are not working days
+  const marks = own.rows[0] ? await marksOf(own.rows[0].id, month) : new Map();
   let planDays = 0;
   let daysMet = 0;
   for (const [day, v] of visits) {
     if (day >= today || v.planned <= 0) continue; // today is still open
+    if (new Date(`${day}T00:00:00Z`).getUTCDay() === 0 || holidays.has(day) || ["dayoff", "birthday_off"].includes(marks.get(day))) continue;
     planDays += 1;
     if (Math.round((v.done / v.planned) * 100) >= pct) daysMet += 1;
   }
@@ -158,7 +143,7 @@ visitPlansRouter.get("/my-day", async (req, res) => {
     required: Math.ceil((ids.length * pct) / 100),
     done_ids: doneIds,
     customer_ids: ids,
-    month: { visits: month[0]?.visits ?? 0, plan_days: planDays, days_met: daysMet },
+    month: { visits: monthVisits[0]?.visits ?? 0, plan_days: planDays, days_met: daysMet },
   });
 });
 
@@ -297,17 +282,25 @@ visitPlansRouter.post("/", async (req, res) => {
   const reviewedBy = isReorderOnly ? (existing ? existing.reviewed_by : null) : autoApprove ? req.user.id : null;
   const reviewedAt = isReorderOnly ? (existing ? existing.reviewed_at : new Date()) : autoApprove ? new Date() : null;
 
+  // A change waiting for approval does not empty the day: the plan in force before it keeps counting (plannedCustomers.js). A new row
+  // takes it from here; an existing row recomputes it in the ON CONFLICT branch from the row as it is then (no lost update).
+  const fallbackIds = fallbackForChange(null, status);
+
   const { rows } = await pool.query(
-    `INSERT INTO visit_plans (user_id, plan_date, customer_ids, status, created_by, reviewed_by, reviewed_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+    `INSERT INTO visit_plans (user_id, plan_date, customer_ids, status, created_by, reviewed_by, reviewed_at, fallback_customer_ids)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (user_id, plan_date) DO UPDATE
        SET customer_ids = EXCLUDED.customer_ids,
            status = EXCLUDED.status,
            reviewed_by = EXCLUDED.reviewed_by,
            reviewed_at = EXCLUDED.reviewed_at,
+           -- computed from the row as it is at write time (not the earlier unlocked read): approved -> none; else the plan in force
+           fallback_customer_ids = CASE WHEN EXCLUDED.status = 'approved' THEN NULL
+                                        WHEN visit_plans.status = 'approved' THEN visit_plans.customer_ids
+                                        ELSE visit_plans.fallback_customer_ids END,
            updated_at = now()
      RETURNING *`,
-    [targetId, date, customerIds, status, req.user.id, reviewedBy, reviewedAt]
+    [targetId, date, customerIds, status, req.user.id, reviewedBy, reviewedAt, fallbackIds]
   );
   res.status(201).json(rows[0]);
 
@@ -342,7 +335,7 @@ visitPlansRouter.get("/rules", async (req, res) => {
   res.json(rows);
 });
 
-// Upsert the rule for one weekday. Empty areas AND customer_ids deactivates
+// Upsert the rule for one weekday. A list that is not sent keeps its stored value. Empty areas AND customer_ids deactivates
 // it (kept as a row, not deleted, so the "who set this up" audit trail via
 // created_by survives a rep clearing their own cycle). customer_ids is the
 // direct-pick path used by the Route Plans page (straight from a rep's
@@ -368,10 +361,16 @@ visitPlansRouter.put("/rules/:dayOfWeek", async (req, res) => {
 
   // One PLAN of a person (the main one, or a separately planned channel such as SM B2B): only that plan's customers are
   // replaced, the person's other plans on this weekday stay exactly as they are. Areas of the stored rule are turned
-  // into plain customer ids first, so nothing of the other plans is lost. Without plan_channel the whole rule is
-  // replaced (the Map's quick planner).
+  // into plain customer ids first, so nothing of the other plans is lost. Without plan_channel the lists that were sent
+  // are replaced (the Map's quick planner sends areas only).
   let finalAreas = areas;
   let finalIds = customerIds;
+  // Only what was sent is replaced (improvement plan 0.2, 2026-11-28): the Map's quick planner sends only areas, and a
+  // missing list used to count as empty -- it wiped the customers picked on the Route Plans screen and could switch the
+  // whole weekday off. A missing key now keeps the stored list (in the upsert itself, so a save landing in between is
+  // never overwritten with a stale copy); an explicit [] still clears it. The plan_channel path below always sends both.
+  let keepAreas = !Array.isArray(req.body?.areas);
+  let keepIds = !Array.isArray(req.body?.customer_ids);
   if (req.body?.plan_channel !== undefined) {
     const scope = parseScope(req.body.plan_channel);
     if (scope === null) return res.status(400).json({ error: "plan_channel is not a separately planned channel" });
@@ -379,6 +378,8 @@ visitPlansRouter.put("/rules/:dayOfWeek", async (req, res) => {
     const existing = existingRows[0];
     const existingIds = existing ? [...new Set([...(await expandAreas(existing.areas)), ...(existing.customer_ids ?? [])])] : [];
     finalAreas = [];
+    keepAreas = false;
+    keepIds = false;
     finalIds = mergeScopeIds({ existing: existingIds, submitted: customerIds, scope, channelOf: await loadChannelMap(pool) });
   }
 
@@ -386,10 +387,13 @@ visitPlansRouter.put("/rules/:dayOfWeek", async (req, res) => {
     `INSERT INTO visit_plan_rules (user_id, day_of_week, areas, customer_ids, created_by, active)
      VALUES ($1, $2, $3, $4, $5, $6)
      ON CONFLICT (user_id, day_of_week) DO UPDATE
-       SET areas = EXCLUDED.areas, customer_ids = EXCLUDED.customer_ids,
-           active = EXCLUDED.active, created_by = EXCLUDED.created_by, updated_at = now()
+       SET areas = CASE WHEN $7 THEN visit_plan_rules.areas ELSE EXCLUDED.areas END,
+           customer_ids = CASE WHEN $8 THEN visit_plan_rules.customer_ids ELSE EXCLUDED.customer_ids END,
+           active = jsonb_array_length(CASE WHEN $7 THEN visit_plan_rules.areas ELSE EXCLUDED.areas END) > 0
+             OR cardinality(CASE WHEN $8 THEN visit_plan_rules.customer_ids ELSE EXCLUDED.customer_ids END) > 0,
+           created_by = EXCLUDED.created_by, updated_at = now()
      RETURNING *`,
-    [targetId, dayOfWeek, JSON.stringify(finalAreas), finalIds, req.user.id, finalAreas.length > 0 || finalIds.length > 0]
+    [targetId, dayOfWeek, JSON.stringify(finalAreas), finalIds, req.user.id, finalAreas.length > 0 || finalIds.length > 0, keepAreas, keepIds]
   );
   res.status(201).json(rows[0]);
 });
@@ -605,7 +609,9 @@ visitPlansRouter.patch("/:id", requireCanPlanForOthers, async (req, res) => {
 
     const { rows: updated } = await client.query(
       `UPDATE visit_plans
-       SET customer_ids = $1, status = $2, reviewed_by = $3, reviewed_at = now(), updated_at = now(), review_reason = $5
+       SET customer_ids = $1, status = $2, reviewed_by = $3, reviewed_at = now(), updated_at = now(), review_reason = $5,
+           -- approved: the plan in force is this one; rejected: the earlier plan keeps counting (plannedCustomers.js)
+           fallback_customer_ids = CASE WHEN $2 = 'approved' THEN NULL ELSE fallback_customer_ids END
        WHERE id = $4
        RETURNING *`,
       [nextCustomerIds, nextStatus, req.user.id, req.params.id, reason || null]

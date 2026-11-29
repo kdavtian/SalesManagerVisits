@@ -50,7 +50,7 @@ export async function buildPinReview(customerId = null) {
     `WITH ev AS (
        SELECT ch.customer_id, ch.user_id, ch.lat, ch.lng, ch.timestamp AS at, ch.distance_meters, ch.accuracy_m
        FROM checkins ch JOIN users u ON u.id = ch.user_id AND u.role = $3
-       WHERE NOT ch.within_range
+       WHERE ch.distance_meters > $1 -- the raw distance: within_range forgives GPS error since plan 1.4, the pin evidence must not
        UNION ALL
        SELECT a.customer_id, a.user_id, a.lat, a.lng, a.created_at, a.distance_meters, a.accuracy_m
        FROM checkin_far_attempts a JOIN users u ON u.id = a.user_id AND u.role = $3
@@ -58,7 +58,7 @@ export async function buildPinReview(customerId = null) {
      SELECT ev.customer_id, ev.user_id, ev.lat, ev.lng, ev.at, c.name, c.region, c.lat AS pin_lat, c.lng AS pin_lng,
             c.assigned_manager_id, m.name AS manager_name,
             (SELECT count(*)::int FROM checkins ic JOIN users iu ON iu.id = ic.user_id AND iu.role = $3
-              WHERE ic.customer_id = c.id AND ic.within_range
+              WHERE ic.customer_id = c.id AND ic.distance_meters <= $1
                 AND ic.timestamp > COALESCE(GREATEST(c.pin_set_at, d.dismissed_at), '-infinity'::timestamptz)) AS in_range_since
      FROM ev
      JOIN customers c ON c.id = ev.customer_id

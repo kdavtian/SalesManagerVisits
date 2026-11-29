@@ -138,9 +138,9 @@ test("review list: below net cost or above the list price, for admin / CEO / sal
   assert.equal((await apiRequest("/api/special-prices/review", { cookie: repCookie })).status, 403);
 });
 
-test("migration 232 gives each existing special price one starting history row", async () => {
+test("migration 233 gives each existing special price one starting history row", async () => {
   const fs = await import("node:fs");
-  const sql = fs.readFileSync(new URL("../../migrations/232_promo_orders_special_price_history.sql", import.meta.url), "utf8");
+  const sql = fs.readFileSync(new URL("../../migrations/233_promo_orders_special_price_history.sql", import.meta.url), "utf8");
   const c2 = await createCustomer({ created_by: admin.id });
   const p9 = await createProduct({ unit: "1L" });
   const client = await pool.connect();
