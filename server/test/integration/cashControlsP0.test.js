@@ -167,7 +167,8 @@ test("0.16: cash the accountant received: she cannot reopen it (then reject it);
   assert.equal(ok.status, 200, JSON.stringify(ok.data));
   // reopened, it is still counted cash: the accountant still cannot reject it
   assert.equal((await apiRequest(`/api/payments/${p}/reject`, { method: "POST", cookie: cookies.accountant, body: { reason: "gone" } })).status, 403);
-  const told = await notifiedIds("type = 'fraud_alert' AND url = $1", [`/#/payments/${p}`], 1);
+  // the pushes go out one by one after the answer: wait for the CEO's own (waiting for "any one" raced on a slow CI runner)
+  const told = await notifiedIds("type = 'fraud_alert' AND url = $1 AND user_id = $2", [`/#/payments/${p}`, users.ceo.id], 1);
   assert.ok(told.has(users.ceo.id));
 });
 
