@@ -153,8 +153,12 @@ else
     echo "    not ready yet (GitHub is probably still building it); trying again in 30 s"
     sleep 30
   done
-  # keep the image the app runs now as <name>:previous (a rollback when the new one misbehaves; docs/deployment.md)
-  docker tag "$LOCAL_IMAGE" "$LOCAL_IMAGE:previous" > /dev/null 2>&1 || true
+  # keep the image the RUNNING app container uses as <name>:previous (a rollback when the new one misbehaves; docs/deployment.md).
+  # From the container, not the tag: a deploy that stopped after retagging and before starting would otherwise save the unstarted
+  # image on the retry (Codex review). No running app container (first deploy): nothing to keep.
+  RUNNING_APP="$(docker compose ps -q app 2>/dev/null | head -1 || true)"
+  RUNNING_IMAGE_ID="$( [ -n "$RUNNING_APP" ] && docker inspect -f '{{.Image}}' "$RUNNING_APP" 2>/dev/null || true)"
+  [ -n "$RUNNING_IMAGE_ID" ] && docker tag "$RUNNING_IMAGE_ID" "$LOCAL_IMAGE:previous" > /dev/null 2>&1 || true
   docker tag "$REMOTE_IMAGE" "$LOCAL_IMAGE"
   step_done "image download"
 fi
