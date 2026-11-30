@@ -70,11 +70,20 @@ Leave `DATABASE_URL` as-is — it's only used for local (non-Docker) dev;
 
 ## 5. First-time deploy
 
+The app image is built by GitHub, not on the droplet (docs/deployment.md, "Images from GitHub"). Sign the droplet in to
+GitHub's registry once, with a classic token that has only `read:packages`:
+
+```bash
+echo 'PASTE_THE_TOKEN' | docker login ghcr.io -u kdavtian --password-stdin
+```
+
+Then:
+
 ```bash
 ./deploy/deploy.sh
 ```
 
-This builds the app image, starts Postgres, waits for it to be ready,
+This downloads the app image GitHub built, starts Postgres, waits for it to be ready,
 starts the app, and runs migrations. The app is now listening on
 `127.0.0.1:3000` (not yet publicly reachable — that's what nginx is for).
 

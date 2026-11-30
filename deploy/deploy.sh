@@ -19,23 +19,27 @@
 #   ./deploy/deploy.sh --full   # also run the whole test suite + UI checks here (slow; only when you want a second opinion)
 #   ./deploy/deploy.sh --skip-backup   # do not take the quick database dump before new migrations (not recommended)
 #   ./deploy/deploy.sh --build-here    # build the image on the droplet as before (emergency only: slow, and the app may stall)
+#   ./deploy/deploy.sh --no-pull       # deploy the commit checked out now (a rollback: git checkout <sha> first), no git pull
 # When the new code brings migrations the database has not applied yet, a quick database dump is taken first
 # (backups/pre-deploy-<time>.sql.gz, newest 5 kept, at most 14 days); if that dump fails the deploy STOPS before anything changes.
 set -euo pipefail
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")" # this script, by full path (re-run after a pull below)
 cd "$(dirname "$0")/.."
 LAST_DEPLOY_SHA_FILE=".last-deploy-sha"
 
 MODE="auto"
 SKIP_BACKUP=false
 BUILD_HERE=false
+NO_PULL=false
 for arg in "$@"; do
   case "$arg" in
     --full) MODE="full" ;;
     --fast) MODE="fast" ;; # same as the default; kept so older habits and notes still work
     --skip-backup) SKIP_BACKUP=true ;;
     --build-here) BUILD_HERE=true ;;
+    --no-pull) NO_PULL=true ;;
     *)
-      echo "Usage: $0 [--full|--fast] [--skip-backup] [--build-here]" >&2
+      echo "Usage: $0 [--full|--fast] [--skip-backup] [--build-here] [--no-pull]" >&2
       exit 1
       ;;
   esac
@@ -69,15 +73,27 @@ step_done() { echo "    ($1: $((SECONDS - STEP_START))s)"; STEP_START=$SECONDS; 
 
 # The app version a commit carries (client/public/js/version.js), for the one-line "was -> now" the owner reads.
 version_of() { git show "$1:client/public/js/version.js" 2>/dev/null | sed -n "s/.*APP_VERSION *= *['\"]\([^'\"]*\)['\"].*/\1/p" | head -1; }
-OLD_VERSION="$(version_of HEAD)"
+# (a re-run after the pull below keeps the version the deploy started from)
+OLD_VERSION="${DEPLOY_OLD_VERSION:-$(version_of HEAD)}"
 
 PREV_SHA=""
 if [ -f "$LAST_DEPLOY_SHA_FILE" ]; then
   PREV_SHA="$(cat "$LAST_DEPLOY_SHA_FILE")"
 fi
 
-echo "==> Pulling latest code"
-git pull --ff-only
+if [ "$NO_PULL" = true ] || [ -n "${DEPLOY_REEXEC:-}" ]; then
+  [ -z "${DEPLOY_REEXEC:-}" ] && echo "==> Deploying the commit checked out now (--no-pull): $(git log --oneline -1)"
+else
+  echo "==> Pulling latest code"
+  SCRIPT_BEFORE="$(git hash-object "$SELF")"
+  git pull --ff-only
+  # bash keeps reading the OLD copy of this script after the pull replaced it (review 2026-11-30): when the pull changed it, start
+  # the new copy instead, so a fix to the deploy itself (like downloading the image instead of building it) applies at once
+  if [ "$(git hash-object "$SELF")" != "$SCRIPT_BEFORE" ]; then
+    echo "==> deploy.sh itself changed: running the new version"
+    DEPLOY_REEXEC=1 DEPLOY_OLD_VERSION="$OLD_VERSION" exec "$SELF" "$@"
+  fi
+fi
 NEW_SHA="$(git rev-parse HEAD)"
 
 RUN_FULL=false
@@ -103,7 +119,7 @@ fi
 
 # The name docker compose gives the app image (field-visits-app); the downloaded image is tagged with it, so `docker compose
 # run/up app` below (and any later manual `docker compose up -d`) use it without building.
-LOCAL_IMAGE="$(docker compose config --images app 2>/dev/null | grep -- '-app$' | head -1)" # (the list also names db)
+LOCAL_IMAGE="$(docker compose config --images app 2>/dev/null | grep -- '-app$' | head -1 || true)" # (the list also names db)
 LOCAL_IMAGE="${LOCAL_IMAGE:-field-visits-app}"
 REMOTE_REPO="${APP_IMAGE_REPO:-ghcr.io/kdavtian/salesmanagervisits}"
 if [ "$BUILD_HERE" = true ]; then
@@ -117,25 +133,28 @@ else
   PULL_DEADLINE=$((SECONDS + 1200))
   DENIED_SINCE=""
   until PULL_OUT="$(docker pull -q "$REMOTE_IMAGE" 2>&1)"; do
-    # "denied" means not logged in -- or, before GitHub's very first build, that the package does not exist yet: give it 6 minutes
+    # "denied" means not logged in (or an expired token) -- or, before GitHub's very first build, that the package does not exist
+    # yet (a cold first build can take 10+ minutes): give it 15 minutes
     if echo "$PULL_OUT" | grep -qiE "unauthorized|denied|authentication required|no basic auth"; then
       DENIED_SINCE="${DENIED_SINCE:-$SECONDS}"
-      if [ $((SECONDS - DENIED_SINCE)) -ge 360 ]; then
+      if [ $((SECONDS - DENIED_SINCE)) -ge 900 ]; then
         echo "STOPPED: GitHub's registry (ghcr.io) refuses the download: $PULL_OUT" >&2
-        echo "Most likely the droplet is not logged in to it. Nothing was changed; the old app is still running." >&2
+        echo "Most likely the droplet is not logged in to it (or its token expired). The running app was not changed." >&2
         echo "Log in once (docs/deployment.md, 'Images from GitHub'):  echo <token> | docker login ghcr.io -u kdavtian --password-stdin" >&2
         exit 1
       fi
     fi
     if [ "$SECONDS" -ge "$PULL_DEADLINE" ]; then
       echo "STOPPED: GitHub has no image for $NEW_SHA after 20 minutes (its 'Docker image' build failed or did not run)." >&2
-      echo "Nothing was changed; the old app is still running. Check the build on GitHub (Actions > Docker image), or run" >&2
-      echo "the build there by hand, then deploy again. Emergency only: ./deploy/deploy.sh --build-here" >&2
+      echo "The running app was not changed. Check the build on GitHub (Actions > Docker image); if it failed, fix it and" >&2
+      echo "deploy again. Emergency only: ./deploy/deploy.sh --build-here" >&2
       exit 1
     fi
     echo "    not ready yet (GitHub is probably still building it); trying again in 30 s"
     sleep 30
   done
+  # keep the image the app runs now as <name>:previous (a rollback when the new one misbehaves; docs/deployment.md)
+  docker tag "$LOCAL_IMAGE" "$LOCAL_IMAGE:previous" > /dev/null 2>&1 || true
   docker tag "$REMOTE_IMAGE" "$LOCAL_IMAGE"
   step_done "image download"
 fi

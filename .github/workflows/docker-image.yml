@@ -7,7 +7,7 @@ name: Docker image
 on:
   push:
     branches: [main]
-  workflow_dispatch: {}   # build by hand, e.g. for a commit whose build failed
+  workflow_dispatch: {}   # build the tip of a branch by hand (e.g. main again after a failed build); only main gets the :main tag
 
 # one build per commit; a newer push does not cancel an older one (each commit's image is what a deploy of it pulls)
 concurrency:
@@ -44,7 +44,7 @@ jobs:
           push: true
           tags: |
             ${{ steps.name.outputs.image }}:${{ github.sha }}
-            ${{ steps.name.outputs.image }}:main
+            ${{ github.ref == 'refs/heads/main' && format('{0}:main', steps.name.outputs.image) || '' }}
           # the layer cache lives on GitHub: a commit that does not touch package.json reuses the npm install layers
           cache-from: type=gha
           cache-to: type=gha,mode=max
