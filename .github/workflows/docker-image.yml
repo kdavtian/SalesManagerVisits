@@ -1,0 +1,53 @@
+# The app's Docker image, built here and not on the droplet (owner, 2026-11-30: a deploy built the image on the 1 GB droplet,
+# ran out of memory and the live app stopped answering for ~20 minutes). Every commit that lands on main is built once on
+# GitHub and pushed to GitHub's package registry as ghcr.io/kdavtian/salesmanagervisits:<commit sha> (and :main).
+# deploy/deploy.sh then only downloads the image for the commit it deploys -- seconds of work and little memory on the droplet.
+name: Docker image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}   # build the tip of a branch by hand (e.g. main again after a failed build); only main gets the :main tag
+
+# one build per commit; a newer push does not cancel an older one (each commit's image is what a deploy of it pulls)
+concurrency:
+  group: docker-image-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image name (the registry wants lower case)
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64   # the droplet
+          push: true
+          tags: |
+            ${{ steps.name.outputs.image }}:${{ github.sha }}
+            ${{ github.ref == 'refs/heads/main' && format('{0}:main', steps.name.outputs.image) || '' }}
+          # the layer cache lives on GitHub: a commit that does not touch package.json reuses the npm install layers
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}

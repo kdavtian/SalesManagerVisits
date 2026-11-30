@@ -116,7 +116,9 @@ export async function recordFunnelMoves({ db = pool } = {}) {
               -- first time seen: a potential customer has been one since it was created (so "stuck" works from day one); other stages from now
               INSERT INTO customer_funnel_stage (customer_id, stage, since)
               SELECT n.customer_id, n.stage, CASE WHEN n.stage = 1 THEN LEAST(COALESCE(c.created_at, now()), now()) ELSE now() END
-              FROM next n LEFT JOIN customers c ON c.id = n.customer_id
+              -- JOIN, not LEFT JOIN: a customer deleted between the read above and this write is skipped (it failed the whole run on
+              -- the foreign key; seen on CI 2026-11-30, possible on the server too)
+              FROM next n JOIN customers c ON c.id = n.customer_id
               ON CONFLICT (customer_id) DO UPDATE SET stage = EXCLUDED.stage,
                 since = CASE WHEN $3::boolean THEN customer_funnel_stage.since ELSE now() END
               WHERE customer_funnel_stage.stage <> EXCLUDED.stage
