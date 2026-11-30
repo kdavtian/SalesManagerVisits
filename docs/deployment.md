@@ -15,14 +15,39 @@ cd /opt/field-visits
 ./deploy/deploy.sh
 ```
 
-What it does: pulls `main`, rebuilds the `app` image, runs migrations,
+What it does: pulls `main`, **downloads the `app` image GitHub built for that commit**, runs migrations,
 then runs a **fast or full** set of pre-flight checks before restarting
 the `app` container — see below for which.
+
+### Images from GitHub (since 2026-11-30)
+
+The droplet no longer builds the app. On 2026-11-30 a deploy built it there: the 1 GB droplet ran out of
+memory (load 88, 1.1 GB in swap) and the live app stopped answering for about 20 minutes.
+
+Now GitHub builds every commit that lands on `main` (`.github/workflows/docker-image.yml`, about 5 minutes) and
+stores it as `ghcr.io/kdavtian/salesmanagervisits:<commit>`. `deploy.sh` downloads the image for the commit it
+deploys (it waits up to 20 minutes when you deploy right after a merge) and tags it as the local `field-visits-app`
+image, so every `docker compose` command keeps working as before.
+
+**One-time setup on the droplet** (the image is private, like the code):
+
+1. On GitHub: your photo → Settings → Developer settings → Personal access tokens → **Tokens (classic)** →
+   Generate new token. Name it `droplet ghcr read`, choose an expiry, tick **only `read:packages`**, generate, copy it.
+2. On the droplet:
+   ```bash
+   echo 'PASTE_THE_TOKEN' | docker login ghcr.io -u kdavtian --password-stdin
+   ```
+   It should print `Login Succeeded`. Docker keeps it in `/root/.docker/config.json`; when the token expires,
+   repeat these two steps.
+
+If the download ever cannot work (GitHub down, build failed), `./deploy/deploy.sh --build-here` builds on the droplet
+as before. Emergency only, at a quiet time: the live app may stall while it runs.
 
 ```bash
 ./deploy/deploy.sh          # fast (default), also when the deploy has migrations
 ./deploy/deploy.sh --full   # also run the whole test suite + UI checks here (slow, rarely needed)
 ./deploy/deploy.sh --skip-backup   # skip the quick database dump taken before new migrations (not recommended)
+./deploy/deploy.sh --build-here    # build the image on the droplet instead of downloading it (emergency only)
 ```
 
 When the new code brings migrations the database has not applied yet, `deploy.sh` first saves

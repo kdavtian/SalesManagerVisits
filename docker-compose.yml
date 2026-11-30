@@ -108,17 +108,22 @@ services:
   #   mkdir -p osrm-data && cd osrm-data
   #   curl -L -o armenia-latest.osm.pbf \
   #     https://download.geofabrik.de/asia/armenia-latest.osm.pbf
-  #   docker run --rm -v "$PWD:/data" osrm/osrm-backend \
+  #   docker run --rm -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend:v5.27.1 \
   #     osrm-extract -p /opt/car.lua /data/armenia-latest.osm.pbf
-  #   docker run --rm -v "$PWD:/data" osrm/osrm-backend \
+  #   docker run --rm -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend:v5.27.1 \
   #     osrm-partition /data/armenia-latest.osrm
-  #   docker run --rm -v "$PWD:/data" osrm/osrm-backend \
+  #   docker run --rm -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend:v5.27.1 \
   #     osrm-customize /data/armenia-latest.osrm
   #
   # Then point OSRM_DATA_DIR below at that osrm-data directory (defaults to
-  # ./osrm-data next to this file) and `docker compose up -d osrm`.
+  # ./osrm-data next to this file) and `docker compose --profile routing up -d osrm`.
+  #
+  # Opt-in (profile "routing", owner 2026-11-30): the old image name (osrm/osrm-backend:v5.27.1) no longer exists on Docker Hub,
+  # so a plain `docker compose up -d` failed for the WHOLE stack while the app was down. The project now publishes it on GitHub's
+  # registry; and without the profile, `docker compose up -d` never touches this service.
   osrm:
-    image: osrm/osrm-backend:v5.27.1
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    profiles: ["routing"]
     restart: unless-stopped
     logging: *default-logging
     command: osrm-routed --algorithm mld /data/armenia-latest.osrm
