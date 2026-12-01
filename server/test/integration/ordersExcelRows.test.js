@@ -139,3 +139,12 @@ test("the route needs a login", async () => {
   const res = await apiRequest("/api/orders/excel-only");
   assert.equal(res.status, 401);
 });
+
+test("an odd Excel size (\"1.5.2\", \"0.5/1.0\") counts no liters instead of breaking the list", async () => {
+  await line(`${tag}A`, `${tag}-9`, "2033-04-01", `${pr}Odd size`, 2, 2000, { size: "1.5.2" });
+  await line(`${tag}A`, `${tag}-9`, "2033-04-01", `${pr}Odd size 2`, 1, 1000, { size: "0.5/1.0" });
+  await line(`${tag}A`, `${tag}-9`, "2033-04-01", `${pr}Good size`, 3, 3000, { size: "4" });
+  const data = await list(`q=${encodeURIComponent(`${tag}-9`)}`);
+  assert.deepEqual(ids(data), [`${tag}-9`]);
+  assert.equal(data.rows[0].total_liters, 12);
+});

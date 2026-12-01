@@ -88,7 +88,8 @@ export async function listExcelOnlyOrders(user, { from, to, q, region, userId, l
        FROM (SELECT l.order_id AS erp_order_id, l.order_date AS order_day, to_char(l.order_date, 'YYYY-MM-DD') AS order_date, l.erp_customer_id,
                     c.id AS customer_id, c.name AS customer_name, c.sales_channel,
                     COALESCE(sum(l.revenue_amd), 0)::float8 AS total_amd,
-                    COALESCE(sum(l.qty * NULLIF(regexp_replace(COALESCE(l.size_l, ''), '[^0-9.]', '', 'g'), '')::numeric), 0)::float8 AS total_liters,
+                    COALESCE(sum(l.qty * CASE WHEN regexp_replace(COALESCE(l.size_l, ''), '[^0-9.]', '', 'g') ~ '^[0-9]+(\.[0-9]+)?$'
+                                               THEN regexp_replace(l.size_l, '[^0-9.]', '', 'g')::numeric END), 0)::float8 AS total_liters,
                     string_agg(DISTINCT NULLIF(trim(l.sales_rep), ''), ', ') AS sales_rep,
                     count(*)::int AS line_count
                FROM erp_order_lines l

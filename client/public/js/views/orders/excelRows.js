@@ -53,7 +53,9 @@ export async function fetchMoreExcel(excel, floor, { base = {}, periodFrom = "" 
   let from = floor;
   if (periodFrom && (!from || periodFrom > from)) from = periodFrom;
   const result = await fetchPage({ ...base, ...(from ? { from } : {}), offset: excel.rows.length, limit: from ? WINDOW_ROWS : TAIL_ROWS });
-  const rows = excel.rows.concat(result.rows);
+  // the ERP sync may add or link orders between two pages (the offset shifts): an order already shown is not added again
+  const seen = new Set(excel.rows.map(excelRowKey));
+  const rows = excel.rows.concat(result.rows.filter((r) => !seen.has(excelRowKey(r))));
   if (result.has_more && rows.length) return { rows, loaded: true, exhausted: false, frontier: rows[rows.length - 1].order_date };
   const done = !from || from === periodFrom; // nothing older can come
   return { rows, loaded: true, exhausted: done, frontier: done ? null : from };

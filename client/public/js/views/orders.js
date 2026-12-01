@@ -477,7 +477,17 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
         if (mine !== loadSeq || selectMode || bulkBusy) return;
         lastLoadedAt = Date.now();
         const sig = JSON.stringify([result.rows, result.has_more]);
-        if (sig === lastOrdersSig && pagesLoaded === 1) return; // nothing new: leave the list (and the reader's place in it) alone
+        if (sig === lastOrdersSig && pagesLoaded === 1) {
+          // no new app orders: only the Excel rows may have changed (the ERP sync); a failed fetch keeps what is shown
+          if (!excelActive()) return;
+          const before = excel;
+          excel = emptyExcel();
+          await queueExcel(mine);
+          if (mine !== loadSeq) return;
+          if (!excel.loaded) excel = before;
+          if (JSON.stringify(excel.rows) !== JSON.stringify(before.rows)) paint();
+          return;
+        }
         lastOrdersSig = sig;
         orders = result.rows;
         hasMore = result.has_more;
@@ -588,7 +598,8 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
     enhanceOrdersRegionAndCounts(root);
     // Excel rows: All / Recorded, date sort, and none of the filters only app orders have (payment, accounting, needs attention)
     const excelOn = excelActive() && !accountingFilter && !paymentFilter && !attentionFilter;
-    let filtered = excelOn ? shownAppOrders(orders, excel) : orders;
+    // (with a channel filter there is no "Load more", so no loaded app order may wait behind the Excel rows still to come)
+    let filtered = excelOn && !channelFilter ? shownAppOrders(orders, excel) : orders;
     if (channelFilter) filtered = filtered.filter((o) => o.sales_channel === channelFilter);
     if (accountingFilter) filtered = filtered.filter((o) => (accountingFilter === "none" ? !o.accounting_status : o.accounting_status === accountingFilter));
     if (paymentFilter) filtered = filtered.filter((o) => o.payment_method === paymentFilter);
