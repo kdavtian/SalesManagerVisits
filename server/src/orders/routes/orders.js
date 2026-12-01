@@ -1,6 +1,6 @@
 import { nextStatusFromDocuments, ACCOUNTING_STATUSES, WITHDRAW_WAITING_REQUEST_SQL, hasAccountingDocuments } from "../accountingStatus.js";
 import { mayOpenOrderDocument } from "../../customers/customerAccess.js";
-import { customerIdsMatching } from "../../customers/customerSearch.js";
+import { addOrderSearch, productMatchesSql } from "../orderSearch.js";
 import { accountingQueueChanged } from "../accountingEvents.js";
 import { matchExistingLines, applyCorrection, isOrderChangedFlag, ORDER_CHANGED_SQL } from "../orderCorrection.js";
 import { accountingBadgeCount } from "../accountingBadge.js";
@@ -572,13 +572,9 @@ ordersRouter.get("/", async (req, res) => {
     params.push(to);
     conditions.push(`(o.created_at AT TIME ZONE 'Asia/Yerevan')::date <= $${params.length}::date`);
   }
-  // Search (the Orders screen, the desktop top bar): every word must match the order code or the customer -- the customer in both
-  // scripts with one typo allowed (customerSearch.js): "jrvej" finds the orders of "Ջրվեժ".
-  for (const word of String(q ?? "").trim().split(/\s+/).filter(Boolean).slice(0, 5)) {
-    params.push(`%${word.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
-    params.push(await customerIdsMatching(word));
-    conditions.push(`(o.order_code ILIKE $${params.length - 1} OR o.customer_id = ANY($${params.length}::int[]))`);
-  }
+  // Search (the Orders screen, the desktop top bar): every word must match the order code, the customer, the rep or a product on the
+  // order (orders/orderSearch.js; products added 2026-12-01).
+  const searchedWords = await addOrderSearch(q, params, conditions);
   if (status) {
     params.push(status);
     conditions.push(`o.status = $${params.length}`);
@@ -620,6 +616,7 @@ ordersRouter.get("/", async (req, res) => {
   // separate COUNT(*) query -- trimmed back to PAGE_SIZE before sending.
   // A short list (the top-bar search asks for a handful) may ask for fewer rows than a page.
   const pageSize = Math.min(PAGE_SIZE, Math.max(1, Number(limit) || PAGE_SIZE));
+  const matchedProducts = productMatchesSql(searchedWords, params);
   params.push(pageSize + 1, offsetNum);
   const { rows } = await pool.query(
     `SELECT o.*, u.name AS user_name, c.name AS customer_name, c.sales_channel, c.erp_customer_id,
@@ -633,7 +630,8 @@ ordersRouter.get("/", async (req, res) => {
         FROM order_items oi JOIN products p ON p.id = oi.product_id
         WHERE oi.order_id = o.id AND p.unit ~ '^[0-9.]+L$') AS total_liters,
        (SELECT COUNT(*)::int FROM order_documents d WHERE d.order_id = o.id) AS document_count,
-       ${VAGHINAK_CHECKED_SQL} AS vaghinak_checked
+       ${VAGHINAK_CHECKED_SQL} AS vaghinak_checked,
+       ${matchedProducts}
      FROM orders o
      JOIN users u ON u.id = o.user_id
      JOIN customers c ON c.id = o.customer_id

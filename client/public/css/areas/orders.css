@@ -234,3 +234,6 @@ body:has(.sc-view.has-bar) .install-banner { display: none; }
 .oc-holding-group { margin: 14px 0 0; font-size: 0.85rem; display: flex; justify-content: space-between; gap: 8px; }
 .oc-holding-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; border-bottom: 1px solid var(--border, #e5e5e5); overflow-wrap: anywhere; }
 .oc-holding-sub { display: block; font-size: 0.82rem; }
+
+/* Orders search by product (owner 2026-12-01): the matching lines under the order, why it was found */
+.order-match-products { margin-top: 2px; font-size: 0.8rem; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

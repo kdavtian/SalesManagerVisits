@@ -1,6 +1,7 @@
 // Part of the `hy` object of ../../i18n-hy.js (docs/architecture-roadmap.md, step 8): joined back there with ...hyOrders.
 
 export const hyOrders = {
+    orders_search_placeholder: "Հաճախորդ, №, ապրանք",
     orders_title: "Պատվերներ",
     mark_packed: "Նշել որպես փաթեթավորված",
     flag_stock_issue: "Հայտնել պաշարի խնդիր",

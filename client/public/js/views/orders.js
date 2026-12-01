@@ -75,6 +75,16 @@ const AUTO_REFRESH_MS = 30000;
 
 // Returns the view's cleanup (app.js keeps it): stops the timers, and `onRestore` refreshes the list when this screen is
 // brought back from the Back cache -- its DOM and its rows are exactly what they were when the user left.
+// While searching, the order's lines that matched (server/src/orders/orderSearch.js matched_products): why this order was found,
+// e.g. "Castrol EDGE 5W-30 4L × 6".
+function matchedProductsHtml(o) {
+  const list = Array.isArray(o.matched_products) ? o.matched_products : [];
+  if (!list.length) return "";
+  const shown = list.slice(0, 3).map((p) => `${escapeHtml(p.name ?? "")} × ${Number(p.qty)}`);
+  const more = list.length > 3 ? ` +${list.length - 3}` : "";
+  return `<div class="order-match-products">${shown.join(" · ")}${more}</div>`;
+}
+
 export function renderOrders(root, navigate, openId = null, { startNew = false } = {}) {
   root.innerHTML = `
     <div class="detail-view">
@@ -89,7 +99,7 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
       </div>
       <div class="order-status-filter-row" id="order-status-filters"></div>
       <div class="list-toolbar">
-        <input type="search" id="order-search" placeholder="${t("search")}" aria-label="${t("search")}" />
+        <input type="search" id="order-search" placeholder="${t("orders_search_placeholder")}" aria-label="${t("orders_search_placeholder")}" />
         <button type="button" class="icon-btn" id="order-filter-btn" aria-label="${t("filter")}" aria-haspopup="menu" aria-expanded="false" aria-controls="order-filter-menu">${icons.filter}</button>
         <div id="order-filter-menu" class="dropdown-menu" role="menu" hidden></div>
       </div>
@@ -136,6 +146,10 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
     }
     // desktop filter bar: rep and period are the server's (the list is paged)
     if (repFilter) params.user_id = repFilter;
+    // the search too (owner 2026-12-01: search by product names): the server looks through every order, not only the loaded pages,
+    // and matches the code, the customer, the rep and the products (server/src/orders/orderSearch.js)
+    const q = searchInput.value.trim();
+    if (q) params.q = q;
     if (periodFilter) {
       const d = periodDates(periodFilter, localToday());
       if (d) {
@@ -447,7 +461,7 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
     try {
       const params = listParams();
       await loadWithCache(
-        `orders-list:${activeStatus || "all"}${sortKey !== "date" || sortReversed ? `:${sortKey}${sortReversed ? ":rev" : ""}` : ""}`,
+        `orders-list:${activeStatus || "all"}${sortKey !== "date" || sortReversed ? `:${sortKey}${sortReversed ? ":rev" : ""}` : ""}${params.q ? `:q=${params.q}` : ""}`,
         () => listOrdersInRegion(params, { fresh: true }),
         (result) => {
           if (mine !== loadSeq) return;
@@ -518,21 +532,12 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
   function paint() {
     // the status counts and the region button follow every repaint (cached 15 s, so this is at most one request per 15 s)
     enhanceOrdersRegionAndCounts(root);
-    const search = searchInput.value.trim().toLowerCase();
     let filtered = orders;
     if (channelFilter) filtered = filtered.filter((o) => o.sales_channel === channelFilter);
     if (accountingFilter) filtered = filtered.filter((o) => (accountingFilter === "none" ? !o.accounting_status : o.accounting_status === accountingFilter));
     if (paymentFilter) filtered = filtered.filter((o) => o.payment_method === paymentFilter);
     if (attentionFilter) filtered = filtered.filter(needsAttention);
-    if (search) {
-      filtered = filtered.filter((o) => {
-        const haystack = [o.customer_name, o.order_code, o.user_name, o.sales_channel, formatDate(o.created_at)]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-        return haystack.includes(search);
-      });
-    }
+    // the search itself is the server's (listParams q: every order, products too)
 
     visibleOrders = filtered;
     renderOrdersDeskFilters();
@@ -591,6 +596,7 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
               ${showsAmounts() ? `<span class="list-row-trailing-text text-amount">${formatAmd(Number(o.total_amd))}</span>` : ""}
             </div>
             <div class="muted list-row-meta">${o.order_code ? `${escapeHtml(o.order_code)} · ` : ""}${escapeHtml(o.user_name)} · ${formatDate(o.created_at)}${o.checkin_id ? ` · ${t("order_at_visit")}` : ""}</div>
+            ${matchedProductsHtml(o)}
             <div class="list-row-bottom">
               ${appBadgeHtml(o)}${notInExcelBadgeHtml(o)}
               <span class="badge ${meta.cls}">${t(meta.key)}</span>
@@ -609,11 +615,9 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
       .join("");
     table.paintSelection();
 
-    // Loading more only makes sense against the unfiltered server order --
-    // once a client-side search or channel filter narrows what's shown,
-    // there's no "next page" of that search to fetch, only of the whole
-    // list.
-    if (hasMore && !search && !channelFilter && !accountingFilter && !paymentFilter && !attentionFilter) {
+    // Loading more only makes sense against the server's order -- the search is the server's (it pages like the full list), but
+    // once a client-side channel/accounting/payment filter narrows what's shown, there's no "next page" of that to fetch.
+    if (hasMore && !channelFilter && !accountingFilter && !paymentFilter && !attentionFilter) {
       listEl.insertAdjacentHTML("beforeend", `<button type="button" class="btn btn-block" id="orders-load-more">${t("load_more")}</button>`);
       listEl.querySelector("#orders-load-more").addEventListener("click", loadMore);
     }
@@ -681,7 +685,7 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
   // visibly stutters typing if it ran on every single keystroke.
   searchInput.addEventListener("input", () => {
     clearTimeout(searchDebounceTimer);
-    searchDebounceTimer = setTimeout(paint, 300);
+    searchDebounceTimer = setTimeout(() => load(), 350);
   });
   root.querySelector("#orders-new-btn").addEventListener("click", openCustomerPicker);
 
