@@ -8,7 +8,7 @@
 // what is known for sure: an app order once every Excel order of a later day is loaded, an Excel order once every app order of its day is
 // loaded (it goes after the app orders of the same day). Each Excel request asks for the days the loaded app orders reach ("from" = the
 // oldest app day, at most 300 rows), continuing by offset; when the app list is complete, "Load more" pages the older Excel orders alone.
-import { escapeHtml, formatAmd, formatDateDMY, formatLiters, channelDisplayLabel } from "../../util.js";
+import { escapeHtml, formatAmd, formatDateDMY, formatDayMonth, formatLiters, channelDisplayLabel } from "../../util.js";
 import { t } from "../../i18n.js";
 
 const WINDOW_ROWS = 300; // one window: the Excel orders of the days one page of app orders covers
@@ -128,7 +128,7 @@ export function excelRowHtml(o, { showsAmounts, cellsHtml, matchedHtml }) {
               <strong>${escapeHtml(o.customer_name)}</strong>
               ${showsAmounts ? `<span class="list-row-trailing-text text-amount">${formatAmd(Number(o.total_amd))}</span>` : ""}
             </div>
-            <div class="muted list-row-meta">№ ${escapeHtml(o.erp_order_id)}${o.sales_rep ? ` · ${escapeHtml(o.sales_rep)}` : ""} · ${formatDateDMY(o.order_date)}</div>
+            <div class="muted list-row-meta">№ ${escapeHtml(o.erp_order_id)}${o.sales_rep ? ` · ${escapeHtml(o.sales_rep)}` : ""} · ${excelRowDayLabel(o.order_date)}</div>
             ${matchedHtml(o)}
             <div class="list-row-bottom"><span class="badge order-excel-badge">${t("orders_excel_badge")}</span></div>
           </div>
@@ -142,4 +142,11 @@ export async function openExcelRow(o) {
   if (!o?.customer_id) return;
   const { openOrderDetailSheet } = await import("../customer/sheets.js");
   openOrderDetailSheet(o.customer_id, o.erp_order_id, { order_id: o.erp_order_id, order_date: o.order_date, total_amd: o.total_amd });
+}
+
+// "2 Դկտ" like the app rows' date (the year only when it is not this year); Excel orders have a day, no time.
+function excelRowDayLabel(value) {
+  const [y, m, d] = String(value).split("-").map(Number);
+  if (!y || !m || !d) return formatDateDMY(value);
+  return formatDayMonth(new Date(y, m - 1, d), { year: y !== new Date().getFullYear() });
 }
