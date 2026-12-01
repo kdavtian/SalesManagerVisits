@@ -108,3 +108,23 @@ test("the customer's sales channel still matches, as the old on-phone search did
   const rows = await list(`q=Chan${tag}`);
   assert.deepEqual(rows.map((r) => r.id).sort(), [orderWithOil, orderOther].sort());
 });
+
+test("a date finds the orders placed that day (Yerevan time), with or without the year", async () => {
+  await pool.query("UPDATE orders SET created_at = '2025-11-12 10:00+04' WHERE id = $1", [orderWithOil]);
+  await pool.query("UPDATE orders SET created_at = '2025-11-13 10:00+04' WHERE id = $1", [orderOther]);
+  const ids = async (q) => (await list(`q=${encodeURIComponent(`${tag} ${q}`)}`)).map((r) => r.id);
+  assert.deepEqual(await ids("12.11"), [orderWithOil]);
+  assert.deepEqual(await ids("12.11.2025"), [orderWithOil]);
+  assert.deepEqual(await ids("12.11.25"), [orderWithOil]);
+  assert.deepEqual(await ids("2025-11-13"), [orderOther]);
+  assert.deepEqual(await ids("12.11.2024"), []);
+  assert.deepEqual(await ids("45.11"), []); // not a date: only the text match is left
+});
+
+test("parseSearchDate: what counts as a date", async () => {
+  const { parseSearchDate } = await import("../../src/orders/orderSearch.js");
+  assert.deepEqual(parseSearchDate("12.11"), { day: 12, month: 11, year: null });
+  assert.deepEqual(parseSearchDate("1/2/26"), { day: 1, month: 2, year: 2026 });
+  assert.deepEqual(parseSearchDate("2026-11-12"), { day: 12, month: 11, year: 2026 });
+  for (const w of ["12.13", "5W30", "4L", "2026", "12.11.123"]) assert.equal(parseSearchDate(w), null, w);
+});
