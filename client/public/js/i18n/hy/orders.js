@@ -2,6 +2,8 @@
 
 export const hyOrders = {
     orders_search_placeholder: "Հաճախորդ, №, ապրանք",
+    orders_excel_badge: "Excel",
+    orders_excel_row_hint: "Մուտքագրված է միայն Excel-ում, միայն դիտելու համար",
     orders_title: "Պատվերներ",
     mark_packed: "Նշել որպես փաթեթավորված",
     flag_stock_issue: "Հայտնել պաշարի խնդիր",
