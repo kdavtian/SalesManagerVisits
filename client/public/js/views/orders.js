@@ -73,8 +73,6 @@ const needsAttention = (o) => o.approval_status === "pending" || o.credit_status
 // How stale the open Orders list may get before it quietly refreshes itself (only while the screen is showing).
 const AUTO_REFRESH_MS = 30000;
 
-// Returns the view's cleanup (app.js keeps it): stops the timers, and `onRestore` refreshes the list when this screen is
-// brought back from the Back cache -- its DOM and its rows are exactly what they were when the user left.
 // While searching, the order's lines that matched (server/src/orders/orderSearch.js matched_products): why this order was found,
 // e.g. "Castrol EDGE 5W-30 4L × 6".
 function matchedProductsHtml(o) {
@@ -85,6 +83,8 @@ function matchedProductsHtml(o) {
   return `<div class="order-match-products">${shown.join(" · ")}${more}</div>`;
 }
 
+// Returns the view's cleanup (app.js keeps it): stops the timers, and `onRestore` refreshes the list when this screen is
+// brought back from the Back cache -- its DOM and its rows are exactly what they were when the user left.
 export function renderOrders(root, navigate, openId = null, { startNew = false } = {}) {
   root.innerHTML = `
     <div class="detail-view">
@@ -460,22 +460,27 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
     let paintedOnce = false;
     try {
       const params = listParams();
-      await loadWithCache(
-        `orders-list:${activeStatus || "all"}${sortKey !== "date" || sortReversed ? `:${sortKey}${sortReversed ? ":rev" : ""}` : ""}${params.q ? `:q=${params.q}` : ""}`,
-        () => listOrdersInRegion(params, { fresh: true }),
-        (result) => {
-          if (mine !== loadSeq) return;
-          lastLoadedAt = Date.now();
-          // Same rows as already on screen (the saved copy, then the fresh answer; or a quiet refresh that found nothing new): no repaint.
-          const sig = JSON.stringify([result.rows, result.has_more]);
-          if (paintedOnce && sig === lastOrdersSig) return;
-          lastOrdersSig = sig;
-          orders = result.rows;
-          hasMore = result.has_more;
-          paint();
-          paintedOnce = true;
-        }
-      );
+      const fetchList = () => listOrdersInRegion(params, { fresh: true });
+      const onRows = (result) => {
+        if (mine !== loadSeq) return;
+        lastLoadedAt = Date.now();
+        // Same rows as already on screen (the saved copy, then the fresh answer; or a quiet refresh that found nothing new): no repaint.
+        const sig = JSON.stringify([result.rows, result.has_more]);
+        if (paintedOnce && sig === lastOrdersSig) return;
+        lastOrdersSig = sig;
+        orders = result.rows;
+        hasMore = result.has_more;
+        paint();
+        paintedOnce = true;
+      };
+      // a search is not kept as a saved copy (one per typed prefix would pile up): it always asks the server
+      if (params.q) onRows(await fetchList());
+      else
+        await loadWithCache(
+          `orders-list:${activeStatus || "all"}${sortKey !== "date" || sortReversed ? `:${sortKey}${sortReversed ? ":rev" : ""}` : ""}`,
+          fetchList,
+          onRows
+        );
     } catch (err) {
       if (!paintedOnce && mine === loadSeq) listEl.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
     }
@@ -759,6 +764,7 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
 
   const cleanup = () => {
     clearInterval(autoRefreshTimer);
+    clearTimeout(searchDebounceTimer);
     document.removeEventListener("visibilitychange", onVisible);
     window.removeEventListener("orders-changed", onOrdersChanged);
     window.removeEventListener("docked-change", onDockedChange);

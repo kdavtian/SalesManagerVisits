@@ -17,8 +17,8 @@ export function searchWords(q) {
 }
 
 /**
- * Adds one condition per word to `conditions` (pushing its values onto `params`). The query must alias orders as `o` and users
- * (the rep) as `u`. Returns the words used, for productMatchesSql.
+ * Adds one condition per word to `conditions` (pushing its values onto `params`). The query must alias orders as `o`, users
+ * (the rep) as `u` and customers as `c`. Returns the words used, for productMatchesSql.
  */
 export async function addOrderSearch(q, params, conditions) {
   const words = searchWords(q);
@@ -27,9 +27,11 @@ export async function addOrderSearch(q, params, conditions) {
     const p = params.length;
     params.push(await customerIdsMatching(word));
     conditions.push(
-      `(o.order_code ILIKE $${p} OR o.customer_id = ANY($${p + 1}::int[]) OR u.name ILIKE $${p}
-        OR EXISTS (SELECT 1 FROM order_items si LEFT JOIN products sp ON sp.id = si.product_id
-                   WHERE si.order_id = o.id AND (si.product_name ILIKE $${p} OR sp.name ILIKE $${p} OR sp.sku ILIKE $${p})))`
+      // the product part is one set of order ids per word (hashed once), not a lookup per order: a rare word must not walk the
+      // whole order history line by line. The sales channel matches too, as the old on-phone search did.
+      `(o.order_code ILIKE $${p} OR o.customer_id = ANY($${p + 1}::int[]) OR u.name ILIKE $${p} OR c.sales_channel ILIKE $${p}
+        OR o.id IN (SELECT si.order_id FROM order_items si LEFT JOIN products sp ON sp.id = si.product_id
+                    WHERE si.product_name ILIKE $${p} OR sp.name ILIKE $${p} OR sp.sku ILIKE $${p}))`
     );
   }
   return words;

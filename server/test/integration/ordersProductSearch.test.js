@@ -102,3 +102,9 @@ test("the region list answers the same product search", async () => {
 test("LIKE wildcards in the search are literal", async () => {
   assert.deepEqual(await list(`q=${encodeURIComponent(`${tag} %`)}`), []);
 });
+
+test("the customer's sales channel still matches, as the old on-phone search did", async () => {
+  await pool.query("UPDATE customers SET sales_channel = $1 WHERE id = $2", [`Chan${tag}`, customer.id]);
+  const rows = await list(`q=Chan${tag}`);
+  assert.deepEqual(rows.map((r) => r.id).sort(), [orderWithOil, orderOther].sort());
+});
