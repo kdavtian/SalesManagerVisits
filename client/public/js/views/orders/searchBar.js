@@ -111,8 +111,7 @@ export function enhanceOrdersToolbar(root = document) {
   filterBtn.setAttribute("title", label);
   filterMenu.classList.remove("dropdown-menu");
   filterMenu.classList.add("activity-search-menu", "orders-search-menu");
-  search.placeholder = isHy ? "Փնտրել պատվերներ…" : "Search orders…";
-  search.setAttribute("aria-label", search.placeholder.replace("…", ""));
+  // (the placeholder is the view's own i18n "orders_search_placeholder": it says the search also finds products)
 
   let selectedChannel = "";
   function ensureDot(active) {

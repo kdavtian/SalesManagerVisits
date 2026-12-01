@@ -1,6 +1,7 @@
 // Part of the `en` object of ../../i18n-en.js (docs/architecture-roadmap.md, step 8): joined back there with ...enOrders.
 
 export const enOrders = {
+    orders_search_placeholder: "Customer, order no., product",
     orders_title: "Orders",
     mark_packed: "Mark packed",
     flag_stock_issue: "Flag stock issue",

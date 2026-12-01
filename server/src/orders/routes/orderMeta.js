@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { addOrderSearch, productMatchesSql } from "../orderSearch.js";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { seesAllActivity } from "../../shared/roles.js";
@@ -52,7 +53,7 @@ orderMetaRouter.get("/summary", async (req, res) => {
 // rendering, pagination and detail behavior unchanged while adding one
 // server-side dimension filter.
 orderMetaRouter.get("/list", async (req, res) => {
-  let { customer_id, user_id, status, offset, region } = req.query;
+  let { customer_id, user_id, status, offset, region, q } = req.query;
   const conditions = [];
   const params = [];
 
@@ -76,12 +77,16 @@ orderMetaRouter.get("/list", async (req, res) => {
     conditions.push(`c.region = $${params.length}`);
   }
 
+  // the same search as GET /api/orders (orders/orderSearch.js): code, customer, rep, product
+  const searchedWords = await addOrderSearch(q, params, conditions);
+
   const where = conditions.length ? `WHERE ${conditions.join(" AND ") || "TRUE"}` : "";
   const offsetNum = Math.max(0, Number(offset) || 0);
+  const matchedProducts = productMatchesSql(searchedWords, params);
   params.push(PAGE_SIZE + 1, offsetNum);
 
   const { rows } = await pool.query(
-    `SELECT o.*, u.name AS user_name, c.name AS customer_name, c.sales_channel, c.region
+    `SELECT o.*, u.name AS user_name, c.name AS customer_name, c.sales_channel, c.region, ${matchedProducts}
      FROM orders o
      JOIN users u ON u.id = o.user_id
      JOIN customers c ON c.id = o.customer_id
