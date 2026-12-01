@@ -92,7 +92,8 @@ test("today's liters: size x qty, internal stock account excluded, ERP lines onl
 });
 
 test("filters: product text ignoring punctuation, brand, line, grade, size, channel of the line, region", async () => {
-  const base = `compare=none&period=this_month&cq=VR-${stamp}`;
+  // yesterday..today, not "this month": on the 1st, yesterday's 208 L line is last month (red on 2026-12-01)
+  const base = `compare=none&from=${addDays(today, -1)}&to=${today}&cq=VR-${stamp}`;
   const liters = async (extra) => (await get(`${base}&${extra}`)).data.totals.liters;
   assert.equal(await liters("q=magnatec 5w30 c3"), 20);
   assert.equal(await liters("q=royal 0w8"), 2);
