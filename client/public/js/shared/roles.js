@@ -685,8 +685,9 @@ export function canSetStaffRules(role) {
 export function marksAnyStaffDay(role) {
   return role === "admin" || role === "ceo" || role === "accountant";
 }
+// owner 2026-12-02: the accountant marks her own days too (she runs the timesheet); every mark is in the person's History (staff_audit)
 export function marksOwnStaffDays(role) {
-  return role === "admin" || role === "ceo";
+  return role === "admin" || role === "ceo" || role === "accountant";
 }
 /** May `role` mark this person's days? `isBossOf` = the user is above the person in the tree; `isSelf` = it is the user's own row. */
 export function canMarkStaffDays(role, { isBossOf = false, isSelf = false } = {}) {

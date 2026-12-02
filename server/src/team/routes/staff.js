@@ -1,7 +1,7 @@
 // Staff module (owner, 2026-10-23): people, who reports to whom, payroll of a month, day marks, premiums / bonuses / deductions, company rules.
 // Pay maths lives in ../payroll.js. Access: admin / CEO / accountant see everyone; a boss sees themselves and everyone below them; everybody sees
 // themselves. Managing people + pay items: admin / CEO / accountant. Marking days (shared/staffDays.js): admin / CEO / accountant for anybody, and the
-// boss above the person (owner, 2026-12-02); one's own days only admin / the CEO. Every mark set / changed / cleared is logged in staff_audit.
+// boss above the person (owner, 2026-12-02); one's own days only admin / the CEO / the accountant. Every mark set / changed / cleared is logged in staff_audit.
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -53,7 +53,7 @@ async function scopeOf(user) {
   return { rows, all: false, ids, self, bossOf: (id) => below.has(id) };
 }
 
-// Admin / CEO / accountant mark anybody; a boss marks the people below them; one's own days only admin / the CEO. markBlock says why not, for
+// Admin / CEO / accountant mark anybody; a boss marks the people below them; one's own days only admin / the CEO / the accountant. markBlock says why not, for
 // the day sheet: "own" = the person's own days, "not_boss" = somebody else's team.
 const canMarkFor = (user, scope, id) => canMarkStaffDays(user.role, { isBossOf: !scope.all && scope.bossOf(id), isSelf: scope.self?.id === id });
 const markBlock = (user, scope, id) => (canMarkFor(user, scope, id) ? null : scope.self?.id === id ? "own" : "not_boss");

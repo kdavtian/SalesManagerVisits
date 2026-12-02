@@ -4,7 +4,7 @@ import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 // Half day / work on a Sunday (and the other kinds), every kind gets its own colour (computed, so a stylesheet-order bug that painted every
 // day white cannot come back), a note stays when the kind changes, and the payroll list counts the days nobody checked.
 // Review fixes (2026-12-02): a Sunday is stored as the explicit "extra", an emptied note is cleared on purpose, every mark is in admin's History,
-// the accountant cannot mark her own days, and the pay form chooses from which month a new salary applies.
+// the accountant marks her own days too, and the pay form chooses from which month a new salary applies.
 // SHOTS_DIR=<dir> saves timesheet-calendar-390.png, timesheet-day-sheet-390.png, timesheet-payroll-390.png, timesheet-calendar-320.png,
 // timesheet-history-390.png, timesheet-own-days-390.png, timesheet-salary-form-390.png.
 test.use({ viewport: { width: 390, height: 844 } });
@@ -145,7 +145,7 @@ test("admin sees every day mark in the person's History", async ({ page, fixture
   if (SHOTS) await page.waitForTimeout(400), await page.screenshot({ path: `${SHOTS}/timesheet-history-390.png` });
 });
 
-test("the accountant does not mark her own days: the sheet says who does", async ({ page, fixtures }) => {
+test("the accountant marks her own days too (owner 2026-12-02)", async ({ page, fixtures }) => {
   await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
   const acc = await fixtures.createUser("accountant");
   const { rows: [p] } = await pool.query(
@@ -156,8 +156,8 @@ test("the accountant does not mark her own days: the sheet says who does", async
   await page.goto(`/#/staff/${p.id}?month=${MONTH}`);
   await expect(page.locator(".st-cal")).toBeVisible({ timeout: 15000 });
   await page.locator(`.st-day[data-day="${MONTH}-09"]`).click();
-  await expect(page.locator(".st-mark-block")).toContainText("ադմինը");
-  await expect(page.locator(".sheet [data-status]")).toHaveCount(0);
+  await expect(page.locator(".st-mark-block")).toHaveCount(0);
+  await expect(page.locator(".sheet [data-status]").first()).toBeVisible();
   if (SHOTS) await page.waitForTimeout(400), await page.screenshot({ path: `${SHOTS}/timesheet-own-days-390.png` });
 });
 
