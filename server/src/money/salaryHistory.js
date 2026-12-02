@@ -5,6 +5,7 @@ import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 
 const firstOf = (month) => `${month}-01`;
+const PAY_FIELDS = ["fixed_salary_amd", "commission_pct"];
 
 /** The terms of `month` ("YYYY-MM") from a person's rows [{ effective_month: "YYYY-MM-DD", fixed_salary_amd, commission_pct }]: the latest row
  *  that started on or before the month; before the first row, the first row (a month before anything was recorded); no rows -> null. */
@@ -56,7 +57,7 @@ export function allowedEffectiveMonth(value, today = yerevanToday()) {
  *  previous: the person's terms BEFORE this change ({ fixed_salary_amd, commission_pct, start_date }). When the person has no history yet (added
  *  by SQL, or before migration 237 reached them), those old terms are first written from their start month (or 2000-01), so a first edit never
  *  rewrites past months. Runs inside the caller's transaction. Returns the month the terms start. */
-export async function recordPayTerms(db, staffId, { fixed_salary_amd, commission_pct }, { month = yerevanToday().slice(0, 7), actorId = null, previous = null } = {}) {
+export async function recordPayTerms(db, staffId, terms, { month = yerevanToday().slice(0, 7), actorId = null, previous = null, fields = PAY_FIELDS } = {}) {
   const from = firstOf(month);
   if (previous) {
     const { rows } = await db.query("SELECT 1 FROM staff_salary_history WHERE staff_id = $1 LIMIT 1", [staffId]);
@@ -69,16 +70,25 @@ export async function recordPayTerms(db, staffId, { fixed_salary_amd, commission
       );
     }
   }
+  // Only the fields that changed are written (Codex review, 2026-12-02): backdating a commission-only change to last month must not also carry
+  // this month's salary raise into last month. The month's own row starts from the terms in force for that month, then gets the changed fields;
+  // later months keep their own value of every other field.
+  const changed = PAY_FIELDS.filter((f) => fields.includes(f));
+  if (!changed.length) return month;
+  const { rows: existing } = await db.query(`SELECT ${HISTORY_COLS} FROM staff_salary_history WHERE staff_id = $1 FOR UPDATE`, [staffId]);
+  const base = termsInForce(existing, month) ?? { fixed_salary_amd: Number(terms.fixed_salary_amd) || 0, commission_pct: Number(terms.commission_pct) || 0 };
+  const row = { ...base };
+  for (const f of changed) row[f] = Number(terms[f]) || 0;
   await db.query(
     `INSERT INTO staff_salary_history (staff_id, effective_month, fixed_salary_amd, commission_pct, changed_by) VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (staff_id, effective_month) DO UPDATE SET fixed_salary_amd = EXCLUDED.fixed_salary_amd, commission_pct = EXCLUDED.commission_pct,
-       changed_by = EXCLUDED.changed_by, changed_at = now()`,
-    [staffId, from, Number(fixed_salary_amd) || 0, Number(commission_pct) || 0, actorId]
+     ON CONFLICT (staff_id, effective_month) DO UPDATE SET ${changed.map((f) => `${f} = EXCLUDED.${f}`).join(", ")}, changed_by = EXCLUDED.changed_by, changed_at = now()`,
+    [staffId, from, row.fixed_salary_amd, row.commission_pct, actorId]
   );
-  // a row for a later month (a person whose start date is still ahead) would otherwise bring the old terms back from that month
+  // a row for a later month (a raise already recorded this month, or a start date still ahead) takes the changed fields only
   await db.query(
-    "UPDATE staff_salary_history SET fixed_salary_amd = $3, commission_pct = $4, changed_by = $5, changed_at = now() WHERE staff_id = $1 AND effective_month > $2",
-    [staffId, from, Number(fixed_salary_amd) || 0, Number(commission_pct) || 0, actorId]
+    `UPDATE staff_salary_history SET ${changed.map((f, i) => `${f} = $${i + 3}`).join(", ")}, changed_by = $${changed.length + 3}, changed_at = now()
+      WHERE staff_id = $1 AND effective_month > $2`,
+    [staffId, from, ...changed.map((f) => Number(terms[f]) || 0), actorId]
   );
   return month;
 }

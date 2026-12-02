@@ -329,3 +329,22 @@ test("the payroll list counts the days nobody checked, per person and in total",
   assert.equal(boss.unchecked_days, 26, "one of 27 working days marked");
   assert.ok(oct.totals.unchecked_days >= rep.unchecked_days + boss.unchecked_days);
 });
+
+test("backdating one pay field keeps the other field's months: a commission-only change for last month does not carry this month's raise back", async () => {
+  const now = yerevanToday().slice(0, 7);
+  const last = shiftMonth(now, -1);
+  const r = await api("admin", "/people", "POST", { name: "ITest TS Fields", position: "TimesheetIT Fields", kind: "office", fixed_salary_amd: 200000, commission_pct: 1, start_date: "2025-01-01" });
+  const id = r.data.id;
+  assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 300000 })).status, 200, "a raise this month");
+  assert.equal((await api("accountant", `/people/${id}`, "PUT", { commission_pct: 2, effective_from: last })).status, 200, "commission backdated to last month");
+  const { rows } = await pool.query("SELECT to_char(effective_month, 'YYYY-MM') AS m, fixed_salary_amd::float8 AS s, commission_pct::float8 AS c FROM staff_salary_history WHERE staff_id = $1 ORDER BY effective_month", [id]);
+  const byMonth = Object.fromEntries(rows.map((x) => [x.m, [x.s, x.c]]));
+  assert.deepEqual(byMonth[last], [200000, 2], "last month: old salary, new commission");
+  assert.deepEqual(byMonth[now], [300000, 2], "this month: the raise, new commission");
+  // and the reverse: a salary-only change for last month keeps the commission months
+  assert.equal((await api("accountant", `/people/${id}`, "PUT", { commission_pct: 3 })).status, 200);
+  assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 250000, effective_from: last })).status, 200);
+  const after = Object.fromEntries((await pool.query("SELECT to_char(effective_month, 'YYYY-MM') AS m, fixed_salary_amd::float8 AS s, commission_pct::float8 AS c FROM staff_salary_history WHERE staff_id = $1", [id])).rows.map((x) => [x.m, [x.s, x.c]]));
+  assert.deepEqual(after[last], [250000, 2]);
+  assert.deepEqual(after[now], [250000, 3]);
+});

@@ -220,7 +220,7 @@ staffRouter.put("/people/:id", async (req, res) => {
       // The log says from when. A person without history rows gets their old terms written first, so past months keep them.
       if (diff && ("fixed_salary_amd" in diff.after || "commission_pct" in diff.after)) {
         const next = { ...rows[0], ...v };
-        diff.after.effective_from = await recordPayTerms(db, id, next, { month: effectiveFrom, actorId: req.user.id, previous: rows[0] });
+        diff.after.effective_from = await recordPayTerms(db, id, next, { month: effectiveFrom, actorId: req.user.id, previous: rows[0], fields: Object.keys(diff.after) });
       }
       if (diff) await logStaffChange(db, { staffId: id, staffName: v.name ?? rows[0].name, action: "pay_settings_changed", ...diff, reason: req.body?.reason, actor: req.user });
       return true;
