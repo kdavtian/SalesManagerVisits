@@ -22,7 +22,7 @@ People, who reports to whom, payroll. It replaces the Excel sheets Tabel, Sales 
 ## Access (server/src/team/routes/staff.js, roles.js)
 - admin / CEO / accountant: see everyone, manage people and pay items. Only admin / CEO change the company rules.
 - Anyone else: themselves and everybody below them in the tree (the sales director -> the reps).
-- Marking days (`canMarkStaffDays`, owner 2026-12-02): admin / CEO / accountant for anybody; a boss for the people below them; one's own days only admin / CEO. Anyone else opening a day sees one line saying who marks it.
+- Marking days (`canMarkStaffDays`, owner 2026-12-02): admin / CEO / accountant for anybody; a boss for the people below them; one's own days only admin / CEO / accountant (owner 2026-12-02; every mark is in the person's History). Anyone else opening a day sees one line saying who marks it.
 - A person who left (inactive, end date set) stays on the Payroll list of every month they worked part of.
 
 ## Screens (`#/staff`, `#/staff/<id>`)

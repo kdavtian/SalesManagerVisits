@@ -135,15 +135,19 @@ test("who marks: the accountant marks anyone, a boss his own people, a rep nobod
   assert.ok(people.filter((p) => Object.values(ids).includes(p.id) && p.id !== ids.acc).every((p) => p.can_mark && p.mark_block === null));
 });
 
-test("nobody marks their own days except admin and the CEO: the accountant gets 403 and the 'who marks' line", async () => {
+test("own days: admin, the CEO and the accountant mark their own (owner 2026-12-02), logged in History; a rep or a boss does not", async () => {
   const day = "2026-10-09";
-  assert.equal((await api("accountant", `/people/${ids.acc}/days/${day}`, "PUT", { status: "completed" })).status, 403, "the accountant does not mark herself");
+  assert.equal((await api("accountant", `/people/${ids.acc}/days/${day}`, "PUT", { status: "completed" })).status, 200, "the accountant marks herself");
   const own = (await api("accountant", `/people/${ids.acc}/pay?month=${OCT}`)).data;
-  assert.equal(own.can_mark, false);
-  assert.equal(own.mark_block, "own");
+  assert.equal(own.can_mark, true);
+  assert.equal(own.mark_block, null);
   const row = (await api("accountant", "/people")).data.people.find((p) => p.id === ids.acc);
-  assert.equal(row.can_mark, false);
-  assert.equal(row.mark_block, "own");
+  assert.equal(row.can_mark, true);
+  const { rows: logged } = await pool.query("SELECT 1 FROM staff_audit WHERE staff_id = $1 AND action = 'day_marked' AND after->>'day' = $2", [ids.acc, day]);
+  assert.equal(logged.length, 1, "her own mark is in her History");
+  await api("accountant", `/people/${ids.acc}/days/${day}`, "PUT", { status: null });
+  assert.equal((await api("director", `/people/${ids.boss}/days/${day}`, "PUT", { status: "completed" })).status, 403, "a boss does not mark himself");
+  assert.equal((await api("rep", `/people/${ids.rep}/days/${day}`, "PUT", { status: "completed" })).status, 403, "a rep does not mark himself");
   assert.equal((await api("ceo", `/people/${ids.ceo}/days/${day}`, "PUT", { status: "completed" })).status, 200, "the CEO marks his own days");
   assert.equal((await api("ceo", `/people/${ids.acc}/days/${day}`, "PUT", { status: "completed" })).status, 200, "admin / the CEO mark the accountant");
   assert.equal((await api("ceo", `/people/${ids.ceo}/pay?month=${OCT}`)).data.can_mark, true);
