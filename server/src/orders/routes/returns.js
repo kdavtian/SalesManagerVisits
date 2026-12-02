@@ -46,7 +46,7 @@ returnsRouter.post("/", async (req, res) => {
 });
 returnsRouter.post("/:id/approve", guard(canApproveReturns), async (req, res) => {
   try {
-    res.json(await decideReturn(req.user, Number(req.params.id), { approve: true, note: req.body?.note }));
+    res.json(await decideReturn(req.user, Number(req.params.id), { approve: true, note: req.body?.note, resolution: req.body?.resolution }));
   } catch (err) {
     fail(res, err);
   }

@@ -22,6 +22,7 @@ import { openFileViewer, fileKindLabel } from "./fileViewer.js";
 import { openPrintBlankSheet } from "./orderBlankPrint.js";
 import { openErpLinkSheet } from "./erpLinkSheet.js";
 import { openReturnSheet } from "./returnSheet.js";
+import { returnSummaryHtml, resolutionText } from "./orderReturnSummary.js";
 import { openAccountingDocSheet, accountingDocShort, accountingStatusLabel, ACCOUNTING_STATUS_BADGE } from "./accountingDocSheet.js";
 import { installInlineClearButton } from "./searchBar.js";
 import { notInExcelBadgeHtml, vaghinakCheckedBadgeHtml, isDone } from "./orderFlags.js";
@@ -242,6 +243,13 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
   }
 
   renderView(order);
+  // the replacement order of a return / the order a replacement replaces (orderReturnSummary.js): this sheet gives way to that order's sheet
+  overlay.addEventListener("click", (e) => {
+    const link = e.target.closest("[data-open-order]");
+    if (!link) return;
+    overlay.remove();
+    openOrderDetailSheet(Number(link.dataset.openOrder), { onChanged, navigate });
+  });
 
   function renderView(order) {
     const meta = orderStatusMeta(order);
@@ -327,8 +335,9 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
       }
       ${order.pricing_check?.below_cost ? `<p class="order-stock-warning order-stock-danger">${t("below_cost_warning")}</p>` : ""}
       ${showsAmounts() ? `<p class="order-detail-total"><span>${t("total")}${labelColon().trim()}</span> <span class="text-amount">${formatAmd(Number(order.total_amd))}</span></p>` : ""}
+      ${returnSummaryHtml(order.returns_summary, { withAmounts: showsAmounts() })}
       ${order.credit_status === "pending" ? `<p class="muted">${t("credit_status_pending_hint")}</p>` : ""}
-      ${order.note ? `<p class="muted">${escapeHtml(order.note)}</p>` : ""}
+      ${order.note && !(order.replacement_for_return_id && order.note.startsWith("Replacement for return #")) ? `<p class="muted">${escapeHtml(order.note)}</p>` : ""}
       ${accountingSectionHtml(order)}
       ${order.signed_at ? `<p class="order-signed-note">${t("signature_signed_on")} · ${escapeHtml(formatDateTime(order.signed_at))}${isSignedLocked(order) ? `<br />${t("signature_locked")}` : ""}</p>` : ""}
       <div id="order-signed-docs"></div>
@@ -467,7 +476,8 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
             const decide = waiting && decides
               ? `<div class="rt-order-decide" data-return-id="${r.id}"><button type="button" class="btn btn-primary" data-rt="approve">${escapeHtml(t("rt_approve"))}</button><button type="button" class="btn btn-danger" data-rt="reject">${escapeHtml(t("rt_reject"))}</button></div>`
               : waiting ? `<div class="muted">${escapeHtml(t("rt_waiting_by"))}</div>` : "";
-            return `<div class="rt-order-row"><div><strong>${escapeHtml(t(r.kind === "return" ? "rt_kind_return" : "rt_kind_cancel"))}</strong> <span class="badge ${cls}">${escapeHtml(t(key))}</span></div><div class="muted">${what}</div>${r.decision_note ? `<div class="muted">${escapeHtml(r.decision_note)}</div>` : ""}${decide}</div>`;
+            const outcome = resolutionText(r);
+            return `<div class="rt-order-row"><div><strong>${escapeHtml(t(r.kind === "return" ? "rt_kind_return" : "rt_kind_cancel"))}</strong> <span class="badge ${cls}">${escapeHtml(t(key))}</span></div><div class="muted">${what}</div>${outcome ? `<div class="rt-outcome">${escapeHtml(outcome)}</div>` : ""}${r.decision_note ? `<div class="muted">${escapeHtml(r.decision_note)}</div>` : ""}${decide}</div>`;
           })
           .join("");
         slot.addEventListener("click", async (e) => {

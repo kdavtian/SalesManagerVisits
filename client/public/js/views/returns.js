@@ -5,6 +5,7 @@ import { t } from "../i18n.js";
 import { state } from "../state.js";
 import { canApproveReturns, canReceiveReturns, canRecordReturns } from "../shared/roles.js";
 import { escapeHtml, formatAmd, formatDateTime, showToast } from "../util.js";
+import { resolutionText } from "../orderReturnSummary.js";
 
 const nf = (n) => Math.round(Number(n) || 0).toLocaleString("en-US");
 
@@ -66,6 +67,7 @@ export async function renderReturns(root, navigate) {
     return `<div class="card rt-card" data-id="${r.id}">
       <div class="rt-card-head"><div><strong>${escapeHtml(r.customer_name)}</strong><div class="muted rt-sub">${r.order_code ? `#${escapeHtml(r.order_code)} · ` : ""}${escapeHtml(t(r.kind === "return" ? "rt_kind_return" : "rt_kind_cancel"))}</div></div><div class="rt-card-right">${statusChip(r)}${credit}</div></div>
       <div class="rt-card-lines">${lines}</div>
+      ${r.kind === "return" ? `<div class="rt-sub rt-outcome">${escapeHtml(resolutionText(r))}</div>` : ""}
       <div class="muted rt-sub">${escapeHtml(t(`rt_reason_${r.reason}`))}${r.note ? ` · ${escapeHtml(r.note)}` : ""}</div>
       <div class="muted rt-sub">${escapeHtml(r.requested_by_name ?? "")} · ${escapeHtml(formatDateTime(r.requested_at))}${r.decision_note ? ` · ${escapeHtml(r.decision_note)}` : ""}</div>
       ${r.recorded_at ? `<span class="badge badge-info">${escapeHtml(t(r.recorded_via === "erp" ? "rt_recorded_erp" : "rt_recorded_manual"))}</span>` : ""}
@@ -97,8 +99,8 @@ export async function renderReturns(root, navigate) {
     errEl.hidden = true;
     try {
       if (btn.dataset.act === "approve") {
-        await api.approveReturn(id, "");
-        showToast(t("rt_saved"));
+        const done = await api.approveReturn(id, "");
+        showToast(done?.replacement_order ? t("rt_done_replacement").replace("{code}", done.replacement_order.order_code ?? "") : t("rt_saved"));
         await load();
       } else if (btn.dataset.act === "record") {
         await api.recordReturn(id);

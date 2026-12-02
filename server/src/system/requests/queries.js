@@ -181,8 +181,8 @@ const LOADERS = {
 
   async return(db, id) {
     const { rows: [r] } = await db.query(
-      `SELECT r.*, o.order_code, c.name AS customer_name, c.erp_customer_id, u.name AS requested_by_name, d.name AS decided_by_name
-       FROM order_returns r JOIN orders o ON o.id = r.order_id JOIN customers c ON c.id = r.customer_id
+      `SELECT r.*, o.order_code, ro.order_code AS replacement_order_code, c.name AS customer_name, c.erp_customer_id, u.name AS requested_by_name, d.name AS decided_by_name
+       FROM order_returns r JOIN orders o ON o.id = r.order_id JOIN customers c ON c.id = r.customer_id LEFT JOIN orders ro ON ro.id = r.replacement_order_id
        LEFT JOIN users u ON u.id = r.requested_by LEFT JOIN users d ON d.id = r.decided_by WHERE r.id = $1`,
       [id]
     );
@@ -207,6 +207,9 @@ const LOADERS = {
         reason: r.reason,
         order_code: r.order_code,
         order_status: r.order_status_at_request,
+        // a return: reduce the total (credit) or send the same goods again (replacement); the approver may change it (orderReturns.js)
+        resolution: r.kind === "return" ? r.resolution : null,
+        replacement_order: r.replacement_order_id ? { id: r.replacement_order_id, order_code: r.replacement_order_code } : null,
         lines: items.map((l) => ({ product_name: l.product_name, quantity: n(l.quantity), line_credit_amd: Math.round(Number(l.line_credit_amd)) })),
       },
       source_url: "/#/returns",

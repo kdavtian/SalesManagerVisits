@@ -4,6 +4,7 @@
 //   return: the order was delivered -> approval, then the warehouse manager confirms what came back (good / damaged), then it is done.
 // Money: Excel stays the truth. The return carries a provisional credit (what the customer paid per unit x quantity) that the customer card shows
 // until the negative line arrives from Excel (matchReturnsToErp) or the accountant marks it recorded.
+// A return is a credit (the total is reduced) or a replacement (approval creates a new order of the same goods): returnReplacement.js.
 import { syncOrderPostSoon } from "./orderGroupPost.js";
 import { isDone } from "./orderRecord.js";
 import { WITHDRAW_WAITING_REQUEST_SQL } from "./accountingStatus.js";
@@ -15,6 +16,7 @@ import { notifyApproversOf, notifyDecisionOf } from "../system/requests/notify.j
 import { notifyUser } from "../shared/notifications.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { takeBackOrderPointsIfNoLongerEarned } from "../bonus/bonusSourceIngest.js";
+import { createReplacementOrder, notifyReplacementOrder, resolutionOf } from "./returnReplacement.js";
 
 export const RETURN_REASONS = ["damaged", "wrong_product", "expired", "changed_mind", "quality", "other"];
 export class ReturnError extends Error {
@@ -98,7 +100,7 @@ export async function requestReturn(user, body) {
   const ownUnconfirmed = made.kind === "cancel" && made.orderStatus === "submitted" && made.orderUserId === user.id && !made.wasConfirmed;
   if (canApproveReturns(user.role) || ownUnconfirmed) {
     try {
-      const { status } = await decideReturn(user, made.id, { approve: true, note: null, expectStatus: canApproveReturns(user.role) ? null : "submitted" });
+      const decided = await decideReturn(user, made.id, { approve: true, note: null, expectStatus: canApproveReturns(user.role) ? null : "submitted" });
       // the order's own rep hears that management cancelled / took back their order
       if (made.orderUserId && made.orderUserId !== user.id) {
         notifyUser(made.orderUserId, "order_status_changed", {
@@ -110,7 +112,8 @@ export async function requestReturn(user, body) {
       if (ownUnconfirmed && !canApproveReturns(user.role)) {
         notifyRoles(ORDER_NOTIFY_ROLES, user.id, { title: "Պատվերը չեղարկվեց", body: made.customerName ?? "", url: "/#/orders" });
       }
-      return { id: made.id, kind: made.kind, status, self_decided: true };
+      const { status, replacement_order: replacementOrder } = decided;
+      return { id: made.id, kind: made.kind, status, self_decided: true, ...(replacementOrder ? { replacement_order: replacementOrder } : {}) };
     } catch (err) {
       console.error(`Return #${made.id}: deciding it at once failed, it waits for a decision:`, err.message);
     }
@@ -165,10 +168,12 @@ async function saveReturnRequest(user, body) {
       throw new ReturnError("A draft order is simply deleted, it needs no cancellation", 400);
     }
     const credit = kind === "return" ? picked.reduce((s, p) => s + Math.round(Number(p.item.unit_price_amd) * factor * p.qty), 0) : 0;
+    // a return asks what happens to the money: reduce the total (default) or send the same goods again; a cancellation is always "credit"
+    const resolution = kind === "return" ? resolutionOf(body.resolution) : "credit";
     const { rows: [ret] } = await client.query(
-      `INSERT INTO order_returns (order_id, customer_id, kind, reason, note, order_status_at_request, credit_amd, requested_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-      [orderId, order.customer_id, kind, reason, note, order.status, credit, user.id]
+      `INSERT INTO order_returns (order_id, customer_id, kind, reason, note, order_status_at_request, credit_amd, requested_by, resolution)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      [orderId, order.customer_id, kind, reason, note, order.status, credit, user.id, resolution]
     );
     for (const p of picked) {
       const unit = Math.round(Number(p.item.unit_price_amd) * factor);
@@ -264,11 +269,14 @@ async function loadForUpdate(client, id) {
   return { ret, order };
 }
 
-export async function decideReturn(user, id, { approve, note, expectStatus = null }) {
+// `resolution` (optional, a return only): the approver may change what the requester chose (reduce the total / send a replacement).
+export async function decideReturn(user, id, { approve, note, expectStatus = null, resolution = undefined }) {
   const text = typeof note === "string" ? note.trim().slice(0, 500) || null : null;
   if (!approve && !text) throw new ReturnError("Write why it is rejected");
+  if (resolution !== undefined && resolution !== null && resolution !== "credit" && resolution !== "replacement") throw new ReturnError("Unknown resolution");
   const client = await pool.connect();
   let outcome;
+  let replacement = null;
   try {
     await client.query("BEGIN");
     const { ret, order } = await loadForUpdate(client, id);
@@ -289,7 +297,10 @@ export async function decideReturn(user, id, { approve, note, expectStatus = nul
         outcome = "done";
       }
     } else {
-      await client.query("UPDATE order_returns SET status = 'approved', decided_by = $2, decided_at = now(), decision_note = $3, updated_at = now() WHERE id = $1", [id, user.id, text]);
+      if (resolution) ret.resolution = resolution;
+      await client.query("UPDATE order_returns SET status = 'approved', decided_by = $2, decided_at = now(), decision_note = $3, resolution = $4, updated_at = now() WHERE id = $1", [id, user.id, text, ret.resolution]);
+      // the same goods are sent again: the new order is made in this same transaction (one per return: returnReplacement.js)
+      if (ret.resolution === "replacement") replacement = await createReplacementOrder(client, ret, order, user.id);
       outcome = "approved_waiting_warehouse";
     }
     await client.query("COMMIT");
@@ -299,13 +310,18 @@ export async function decideReturn(user, id, { approve, note, expectStatus = nul
     notifyDecisionOf("return", id, { deciderId: user.id, approved: outcome !== "rejected", reason: text, type: "order_status_changed" });
     // a confirmed order cancelled outright: the accountants' group is told not to issue its document (orderGroupPost.js; not awaited)
     if (outcome === "done" && ret.kind === "cancel") syncOrderPostSoon(order.id, { byId: user.id, reason: ret.note ?? null });
+    // the new order is told like any new order (not awaited: this transaction's connection is still held here; never throws)
+    if (replacement?.created) notifyReplacementOrder(replacement, { customerName: replacement.customer_name, repId: order.user_id, actorId: user.id });
     if (outcome === "approved_waiting_warehouse") {
       // every warehouse manager and the admin get the push as before; a cancelled packed order also gets a task (not awaited: this
       // transaction's connection is still held here)
       notifyRoles(["warehouse_manager", "admin"], user.id, { title: "Վերադարձ՝ ապրանքը ստանալու համար", body: "", url: "/#/returns" });
       if (ret.kind === "cancel") putBackTask(order, id);
     }
-    return { status: outcome === "rejected" ? "rejected" : outcome === "done" ? "done" : "approved" };
+    return {
+      status: outcome === "rejected" ? "rejected" : outcome === "done" ? "done" : "approved",
+      ...(replacement ? { replacement_order: { id: replacement.id, order_code: replacement.order_code } } : {}),
+    };
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
@@ -393,11 +409,12 @@ export async function listReturns(user, { status, orderId, customerId, limit = 1
   const { rows } = await pool.query(
     `SELECT r.id, r.order_id, r.customer_id, r.kind, r.status, r.reason, r.note, r.order_status_at_request, r.credit_amd::float8 AS credit_amd,
             r.requested_at, r.decided_at, r.decision_note, r.received_at, r.recorded_at, r.recorded_via,
+            r.resolution, r.replacement_order_id, ro.order_code AS replacement_order_code,
             o.order_code, c.name AS customer_name, ru.name AS requested_by_name, du.name AS decided_by_name,
             (SELECT COALESCE(json_agg(json_build_object('id', i.id, 'product_name', i.product_name, 'brand', i.brand, 'quantity', i.quantity::float8, 'unit_credit_amd', i.unit_credit_amd::float8, 'line_credit_amd', i.line_credit_amd::float8, 'condition', i.condition) ORDER BY i.id), '[]')
                FROM order_return_items i WHERE i.return_id = r.id) AS items
      FROM order_returns r
-     JOIN orders o ON o.id = r.order_id JOIN customers c ON c.id = r.customer_id
+     JOIN orders o ON o.id = r.order_id JOIN customers c ON c.id = r.customer_id LEFT JOIN orders ro ON ro.id = r.replacement_order_id
      LEFT JOIN users ru ON ru.id = r.requested_by LEFT JOIN users du ON du.id = r.decided_by
      ${where.length ? `WHERE ${where.join(" AND ") || "TRUE"}` : ""}
      ORDER BY (r.status IN ('requested', 'approved')) DESC, r.requested_at DESC LIMIT ${Math.min(300, Math.max(1, Number(limit) || 100))}`,

@@ -12,6 +12,7 @@ import { outOfStockProducts, outOfStockResponse, shortStockProducts, lockAndChec
 import { DELIVERED_AT } from "../appStock.js";
 import { VAGHINAK_CHECKED_SQL } from "../vaghinakChecked.js";
 import { isDone, recordOrder, unrecordOrder } from "../orderRecord.js";
+import { orderReturnSummary } from "../returnReplacement.js";
 import { Router } from "express";
 import fs from "node:fs";
 import path from "node:path";
@@ -37,6 +38,8 @@ import { cleanReason } from "../../system/requests/rules.js";
 import { CUSTOMER_CLOSED_ERROR } from "../../customers/customerLifecycle.js";
 import { syncOrderPostSoon } from "../orderGroupPost.js";
 import { partnerLinkFor, priceAppOrderLines, promisedDateFor, getAppOrderSettings, firstOverLimit, contactFor } from "../appOrders.js";
+import { nextOrderCode } from "../orderCode.js";
+export { formatOrderCode } from "../orderCode.js";
 
 export const ordersRouter = Router();
 
@@ -153,34 +156,6 @@ async function saveTypedPrices(customerId, changes, userId) {
   } catch (err) {
     console.error("Saving the typed special prices failed:", err);
   }
-}
-
-// YYMMDD + a 2-digit daily sequence, e.g. the 1st order on 2026-05-30 is
-// "26053001" and the 27th on 2026-07-18 is "26071827".
-export function formatOrderCode(date, seq) {
-  const yy = String(date.getFullYear()).slice(-2);
-  const mm = String(date.getMonth() + 1).padStart(2, "0");
-  const dd = String(date.getDate()).padStart(2, "0");
-  return `${yy}${mm}${dd}${String(seq).padStart(2, "0")}`;
-}
-
-// Atomically claims the next sequence number for today within the given
-// transaction -- the upsert prevents two orders placed in the same instant
-// from racing to the same seq.
-async function nextOrderCode(client) {
-  // Stamp the code from the same row (and thus the same clock) that claimed
-  // the sequence number, rather than the app server's own `new Date()` --
-  // if the app container and the DB ever disagree on timezone, those two
-  // clocks can land on different calendar days near midnight, producing a
-  // code whose date doesn't match the counter it was actually assigned from.
-  // The day is the YEREVAN calendar day (the DB session runs in UTC: with CURRENT_DATE an order placed between 00:00 and
-  // 04:00 Yerevan time got yesterday's date in its code).
-  const { rows } = await client.query(
-    `INSERT INTO daily_order_seq (day, seq) VALUES ((now() AT TIME ZONE 'Asia/Yerevan')::date, 1)
-     ON CONFLICT (day) DO UPDATE SET seq = daily_order_seq.seq + 1
-     RETURNING seq, day`
-  );
-  return formatOrderCode(rows[0].day, rows[0].seq);
 }
 
 // Same reviewer set as who confirms a submitted order (roles.js's
@@ -839,7 +814,9 @@ ordersRouter.get("/:id", async (req, res) => {
       can_approve_discount: canApproveDiscountRole(req.user.role, check.belowCost, check.belowLanding),
     };
   }
-  res.json({ ...order, items, history, pricing_check, corrections: order.corrected_at ? await orderCorrections(order.id) : [] });
+  // what returns did to the money of this order (reduced total / replacement order), and which order this one replaces (returnReplacement.js)
+  const returns_summary = await orderReturnSummary(order);
+  res.json({ ...order, items, history, pricing_check, returns_summary, corrections: order.corrected_at ? await orderCorrections(order.id) : [] });
 });
 
 // Moves a draft order to "submitted" -- the only path that transition can
