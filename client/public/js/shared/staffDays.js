@@ -19,3 +19,7 @@ export const ABSENCE_MARKS = ["dayoff", "birthday_off", "sick", "vacation"];
 // What may be marked on a Sunday or a company holiday: only "worked on a day off" (it pays one extra day); on a working day everything else.
 export const MARKS_ON_NON_WORKING_DAYS = ["extra"];
 export const MARKS_ON_WORKING_DAYS = DAY_MARKS.filter((k) => !MARKS_ON_NON_WORKING_DAYS.includes(k));
+
+// The short Armenian codes of the team timesheet file (owner, 2026-12-02: "like the old Excel Tabel"). A past working day nobody marked
+// gets the code of what the automatic rule did, with a star: "Ա*" paid, "Բց*" not paid (a visit-based day below the plan).
+export const TIMESHEET_CODES = { completed: "Ա", extra: "+1", half_day: "½", vacation: "Ար", dayoff: "Հն", birthday_off: "Ծն", sick: "Հվ", unpaid: "Բց" };

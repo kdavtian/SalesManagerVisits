@@ -64,6 +64,10 @@ export const teamApi = {
   updateStaffPerson: (id, data) => json(`/staff/people/${id}`, "PUT", data),
   deleteStaffPerson: (id) => request(`/staff/people/${id}`, { method: "DELETE" }),
   markStaffDay: (id, day, data) => json(`/staff/people/${id}/days/${day}`, "PUT", data),
+  // the team timesheet grid (owner, 2026-12-02): the month for everybody in one answer, many days at once, the .xlsx
+  getStaffTimesheet: (month) => request(`/staff/timesheet?month=${month}`, { fresh: true }),
+  markStaffDaysBulk: (data) => json("/staff/days/bulk", "POST", data),
+  staffTimesheetXlsxUrl: (month) => `/api/staff/timesheet.xlsx?month=${month}`,
   addStaffItem: (id, data) => json(`/staff/people/${id}/items`, "POST", data),
   deleteStaffItem: (itemId, reason = "") => json(`/staff/items/${itemId}`, "DELETE", { reason }),
   getStaffHistory: (id) => request(`/staff/people/${id}/history`, { fresh: true }),

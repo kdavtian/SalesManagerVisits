@@ -278,6 +278,8 @@ app.use("/api/stock-count", express.json(), stockCountRouter);
 app.use("/api/cashflow", express.json(), cashflowRouter);
 app.use("/api/purchases", express.json(), purchasesRouter);
 app.use("/api/purchase-receiving", express.json(), purchaseReceivingRouter);
+// the team timesheet marks up to 2,000 days in one request (staffTimesheet.js MAX_BULK_MARKS): bigger than the default 100 KB body
+app.use("/api/staff/days/bulk", express.json({ limit: "1mb" }));
 app.use("/api/staff", express.json(), staffRouter);
 app.use("/api/returns", express.json(), returnsRouter);
 app.use("/api/debt-balances", express.json(), debtBalancesRouter);

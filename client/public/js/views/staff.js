@@ -3,17 +3,15 @@
 // it and lets the right people change it: admin / CEO / accountant manage, a boss marks the days of the people below, everybody sees their own.
 import { api } from "../api.js";
 import { t, getLang } from "../i18n.js";
-import { activateDialog, escapeHtml, showToast, bindAmdInput, parseAmd, formatDayMonth, formatDateTime, yerevanToday } from "../util.js";
+import { escapeHtml, showToast, bindAmdInput, parseAmd, formatDayMonth, yerevanToday } from "../util.js";
 import { deskSelectChips } from "../deskTable.js";
 import { state } from "../state.js";
 import { seesAllStaff, staffIsStructureOnly } from "../shared/roles.js";
-import { MARKS_ON_NON_WORKING_DAYS, MARKS_ON_WORKING_DAYS } from "../shared/staffDays.js";
+import { renderTimesheetGrid } from "./staffGrid.js";
+import { nf, fill, HY_MONTHS, HY_WEEKDAYS_NARROW, monthTitle, signed, ymdDate, openSheet, STATE_CLASS, LEGEND, markSign, dayClass, stateLabel, DAY_KIND_TEXT, openDaySheet } from "./staffShared.js";
 
 const TABS = ["pay", "people", "tree", "rules"];
 const KINDS = ["executive", "director", "rep", "office", "warehouse", "driver"];
-const nf = (n) => Math.round(Number(n) || 0).toLocaleString("en-US");
-// every {name} of the text replaced in one pass, so a value that itself holds "{x}" (a person's name) is never replaced again
-const fill = (key, vars) => t(key).replace(/\{(\w+)\}/g, (all, k) => (Object.hasOwn(vars, k) ? String(vars[k]) : all));
 // the company's month (Yerevan), not the phone's clock: a phone set to another zone opened the wrong month around midnight
 const thisMonth = () => yerevanToday().slice(0, 7);
 const shiftMonth = (m, delta) => {
@@ -21,15 +19,6 @@ const shiftMonth = (m, delta) => {
   const d = new Date(Date.UTC(y, mo - 1 + delta, 1));
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 };
-// Armenian names written out: many phones (and headless Chrome) have no hy-AM in Intl and showed "October 2026" on the Armenian screen
-const HY_MONTHS = ["Հունվար", "Փետրվար", "Մարտ", "Ապրիլ", "Մայիս", "Հունիս", "Հուլիս", "Օգոստոս", "Սեպտեմբեր", "Հոկտեմբեր", "Նոյեմբեր", "Դեկտեմբեր"];
-const HY_WEEKDAYS_NARROW = ["Եր", "Եք", "Չո", "Հի", "Ու", "Շա", "Կի"]; // Monday first
-const monthTitle = (m) => {
-  const [y, mo] = m.split("-").map(Number);
-  if (getLang() === "hy") return `${HY_MONTHS[mo - 1]} ${y}`;
-  return new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(y, mo - 1, 1)));
-};
-const signed = (n) => `${n < 0 ? "−" : ""}${nf(Math.abs(n))}`;
 
 // ---- pay history (plan 1.8) ----
 function histValue(k, v) {
@@ -49,7 +38,6 @@ const HIST_FIELD_KEY = {
   effective_from: "st_effective_from",
 };
 const histField = (k) => (HIST_FIELD_KEY[k] ? t(HIST_FIELD_KEY[k]) : k);
-const ymdDate = (ymd) => new Date(Number(ymd.slice(0, 4)), Number(ymd.slice(5, 7)) - 1, Number(ymd.slice(8, 10)));
 // a day mark in the history: its kind and note, or "—" (not marked)
 const histMark = (m) => (m?.status ? `${t(DAY_KIND_TEXT[m.status]?.[0] ?? m.status)}${m.note ? ` · ${m.note}` : ""}` : "—");
 function historyEntry(e) {
@@ -85,16 +73,6 @@ function monthBar(month) {
     <strong>${escapeHtml(monthTitle(month))}</strong>
     <button type="button" class="btn st-month-btn" data-month="1" aria-label="${escapeHtml(t("st_month_next"))}">›</button>
   </div>`;
-}
-
-function openSheet(html) {
-  const overlay = document.createElement("div");
-  overlay.className = "sheet-overlay";
-  overlay.innerHTML = `<div class="sheet">${html}</div>`;
-  document.body.appendChild(overlay);
-  activateDialog(overlay);
-  overlay.addEventListener("click", (e) => e.target === overlay && overlay.remove());
-  return overlay;
 }
 
 // The company structure as a tree: names and positions (the server sends nothing else). `clickable` = the ids whose person page this user may open.
@@ -140,12 +118,21 @@ export async function renderStaff(root, navigate, personId = null, query = new U
   }
   if (!access.has_access) return renderStructureOnly(root);
   if (personId) return renderPerson(root, navigate, personId, month0, access);
-  return renderMain(root, navigate, month0, access, TABS.includes(query.get("tab")) ? query.get("tab") : staffIsStructureOnly(state.user?.role) ? "tree" : "pay");
+  const view = ["list", "grid"].includes(query.get("view")) ? query.get("view") : null;
+  return renderMain(root, navigate, month0, access, TABS.includes(query.get("tab")) ? query.get("tab") : staffIsStructureOnly(state.user?.role) ? "tree" : "pay", view);
 }
 
 // ---- the list screen: Payroll / People / Structure / Rules ---------------------------------------------------------------------
-async function renderMain(root, navigate, month0, access, tab0) {
-  const st = { tab: tab0, month: month0 };
+async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
+  // Payroll as a list or as the team grid (owner, 2026-12-02); the choice is remembered on this device
+  const readView = () => {
+    try {
+      return localStorage.getItem("fieldvisits_staff_payview") === "grid" ? "grid" : "list";
+    } catch {
+      return "list";
+    }
+  };
+  const st = { tab: tab0, month: month0, payView: view0 ?? readView() };
   const tabs = TABS.filter((x) => (x === "people" || x === "rules" ? access.can_manage || (x === "rules" && access.can_set_rules) : true));
   let people = [];
   let payroll = null;
@@ -179,8 +166,37 @@ async function renderMain(root, navigate, month0, access, tab0) {
   }
 
   // -- payroll --
+  // List | Grid: the grid is the same people and month as the list, so it lives here and shares the month switcher (a tab of its own would
+  // need a second month bar and would split one job, "pay the month", in two places). Shown when there is more than one person to see.
+  const viewSwitch = () =>
+    people.length > 1
+      ? `<div class="segmented st-payview" role="group" aria-label="${escapeHtml(t("st_tab_pay"))}">${["list", "grid"]
+          .map((v) => `<button type="button" class="chip${st.payView === v ? " chip-active" : ""}" data-payview="${v}" aria-pressed="${st.payView === v}">${t(`st_view_${v}`)}</button>`)
+          .join("")}</div>`
+      : "";
+  function wireViewSwitch() {
+    body.querySelectorAll("[data-payview]").forEach((b) =>
+      b.addEventListener("click", () => {
+        if (b.dataset.payview === st.payView) return;
+        st.payView = b.dataset.payview;
+        try {
+          localStorage.setItem("fieldvisits_staff_payview", st.payView);
+        } catch {
+          /* private mode: the choice is simply not remembered */
+        }
+        paint();
+      })
+    );
+  }
+  async function paintGrid() {
+    body.innerHTML = `${monthBar(st.month)}${viewSwitch()}<div id="ts-host"></div>`;
+    wireMonth();
+    wireViewSwitch();
+    await renderTimesheetGrid(body.querySelector("#ts-host"), { month: st.month, navigate });
+  }
   async function paintPay() {
-    body.innerHTML = `${monthBar(st.month)}<p class="loading-state" role="status">${t("loading")}</p>`;
+    if (st.payView === "grid" && people.length > 1) return paintGrid();
+    body.innerHTML = `${monthBar(st.month)}${viewSwitch()}<p class="loading-state" role="status">${t("loading")}</p>`;
     wireMonth();
     try {
       payroll = await api.getStaffPayroll(st.month);
@@ -191,6 +207,7 @@ async function renderMain(root, navigate, month0, access, tab0) {
     const rows = payroll.rows;
     body.innerHTML = `
       ${monthBar(st.month)}
+      ${viewSwitch()}
       ${rows.length > 1 ? `<div class="cf-sum st-sum">
         <div><span class="cf-sum-label">${t("st_total")}</span><strong>${nf(payroll.totals.total)}</strong></div>
         <div><span class="cf-sum-label">${t("st_paid")}</span><strong>${nf(payroll.totals.paid)}</strong></div>
@@ -200,6 +217,7 @@ async function renderMain(root, navigate, month0, access, tab0) {
       <div class="st-list">${rows.length ? rows.map(payRow).join("") : `<p class="muted">${t("st_none")}</p>`}</div>
       ${unmatchedHtml(payroll.unmatched ?? [])}`;
     wireMonth();
+    wireViewSwitch();
     wireUnmatched(payroll.unmatched ?? []);
     body.querySelectorAll("[data-person]").forEach((el) => el.addEventListener("click", () => goPerson(el.dataset.person)));
   }
@@ -474,8 +492,18 @@ async function renderMain(root, navigate, month0, access, tab0) {
   }
 
   async function paint() {
+    if (!people.length) {
+      try {
+        await loadPeople();
+      } catch (err) {
+        // Payroll works without the list (it only decides whether List | Grid is offered); People / Structure / Rules show the error
+        if (st.tab !== "pay") {
+          body.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
+          return;
+        }
+      }
+    }
     if (st.tab === "pay") return paintPay();
-    if (!people.length) await loadPeople();
     if (st.tab === "people") return paintPeople();
     if (st.tab === "tree") return paintTree();
     if (st.tab === "rules") return paintRules();
@@ -492,32 +520,6 @@ async function renderMain(root, navigate, month0, access, tab0) {
   paintTabs();
   paint();
 }
-
-// ---- one person's month ------------------------------------------------------------------------------------------------------------
-const STATE_CLASS = {
-  paid: "ok", unpaid: "bad", dayoff_paid: "off-paid", dayoff_unpaid: "off-unpaid", sick: "sick", vacation: "vacation", half: "half", extra: "extra",
-  future: "future", off: "none", outside: "none",
-};
-// The legend: every kind the calendar can show, then "not checked" (a past working day nobody marked: paid by the automatic rule).
-const LEGEND = ["paid", "half", "vacation", "dayoff_paid", "dayoff_unpaid", "sick", "unpaid", "extra", "unchecked"];
-// The short sign inside a marked day (owner, 2026-12-02: a ✓ on an unpaid day read as "paid").
-const MARK_SIGN = { completed: "✓", extra: "+1", half_day: "½", vacation: "V", dayoff: "Off", birthday_off: "B", sick: "✚", unpaid: "✕" };
-const MARK_SIGN_HY = { vacation: "Ար", dayoff: "Հն", birthday_off: "Ծն" };
-const markSign = (mark) => (getLang() === "hy" && MARK_SIGN_HY[mark]) || MARK_SIGN[mark] || "";
-// The colour class of a day: an unmarked day the automatic rule paid is "not checked" (grey, dashed); one it did not pay stays red, dashed.
-const dayClass = (day) => (day.checked === false ? (day.state === "paid" ? "unchecked" : `${STATE_CLASS[day.state]} st-day-auto`) : STATE_CLASS[day.state]);
-const stateLabel = (s) => t(`st_state_${s}`);
-// The day sheet's buttons: kind -> [label, what it does to pay, the colour it gets]
-const DAY_KIND_TEXT = {
-  completed: ["st_day_completed", "st_state_paid", "paid"],
-  extra: ["st_day_worked_off", "st_pay_extra", "extra"], // worked on a Sunday / holiday
-  half_day: ["st_day_half", "st_pay_half", "half"],
-  vacation: ["st_day_vacation", "st_state_paid", "vacation"],
-  dayoff: ["st_day_dayoff", "st_pay_allowance", "dayoff_paid"],
-  birthday_off: ["st_day_birthday", "st_state_paid", "dayoff_paid"],
-  sick: ["st_day_sick", "st_state_unpaid", "sick"],
-  unpaid: ["st_day_unpaid", "st_state_unpaid", "unpaid"],
-};
 
 async function renderPerson(root, navigate, id, month0, access) {
   let month = month0;
@@ -625,7 +627,7 @@ async function renderPerson(root, navigate, id, month0, access) {
       el.addEventListener("click", () => {
         const day = d.days.find((x) => x.date === el.dataset.day);
         // a Sunday / holiday opens only to mark work on it (or to show / clear a mark already there)
-        if (day && (day.state !== "off" || d.can_mark || day.mark)) openDaySheet(d, day);
+        if (day && (day.state !== "off" || d.can_mark || day.mark)) openDay(d, day);
       })
     );
     root.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => openDeleteSheet(d.items.find((i) => String(i.id) === b.dataset.del))));
@@ -646,51 +648,7 @@ async function renderPerson(root, navigate, id, month0, access) {
     );
   }
 
-  function openDaySheet(d, day) {
-    const nonWorking = day.state === "off" || day.state === "extra";
-    const info = nonWorking ? "" : day.planned ? fill("st_day_visits", { d: day.done, p: day.planned, pct: day.pct }) : t("st_day_noplan");
-    const shown = day.checked === false && day.state === "paid" ? "unchecked" : day.state;
-    // each kind with what it does to pay, so the accountant does not have to remember it
-    const kinds = nonWorking ? MARKS_ON_NON_WORKING_DAYS : MARKS_ON_WORKING_DAYS;
-    const btn = (status) => {
-      const [label, effect, look] = DAY_KIND_TEXT[status];
-      return `<button type="button" class="btn btn-block st-kind st-kind-${status}${day.mark === status ? " st-kind-on" : ""}" data-status="${status}" aria-pressed="${day.mark === status}">
-        <i class="st-dot st-dot-${STATE_CLASS[look]}"></i><span>${escapeHtml(t(label))}</span><small class="muted">${escapeHtml(t(effect))}</small></button>`;
-    };
-    const who = day.mark && day.marked_by_name ? fill("st_day_marked_by", { name: day.marked_by_name, when: day.marked_at ? formatDateTime(day.marked_at) : "" }) : "";
-    const overlay = openSheet(`
-      <h2>${escapeHtml(formatDayMonth(dateOf(day.date), { weekday: true, year: true }))}</h2>
-      <p class="muted st-small"><i class="st-dot st-dot-${shown === "unchecked" ? "unchecked" : STATE_CLASS[shown]}"></i>${escapeHtml(stateLabel(shown))}${info ? ` · ${escapeHtml(info)}` : ""}</p>
-      ${who ? `<p class="muted st-small st-day-who">${escapeHtml(who)}</p>` : ""}
-      ${d.can_mark
-        ? `<div class="st-day-actions">
-            ${kinds.map(btn).join("")}
-            ${day.mark ? `<button type="button" class="btn btn-block" data-status="clear">${t("st_day_clear")}</button>` : ""}
-          </div>
-          <label class="st-field">${t("st_note")}<input id="st-day-note" maxlength="300" value="${escapeHtml(day.note ?? "")}" /></label>`
-        : `<p class="st-small st-mark-block">${escapeHtml(t(`st_mark_block_${d.mark_block || "not_boss"}`))}</p>`}
-      <p class="form-error" id="st-day-error" hidden></p>
-      <div class="sheet-actions"><button type="button" class="btn" id="st-day-close">${t("cancel")}</button></div>`);
-    overlay.querySelector("#st-day-close").addEventListener("click", () => overlay.remove());
-    overlay.querySelectorAll("[data-status]").forEach((b) =>
-      b.addEventListener("click", async () => {
-        const status = b.dataset.status === "clear" ? null : b.dataset.status;
-        overlay.querySelectorAll("[data-status]").forEach((x) => (x.disabled = true));
-        try {
-          // a typed note sets it; an emptied field clears it explicitly (a missing or empty note keeps the one there: older phones send "")
-          const typed = (overlay.querySelector("#st-day-note")?.value ?? "").trim();
-          await api.markStaffDay(id, day.date, typed ? { status, note: typed } : day.note ? { status, clear_note: true } : { status });
-          overlay.remove();
-          paint();
-        } catch (err) {
-          overlay.querySelectorAll("[data-status]").forEach((x) => (x.disabled = false));
-          const e = overlay.querySelector("#st-day-error");
-          e.textContent = err.message;
-          e.hidden = false;
-        }
-      })
-    );
-  }
+  const openDay = (d, day) => openDaySheet({ personId: id, day, canMark: d.can_mark, markBlock: d.mark_block, onSaved: paint });
 
   // Removing an item asks first and takes an optional reason (it is kept in the history, plan 1.8).
   function openDeleteSheet(item) {

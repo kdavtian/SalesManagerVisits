@@ -160,6 +160,9 @@ export async function unmatchedSalaryLines(month, db = pool, lines = null) {
  * @param ctx          { today: "YYYY-MM-DD", holidays: Set, defaultMinPct, marks: Map(day -> status | { status, note, marked_by_name, marked_at }), visits: Map(day -> {planned, done}),
  *                       commissionBase: number, items: [{id, kind, amount_amd}], claims: [{id, amount_amd, status}], paid: number }
  */
+// The unpaid part of a working day by its state (the team timesheet's "unpaid" column; "future" and "off" days are not counted).
+const UNPAID_UNITS = { unpaid: 1, sick: 1, dayoff_unpaid: 1, half: 0.5 };
+
 export function computeMonthPay(staff, month, ctx) {
   const b = monthBounds(month);
   const fixed = Number(staff.fixed_salary_amd) || 0;
@@ -175,6 +178,7 @@ export function computeMonthPay(staff, month, ctx) {
   let extraDays = 0; // a Sunday / holiday marked "extra" (worked on a day off): one more daily rate each
   let extraDaysToDate = 0;
   let uncheckedDays = 0; // past working days nobody marked: paid (or not) by the automatic rule, not confirmed by a person
+  let unpaidDays = 0; // working days not paid: absent, sick, a day off over the allowance (1 each), a half day (0.5); days to come are not
   for (const d of b.days) {
     const working = !isSunday(d) && !holidays.has(d);
     const m = ctx.marks?.get(d) ?? null;
@@ -206,6 +210,7 @@ export function computeMonthPay(staff, month, ctx) {
     const units = state === "paid" || state === "dayoff_paid" || state === "vacation" ? 1 : state === "half" ? 0.5 : 0;
     paidDays += units;
     if (d <= ctx.today) paidDaysToDate += units;
+    unpaidDays += UNPAID_UNITS[state] ?? 0;
     if (state === "extra") {
       extraDays++;
       if (d <= ctx.today) extraDaysToDate++;
@@ -245,6 +250,7 @@ export function computeMonthPay(staff, month, ctx) {
     paid_days: paidDays,
     extra_days: extraDays,
     unchecked_days: uncheckedDays,
+    unpaid_days: unpaidDays,
     future_days: futureDays,
     day_pay: dayPay,
     // what is already earned today, and what the month can still reach if every remaining day is paid
@@ -385,9 +391,26 @@ export async function marksOf(staffId, month, db = pool) {
 // Marks one day (status null = clear it). note: a string sets it, null clears it, undefined keeps the note already there (owner, 2026-12-02:
 // changing the kind of a day must not lose the reason typed before). Run it inside the caller's transaction: it returns the day as it was and as
 // it is now ({ status, note } or null each), for the staff_audit line the caller writes in the same transaction.
-export async function setDayMark(staffId, day, status, { note, actorId = null, db = pool } = {}) {
-  const { rows } = await db.query("SELECT status, note FROM staff_days WHERE staff_id = $1 AND day = $2 FOR UPDATE", [staffId, day]);
-  const before = rows[0] ? { status: rows[0].status, note: rows[0].note ?? null } : null;
+// known: the caller already read the day in this transaction -- an object = the row, locked FOR UPDATE by the caller (not read again); null =
+// there was no row: the day is only INSERTed (ON CONFLICT DO NOTHING) and { conflict: true } comes back, nothing written, when somebody
+// marked it in the meantime. insertOnly: never change a day that has a mark (the same { conflict: true } when it has one).
+export async function setDayMark(staffId, day, status, { note, actorId = null, db = pool, known, insertOnly = false } = {}) {
+  let before;
+  if (known !== undefined && !insertOnly) before = known;
+  else if (!insertOnly) {
+    const { rows } = await db.query("SELECT status, note FROM staff_days WHERE staff_id = $1 AND day = $2 FOR UPDATE", [staffId, day]);
+    before = rows[0] ? { status: rows[0].status, note: rows[0].note ?? null } : null;
+  } else before = null;
+  if (before === null && (insertOnly || known === null)) {
+    if (status === null) return { before: null, after: null }; // nothing there, nothing to clear
+    const { rows: saved } = await db.query(
+      `INSERT INTO staff_days (staff_id, day, status, note, marked_by) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (staff_id, day) DO NOTHING
+       RETURNING status, note`,
+      [staffId, day, status, note ?? null, actorId]
+    );
+    if (!saved.length) return { before: null, after: null, conflict: true };
+    return { before: null, after: { status: saved[0].status, note: saved[0].note ?? null } };
+  }
   if (status === null) {
     await db.query("DELETE FROM staff_days WHERE staff_id = $1 AND day = $2", [staffId, day]);
     return { before, after: null };

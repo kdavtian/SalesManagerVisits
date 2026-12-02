@@ -694,6 +694,11 @@ export function canMarkStaffDays(role, { isBossOf = false, isSelf = false } = {}
   if (isSelf) return marksOwnStaffDays(role);
   return marksAnyStaffDay(role) || isBossOf === true;
 }
+// The team timesheet as a file (owner, 2026-12-02: the old Excel "Tabel"): the .xlsx export and the print view of the whole team's month.
+// Only the roles that see everybody's pay; a boss sees his people's grid on screen but does not take the company's pay out as a file.
+export function exportsStaffTimesheet(role) {
+  return seesAllStaff(role);
+}
 // The pay history of a person (plan 1.8, owner 2026-11-29): every pay-setting change and premium / bonus / deduction, who and when.
 // Admin and the CEO read it; the accountant edits pay but does not read the log of their own edits.
 export function seesStaffHistory(role) {

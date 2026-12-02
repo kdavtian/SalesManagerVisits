@@ -245,3 +245,78 @@
 .st-claim-btn { display: inline-flex; align-items: center; min-height: 44px; margin-top: 2px; padding: 0 2px; border: 0; background: none;
   color: var(--accent); font: inherit; font-size: 0.85rem; text-decoration: underline; cursor: pointer; }
 .st-sheet-hint { margin: 4px 0 12px; }
+
+/* ---- Team timesheet grid (owner, 2026-12-02: "like the old Excel Tabel"): Payroll -> Grid. The grid scrolls inside its own box (never the
+   page); the name column and the day header stay in place. The day colours are the person calendar's .st-day-* classes; :where() keeps the
+   cell's own border weaker than theirs. */
+.st-payview { margin: 8px 0 10px; }
+.ts-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.ts-tools .btn-sm, .ts-bar .btn-sm { min-height: 40px; padding: 6px 10px; font-size: 0.82rem; line-height: 1.15; white-space: normal; }
+.ts-tools-gap { flex: 1; }
+.ts-wrap { overflow: auto; max-height: calc(100dvh - 250px); min-height: 220px; max-width: 100%; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg-card); overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.ts-grid { border-collapse: separate; border-spacing: 0; font-size: 0.78rem; user-select: none; -webkit-user-select: none; }
+.ts-grid th, .ts-grid td { padding: 0; text-align: center; white-space: nowrap; }
+.ts-grid thead th { position: sticky; top: 0; z-index: 2; background: var(--bg-card); border-bottom: 1px solid var(--border); height: 38px; }
+.ts-grid .ts-name { position: sticky; left: 0; z-index: 1; background: var(--bg-card); text-align: left; padding: 3px 6px; border-right: 1px solid var(--border);
+  width: 112px; min-width: 112px; max-width: 112px; font-weight: 600; cursor: pointer; }
+.ts-grid thead .ts-corner { z-index: 3; cursor: default; }
+.ts-name-text { display: block; overflow: hidden; text-overflow: ellipsis; }
+.ts-name small { display: block; overflow: hidden; text-overflow: ellipsis; font-weight: 400; font-size: 0.68rem; }
+.ts-dh { min-width: 32px; cursor: pointer; }
+.ts-dh b { display: block; font-size: 0.8rem; }
+.ts-dh small { display: block; font-size: 0.62rem; color: var(--text-dim); font-weight: 400; }
+.ts-grid thead .ts-col-off { background: var(--bg-card-pressed); color: var(--text-dim); }
+:where(.ts-grid td.ts-c) { border: 1px solid var(--bg-card); }
+.ts-grid td.ts-c { height: 38px; min-width: 32px; border-radius: 6px; font-weight: 700; font-size: 0.72rem; cursor: pointer; }
+.ts-grid td.ts-off { background: var(--bg-card-pressed); }
+.ts-grid td.ts-out { background: none; cursor: default; }
+.ts-grid td.ts-sel { outline: 2px solid var(--accent); outline-offset: -3px; box-shadow: inset 0 0 0 40px color-mix(in srgb, var(--accent) 18%, transparent); }
+.ts-grid tr.ts-ro td.ts-c:not(.ts-off):not(.ts-out) { background-image: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--text-dim) 10%, transparent) 5px 6px); }
+.ts-grid .ts-t { padding: 0 6px; text-align: right; font-variant-numeric: tabular-nums; min-width: 34px; }
+.ts-grid thead .ts-t { font-size: 0.68rem; font-weight: 600; color: var(--text-dim); text-align: right; white-space: normal; line-height: 1.1; }
+.ts-grid .ts-t small { color: var(--success); margin-left: 2px; font-size: 0.66rem; }
+.ts-grid .ts-money { min-width: 70px; }
+.ts-grid tbody tr + tr > * { border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
+.ts-grid tfoot th, .ts-grid tfoot td { position: sticky; bottom: 0; background: var(--bg-card); border-top: 1px solid var(--border); font-weight: 700; height: 34px; }
+.ts-grid tfoot .ts-name { z-index: 2; }
+.ts-unchk { min-width: 34px; min-height: 30px; border: 1px dashed var(--control-border); border-radius: 8px; background: var(--bg-card-pressed); color: inherit;
+  font: inherit; font-weight: 700; cursor: pointer; }
+.ts-legend { margin-top: 8px; }
+.ts-dot-off { background: var(--bg-card-pressed); }
+.ts-bar { position: sticky; bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12); }
+.ts-bar .btn-sm { flex: 1 1 0; }
+.ts-bar-count { flex: 1 1 100%; font-size: 0.8rem; color: var(--text-dim); }
+.st-day-person { margin: -6px 0 4px; }
+.ts-kinds .st-kind { min-height: 44px; }
+@media (min-width: 1024px) {
+  .ts-wrap { max-height: calc(100vh - 240px); }
+  .ts-grid .ts-name { width: 150px; min-width: 150px; max-width: 150px; }
+  .ts-dh, .ts-grid td.ts-c { min-width: 24px; }
+  .ts-grid .ts-t { padding: 0 4px; }
+  .ts-grid .ts-money { min-width: 62px; }
+  .ts-grid td.ts-c { height: 32px; }
+  .ts-bar-count { flex: 0 1 auto; margin-right: auto; }
+  .ts-bar .btn-sm { flex: 0 0 auto; }
+}
+
+/* Print: only the month's page (built by staffGrid.js printGrid), A4 landscape */
+#ts-print { display: none; }
+@media print {
+  @page { size: A4 landscape; margin: 8mm; }
+  body.ts-printing > *:not(#ts-print) { display: none !important; }
+  body.ts-printing { background: #fff; }
+  body.ts-printing #ts-print { display: block; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  #ts-print h1 { font-size: 12pt; margin: 0 0 4mm; }
+  #ts-print .ts-grid { width: 100%; font-size: 6.5pt; table-layout: fixed; }
+  #ts-print .ts-grid th, #ts-print .ts-grid td { position: static; height: auto; min-width: 0; padding: 1px 0; border: 0.5pt solid #bbb; border-radius: 0; }
+  #ts-print .ts-grid .ts-name { width: 26mm; min-width: 0; max-width: none; padding: 1px 2px; }
+  #ts-print .ts-grid .ts-t { width: 7mm; padding: 1px 2px; }
+  #ts-print .ts-grid .ts-money { width: 17mm; }
+  #ts-print .ts-grid thead .ts-t { font-size: 5.5pt; white-space: normal; overflow-wrap: anywhere; }
+  #ts-print .ts-name small { font-size: 5.5pt; }
+  #ts-print .ts-dh b { font-size: 6.5pt; }
+  #ts-print .ts-dh small { font-size: 5pt; }
+  #ts-print .ts-legend { font-size: 7pt; margin-top: 3mm; }
+}
