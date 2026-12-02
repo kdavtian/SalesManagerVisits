@@ -536,7 +536,7 @@ async function recreditSiblings(contribution) {
 // approved or received). A partial return keeps the delivery point.
 export async function orderStillEarnsDelivery(orderId, db = pool) {
   const { rows } = await db.query(
-    `SELECT o.status,
+    `SELECT o.status, o.replacement_for_return_id,
             COALESCE((SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.order_id = o.id), 0)::float8 AS ordered,
             COALESCE((SELECT SUM(ri.quantity) FROM order_return_items ri JOIN order_returns r ON r.id = ri.return_id
                        WHERE r.order_id = o.id AND r.kind = 'return' AND r.status IN ('approved', 'done')), 0)::float8 AS returned
@@ -546,6 +546,9 @@ export async function orderStillEarnsDelivery(orderId, db = pool) {
   const o = rows[0];
   if (!o) return false;
   if (o.status !== "delivered" && o.status !== "recorded") return false;
+  // a replacement order re-delivers goods that came back (orders/returnReplacement.js): no delivery point of its own (owner 2026-12-02:
+  // "it shouldn't get extra"). Its pieces still count in product challenges, where the return took them off the original order.
+  if (o.replacement_for_return_id != null) return false;
   return !(o.ordered > 0 && o.returned >= o.ordered);
 }
 
