@@ -2,6 +2,8 @@
 
 export const enOrders = {
     orders_search_placeholder: "Customer, order no., product",
+    orders_excel_badge: "Excel",
+    orders_excel_row_hint: "Entered only in the Excel, read-only",
     orders_title: "Orders",
     mark_packed: "Mark packed",
     flag_stock_issue: "Flag stock issue",

@@ -5,7 +5,8 @@
 import { customerIdsMatching } from "../customers/customerSearch.js";
 
 const MAX_WORDS = 5;
-const like = (word) => `%${word.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
+/** An ILIKE pattern that finds `word` anywhere (its %, _ and backslash taken literally). */
+export const like = (word) => `%${word.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
 
 /** The words of a search, as the server uses them (at most 5, blanks dropped). */
 export function searchWords(q) {

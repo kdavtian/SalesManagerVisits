@@ -361,6 +361,10 @@ export function listOrdersInRegion(params = {}, options = {}) {
   const qs = new URLSearchParams({ ...params, region: activeRegion }).toString();
   return requestJson(`/order-meta/list${qs ? `?${qs}` : ""}`);
 }
+// The Orders list's Excel rows (views/orders/excelRows.js) in the picked region too.
+export function listExcelOnlyInRegion(params = {}) {
+  return api.listExcelOnlyOrders(activeRegion ? { ...params, region: activeRegion } : params, { fresh: true });
+}
 // Once for the app's lifetime (this module loads once): close the region menu on an outside tap, refresh the status counts
 // when an order changes anywhere, forget the region when leaving Orders.
 document.addEventListener("click", (event) => {

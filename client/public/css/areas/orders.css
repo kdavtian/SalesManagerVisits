@@ -237,3 +237,10 @@ body:has(.sc-view.has-bar) .install-banner { display: none; }
 
 /* Orders search by product (owner 2026-12-01): the matching lines under the order, why it was found */
 .order-match-products { margin-top: 2px; font-size: 0.8rem; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Excel-only orders in the Orders list (owner 2026-12-01, views/orders/excelRows.js): read-only rows, Excel green */
+.order-tile-excel { --tile: #1d6f42; }
+html[data-theme="dark"] .order-tile-excel { --tile: #5cc98a; }
+.order-excel-badge { background: color-mix(in srgb, #1d6f42 14%, var(--bg-card)); color: #1d6f42; border: 1px solid color-mix(in srgb, #1d6f42 30%, transparent); }
+html[data-theme="dark"] .order-excel-badge { color: #5cc98a; background: color-mix(in srgb, #5cc98a 16%, var(--bg-card)); }
+.order-excel-row-static { cursor: default; }
