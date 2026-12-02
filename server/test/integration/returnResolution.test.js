@@ -370,3 +370,18 @@ test("a replacement order's lines and prices are locked: edit and correction ref
   const lns = (await pool.query("SELECT quantity::float8 AS q, unit_price_amd::float8 AS u FROM order_items WHERE order_id = $1", [repl.id])).rows;
   assert.deepEqual(lns, [{ q: 1, u: 10000 }], "the lines are as made");
 });
+
+test("a delivered replacement order earns no delivery bonus point of its own (owner 2026-12-02)", async () => {
+  const { orderStillEarnsDelivery } = await import("../../src/bonus/bonusSourceIngest.js");
+  const orderId = await deliveredOrder(10);
+  const [a] = await lines(orderId);
+  const made = await call("rep", "/", "POST", { order_id: orderId, reason: "damaged", resolution: "replacement", items: [{ order_item_id: a.id, quantity: 1 }] });
+  assert.equal((await call("director", `/${made.data.id}/approve`, "POST", {})).status, 200);
+  const [repl] = await replacementsOf(made.data.id);
+  track(repl.id);
+  await pool.query("UPDATE orders SET status = 'delivered' WHERE id = $1", [repl.id]);
+  assert.equal(await orderStillEarnsDelivery(repl.id), false, "the replacement earns no point");
+  assert.equal(await orderStillEarnsDelivery(orderId), true, "the original keeps its point after a partial return");
+  await pool.query("UPDATE orders SET replacement_for_return_id = NULL WHERE id = $1", [repl.id]);
+  assert.equal(await orderStillEarnsDelivery(repl.id), true, "the same order without the link would earn one");
+});
