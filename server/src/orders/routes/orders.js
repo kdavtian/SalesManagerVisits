@@ -1,6 +1,7 @@
 import { nextStatusFromDocuments, ACCOUNTING_STATUSES, WITHDRAW_WAITING_REQUEST_SQL, hasAccountingDocuments } from "../accountingStatus.js";
 import { mayOpenOrderDocument } from "../../customers/customerAccess.js";
 import { addOrderSearch, productMatchesSql } from "../orderSearch.js";
+import { listExcelOnlyOrders } from "../excelOnlyOrders.js";
 import { accountingQueueChanged } from "../accountingEvents.js";
 import { matchExistingLines, applyCorrection, isOrderChangedFlag, ORDER_CHANGED_SQL } from "../orderCorrection.js";
 import { accountingBadgeCount } from "../accountingBadge.js";
@@ -616,6 +617,13 @@ ordersRouter.get("/", async (req, res) => {
     params
   );
   res.json({ rows: rows.slice(0, pageSize), has_more: rows.length > pageSize });
+});
+
+// Excel-only orders (entered only in the Excel, no app order linked) for the Orders list's read-only "Excel" rows, newest first, with the
+// same visibility and search as the list above (orders/excelOnlyOrders.js). Declared ahead of GET /:id.
+ordersRouter.get("/excel-only", async (req, res) => {
+  const { from, to, q, region, user_id, limit, offset } = req.query;
+  res.json(await listExcelOnlyOrders(req.user, { from, to, q, region, userId: user_id, limit, offset }));
 });
 
 // Badge on the Accounting quick action (see accountingBadge.js for who counts what).

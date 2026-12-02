@@ -38,6 +38,8 @@ export const ordersApi = {
     const qs = new URLSearchParams(params).toString();
     return request(`/orders${qs ? `?${qs}` : ""}`, options);
   },
+  // the read-only "Excel" rows of the Orders list: Excel orders no app order is linked to (server/src/orders/excelOnlyOrders.js)
+  listExcelOnlyOrders: (params = {}, options = {}) => request(`/orders/excel-only?${new URLSearchParams(params).toString()}`, options),
   getOrder: (id) => request(`/orders/${id}`),
   listOrderDocuments: (id) => request(`/orders/${id}/documents`),
   orderDocumentUrl: (docId) => `/api/orders/documents/${docId}/file`,

@@ -231,6 +231,7 @@ const APP_SHELL = [
   "/js/views/specialPrices.js",
   "/js/views/orders.js",
   "/js/views/orders/searchBar.js",
+  "/js/views/orders/excelRows.js",
   "/js/views/notifications.js",
   "/js/views/cashExpenses.js",
   "/js/views/money.js",

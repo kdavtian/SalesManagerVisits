@@ -16,7 +16,8 @@ import { seesOrderAmounts, seesAmountPapers } from "../shared/roles.js";
 // who sees (and can filter by) the accounting-document status: the people who send orders to accounting
 import { canRequestAccountingDocs } from "../shared/roles.js";
 import { installInlineClearButton } from "../searchBar.js";
-import { enhanceOrders, ORDER_STATUS_ICONS, decorateOrdersStatusUi, enhanceOrdersToolbar, enhanceOrdersRegionAndCounts, listOrdersInRegion } from "./orders/searchBar.js";
+import { enhanceOrders, ORDER_STATUS_ICONS, decorateOrdersStatusUi, enhanceOrdersToolbar, enhanceOrdersRegionAndCounts, listOrdersInRegion, listExcelOnlyInRegion } from "./orders/searchBar.js";
+import { excelRowsApply, emptyExcel, appFloor, needsMoreExcel, allAppShown, fetchMoreExcel, shownAppOrders, shownExcelRows, mergeByDay, excelRowDate, excelRowKey, excelDeskCell, excelRowHtml, openExcelRow, nextDay } from "./orders/excelRows.js";
 
 const ACCOUNTING_FILTERS = ["pending", "in_progress", "waybill_created", "partially_created", "exported_unsigned", "signed", "needs_attention", "cancelled"];
 // The "Accounting" group next to Draft: every order that was sent to accounting
@@ -59,7 +60,10 @@ const ORDER_DESK_COLUMNS = () => [
   { key: "created", label: t("desk_col_date"), width: "130px", narrowWidth: "110px", sort: "date", narrow: true, cell: (o) => formatDateTime(o.created_at) },
   { key: "delivered", label: t("desk_col_delivered"), width: "110px", cell: (o) => (o.status === "delivered" || o.status === "recorded" ? formatDayMonth(new Date(o.updated_at)) : "") },
   { key: "documents", label: t("desk_col_documents"), width: "70px", align: "end", cell: (o) => (o.document_count > 0 ? String(o.document_count) : "") },
-].filter((c) => c.key !== "amount" || showsAmounts());
+]
+  .filter((c) => c.key !== "amount" || showsAmounts())
+  // the read-only Excel rows (orders/excelRows.js) fill the same columns from their own fields
+  .map((c) => ({ ...c, cell: (o) => (o.kind === "excel" ? excelDeskCell(c.key, o) : c.cell(o)) }));
 const ORDER_DESK_DEFAULTS = ["amount", "code", "rep", "created"];
 const SERVER_SORTS = new Set(["date", "amount", "customer", "status"]);
 const ORDER_PERIODS = ["today", "week", "month", "last_month"];
@@ -377,6 +381,39 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
   let lastLoadedAt = 0;
   let lastOrdersSig = null;
   let pagesLoaded = 1;
+  // The read-only Excel rows (orders/excelRows.js): Excel orders no app order is linked to, on the All and Recorded tabs. Kept apart from
+  // `orders` so that selection, bulk actions, CSV and every orders.find(id) only ever see app orders. Their requests run one after another.
+  let excel = emptyExcel();
+  let excelChain = Promise.resolve();
+  const excelActive = () => excelRowsApply({ status: activeStatus, sortKey, sortReversed });
+  function excelQuery() {
+    const base = {};
+    const q = searchInput.value.trim();
+    if (q) base.q = q;
+    if (repFilter) base.user_id = repFilter;
+    const period = periodFilter ? periodDates(periodFilter, localToday()) : null;
+    if (period) base.to = nextDay(period.to);
+    return { base, periodFrom: period?.from ?? "" };
+  }
+  // Loads the Excel rows the loaded app orders call for; true when something new arrived for this same list (mine === loadSeq).
+  function queueExcel(mine) {
+    const run = async () => {
+      if (mine !== loadSeq || !excelActive()) return false;
+      const floor = appFloor(orders, hasMore);
+      if (!needsMoreExcel(excel, floor)) return false;
+      try {
+        const next = await fetchMoreExcel(excel, floor, excelQuery(), listExcelOnlyInRegion);
+        if (mine !== loadSeq) return false;
+        excel = next;
+        return true;
+      } catch {
+        return false; // the app orders stay; "Load more" asks again
+      }
+    };
+    const job = excelChain.then(run);
+    excelChain = job.catch(() => false);
+    return job;
+  }
 
   function renderFilterMenu() {
     const channels = [...new Set(orders.map((o) => o.sales_channel).filter(Boolean))].sort();
@@ -440,11 +477,24 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
         if (mine !== loadSeq || selectMode || bulkBusy) return;
         lastLoadedAt = Date.now();
         const sig = JSON.stringify([result.rows, result.has_more]);
-        if (sig === lastOrdersSig && pagesLoaded === 1) return; // nothing new: leave the list (and the reader's place in it) alone
+        if (sig === lastOrdersSig && pagesLoaded === 1) {
+          // no new app orders: only the Excel rows may have changed (the ERP sync); a failed fetch keeps what is shown
+          if (!excelActive()) return;
+          const before = excel;
+          excel = emptyExcel();
+          await queueExcel(mine);
+          if (mine !== loadSeq) return;
+          if (!excel.loaded) excel = before;
+          if (JSON.stringify(excel.rows) !== JSON.stringify(before.rows)) paint();
+          return;
+        }
         lastOrdersSig = sig;
         orders = result.rows;
         hasMore = result.has_more;
         pagesLoaded = 1;
+        excel = emptyExcel();
+        await queueExcel(mine);
+        if (mine !== loadSeq) return;
         paint();
       } catch {
         /* the next refresh tries again; the rows on screen stay */
@@ -457,6 +507,7 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
     // stays fully live, only the first page benefits from this.
     listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
     pagesLoaded = 1;
+    excel = emptyExcel();
     let paintedOnce = false;
     try {
       const params = listParams();
@@ -484,6 +535,8 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
     } catch (err) {
       if (!paintedOnce && mine === loadSeq) listEl.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
     }
+    // then the Excel rows of the days these app orders cover (All / Recorded tabs only)
+    if (paintedOnce && (await queueExcel(mine)) && mine === loadSeq) paint();
   }
 
   // The open screen keeps itself current: when the app comes back to the front, on a slow timer, after a change made
@@ -512,22 +565,28 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
   window.addEventListener("docked-change", onDockedChange);
   const autoRefreshTimer = setInterval(() => refreshIfStale(AUTO_REFRESH_MS), 15000);
 
+  const moreExcel = () => excelActive() && !excel.exhausted;
   async function loadMore() {
-    if (loadingMore || !hasMore) return;
+    if (loadingMore || !(hasMore || moreExcel())) return;
     loadingMore = true;
     const mine = loadSeq;
     const btn = listEl.querySelector("#orders-load-more");
     if (btn) btn.disabled = true;
     try {
-      const params = listParams();
-      params.offset = orders.length;
-      const result = await listOrdersInRegion(params, { fresh: true });
-      // The tab (or a refresh) changed while this page was on its way: these rows belong to an older list.
-      if (mine === loadSeq) {
-        orders = orders.concat(result.rows);
-        hasMore = result.has_more;
-        pagesLoaded += 1;
+      await excelChain; // an Excel request still on its way decides whether the next app page is needed yet
+      // the next app page, unless loaded app orders still wait for older Excel rows (orders/excelRows.js)
+      if (mine === loadSeq && hasMore && (!excelActive() || allAppShown(excel, orders))) {
+        const params = listParams();
+        params.offset = orders.length;
+        const result = await listOrdersInRegion(params, { fresh: true });
+        // The tab (or a refresh) changed while this page was on its way: these rows belong to an older list.
+        if (mine === loadSeq) {
+          orders = orders.concat(result.rows);
+          hasMore = result.has_more;
+        }
       }
+      await queueExcel(mine);
+      if (mine === loadSeq) pagesLoaded += 1;
     } finally {
       loadingMore = false;
     }
@@ -537,17 +596,24 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
   function paint() {
     // the status counts and the region button follow every repaint (cached 15 s, so this is at most one request per 15 s)
     enhanceOrdersRegionAndCounts(root);
-    let filtered = orders;
+    // Excel rows: All / Recorded, date sort, and none of the filters only app orders have (payment, accounting, needs attention)
+    const excelOn = excelActive() && !accountingFilter && !paymentFilter && !attentionFilter;
+    // (with a channel filter there is no "Load more", so no loaded app order may wait behind the Excel rows still to come)
+    let filtered = excelOn && !channelFilter ? shownAppOrders(orders, excel) : orders;
     if (channelFilter) filtered = filtered.filter((o) => o.sales_channel === channelFilter);
     if (accountingFilter) filtered = filtered.filter((o) => (accountingFilter === "none" ? !o.accounting_status : o.accounting_status === accountingFilter));
     if (paymentFilter) filtered = filtered.filter((o) => o.payment_method === paymentFilter);
     if (attentionFilter) filtered = filtered.filter(needsAttention);
     // the search itself is the server's (listParams q: every order, products too)
 
-    visibleOrders = filtered;
+    visibleOrders = filtered; // app orders only: the desktop table's selection, select-all and CSV
+    let excelShown = excelOn ? shownExcelRows(excel, appFloor(orders, hasMore)) : [];
+    if (channelFilter) excelShown = excelShown.filter((r) => r.sales_channel === channelFilter);
+    const listRows = excelShown.length ? mergeByDay(filtered, excelShown) : filtered;
+    const excelByKey = new Map(excelShown.map((r) => [excelRowKey(r), r]));
     renderOrdersDeskFilters();
     table.renderFoot(filtered.length);
-    if (!filtered.length) {
+    if (!listRows.length) {
       listEl.innerHTML = `<p class="empty-state">${t("no_orders_found")}</p>`;
       return;
     }
@@ -562,9 +628,10 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
     // re-filtering the whole `filtered` array once per row it contains --
     // that was O(n²) (a full list scan for every single order), which on a
     // long history noticeably added up on typing a fresh search term.
+    const whenOf = (o) => (o.kind === "excel" ? excelRowDate(o) : o.created_at);
     const dayTotals = new Map();
-    for (const o of filtered) {
-      const dateKey = orderDateKey(o.created_at);
+    for (const o of listRows) {
+      const dateKey = orderDateKey(whenOf(o));
       const day = dayTotals.get(dateKey) ?? { total: 0, liters: 0, count: 0 };
       day.total += Number(o.total_amd);
       day.liters += Number(o.total_liters || 0);
@@ -573,20 +640,21 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
     }
 
     let lastDateKey = null;
-    listEl.innerHTML = filtered
+    listEl.innerHTML = listRows
       .map((o) => {
-        const meta = orderStatusMeta(o);
-        const dateKey = orderDateKey(o.created_at);
+        const dateKey = orderDateKey(whenOf(o));
         let dateHeading = "";
         if (sortKey === "date" && dateKey !== lastDateKey) {
           lastDateKey = dateKey;
           const day = dayTotals.get(dateKey);
           dateHeading = `
             <div class="order-date-heading">
-              <span class="order-date-heading-label">${formatOrderDateHeading(o.created_at)}</span>
+              <span class="order-date-heading-label">${formatOrderDateHeading(whenOf(o))}</span>
               <span class="order-date-heading-stats">${showsAmounts() ? `${formatAmd(day.total)} | ` : ""}${formatLiters(day.liters)} | ${day.count} ${t("orders_count_label")}</span>
             </div>`;
         }
+        if (o.kind === "excel") return `${dateHeading}${excelRowHtml(o, { showsAmounts: showsAmounts(), cellsHtml: table.cellsHtml, matchedHtml: matchedProductsHtml })}`;
+        const meta = orderStatusMeta(o);
         return `${dateHeading}
         <button class="card list-row${selectMode && selected.has(o.id) ? " order-row-selected" : ""}${dockedKey() === `order:${o.id}` ? " row-open" : ""}" data-order-id="${o.id}">
           ${table.checkHtml(o)}
@@ -622,10 +690,24 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
 
     // Loading more only makes sense against the server's order -- the search is the server's (it pages like the full list), but
     // once a client-side channel/accounting/payment filter narrows what's shown, there's no "next page" of that to fetch.
-    if (hasMore && !channelFilter && !accountingFilter && !paymentFilter && !attentionFilter) {
+    if ((hasMore || (excelOn && moreExcel())) && !channelFilter && !accountingFilter && !paymentFilter && !attentionFilter) {
       listEl.insertAdjacentHTML("beforeend", `<button type="button" class="btn btn-block" id="orders-load-more">${t("load_more")}</button>`);
       listEl.querySelector("#orders-load-more").addEventListener("click", loadMore);
     }
+
+    // An Excel row is read-only: a tap opens the Excel order, a long press does nothing (it is never selected).
+    listEl.querySelectorAll("[data-excel-key]").forEach((row) => {
+      let downAt = 0;
+      row.addEventListener("pointerdown", () => (downAt = Date.now()));
+      row.addEventListener("contextmenu", (e) => e.preventDefault());
+      row.addEventListener("click", () => {
+        // (a long press is not a tap: releasing it opens nothing, as on an app order's row)
+        const held = downAt && Date.now() - downAt > 500;
+        downAt = 0;
+        if (held || Date.now() < suppressClickUntil || (selectMode && !isDesktop())) return;
+        openExcelRow(excelByKey.get(row.dataset.excelKey));
+      });
+    });
 
     listEl.querySelectorAll("[data-order-id]").forEach((row) => {
       const id = Number(row.dataset.orderId);
