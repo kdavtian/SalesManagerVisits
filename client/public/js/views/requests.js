@@ -9,6 +9,7 @@ import { t } from "../i18n.js";
 import { escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, showToast } from "../util.js";
 import { refreshAllBadgesFromServer } from "../badges.js";
 import { promoTagHtml } from "../promoTag.js";
+import { approvalToast } from "../orderReturnSummary.js";
 
 const KINDS = ["discount", "return", "customer_edit", "payment", "cashflow", "visit_plan", "perf_plan", "bonus_claim", "competitor_brand"];
 
@@ -256,9 +257,9 @@ export function renderRequestCard(root, navigate, kind, id) {
     busy = true;
     view.querySelectorAll(".req-bar button, .req-bar textarea").forEach((el) => (el.disabled = true));
     try {
-      if (action === "approve") await DECIDE[kind].approve(request);
-      else await DECIDE[kind].deny(request, reason);
-      showToast(t(action === "approve" ? "req_done_approved" : "req_done_denied"));
+      const done = action === "approve" ? await DECIDE[kind].approve(request) : await DECIDE[kind].deny(request, reason);
+      // a replacement for a closed customer is approved as a reduced total: the toast says so (orderReturnSummary.js)
+      showToast(action === "approve" && done?.replacement_skipped ? approvalToast(done, "req_done_approved") : t(action === "approve" ? "req_done_approved" : "req_done_denied"));
       if (CHANGED_EVENTS[kind]) window.dispatchEvent(new Event(CHANGED_EVENTS[kind]));
       refreshAllBadgesFromServer({ force: true });
       busy = false;

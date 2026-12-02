@@ -13,7 +13,7 @@ import { outOfStockProducts, outOfStockResponse, shortStockProducts, lockAndChec
 import { DELIVERED_AT } from "../appStock.js";
 import { VAGHINAK_CHECKED_SQL } from "../vaghinakChecked.js";
 import { isDone, recordOrder, unrecordOrder } from "../orderRecord.js";
-import { orderReturnSummary } from "../returnReplacement.js";
+import { orderReturnSummary, REPLACEMENT_LOCKED_ERROR } from "../returnReplacement.js";
 import { Router } from "express";
 import fs from "node:fs";
 import path from "node:path";
@@ -933,6 +933,8 @@ ordersRouter.patch("/:id", async (req, res) => {
   if (status === undefined && items === undefined && note === undefined && discount_pct === undefined && discount_amd === undefined && payment_method === undefined && payment_term_days === undefined) {
     return res.status(400).json({ error: "status, items, note, discount_pct, discount_amd, payment_method, or payment_term_days is required" });
   }
+  // a return's replacement order: its lines and prices are the return's credit (returnReplacement.js); the note, payment terms and status still change
+  if (order.replacement_for_return_id && (items !== undefined || discount_pct !== undefined || discount_amd !== undefined)) return res.status(409).json(REPLACEMENT_LOCKED_ERROR);
 
   const isOwnerOrAdmin = order.user_id === req.user.id || req.user.role === "admin";
   // A sales director (or admin) reviewing a fresh order can confirm/reject
@@ -1792,6 +1794,7 @@ ordersRouter.post("/:id/correct", async (req, res) => {
   const mayChangeSigned = canChangeSignedOrder(req.user.role);
   if (order.signed_at && !mayChangeSigned) return res.status(423).json(SIGNED_ORDER_ERROR);
   if (order.cancelled_at) return res.status(409).json({ error: "This order was cancelled -- it can no longer be changed", code: "cancelled_by_customer" });
+  if (order.replacement_for_return_id) return res.status(409).json(REPLACEMENT_LOCKED_ERROR); // its lines are the return's credit (returnReplacement.js)
   if (!["confirmed", "packed_stock_out", "delivered", "recorded"].includes(order.status)) {
     return res.status(409).json({ error: "A draft or submitted order is changed with Edit, not corrected", code: "use_edit" });
   }
@@ -1986,7 +1989,7 @@ ordersRouter.delete("/:id", async (req, res) => {
   const orderId = Number(req.params.id);
   if (!Number.isInteger(orderId)) return res.status(400).json({ error: "Invalid order id" });
   const { rows } = await pool.query(
-    `SELECT o.id, o.order_code, o.status, o.total_amd, o.user_id, o.customer_id, o.signed_at, c.name AS customer_name
+    `SELECT o.id, o.order_code, o.status, o.total_amd, o.user_id, o.customer_id, o.signed_at, o.replacement_for_return_id, c.name AS customer_name
      FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = $1`,
     [orderId]
   );
@@ -1995,6 +1998,8 @@ ordersRouter.delete("/:id", async (req, res) => {
   if (order.signed_at && !canChangeSignedOrder(req.user.role)) return res.status(423).json(SIGNED_ORDER_ERROR);
   const isAdmin = req.user.role === "admin";
   const repDeletesOwn = req.user.role === "sales_manager" && order.user_id === req.user.id;
+  // a return's replacement order carries an approver's decision: the rep does not delete it alone (a cancellation request does; the admin may)
+  if (!isAdmin && repDeletesOwn && order.replacement_for_return_id) return res.status(409).json(REPLACEMENT_LOCKED_ERROR);
   if (!isAdmin && !repDeletesOwn) return res.status(403).json({ error: "Not allowed" });
   if (!isAdmin && !["draft", "submitted"].includes(order.status)) {
     return res.status(403).json({ error: "This order was already approved by management and can no longer be deleted" });

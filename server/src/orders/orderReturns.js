@@ -16,7 +16,7 @@ import { notifyApproversOf, notifyDecisionOf } from "../system/requests/notify.j
 import { notifyUser } from "../shared/notifications.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { takeBackOrderPointsIfNoLongerEarned } from "../bonus/bonusSourceIngest.js";
-import { createReplacementOrder, notifyReplacementOrder, resolutionOf } from "./returnReplacement.js";
+import { createReplacementOrder, lineCredit, notifyReplacementOrder, replacementBlockedReason, resolutionOf, unitCredit } from "./returnReplacement.js";
 
 export const RETURN_REASONS = ["damaged", "wrong_product", "expired", "changed_mind", "quality", "other"];
 export class ReturnError extends Error {
@@ -97,7 +97,8 @@ export async function requestReturn(user, body) {
   // A rep's own order that management has not confirmed yet (owner, 2026-11-14): nothing has happened to it, so the rep cancels it alone too;
   // management, who were told about the order when it came in, are told it is gone.
   // (never confirmed before: an order a director reopened to change it was already approved once, so it still needs management)
-  const ownUnconfirmed = made.kind === "cancel" && made.orderStatus === "submitted" && made.orderUserId === user.id && !made.wasConfirmed;
+  // (never a replacement order: it carries an approver's decision about a return, so cancelling it needs a decision too -- review 2026-12-02)
+  const ownUnconfirmed = made.kind === "cancel" && made.orderStatus === "submitted" && made.orderUserId === user.id && !made.wasConfirmed && !made.isReplacement;
   if (canApproveReturns(user.role) || ownUnconfirmed) {
     try {
       const decided = await decideReturn(user, made.id, { approve: true, note: null, expectStatus: canApproveReturns(user.role) ? null : "submitted" });
@@ -112,8 +113,12 @@ export async function requestReturn(user, body) {
       if (ownUnconfirmed && !canApproveReturns(user.role)) {
         notifyRoles(ORDER_NOTIFY_ROLES, user.id, { title: "Պատվերը չեղարկվեց", body: made.customerName ?? "", url: "/#/orders" });
       }
-      const { status, replacement_order: replacementOrder } = decided;
-      return { id: made.id, kind: made.kind, status, self_decided: true, ...(replacementOrder ? { replacement_order: replacementOrder } : {}) };
+      const { status, replacement_order: replacementOrder, replacement_skipped: skipped } = decided;
+      return {
+        id: made.id, kind: made.kind, status, self_decided: true,
+        ...(replacementOrder ? { replacement_order: replacementOrder } : {}),
+        ...(skipped ? { resolution: decided.resolution, replacement_skipped: skipped } : {}),
+      };
     } catch (err) {
       console.error(`Return #${made.id}: deciding it at once failed, it waits for a decision:`, err.message);
     }
@@ -167,7 +172,9 @@ async function saveReturnRequest(user, body) {
     } else {
       throw new ReturnError("A draft order is simply deleted, it needs no cancellation", 400);
     }
-    const credit = kind === "return" ? picked.reduce((s, p) => s + Math.round(Number(p.item.unit_price_amd) * factor * p.qty), 0) : 0;
+    // each line is the unit credit (rounded to the dram) x quantity, like any order line, and the credit is their sum (returnReplacement.js)
+    for (const p of picked) p.unit = unitCredit(p.item.unit_price_amd, factor);
+    const credit = kind === "return" ? picked.reduce((s, p) => s + lineCredit(p.unit, p.qty), 0) : 0;
     // a return asks what happens to the money: reduce the total (default) or send the same goods again; a cancellation is always "credit"
     const resolution = kind === "return" ? resolutionOf(body.resolution) : "credit";
     const { rows: [ret] } = await client.query(
@@ -176,16 +183,15 @@ async function saveReturnRequest(user, body) {
       [orderId, order.customer_id, kind, reason, note, order.status, credit, user.id, resolution]
     );
     for (const p of picked) {
-      const unit = Math.round(Number(p.item.unit_price_amd) * factor);
       await client.query(
         `INSERT INTO order_return_items (return_id, order_item_id, product_id, product_name, brand, quantity, unit_credit_amd, line_credit_amd)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [ret.id, p.item.id, p.item.product_id, p.item.product_name, p.item.brand ?? null, p.qty, unit, Math.round(Number(p.item.unit_price_amd) * factor * p.qty)]
+        [ret.id, p.item.id, p.item.product_id, p.item.product_name, p.item.brand ?? null, p.qty, p.unit, lineCredit(p.unit, p.qty)]
       );
     }
     await client.query("COMMIT");
     const { rowCount: wasConfirmed } = await client.query("SELECT 1 FROM order_status_history WHERE order_id = $1 AND new_status = 'confirmed' LIMIT 1", [orderId]);
-    return { id: ret.id, kind, orderUserId: order.user_id, orderStatus: order.status, customerName: order.customer_name, wasConfirmed: wasConfirmed > 0 };
+    return { id: ret.id, kind, orderUserId: order.user_id, orderStatus: order.status, customerName: order.customer_name, wasConfirmed: wasConfirmed > 0, isReplacement: order.replacement_for_return_id != null };
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
@@ -277,6 +283,7 @@ export async function decideReturn(user, id, { approve, note, expectStatus = nul
   const client = await pool.connect();
   let outcome;
   let replacement = null;
+  let replacementSkipped = null;
   try {
     await client.query("BEGIN");
     const { ret, order } = await loadForUpdate(client, id);
@@ -298,6 +305,11 @@ export async function decideReturn(user, id, { approve, note, expectStatus = nul
       }
     } else {
       if (resolution) ret.resolution = resolution;
+      // a replacement that cannot be sent (the customer is closed) is approved as a credit: the total is reduced instead, and the answer says so
+      if (ret.resolution === "replacement") {
+        replacementSkipped = await replacementBlockedReason(client, order);
+        if (replacementSkipped) ret.resolution = "credit";
+      }
       await client.query("UPDATE order_returns SET status = 'approved', decided_by = $2, decided_at = now(), decision_note = $3, resolution = $4, updated_at = now() WHERE id = $1", [id, user.id, text, ret.resolution]);
       // the same goods are sent again: the new order is made in this same transaction (one per return: returnReplacement.js)
       if (ret.resolution === "replacement") replacement = await createReplacementOrder(client, ret, order, user.id);
@@ -311,7 +323,7 @@ export async function decideReturn(user, id, { approve, note, expectStatus = nul
     // a confirmed order cancelled outright: the accountants' group is told not to issue its document (orderGroupPost.js; not awaited)
     if (outcome === "done" && ret.kind === "cancel") syncOrderPostSoon(order.id, { byId: user.id, reason: ret.note ?? null });
     // the new order is told like any new order (not awaited: this transaction's connection is still held here; never throws)
-    if (replacement?.created) notifyReplacementOrder(replacement, { customerName: replacement.customer_name, repId: order.user_id, actorId: user.id });
+    if (replacement?.created) notifyReplacementOrder(replacement, { customerName: replacement.customer_name, actorId: user.id });
     if (outcome === "approved_waiting_warehouse") {
       // every warehouse manager and the admin get the push as before; a cancelled packed order also gets a task (not awaited: this
       // transaction's connection is still held here)
@@ -321,6 +333,7 @@ export async function decideReturn(user, id, { approve, note, expectStatus = nul
     return {
       status: outcome === "rejected" ? "rejected" : outcome === "done" ? "done" : "approved",
       ...(replacement ? { replacement_order: { id: replacement.id, order_code: replacement.order_code } } : {}),
+      ...(replacementSkipped ? { resolution: "credit", replacement_skipped: replacementSkipped } : {}),
     };
   } catch (err) {
     await client.query("ROLLBACK");

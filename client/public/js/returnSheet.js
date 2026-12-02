@@ -6,6 +6,7 @@ import { t } from "./i18n.js";
 import { activateDialog, escapeHtml, showToast } from "./util.js";
 import { state } from "./state.js";
 import { canApproveReturns } from "./shared/roles.js";
+import { approvalToast } from "./orderReturnSummary.js";
 
 const REASONS = ["damaged", "wrong_product", "expired", "changed_mind", "quality", "other"];
 
@@ -113,7 +114,7 @@ export async function openReturnSheet(orderId, onDone) {
       const made = await api.requestReturn({ order_id: orderId, reason, note, ...(isReturn ? { items: lines, resolution } : {}) });
       overlay.remove();
       // the server says what really happened: done (cancelled), approved (the warehouse is next; a replacement order made) or requested (waits for management)
-      showToast(made?.replacement_order ? t("rt_done_replacement").replace("{code}", made.replacement_order.order_code ?? "") : t(made?.status === "done" ? "rt_done_cancel" : made?.status === "approved" ? "rt_done_warehouse" : "rt_sent"));
+      showToast(approvalToast(made, made?.status === "done" ? "rt_done_cancel" : made?.status === "approved" ? "rt_done_warehouse" : "rt_sent"));
       window.dispatchEvent(new Event("orders-changed"));
       onDone?.();
     } catch (err) {

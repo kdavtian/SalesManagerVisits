@@ -115,8 +115,21 @@ test.describe("Return outcome: reduce the total or send a replacement", () => {
     await expect(forLine).toContainText(order.order_code, { timeout: 15000 });
     await expect(forLine).toContainText("պատվերի վերադարձը");
     await expect(adminPage.locator(".order-detail-sheet, .sheet").last()).toContainText("Transmax");
+    // its lines are the return's credit: no Edit, and the sheet says why (review 2026-12-02)
+    await expect(forLine).toContainText("չեն խմբագրվում");
+    await expect(adminPage.locator('[data-action="edit-order"], [data-action="correct-order"], [data-action="unconfirm-edit"]')).toHaveCount(0);
     await adminPage.waitForTimeout(300);
     await shot(adminPage, "return-replacement-new-order-390.png");
+    // the replacement is cancelled: the original's sheet reduces the total after all and says so
+    await pool.query("UPDATE orders SET status = 'draft', cancelled_at = now() WHERE id = $1", [repl.id]);
+    await adminPage.goto("/#/dashboard");
+    await adminPage.goto(`/#/orders?open=${order.id}`);
+    const after = adminPage.locator("#order-returns-summary");
+    await expect(after).toContainText("Փոխարինողը չեղարկվեց", { timeout: 15000 });
+    await expect(after).toContainText("241,000");
+    await after.scrollIntoViewIfNeeded();
+    await adminPage.waitForTimeout(300);
+    await shot(adminPage, "return-replacement-cancelled-390.png");
     await context.close();
   });
   test("the approver changes the outcome on the request card: asked as a credit, approved as a replacement", async ({ page, browser, fixtures }) => {

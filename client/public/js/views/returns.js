@@ -5,7 +5,7 @@ import { t } from "../i18n.js";
 import { state } from "../state.js";
 import { canApproveReturns, canReceiveReturns, canRecordReturns } from "../shared/roles.js";
 import { escapeHtml, formatAmd, formatDateTime, showToast } from "../util.js";
-import { resolutionText } from "../orderReturnSummary.js";
+import { approvalToast, resolutionText } from "../orderReturnSummary.js";
 
 const nf = (n) => Math.round(Number(n) || 0).toLocaleString("en-US");
 
@@ -100,7 +100,7 @@ export async function renderReturns(root, navigate) {
     try {
       if (btn.dataset.act === "approve") {
         const done = await api.approveReturn(id, "");
-        showToast(done?.replacement_order ? t("rt_done_replacement").replace("{code}", done.replacement_order.order_code ?? "") : t("rt_saved"));
+        showToast(approvalToast(done, "rt_saved"));
         await load();
       } else if (btn.dataset.act === "record") {
         await api.recordReturn(id);

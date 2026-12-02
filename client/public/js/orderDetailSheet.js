@@ -438,6 +438,12 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
     if (isSignedLocked(order)) {
       for (let i = buttons.length - 1; i >= 0; i--) if (["edit-order", "correct-order", "delete-order", "reject-order", "unconfirm-order", "unconfirm-edit"].includes(buttons[i].action)) buttons.splice(i, 1);
     }
+    // A return's replacement order: its lines and prices are the return's credit (server REPLACEMENT_LOCKED_ERROR): no edit or correction, and
+    // the rep does not delete it alone; it is cancelled through the normal cancellation request (the admin may still delete it).
+    if (order.replacement_for_return_id) {
+      const locked = ["edit-order", "correct-order", "unconfirm-edit", ...(state.user.role === "admin" ? [] : ["delete-order"])];
+      for (let i = buttons.length - 1; i >= 0; i--) if (locked.includes(buttons[i].action)) buttons.splice(i, 1);
+    }
 
     actionsEl.innerHTML = buttons
       .map(
