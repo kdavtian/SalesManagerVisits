@@ -74,6 +74,7 @@ for what that implies.
 | Act as a driver (confirm/fail a delivery stop) | `canDeliverOrders` | `delivery_manager`, `admin`. |
 | Manual override: mark delivered without a planned route | `canMarkDeliveredWithoutRoute` | `delivery_manager`, `sales_director`, `accountant`, `ceo`, `admin`. |
 | Check/uncheck the accountant's "Recorded" flag on a delivered order | `canRecordOrders` | `accountant`, `admin`. |
+| Mark a person's days in Staff (the timesheet) | `canMarkStaffDays` / `marksAnyStaffDay` / `marksOwnStaffDays` | `admin`, `ceo`, `accountant` for anybody; a boss for the people below them in the Staff tree. One's OWN days only `admin` / `ceo` (the accountant's are marked by them). Every mark is logged in `staff_audit` (`day_marked`); the day notes and who marked are returned only to those who may mark the person (owner 2026-12-02, 1.625.0; before, the accountant could not). |
 
 `isFulfillmentRole` = `canManageWarehouse` OR `canDeliverOrders` — the
 shared set used to gate the order status-transition endpoints.

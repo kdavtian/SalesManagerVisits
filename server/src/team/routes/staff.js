@@ -1,13 +1,16 @@
 // Staff module (owner, 2026-10-23): people, who reports to whom, payroll of a month, day marks, premiums / bonuses / deductions, company rules.
 // Pay maths lives in ../payroll.js. Access: admin / CEO / accountant see everyone; a boss sees themselves and everyone below them; everybody sees
-// themselves. Managing people + pay items: admin / CEO / accountant. Marking days (completed / day off / unpaid): admin / CEO and the boss above the person.
+// themselves. Managing people + pay items: admin / CEO / accountant. Marking days (shared/staffDays.js): admin / CEO / accountant for anybody, and the
+// boss above the person (owner, 2026-12-02); one's own days only admin / the CEO. Every mark set / changed / cleared is logged in staff_audit.
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { seesAllStaff, canManageStaff, canSetStaffRules, seesCompanyStructure, seesStaffHistory, marksClaimNotDuplicate } from "../../shared/roles.js";
+import { seesAllStaff, canManageStaff, canSetStaffRules, seesCompanyStructure, seesStaffHistory, marksClaimNotDuplicate, canMarkStaffDays } from "../../shared/roles.js";
+import { DAY_MARKS, MARKS_ON_NON_WORKING_DAYS, MARKS_ON_WORKING_DAYS } from "../../shared/staffDays.js";
+import { recordPayTerms, payHistoryOf, allowedEffectiveMonth } from "../../money/salaryHistory.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { isRealBirthday } from "../birthdays.js";
-import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines } from "../../money/payroll.js";
+import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines, workedInMonth, setDayMark } from "../../money/payroll.js";
 import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf, setClaimNotDuplicate } from "../staffAudit.js";
 
 export const staffRouter = Router();
@@ -15,7 +18,6 @@ staffRouter.use(requireAuth);
 
 const KINDS = ["executive", "director", "rep", "office", "warehouse", "driver"];
 const BASES = ["none", "collected", "sales"];
-const DAY_STATUSES = ["completed", "dayoff", "unpaid", "birthday_off"];
 const ITEM_KINDS = ["premium", "bonus", "deduction"];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -51,8 +53,10 @@ async function scopeOf(user) {
   return { rows, all: false, ids, self, bossOf: (id) => below.has(id) };
 }
 
-// Admin / CEO mark anybody; a boss marks the people below them; the accountant reads and manages pay items but does not mark days.
-const canMarkFor = (user, scope, id) => user.role === "admin" || user.role === "ceo" || (!scope.all && scope.bossOf(id));
+// Admin / CEO / accountant mark anybody; a boss marks the people below them; one's own days only admin / the CEO. markBlock says why not, for
+// the day sheet: "own" = the person's own days, "not_boss" = somebody else's team.
+const canMarkFor = (user, scope, id) => canMarkStaffDays(user.role, { isBossOf: !scope.all && scope.bossOf(id), isSelf: scope.self?.id === id });
+const markBlock = (user, scope, id) => (canMarkFor(user, scope, id) ? null : scope.self?.id === id ? "own" : "not_boss");
 
 function cleanPerson(b, { partial = false } = {}) {
   const err = (m) => ({ error: m });
@@ -152,7 +156,7 @@ staffRouter.get("/people", async (req, res) => {
   const byUser = new Map(users.map((u) => [u.id, u]));
   const people = scope.rows
     .filter((r) => scope.ids.has(r.id))
-    .map((r) => ({ ...r, user: r.user_id ? { id: r.user_id, name: byUser.get(r.user_id)?.name ?? null, role: byUser.get(r.user_id)?.role ?? null } : null, can_mark: canMarkFor(req.user, scope, r.id), is_self: scope.self?.id === r.id }));
+    .map((r) => ({ ...r, user: r.user_id ? { id: r.user_id, name: byUser.get(r.user_id)?.name ?? null, role: byUser.get(r.user_id)?.role ?? null } : null, can_mark: canMarkFor(req.user, scope, r.id), mark_block: markBlock(req.user, scope, r.id), is_self: scope.self?.id === r.id }));
   res.json({ people, can_manage: canManageStaff(req.user.role), self_id: scope.self?.id ?? null });
 });
 
@@ -179,6 +183,8 @@ staffRouter.post("/people", async (req, res) => {
         keys.map((k) => v[k])
       );
       await logStaffChange(db, { staffId: rows[0].id, staffName: rows[0].name, action: "person_created", after: payFieldsOf(rows[0]), reason: req.body?.reason, actor: req.user });
+      // the starting terms, in force from the start month (or this month); a month before them reads the same terms
+      await recordPayTerms(db, rows[0].id, rows[0], { month: rows[0].start_date ? rows[0].start_date.slice(0, 7) : undefined, actorId: req.user.id });
       return rows[0].id;
     });
     res.status(201).json({ id });
@@ -198,12 +204,24 @@ staffRouter.put("/people/:id", async (req, res) => {
   if (v.reports_to !== undefined && (await wouldCycle(id, v.reports_to))) return res.status(400).json({ error: "A person cannot report to themselves or to someone below them" });
   const keys = Object.keys(v);
   if (!keys.length) return res.status(400).json({ error: "Nothing to change" });
+  // from which month a new salary / commission % applies: this month (default) or the one before (owner review, 2026-12-02)
+  let effectiveFrom;
+  if (req.body?.effective_from !== undefined && req.body?.effective_from !== null && req.body?.effective_from !== "") {
+    effectiveFrom = allowedEffectiveMonth(String(req.body.effective_from));
+    if (!effectiveFrom) return res.status(400).json({ error: "A pay change can apply from this month or the month before only" });
+  }
   try {
     const found = await inTransaction(async (db) => {
       const { rows } = await db.query(`SELECT ${PERSON_COLS} FROM staff_members WHERE id = $1 FOR UPDATE`, [id]);
       if (!rows[0]) return false;
       await db.query(`UPDATE staff_members SET ${keys.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now() WHERE id = $${keys.length + 1}`, [...keys.map((k) => v[k]), id]);
       const diff = payDiff(rows[0], v);
+      // a new salary / commission % applies from this month (or the chosen month before) on; earlier months keep theirs (owner, 2026-12-02).
+      // The log says from when. A person without history rows gets their old terms written first, so past months keep them.
+      if (diff && ("fixed_salary_amd" in diff.after || "commission_pct" in diff.after)) {
+        const next = { ...rows[0], ...v };
+        diff.after.effective_from = await recordPayTerms(db, id, next, { month: effectiveFrom, actorId: req.user.id, previous: rows[0], fields: Object.keys(diff.after) });
+      }
       if (diff) await logStaffChange(db, { staffId: id, staffName: v.name ?? rows[0].name, action: "pay_settings_changed", ...diff, reason: req.body?.reason, actor: req.user });
       return true;
     });
@@ -237,17 +255,20 @@ staffRouter.get("/payroll", async (req, res) => {
   const month = monthOf(String(req.query.month ?? ""));
   const [settings, holidays, lines] = await Promise.all([getStaffSettings(), holidaysOf(month), salaryLines()]);
   const today = yerevanToday();
-  const people = scope.rows.filter((r) => scope.ids.has(r.id) && r.active);
+  // the people working now, plus whoever left but worked part of this month (owner, 2026-12-02: a person who left disappeared from the
+  // month he was still paid for)
+  const people = scope.rows.filter((r) => scope.ids.has(r.id) && (r.active || (r.end_date && workedInMonth(r, month))));
+  const history = await payHistoryOf(people.map((p) => p.id)); // everybody's pay terms in one query
   const rows = [];
   for (const p of people) {
-    const pay = await payForStaff(p, month, { settings, holidays, today, lines });
+    const pay = await payForStaff(p, month, { settings, holidays, today, lines, history });
     const { days, items, ...rest } = pay;
-    rows.push({ id: p.id, name: p.name, position: p.position, kind: p.kind, reports_to: p.reports_to, ...rest });
+    rows.push({ id: p.id, name: p.name, position: p.position, kind: p.kind, reports_to: p.reports_to, active: p.active, end_date: p.end_date, ...rest });
   }
   const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
   // Salary payments of the month that name nobody on the list (the managers link them to a person in one tap).
   const unmatched = canManageStaff(req.user.role) ? await unmatchedSalaryLines(month, pool, lines) : [];
-  res.json({ month, today, rows, unmatched, totals: { total: sum("total"), paid: sum("paid"), balance: sum("balance") } });
+  res.json({ month, today, rows, unmatched, totals: { total: sum("total"), paid: sum("paid"), balance: sum("balance"), unchecked_days: sum("unchecked_days") } });
 });
 
 // Link a Salary payment to a person: the payment's name part (Info without the month) becomes one of the person's pay keys, so this payment
@@ -284,28 +305,43 @@ staffRouter.get("/people/:id/pay", async (req, res) => {
   const person = scope.rows.find((r) => r.id === id);
   const month = monthOf(String(req.query.month ?? ""));
   const pay = await payForStaff(person, month);
-  res.json({ person, can_mark: canMarkFor(req.user, scope, id), can_manage: canManageStaff(req.user.role), can_see_history: seesStaffHistory(req.user.role), can_mark_claims: marksClaimNotDuplicate(req.user.role), min_visit_pct: person.min_visit_pct ?? (await getStaffSettings()).min_visit_pct, ...pay });
+  const canMark = canMarkFor(req.user, scope, id);
+  // the day notes and who marked are for the people who mark this person; the person himself (or anyone else who only views) sees the kinds
+  if (!canMark) pay.days = pay.days.map(({ note, marked_by_name, marked_at, ...day }) => day);
+  res.json({ person, can_mark: canMark, mark_block: markBlock(req.user, scope, id), can_manage: canManageStaff(req.user.role), can_see_history: seesStaffHistory(req.user.role), can_mark_claims: marksClaimNotDuplicate(req.user.role), min_visit_pct: person.min_visit_pct ?? (await getStaffSettings()).min_visit_pct, ...pay });
 });
 
-// Mark (or clear, status = null) one day.
+// Mark (or clear, status = null) one day. The note: a text sets it; missing or "" keeps the one there (a changed kind keeps the reason typed
+// before; an older phone always sends note: ""); clear_note: true clears it. Every set / change / clear is logged in staff_audit (day_marked),
+// in the same transaction as the mark.
 staffRouter.put("/people/:id/days/:day", async (req, res) => {
   const id = Number(req.params.id);
   const day = req.params.day;
-  if (!DATE.test(day)) return res.status(400).json({ error: "Bad date" });
+  if (!DATE.test(day) || !monthBounds(day.slice(0, 7))?.days.includes(day)) return res.status(400).json({ error: "Bad date" });
   const scope = await scopeOf(req.user);
   if (!scope.ids.has(id)) return res.status(403).json({ error: "Not allowed" });
-  if (!canMarkFor(req.user, scope, id)) return res.status(403).json({ error: "Only the boss of this person can mark days" });
-  const status = req.body?.status ?? null;
-  if (status !== null && !DAY_STATUSES.includes(status)) return res.status(400).json({ error: "Unknown status" });
-  if (status === null) await pool.query("DELETE FROM staff_days WHERE staff_id = $1 AND day = $2", [id, day]);
-  else {
-    const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 300) || null : null;
-    await pool.query(
-      `INSERT INTO staff_days (staff_id, day, status, note, marked_by) VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (staff_id, day) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, marked_by = EXCLUDED.marked_by, marked_at = now()`,
-      [id, day, status, note, req.user.id]
-    );
+  if (!canMarkFor(req.user, scope, id)) return res.status(403).json({ error: "Only the accountant, admin / CEO or the boss of this person can mark days" });
+  let status = req.body?.status ?? null;
+  if (status !== null && !DAY_MARKS.includes(status)) return res.status(400).json({ error: "Unknown status" });
+  if (status !== null) {
+    const holidays = await holidaysOf(day.slice(0, 7));
+    const nonWorking = new Date(`${day}T00:00:00Z`).getUTCDay() === 0 || holidays.has(day);
+    // "worked" sent for a Sunday / holiday means worked on a day off: stored as the explicit "extra" (only that kind pays extra)
+    if (nonWorking && status === "completed") status = "extra";
+    if (nonWorking && !MARKS_ON_NON_WORKING_DAYS.includes(status)) {
+      return res.status(400).json({ error: "A Sunday or a holiday can only be marked as worked", code: "non_working_day" });
+    }
+    if (!nonWorking && !MARKS_ON_WORKING_DAYS.includes(status)) {
+      return res.status(400).json({ error: "Only a Sunday or a holiday can be marked as worked on a day off", code: "working_day" });
+    }
   }
+  const text = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 300) : "";
+  const note = req.body?.clear_note === true ? null : text || undefined; // undefined = keep the note
+  await inTransaction(async (db) => {
+    const { before, after } = await setDayMark(id, day, status, { note, actorId: req.user.id, db });
+    if (JSON.stringify(before) === JSON.stringify(after)) return; // the same kind and note again: nothing to log
+    await logStaffChange(db, { staffId: id, staffName: await nameOf(db, id), action: "day_marked", before: before && { day, ...before }, after: after && { day, ...after }, actor: req.user });
+  });
   res.json({ ok: true });
 });
 

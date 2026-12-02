@@ -102,7 +102,7 @@ export async function allItemsOf(db, staffId) {
 }
 
 // Newest first. Company-wide rule changes (staff_id NULL) are shown on every person's history: they change everybody's pay.
-export async function staffHistory(staffId, { limit = 200, db = pool } = {}) {
+export async function staffHistory(staffId, { limit = 500, db = pool } = {}) {
   const { rows } = await db.query(
     `SELECT a.id, a.staff_id, a.staff_name, a.action, a.item_id, a.before, a.after, a.reason, a.created_at,
             COALESCE(u.name, a.actor_name) AS actor_name

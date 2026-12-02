@@ -10,6 +10,7 @@ import { NOT_NO_VISIT_CHANNEL_SQL } from "../../customers/routes/customers.js";
 import { dropRecentlyVisited } from "../../utils/planSkipRecent.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { getStaffSettings, visitsOf, holidaysOf, marksOf } from "../../money/payroll.js";
+import { ABSENCE_MARKS } from "../../shared/staffDays.js";
 import { batchExpandAreas, plannedForUsers, fallbackForChange, addDays } from "../plannedCustomers.js";
 import { MAIN_SCOPE, parseScope, loadChannelMap, inScope, mergeScopeIds, scopesFor } from "../planScopes.js";
 
@@ -131,7 +132,7 @@ visitPlansRouter.get("/my-day", async (req, res) => {
   let daysMet = 0;
   for (const [day, v] of visits) {
     if (day >= today || v.planned <= 0) continue; // today is still open
-    if (new Date(`${day}T00:00:00Z`).getUTCDay() === 0 || holidays.has(day) || ["dayoff", "birthday_off"].includes(marks.get(day))) continue;
+    if (new Date(`${day}T00:00:00Z`).getUTCDay() === 0 || holidays.has(day) || ABSENCE_MARKS.includes(marks.get(day)?.status)) continue;
     planDays += 1;
     if (Math.round((v.done / v.planned) * 100) >= pct) daysMet += 1;
   }

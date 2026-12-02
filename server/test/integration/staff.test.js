@@ -148,17 +148,20 @@ test("who sees whom: everyone sees themselves, a boss sees the team, the rest se
   assert.equal((await api("rep", "/payroll?month=2026-10")).data.rows.length, 1);
 });
 
-test("marking days: the boss and admin can, the person themselves and the accountant cannot", async () => {
+test("marking days: the boss, admin and the accountant can, the person themselves cannot", async () => {
   const day = "2026-10-09";
   assert.equal((await api("rep", `/people/${ids.rep}/days/${day}`, "PUT", { status: "completed" })).status, 403);
-  assert.equal((await api("accountant", `/people/${ids.rep}/days/${day}`, "PUT", { status: "completed" })).status, 403);
+  // owner, 2026-12-02: the accountant records the timesheet (the old rule refused her)
+  assert.equal((await api("accountant", `/people/${ids.rep}/days/${day}`, "PUT", { status: "completed" })).status, 200);
   assert.equal((await api("director", `/people/${ids.rep}/days/${day}`, "PUT", { status: "bogus" })).status, 400);
   assert.equal((await api("director", `/people/${ids.rep}/days/${day}`, "PUT", { status: "completed", note: "approved for 2 visits only" })).status, 200);
   assert.equal((await api("director", `/people/${ids.boss}/days/${day}`, "PUT", { status: "completed" })).status, 403, "a boss does not mark their own days");
   const pay = (await api("rep", `/people/${ids.rep}/pay?month=2026-10`)).data;
   assert.equal(pay.days.find((d) => d.date === day).state, "paid");
   assert.equal(pay.can_mark, false);
+  assert.equal(pay.mark_block, "own", "the day sheet says why");
   assert.equal((await api("director", `/people/${ids.rep}/pay?month=2026-10`)).data.can_mark, true);
+  assert.equal((await api("accountant", `/people/${ids.rep}/pay?month=2026-10`)).data.can_mark, true);
   assert.equal((await api("director", `/people/${ids.rep}/days/${day}`, "PUT", { status: null })).status, 200);
   assert.equal((await api("admin", `/people/${ids.rep}/pay?month=2026-10`)).data.days.find((d) => d.date === day).mark, null);
 });

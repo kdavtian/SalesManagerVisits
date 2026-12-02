@@ -9834,16 +9834,6 @@ input.ghost-active::placeholder { color: var(--text-dim); opacity: 0.75; }
 .st-list { display: flex; flex-direction: column; gap: 6px; }
 .st-field { display: flex; flex-direction: column; gap: 6px; font-size: 0.9rem; }
 .st-field input, .st-field select { display: block; width: 100%; padding: 11px 12px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); color: var(--text); font-size: 0.95rem; }
-.st-day-ok { border-color: var(--success); background: color-mix(in srgb, var(--success) 14%, var(--bg-card)); }
-.st-day-bad { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--bg-card)); }
-.st-day-off-paid { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg-card)); }
-.st-day-off-unpaid { border-color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, var(--bg-card)); }
-.st-day-future { color: var(--text-dim); }
-.st-day-none { opacity: 0.4; }
-.st-dot-ok { background: var(--success); border-color: var(--success); }
-.st-dot-bad { background: var(--danger); border-color: var(--danger); }
-.st-dot-off-paid { background: var(--accent); border-color: var(--accent); }
-.st-dot-off-unpaid { background: var(--warning); border-color: var(--warning); }
 
 /* Visit marks (owner, 2026-10-24): overdue = amber "!" in a 16 px badge, never visited = red "!!" in an 18 px badge (owner, 2026-10-24; kept on 2026-10-26 after trying the swapped pair in 1.418.0); the map pins and the plan lists use the
    same colours (tokens --map-overdue / --map-never in map-marker-system.css). */
