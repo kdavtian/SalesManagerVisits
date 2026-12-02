@@ -4,10 +4,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import ExcelJS from "exceljs";
-import { startTestServer, stopTestServer, cleanupAll, createUser, apiRequest, loginAs, testBaseUrl } from "./helpers.js";
+import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, testBaseUrl } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { computeMonthPay, marksOf } from "../../src/money/payroll.js";
-import { unpaidDaysOf, cellCode, MAX_BULK_MARKS } from "../../src/team/staffTimesheet.js";
+import { cellCode, MAX_BULK_MARKS } from "../../src/team/staffTimesheet.js";
 
 const OCT = "2026-10"; // a past month: Sundays 4, 11, 18, 25; 27 working days
 let cookies = {};
@@ -65,11 +65,10 @@ test("the grid: every day of the month, one row per person on the Payroll list, 
   for (const row of mine) {
     const pay = (await api("accountant", `/people/${row.id}/pay?month=${OCT}`)).data;
     const list = payroll.find((r) => r.id === row.id);
-    for (const k of ["paid_days", "extra_days", "unchecked_days", "total", "paid", "balance", "working_days", "daily_rate"]) {
+    for (const k of ["paid_days", "extra_days", "unpaid_days", "unchecked_days", "total", "paid", "balance", "working_days", "daily_rate"]) {
       assert.equal(row[k], pay[k], `${row.name} ${k}`);
       assert.equal(row[k], list[k], `${row.name} ${k} = the Payroll list`);
     }
-    assert.equal(row.unpaid_days, unpaidDaysOf(pay.days));
     assert.equal(row.days.length, 31);
     row.days.forEach((d, i) => {
       assert.equal(d.state, pay.days[i].state, `${row.name} ${d.date}`);
@@ -84,6 +83,7 @@ test("the grid: every day of the month, one row per person on the Payroll list, 
     OCT, { today: g.today, holidays: new Set(), marks: await marksOf(ids.rep, OCT) }
   );
   assert.equal(rep.paid_days, direct.paid_days);
+  assert.equal(rep.unpaid_days, direct.unpaid_days, "the grid's unpaid days are payroll's own count");
   assert.equal(rep.total, direct.total);
   assert.equal(rep.unpaid_days, 1.5, "sick 1 + half day 0.5");
   assert.equal(rep.extra_days, 1);
@@ -208,20 +208,103 @@ test("bulk is one transaction: a failure in the middle leaves no mark and no log
   }
 });
 
-test("confirm the not-checked days as worked: every past unmarked working day becomes 'worked', a day marked meanwhile is not overwritten", async () => {
-  const before = (await grid("accountant")).rows.find((r) => r.id === ids.rep2);
-  const open = before.days.filter((d) => d.checked === false);
-  assert.equal(open.length, before.unchecked_days);
-  assert.ok(open.length > 20);
-  // somebody marks one of them after the grid was loaded
-  await api("director", `/people/${ids.rep2}/days/${open[0].date}`, "PUT", { status: "unpaid" });
-  const r = await bulk("accountant", open.map((d) => ({ staff_id: ids.rep2, day: d.date, status: "completed" })), { only_unmarked: true });
-  assert.equal(r.data.applied, open.length - 1);
-  assert.deepEqual(r.data.skipped, [{ staff_id: ids.rep2, day: open[0].date, reason: "already_marked" }]);
-  assert.equal((await markOf(ids.rep2, open[0].date)).status, "unpaid", "the boss's mark stays");
-  const after = (await grid("accountant")).rows.find((r) => r.id === ids.rep2);
-  assert.equal(after.unchecked_days, 0);
-  assert.equal(after.paid_days, before.paid_days - 1, "auto-paid days confirmed: the same pay, minus the day marked absent");
+test("bulk: a mark without a status is refused (only an explicit null clears the day)", async () => {
+  await api("accountant", `/people/${ids.rep2}/days/2026-10-15`, "PUT", { status: "vacation" });
+  const r = await bulk("accountant", [{ staff_id: ids.rep2, day: "2026-10-15" }, { staff_id: ids.rep2, day: "2026-10-16", note: "only a note" }]);
+  assert.equal(r.status, 200);
+  assert.equal(r.data.applied, 0);
+  assert.deepEqual(r.data.skipped.map((x) => `${x.day}:${x.reason}`), ["2026-10-15:unknown_status", "2026-10-16:unknown_status"]);
+  assert.equal((await markOf(ids.rep2, "2026-10-15")).status, "vacation", "not cleared");
+  assert.equal((await bulk("accountant", [{ staff_id: ids.rep2, day: "2026-10-15", status: null }])).data.applied, 1);
+  assert.equal(await markOf(ids.rep2, "2026-10-15"), null);
+});
+
+// A mark written by somebody else WHILE the bulk request runs: an uncommitted row of another connection that the request has to wait for.
+async function whileAnotherMarks(staffId, day, status, request) {
+  const other = await pool.connect();
+  try {
+    await other.query("BEGIN");
+    await other.query("INSERT INTO staff_days (staff_id, day, status) VALUES ($1, $2, $3)", [staffId, day, status]);
+    const pending = request();
+    // wait until the request is blocked on that row, then let the other mark commit
+    for (let i = 0; i < 100; i++) {
+      const { rows } = await pool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+      if (rows[0].n > 0) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await other.query("COMMIT");
+    return await pending;
+  } finally {
+    other.release();
+  }
+}
+
+test("only_unmarked never overwrites a mark made while the request runs; a plain mark writes over it and logs what was there", async () => {
+  const r = await whileAnotherMarks(ids.rep2, "2026-10-19", "sick", () =>
+    bulk("accountant", [{ staff_id: ids.rep2, day: "2026-10-19", status: "completed" }, { staff_id: ids.rep2, day: "2026-10-20", status: "completed" }], { only_unmarked: true })
+  );
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.applied, 1);
+  assert.deepEqual(r.data.skipped, [{ staff_id: ids.rep2, day: "2026-10-19", reason: "already_marked" }]);
+  assert.equal((await markOf(ids.rep2, "2026-10-19")).status, "sick", "the other mark stays");
+  const logged = await pool.query("SELECT count(*)::int AS n FROM staff_audit WHERE staff_id = $1 AND action = 'day_marked' AND after->>'day' = '2026-10-19'", [ids.rep2]);
+  assert.equal(logged.rows[0].n, 0, "nothing logged for the day not written");
+  const plain = await whileAnotherMarks(ids.rep2, "2026-10-21", "sick", () => bulk("accountant", [{ staff_id: ids.rep2, day: "2026-10-21", status: "vacation" }]));
+  assert.equal(plain.data.applied, 1);
+  assert.equal((await markOf(ids.rep2, "2026-10-21")).status, "vacation");
+  const { rows } = await pool.query("SELECT before, after FROM staff_audit WHERE staff_id = $1 AND action = 'day_marked' ORDER BY id DESC LIMIT 1", [ids.rep2]);
+  assert.deepEqual([rows[0].before?.status, rows[0].after.status], ["sick", "vacation"], "the log has the mark it replaced");
+  for (const d of ["2026-10-19", "2026-10-20", "2026-10-21"]) await api("accountant", `/people/${ids.rep2}/days/${d}`, "PUT", { status: null });
+});
+
+test("confirm the not-checked days: each becomes what the automatic rule decided (worked / absent), pay does not change; a day marked meanwhile is not overwritten", async () => {
+  // a visit-based rep with an approved plan of two customers on the 7th, none visited: below the plan, the rule does not pay that day
+  const u = await createUser("sales_manager");
+  const vb = (await api("admin", "/people", "POST", { name: "ITest GR Visit Rep", position: "GridIT VB", kind: "rep", reports_to: ids.boss, user_id: u.id, start_date: "2025-01-01", fixed_salary_amd: 270000, visit_based: true })).data.id;
+  const c1 = (await createCustomer({ created_by: u.id, assigned_manager_id: u.id })).id;
+  const c2 = (await createCustomer({ created_by: u.id, assigned_manager_id: u.id })).id;
+  await pool.query("INSERT INTO visit_plans (user_id, plan_date, customer_ids, status, created_by) VALUES ($1, '2026-10-07', $2, 'approved', $1)", [u.id, [c1, c2]]);
+  try {
+    const g0 = await grid("accountant");
+    const vb0 = g0.rows.find((r) => r.id === vb);
+    const rep20 = g0.rows.find((r) => r.id === ids.rep2);
+    assert.equal(vb0.days[6].state, "unpaid", "the 7th: below the visit plan");
+    assert.equal(vb0.days[6].checked, false, "and nobody checked it");
+    assert.equal(vb0.unpaid_days, 1);
+    const open = (row) => row.days.filter((d) => d.checked === false);
+    assert.equal(open(vb0).length, vb0.unchecked_days);
+    assert.ok(open(rep20).length > 20);
+    // somebody marks one of rep2's after the grid was loaded
+    await api("director", `/people/${ids.rep2}/days/${open(rep20)[0].date}`, "PUT", { status: "unpaid" });
+    const marks = [...open(vb0), ...open(rep20)].map((d, i) => ({ staff_id: i < open(vb0).length ? vb : ids.rep2, day: d.date }));
+    marks.push({ staff_id: vb, day: "2026-10-04" }); // a Sunday: not a not-checked day
+    // a stale status sent by an old screen is ignored: the kind is the rule's
+    marks[0] = { ...marks[0], status: "completed" };
+    const r = await bulk("accountant", marks, { confirm_unchecked: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.applied, open(vb0).length + open(rep20).length - 1);
+    assert.deepEqual(r.data.confirmed, { completed: r.data.applied - 1, unpaid: 1 });
+    assert.deepEqual(r.data.skipped, [{ staff_id: ids.rep2, day: open(rep20)[0].date, reason: "already_marked" }, { staff_id: vb, day: "2026-10-04", reason: "already_checked" }]);
+    assert.equal((await markOf(ids.rep2, open(rep20)[0].date)).status, "unpaid", "the boss's mark stays");
+    assert.equal((await markOf(vb, "2026-10-07")).status, "unpaid", "the below-plan day is confirmed as absent, not as worked");
+    assert.equal((await markOf(vb, "2026-10-08")).status, "completed");
+    const g1 = await grid("accountant");
+    const vb1 = g1.rows.find((r) => r.id === vb);
+    const rep21 = g1.rows.find((r) => r.id === ids.rep2);
+    assert.equal(vb1.unchecked_days, 0);
+    assert.equal(rep21.unchecked_days, 0);
+    for (const k of ["total", "paid_days", "unpaid_days", "day_pay", "balance"]) assert.equal(vb1[k], vb0[k], `the visit-based rep's ${k} is the same before and after`);
+    assert.equal(vb1.days[6].state, "unpaid");
+    assert.equal(rep21.paid_days, rep20.paid_days - 1, "rep2: the same pay, minus the day the boss marked absent");
+    // again: nothing left to confirm
+    const again = await bulk("accountant", marks, { confirm_unchecked: true });
+    assert.equal(again.data.applied, 0);
+    assert.ok(again.data.skipped.every((x) => ["already_marked", "already_checked"].includes(x.reason)));
+  } finally {
+    await pool.query("DELETE FROM visit_plans WHERE user_id = $1", [u.id]);
+    await pool.query("DELETE FROM staff_audit WHERE staff_id = $1", [vb]);
+    await pool.query("DELETE FROM staff_members WHERE id = $1", [vb]);
+  }
 });
 
 test("the one-day mark refuses a day outside the start / end dates too (clearing stays allowed)", async () => {
@@ -259,6 +342,10 @@ test("the .xlsx: the accountant gets the month with Armenian codes and totals; a
   assert.equal(day(9), "Ա*", "a past day nobody checked, paid by the rule");
   const g = (await grid("accountant")).rows.find((r) => r.id === ids.rep);
   assert.equal(repRow.getCell(2 + 31 + 1).value, g.paid_days + g.extra_days);
+  // day counts are General (Excel shows 22 / 21.5, never "22."), money "#,##0"
+  for (const i of [1, 2, 3]) assert.ok([undefined, "General"].includes(repRow.getCell(2 + 31 + i).numFmt), `day total ${i}: ${repRow.getCell(2 + 31 + i).numFmt}`);
+  assert.equal(repRow.getCell(2 + 31 + 2).value, 1.5, "sick 1 + half day 0.5");
+  assert.equal(repRow.getCell(2 + 31 + 4).numFmt, "#,##0");
   assert.equal(repRow.getCell(2 + 31 + 4).value, g.total);
   assert.equal(repRow.getCell(2 + 31 + 5).value, g.balance);
   // the codes the file uses for each kind

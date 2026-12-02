@@ -160,13 +160,14 @@ export async function renderTimesheetGrid(host, { month, navigate }) {
   const selectedCells = () => [...sel].map((k) => k.split(":").map(Number)).map(([r, c]) => ({ r, c, row: g.rows[r], d: g.rows[r].days[c], off: g.days[c].off }));
 
   // A short confirmation with how many days change, then one request; the toast says how many were marked and skipped.
-  function confirmAndSend({ title, marks, skipped, onlyUnmarked = false }) {
+  // `body` (optional): the request without `marks`; `message`: the bold line (default "N days will change").
+  function confirmAndSend({ title, marks, skipped, body = {}, message = null }) {
     if (!marks.length) {
       showToast(skipped ? fill("ts_done_msg", { a: 0, s: skipped }) : t("ts_nothing"));
       return;
     }
     const overlay = openSheet(`<h2>${escapeHtml(title)}</h2>
-      <p class="ts-confirm-n"><strong>${escapeHtml(fill("ts_will_change", { n: marks.length }))}</strong></p>
+      <p class="ts-confirm-n"><strong>${escapeHtml(message ?? fill("ts_will_change", { n: marks.length }))}</strong></p>
       ${skipped ? `<p class="muted st-small">${escapeHtml(fill("ts_will_skip", { n: skipped }))}</p>` : ""}
       <p class="form-error" id="ts-send-error" hidden></p>
       <div class="sheet-actions"><button type="button" class="btn" id="ts-send-cancel">${t("cancel")}</button><button type="button" class="btn btn-primary" id="ts-send">${escapeHtml(t("ts_apply"))}</button></div>`);
@@ -174,7 +175,7 @@ export async function renderTimesheetGrid(host, { month, navigate }) {
     overlay.querySelector("#ts-send").addEventListener("click", async (e) => {
       e.target.disabled = true;
       try {
-        const out = await api.markStaffDaysBulk({ month, marks, only_unmarked: onlyUnmarked });
+        const out = await api.markStaffDaysBulk({ month, marks, ...body });
         overlay.remove();
         sel.clear();
         showToast(fill("ts_done_msg", { a: out.applied, s: skipped + out.skipped.length }));
@@ -189,16 +190,23 @@ export async function renderTimesheetGrid(host, { month, navigate }) {
     });
   }
 
-  // "Confirm the not-checked days as worked": of the selection, or of every row this user marks when nothing is selected.
+  // "Confirm the not-checked days": of the selection, or of every row this user marks when nothing is selected. Each such day is stored as
+  // the automatic rule decided it (worked where it pays, absent where it does not), so pay does not change. The server decides the kind
+  // again when it writes (payroll.js, never this grid); the counts here are only the preview.
   function confirmUnchecked(cells) {
     let skipped = 0;
+    let worked = 0;
     const marks = [];
     for (const { row, d } of cells) {
       if (d.checked !== false) continue;
       if (!row.can_mark) skipped++;
-      else marks.push({ staff_id: row.id, day: d.date, status: "completed" });
+      else {
+        marks.push({ staff_id: row.id, day: d.date });
+        if (d.state === "paid") worked++;
+      }
     }
-    confirmAndSend({ title: t("ts_confirm_unchecked"), marks, skipped, onlyUnmarked: true });
+    const message = fill("ts_confirm_will", { n: marks.length, k: worked, u: marks.length - worked });
+    confirmAndSend({ title: t("ts_confirm_unchecked"), marks, skipped, body: { confirm_unchecked: true }, message });
   }
   const allCells = () => g.rows.flatMap((row, r) => row.days.map((d, c) => ({ r, c, row, d, off: g.days[c].off })));
 

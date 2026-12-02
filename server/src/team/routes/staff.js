@@ -360,6 +360,8 @@ staffRouter.get("/timesheet.xlsx", async (req, res) => {
 
 // Many days at once: { month, marks: [{ staff_id, day, status | null, note?, clear_note? }], only_unmarked? }. Each mark is checked like the
 // one-day PUT; the allowed ones are written in ONE transaction (one staff_audit line per changed day), the rest come back with the reason.
+// { month, marks: [{ staff_id, day }], confirm_unchecked: true }: "confirm the not-checked days" -- each such day is stored as the automatic
+// rule decides it now (worked / absent, payroll.js), so pay does not change (staffTimesheet.js applyBulkMarks).
 staffRouter.post("/days/bulk", async (req, res) => {
   const month = String(req.body?.month ?? "");
   const marks = req.body?.marks;
@@ -373,7 +375,8 @@ staffRouter.post("/days/bulk", async (req, res) => {
     canMark: (id) => canMarkFor(req.user, scope, id),
     blockOf: (id) => markBlock(req.user, scope, id),
   };
-  res.json(await applyBulkMarks({ month, marks, onlyUnmarked: req.body?.only_unmarked === true, actor: req.user, who }));
+  const confirmUnchecked = req.body?.confirm_unchecked === true;
+  res.json(await applyBulkMarks({ month, marks, onlyUnmarked: req.body?.only_unmarked === true, confirmUnchecked, today: yerevanToday(), actor: req.user, who }));
 });
 
 // Premiums, bonuses, deductions.

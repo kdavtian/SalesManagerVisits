@@ -1,7 +1,7 @@
 import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 
 // The team timesheet grid (owner, 2026-12-02: "like the old Excel Tabel"). At 390 px in Armenian the accountant opens Payroll -> Grid, marks
-// one day in the day sheet, selects three days and makes them Vacation, confirms a row's not-checked days, and sees the totals change; a boss's
+// one day in the day sheet, selects three days and makes them Vacation, confirms a row's not-checked days as they are, and sees the totals change; a boss's
 // own row is read-only and says why; at 1440 the whole month fits, a drag selects a block; the print page fits A4 landscape.
 // SHOTS_DIR=<dir> saves timesheet-grid-390.png, timesheet-grid-select-390.png, timesheet-grid-320.png, timesheet-grid-desktop.png,
 // timesheet-grid-print.png.
@@ -97,9 +97,10 @@ test("390 px: the accountant marks a day, a selection, a row's not-checked days;
   await page.locator('#ts-bar [data-bar="clear"]').click(); // and leave Select mode
   await expect(page.locator("#ts-bar")).toBeHidden();
 
-  // a row's not-checked days -> worked, after a short confirmation with the count
+  // a row's not-checked days confirmed as they are (all paid by the rule here: worked), after a short confirmation with the count
+  await expect(page.locator("#ts-confirm-all")).toHaveText("Հաստատել չստուգվածները");
   await row(page, people.a).locator("[data-confirm-row]").click();
-  await expect(page.locator(".ts-confirm-n")).toContainText("Կփոխվի 24 օր");
+  await expect(page.locator(".ts-confirm-n")).toContainText("Կհաստատվի 24 օր այնպես, ինչպես հիմա է (24՝ աշխատած, 0՝ չվճարվող)");
   await page.locator("#ts-send").click();
   await expect(totals(page, people.a).nth(2)).toHaveText("");
   await expect(cell(page, people.a, 2)).toHaveClass(/st-day-ok/);

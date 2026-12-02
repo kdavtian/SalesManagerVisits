@@ -492,7 +492,17 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
   }
 
   async function paint() {
-    if (!people.length) await loadPeople().catch(() => {});
+    if (!people.length) {
+      try {
+        await loadPeople();
+      } catch (err) {
+        // Payroll works without the list (it only decides whether List | Grid is offered); People / Structure / Rules show the error
+        if (st.tab !== "pay") {
+          body.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
+          return;
+        }
+      }
+    }
     if (st.tab === "pay") return paintPay();
     if (st.tab === "people") return paintPeople();
     if (st.tab === "tree") return paintTree();

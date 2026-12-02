@@ -44,12 +44,14 @@ export function checkDayKind({ day, status, holidays, person, sundayWorked = fal
 }
 
 // Sets / changes / clears one day and logs it in staff_audit (day_marked) in the caller's transaction. note: a string sets it, null clears
-// it, undefined keeps it. Returns true when something changed (the same kind and note again change nothing and log nothing).
-export async function writeDayMark(db, { staffId, staffName, day, status, note, actor }) {
-  const { before, after } = await setDayMark(staffId, day, status, { note, actorId: actor.id, db });
-  if (JSON.stringify(before) === JSON.stringify(after)) return false;
+// it, undefined keeps it. Returns "changed", "unchanged" (the same kind and note again change nothing and log nothing) or "conflict" (with
+// `known` null or `insertOnly`: somebody marked the day meanwhile; nothing written, nothing logged). known / insertOnly: setDayMark.
+export async function writeDayMark(db, { staffId, staffName, day, status, note, actor, known, insertOnly = false }) {
+  const { before, after, conflict } = await setDayMark(staffId, day, status, { note, actorId: actor.id, db, known, insertOnly });
+  if (conflict) return "conflict";
+  if (JSON.stringify(before) === JSON.stringify(after)) return "unchanged";
   await logStaffChange(db, { staffId, staffName, action: "day_marked", before: before && { day, ...before }, after: after && { day, ...after }, actor });
-  return true;
+  return "changed";
 }
 
 const cleanNote = (m) => {
@@ -58,17 +60,36 @@ const cleanNote = (m) => {
   return text || undefined; // missing / empty keeps the note there, as the one-day PUT
 };
 
+// "Confirm the not-checked days" (owner review, 2026-12-02): a past working day nobody marked is stored as what the automatic rule decided
+// for it -- "worked" where payroll.js pays it, "absent" where it does not (a visit-based person below the visit plan) -- so confirming
+// never changes anybody's pay. The rule is payroll.js payForStaff itself, run when the request is applied (never the grid the screen had);
+// a mark made after that is safe too: the day is only INSERTed.
+const CONFIRM_AS = { paid: "completed", unpaid: "unpaid" };
+async function ruleStatesOf(people, month, today) {
+  const [settings, holidays, lines, history] = await Promise.all([getStaffSettings(), holidaysOf(month), salaryLines(), payHistoryOf(people.map((p) => p.id))]);
+  const out = new Map(); // "id:day" -> the day as payroll computes it
+  await mapLimited(people, 6, async (p) => {
+    const pay = await payForStaff(p, month, { settings, holidays, today, lines, history });
+    for (const d of pay.days) out.set(`${p.id}:${d.date}`, d);
+  });
+  return out;
+}
+
 /**
  * Many marks of one month in ONE transaction: every mark is checked like the one-day PUT (the person visible and markable by this user, a
  * real day of `month`, the kind allowed that day, inside the start / end dates); the allowed ones are written with one staff_audit line per
- * changed day, the others come back in `skipped` with the reason. A mark equal to what is there changes nothing (`unchanged`).
- * onlyUnmarked: a day that has any mark now is skipped ("already_marked"): "confirm the not-checked days" never overwrites a mark somebody
- * made after the grid was loaded.
+ * changed day, the others come back in `skipped` with the reason. A mark equal to what is there changes nothing (`unchanged`). Every mark
+ * names its `status` (null clears the day); a mark without one is skipped ("unknown_status"), never read as "clear".
+ * onlyUnmarked: a day that has any mark is skipped ("already_marked"), also one marked by somebody else while this request runs (the day is
+ * only INSERTed): "confirm" never overwrites a mark made after the grid was loaded.
+ * confirmUnchecked (implies onlyUnmarked): the marks name only the days ({ staff_id, day }); each not-checked day is stored as the rule
+ * decided it (CONFIRM_AS), a day that is not "not checked" now is skipped ("already_checked"). `confirmed` counts what each became.
  * @param who { people: Map(id -> staff row), canMark(id), blockOf(id) -> "own" | "not_boss" }
  */
-export async function applyBulkMarks({ month, marks, onlyUnmarked = false, actor, who }) {
+export async function applyBulkMarks({ month, marks, onlyUnmarked = false, confirmUnchecked = false, today, actor, who }) {
   const b = monthBounds(month);
   const holidays = await holidaysOf(month);
+  const insertOnly = onlyUnmarked || confirmUnchecked;
   const skipped = [];
   const todo = [];
   const seen = new Set();
@@ -83,40 +104,52 @@ export async function applyBulkMarks({ month, marks, onlyUnmarked = false, actor
     const key = `${staffId}:${day}`;
     if (seen.has(key)) { skip("duplicate"); continue; }
     seen.add(key);
-    const status = m.status === undefined ? null : m.status;
-    const rule = checkDayKind({ day, status, holidays, person });
+    if (confirmUnchecked) { todo.push({ staffId, day, person, name: person.name }); continue; } // the kind is the rule's, at apply time
+    if (!m || typeof m !== "object" || !Object.hasOwn(m, "status")) { skip("unknown_status"); continue; }
+    const rule = checkDayKind({ day, status: m.status, holidays, person });
     if (rule.reason) { skip(rule.reason); continue; }
     todo.push({ staffId, day, status: rule.status, note: cleanNote(m), name: person.name });
   }
   let applied = 0;
   let unchanged = 0;
+  const confirmed = { completed: 0, unpaid: 0 };
+  const rule = confirmUnchecked && todo.length ? await ruleStatesOf([...new Map(todo.map((x) => [x.staffId, x.person])).values()], month, today) : null;
   if (todo.length) {
     await inTransaction(async (db) => {
-      // what is there now, locked for the rest of the transaction (one query for the whole list)
+      // what is there now, locked for the rest of the transaction (one query for the whole list); setDayMark does not read it again
       const { rows } = await db.query(
         `SELECT d.staff_id, d.day::text AS day, d.status, d.note FROM staff_days d
          JOIN unnest($1::int[], $2::date[]) AS k(staff_id, day) ON k.staff_id = d.staff_id AND k.day = d.day FOR UPDATE OF d`,
         [todo.map((x) => x.staffId), todo.map((x) => x.day)]
       );
-      const now = new Map(rows.map((r) => [`${r.staff_id}:${r.day}`, r]));
+      const now = new Map(rows.map((r) => [`${r.staff_id}:${r.day}`, { status: r.status, note: r.note ?? null }]));
       for (const x of todo) {
         const cur = now.get(`${x.staffId}:${x.day}`) ?? null;
-        if (onlyUnmarked && cur) { skipped.push({ staff_id: x.staffId, day: x.day, reason: "already_marked" }); continue; }
-        const same = x.status === null ? !cur : cur && cur.status === x.status && (x.note === undefined || (cur.note ?? null) === x.note);
+        if (insertOnly && cur) { skipped.push({ staff_id: x.staffId, day: x.day, reason: "already_marked" }); continue; }
+        if (confirmUnchecked) {
+          const d = rule.get(`${x.staffId}:${x.day}`);
+          x.status = d && d.checked === false && !d.mark ? CONFIRM_AS[d.state] : undefined;
+          const ok = x.status && checkDayKind({ day: x.day, status: x.status, holidays, person: x.person }).status === x.status;
+          if (!ok) { skipped.push({ staff_id: x.staffId, day: x.day, reason: "already_checked" }); continue; }
+        }
+        const same = x.status === null ? !cur : cur && cur.status === x.status && (x.note === undefined || cur.note === x.note);
         if (same) { unchanged++; continue; }
-        if (await writeDayMark(db, { staffId: x.staffId, staffName: x.name, day: x.day, status: x.status, note: x.note, actor })) applied++;
-        else unchanged++;
+        let out = await writeDayMark(db, { staffId: x.staffId, staffName: x.name, day: x.day, status: x.status, note: x.note, actor, known: cur, insertOnly });
+        // no row when read, one now: somebody marked the day meanwhile. "Only unmarked" leaves it; a plain mark is written over it as the
+        // one-day PUT would (read and locked this time, so the log line has what was there)
+        if (out === "conflict" && !insertOnly) out = await writeDayMark(db, { staffId: x.staffId, staffName: x.name, day: x.day, status: x.status, note: x.note, actor });
+        if (out === "conflict") skipped.push({ staff_id: x.staffId, day: x.day, reason: "already_marked" });
+        else if (out === "changed") {
+          applied++;
+          if (confirmUnchecked) confirmed[x.status]++;
+        } else unchanged++;
       }
     });
   }
-  return { applied, unchanged, skipped };
+  return confirmUnchecked ? { applied, unchanged, skipped, confirmed } : { applied, unchanged, skipped };
 }
 
 // ---- the grid ------------------------------------------------------------------------------------------------------------------------
-// Working days not paid: absent, sick, a day off over the allowance (1 each), a half day (0.5). Days still to come are not counted.
-const UNPAID_UNITS = { unpaid: 1, sick: 1, dayoff_unpaid: 1, half: 0.5 };
-export const unpaidDaysOf = (days) => days.reduce((s, d) => s + (UNPAID_UNITS[d.state] ?? 0), 0);
-
 // A day as the grid sends it: the pay's day without the empty fields (930 cells a month); the note and who marked only for those who mark.
 function cellOf(d, withNotes) {
   const out = { date: d.date, state: d.state };
@@ -162,7 +195,7 @@ export async function buildTimesheet({ people, month, today, who }) {
     return {
       id: p.id, name: p.name, position: p.position, kind: p.kind, reports_to: p.reports_to, active: p.active, start_date: p.start_date, end_date: p.end_date,
       can_mark: canMark, mark_block: canMark ? null : who.blockOf(p.id), is_self: who.selfId === p.id,
-      working_days: pay.working_days, daily_rate: pay.daily_rate, paid_days: pay.paid_days, extra_days: pay.extra_days, unpaid_days: unpaidDaysOf(pay.days),
+      working_days: pay.working_days, daily_rate: pay.daily_rate, paid_days: pay.paid_days, extra_days: pay.extra_days, unpaid_days: pay.unpaid_days,
       unchecked_days: pay.unchecked_days, day_pay: pay.day_pay, total: pay.total, paid: pay.paid, balance: pay.balance,
       days: pay.days.map((d) => cellOf(d, canMark)),
     };
@@ -227,12 +260,13 @@ export async function timesheetWorkbook(grid) {
       cell.alignment = { horizontal: "center" };
       if (fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: fill } };
     });
-    for (let i = 0; i < TOTALS.length; i++) xr.getCell(3 + n + i).numFmt = i < 3 ? "0.#" : "#,##0";
+    // day counts stay General (22 and 21.5; "0.#" showed "22."), money with thousands separators
+    for (let i = 3; i < TOTALS.length; i++) xr.getCell(3 + n + i).numFmt = "#,##0";
   }
   const t = grid.totals;
   const foot = ws.addRow(["Ընդամենը", "", ...grid.days.map(() => ""), t.paid_days + t.extra_days, t.unpaid_days, t.unchecked_days, t.total, t.balance]);
   foot.font = { bold: true };
-  for (let i = 0; i < TOTALS.length; i++) foot.getCell(3 + n + i).numFmt = i < 3 ? "0.#" : "#,##0";
+  for (let i = 3; i < TOTALS.length; i++) foot.getCell(3 + n + i).numFmt = "#,##0";
   ws.addRow([]);
   ws.addRow(["Պայմանական նշաններ"]).font = { bold: true };
   for (const [code, label] of LEGEND) ws.addRow([code, label]);
