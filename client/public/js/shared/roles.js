@@ -680,12 +680,17 @@ export function canSetStaffRules(role) {
   return approves("staffRules", role);
 }
 // Marking the days of the timesheet (owner, 2026-12-02: "the accountant should be able to record the time table so that she pays the salary"):
-// admin, the CEO and the accountant mark anybody's days; a boss marks the days of the people below them (not their own).
+// admin, the CEO and the accountant mark anybody's days; a boss marks the days of the people below them. Nobody marks their OWN days except
+// admin and the CEO (review, 2026-12-02: the accountant pays the salaries, so her own days are marked by admin / the CEO).
 export function marksAnyStaffDay(role) {
   return role === "admin" || role === "ceo" || role === "accountant";
 }
-/** May `role` mark this person's days? `isBossOf` = the user is above the person in the tree. */
-export function canMarkStaffDays(role, { isBossOf = false } = {}) {
+export function marksOwnStaffDays(role) {
+  return role === "admin" || role === "ceo";
+}
+/** May `role` mark this person's days? `isBossOf` = the user is above the person in the tree; `isSelf` = it is the user's own row. */
+export function canMarkStaffDays(role, { isBossOf = false, isSelf = false } = {}) {
+  if (isSelf) return marksOwnStaffDays(role);
   return marksAnyStaffDay(role) || isBossOf === true;
 }
 // The pay history of a person (plan 1.8, owner 2026-11-29): every pay-setting change and premium / bonus / deduction, who and when.

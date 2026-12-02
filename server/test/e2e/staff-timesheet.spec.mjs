@@ -3,7 +3,10 @@ import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 // Owner, 2026-12-02: the accountant records the timesheet. At 390 px in Armenian: she opens a person's October, marks Sick / Vacation /
 // Half day / work on a Sunday (and the other kinds), every kind gets its own colour (computed, so a stylesheet-order bug that painted every
 // day white cannot come back), a note stays when the kind changes, and the payroll list counts the days nobody checked.
-// SHOTS_DIR=<dir> saves timesheet-calendar-390.png, timesheet-day-sheet-390.png, timesheet-payroll-390.png, timesheet-calendar-320.png.
+// Review fixes (2026-12-02): a Sunday is stored as the explicit "extra", an emptied note is cleared on purpose, every mark is in admin's History,
+// the accountant cannot mark her own days, and the pay form chooses from which month a new salary applies.
+// SHOTS_DIR=<dir> saves timesheet-calendar-390.png, timesheet-day-sheet-390.png, timesheet-payroll-390.png, timesheet-calendar-320.png,
+// timesheet-history-390.png, timesheet-own-days-390.png, timesheet-salary-form-390.png.
 test.use({ viewport: { width: 390, height: 844 } });
 test.describe.configure({ mode: "serial" });
 const SHOTS = process.env.SHOTS_DIR;
@@ -13,6 +16,7 @@ test.beforeAll(async () => {
   await pool.query("DELETE FROM staff_members WHERE position LIKE 'E2E TS %'");
 });
 test.afterAll(async () => {
+  await pool.query("DELETE FROM staff_audit WHERE staff_id IN (SELECT id FROM staff_members WHERE position LIKE 'E2E TS %')");
   await pool.query("DELETE FROM staff_members WHERE position LIKE 'E2E TS %'");
 });
 
@@ -55,8 +59,9 @@ test("accountant marks every day kind, sees each colour and the kept note; payro
   // a Sunday offers only "worked" and pays one extra day
   await day("04").click();
   await expect(page.locator(".sheet .st-kind")).toHaveCount(1);
-  await page.locator('.sheet [data-status="completed"]').click();
+  await page.locator('.sheet [data-status="extra"]').click();
   await expect(day("04")).toHaveClass(/st-day-extra/);
+  expect((await pool.query("SELECT status FROM staff_days WHERE staff_id = $1 AND day = $2", [p.id, `${MONTH}-04`])).rows[0].status).toBe("extra");
   await mark("05", "dayoff");
   await mark("06", "dayoff"); // over the allowance of 1
   await mark("07", "birthday_off");
@@ -79,6 +84,10 @@ test("accountant marks every day kind, sees each colour and the kept note; payro
   await day("01").click();
   await expect(page.locator("#st-day-note")).toHaveValue("Գրիպ");
   await page.locator("#st-day-close").click();
+  // emptying the field clears the note (sent as clear_note: an empty note alone keeps it, for older phones)
+  await mark("10", "completed", "Ստուգված");
+  await mark("10", "completed", "");
+  expect((await pool.query("SELECT note FROM staff_days WHERE staff_id = $1 AND day = $2", [p.id, `${MONTH}-10`])).rows[0].note).toBe(null);
 
   // every kind has its own colour (computed: the stylesheet order is part of what is tested)
   const bg = async (d) => day(d).evaluate((el) => getComputedStyle(el).backgroundColor);
@@ -118,6 +127,64 @@ test("accountant marks every day kind, sees each colour and the kept note; payro
   await expect(row).toBeVisible({ timeout: 15000 });
   await expect(row.locator(".st-row-unchecked")).toContainText("19 չստուգված օր");
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/timesheet-payroll-390.png` });
+});
+
+test("admin sees every day mark in the person's History", async ({ page, fixtures }) => {
+  await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+  const admin = await fixtures.createUser("admin");
+  const { rows: [p] } = await pool.query("SELECT id FROM staff_members WHERE position = 'E2E TS SM'");
+  await loginViaUi(page, admin.email);
+  await page.goto(`/#/staff/${p.id}?month=${MONTH}`);
+  await expect(page.locator(".st-cal")).toBeVisible({ timeout: 15000 });
+  await page.locator("#st-history").click();
+  const marks = page.locator('.st-hist-item[data-action="day_marked"]');
+  await expect(marks.first()).toBeVisible({ timeout: 15000 });
+  expect(await marks.count()).toBeGreaterThanOrEqual(12);
+  await expect(marks.first()).toContainText("Օրվա նշումը փոխվել է");
+  await expect(page.locator(".st-hist-item", { hasText: "Գրիպ" }).first()).toBeVisible();
+  if (SHOTS) await page.waitForTimeout(400), await page.screenshot({ path: `${SHOTS}/timesheet-history-390.png` });
+});
+
+test("the accountant does not mark her own days: the sheet says who does", async ({ page, fixtures }) => {
+  await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+  const acc = await fixtures.createUser("accountant");
+  const { rows: [p] } = await pool.query(
+    "INSERT INTO staff_members (name, position, kind, fixed_salary_amd, start_date, user_id) VALUES ('E2E Հաշվապահ Անձ', 'E2E TS ACC', 'office', 250000, '2025-01-01', $1) RETURNING id",
+    [acc.id]
+  );
+  await loginViaUi(page, acc.email);
+  await page.goto(`/#/staff/${p.id}?month=${MONTH}`);
+  await expect(page.locator(".st-cal")).toBeVisible({ timeout: 15000 });
+  await page.locator(`.st-day[data-day="${MONTH}-09"]`).click();
+  await expect(page.locator(".st-mark-block")).toContainText("ադմինը");
+  await expect(page.locator(".sheet [data-status]")).toHaveCount(0);
+  if (SHOTS) await page.waitForTimeout(400), await page.screenshot({ path: `${SHOTS}/timesheet-own-days-390.png` });
+});
+
+test("the pay form applies a new salary from last month when chosen", async ({ page, fixtures }) => {
+  await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+  const acc = await fixtures.createUser("accountant");
+  const { rows: [p] } = await pool.query(
+    "INSERT INTO staff_members (name, position, kind, fixed_salary_amd, start_date) VALUES ('E2E Վարձ Փոխվող', 'E2E TS PAY', 'office', 250000, '2025-01-01') RETURNING id"
+  );
+  const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Yerevan" }));
+  const last = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const lastMonth = `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, "0")}`;
+  await loginViaUi(page, acc.email);
+  await page.goto("/#/staff");
+  await page.locator('[data-tab="people"]').click();
+  await page.locator("[data-edit]", { hasText: "E2E Վարձ Փոխվող" }).click();
+  await expect(page.locator("#st-form")).toBeVisible();
+  const sel = page.locator('#st-form [name="effective_from"]');
+  await expect(sel.locator("option")).toHaveCount(2);
+  await expect(sel.locator("option").nth(1)).toContainText("Նախորդ ամսից");
+  await page.locator('#st-form [name="fixed_salary_amd"]').fill("280,000");
+  await sel.selectOption(lastMonth);
+  if (SHOTS) await sel.scrollIntoViewIfNeeded(), await page.waitForTimeout(300), await page.screenshot({ path: `${SHOTS}/timesheet-salary-form-390.png` });
+  await page.locator('#st-form button[type="submit"]').click();
+  await expect(page.locator("#st-form")).toHaveCount(0);
+  const { rows } = await pool.query("SELECT effective_month::text AS m, fixed_salary_amd::float8 AS s FROM staff_salary_history WHERE staff_id = $1 ORDER BY effective_month", [p.id]);
+  expect(rows).toEqual([{ m: "2025-01-01", s: 250000 }, { m: `${lastMonth}-01`, s: 280000 }]);
 });
 
 test("someone who may not mark sees why instead of an empty sheet", async ({ page, fixtures }) => {

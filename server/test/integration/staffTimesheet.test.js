@@ -18,7 +18,7 @@ test("each day kind's pay: sick unpaid and not from the allowance, vacation paid
     ["2026-10-01", "sick"],
     ["2026-10-02", "dayoff"], // the one paid day off of the allowance: sick did not use it
     ["2026-10-03", "vacation"],
-    ["2026-10-04", "completed"], // a Sunday
+    ["2026-10-04", "extra"], // a Sunday: worked on a day off
     ["2026-10-05", "half_day"],
     ["2026-10-06", { status: "unpaid", note: "no show", marked_by_name: "Acc", marked_at: "2026-10-06T10:00:00Z" }],
   ]);
@@ -35,9 +35,10 @@ test("each day kind's pay: sick unpaid and not from the allowance, vacation paid
   assert.equal(pay.paid_days, 24.5);
   assert.equal(pay.extra_days, 1);
   assert.equal(pay.day_pay, Math.round(RATE * 25.5));
-  // 27 working days, 5 marked -> 22 nobody checked (still paid)
-  assert.equal(pay.unchecked_days, 22);
+  // 27 working days, 5 marked -> 22 nobody marked; today (the 31st) is not over, so 21 are "not checked" (still paid)
+  assert.equal(pay.unchecked_days, 21);
   assert.equal(st("2026-10-07").checked, false);
+  assert.equal(st("2026-10-31").checked, true, "today is never 'not checked'");
   assert.equal(st("2026-10-01").checked, true);
   assert.equal(st("2026-10-11").checked, true, "a Sunday needs no check");
   // two sick days then two days off with an allowance of 1: the second day off is over the allowance
@@ -45,8 +46,30 @@ test("each day kind's pay: sick unpaid and not from the allowance, vacation paid
   assert.equal(two.days.find((x) => x.date === "2026-10-03").state, "dayoff_paid");
   assert.equal(two.days.find((x) => x.date === "2026-10-05").state, "dayoff_unpaid");
   // work on a Sunday outside the employment is not paid
-  const late = computeMonthPay({ ...OFFICE, start_date: "2026-10-10" }, OCT, { today: "2026-10-31", marks: new Map([["2026-10-04", "completed"]]) });
+  const late = computeMonthPay({ ...OFFICE, start_date: "2026-10-10" }, OCT, { today: "2026-10-31", marks: new Map([["2026-10-04", "extra"]]) });
   assert.equal(late.extra_days, 0);
+});
+
+test("only the explicit 'extra' pays a Sunday / holiday: an old 'completed' there, or a holiday added later, is no silent +1", () => {
+  // a legacy "completed" on a Sunday (before 2026-12-02) and a "completed" working day that later became a holiday
+  const marks = new Map([["2026-10-04", "completed"], ["2026-10-07", "completed"]]);
+  const before = computeMonthPay(OFFICE, OCT, { today: "2026-10-31", marks });
+  assert.equal(before.days.find((x) => x.date === "2026-10-04").state, "off");
+  assert.equal(before.extra_days, 0);
+  const holiday = computeMonthPay(OFFICE, OCT, { today: "2026-10-31", marks, holidays: new Set(["2026-10-07"]) });
+  assert.equal(holiday.days.find((x) => x.date === "2026-10-07").state, "off", "the new holiday is a day off, not extra pay");
+  assert.equal(holiday.extra_days, 0);
+  // "extra" on a day that is a working day again (the holiday removed): a worked day, paid once
+  const back = computeMonthPay(OFFICE, OCT, { today: "2026-10-31", marks: new Map([["2026-10-07", "extra"]]) });
+  assert.equal(back.days.find((x) => x.date === "2026-10-07").state, "paid");
+  assert.equal(back.extra_days, 0);
+});
+
+test("today and later days are never 'not checked'; only past working days nobody marked", () => {
+  const pay = computeMonthPay({ ...OFFICE, visit_based: true }, OCT, { today: "2026-10-15", marks: new Map() });
+  // 1-14 October minus Sundays 4 and 11 = 12 past working days
+  assert.equal(pay.unchecked_days, 12);
+  assert.ok(pay.days.filter((x) => x.date >= "2026-10-15").every((x) => x.checked));
 });
 
 test("salary terms in force for a month: the latest change on or before it, else the first", () => {
@@ -62,7 +85,7 @@ test("salary terms in force for a month: the latest change on or before it, else
 });
 
 // ---- through the API ---------------------------------------------------------------------------------------------------------------------
-let admin, accountant, director, repUser, repUser2, cookies = {}, ids = {};
+let admin, accountant, director, repUser, repUser2, ceo, cookies = {}, ids = {};
 const api = (who, path, method = "GET", body) => apiRequest(`/api/staff${path}`, { method, cookie: cookies[who], body });
 const shiftMonth = (m, delta) => {
   const [y, mo] = m.split("-").map(Number);
@@ -77,7 +100,8 @@ test.before(async () => {
   director = await createUser("sales_director");
   repUser = await createUser("sales_manager");
   repUser2 = await createUser("sales_manager");
-  for (const [k, u] of Object.entries({ admin, accountant, director, rep: repUser, rep2: repUser2 })) cookies[k] = await loginAs(u.email);
+  ceo = await createUser("ceo", { name: "ITest TS CEO" });
+  for (const [k, u] of Object.entries({ admin, accountant, director, rep: repUser, rep2: repUser2, ceo })) cookies[k] = await loginAs(u.email);
   const mk = async (body) => {
     const r = await api("admin", "/people", "POST", body);
     assert.equal(r.status, 201, JSON.stringify(r.data));
@@ -86,6 +110,8 @@ test.before(async () => {
   ids.boss = await mk({ name: "ITest TS Director", position: "TimesheetIT Director", kind: "director", fixed_salary_amd: 300000, user_id: director.id, start_date: "2025-01-01" });
   ids.rep = await mk({ name: "ITest TS Rep", position: "TimesheetIT SM", kind: "rep", reports_to: ids.boss, fixed_salary_amd: 270000, user_id: repUser.id, start_date: "2025-01-01" });
   ids.rep2 = await mk({ name: "ITest TS Rep Two", position: "TimesheetIT SM2", kind: "rep", reports_to: ids.boss, fixed_salary_amd: 270000, user_id: repUser2.id, start_date: "2025-01-01" });
+  ids.acc = await mk({ name: "ITest TS Accountant Person", position: "TimesheetIT Accountant", kind: "office", fixed_salary_amd: 270000, user_id: accountant.id, start_date: "2025-01-01" });
+  ids.ceo = await mk({ name: "ITest TS CEO Person", position: "TimesheetIT CEO", kind: "executive", fixed_salary_amd: 270000, user_id: ceo.id, start_date: "2025-01-01" });
 });
 test.after(async () => {
   await pool.query("DELETE FROM staff_members WHERE position LIKE 'TimesheetIT%'");
@@ -106,7 +132,64 @@ test("who marks: the accountant marks anyone, a boss his own people, a rep nobod
   assert.equal(own.can_mark, false);
   assert.equal(own.mark_block, "own");
   const people = (await api("accountant", "/people")).data.people;
-  assert.ok(people.filter((p) => Object.values(ids).includes(p.id)).every((p) => p.can_mark && p.mark_block === null));
+  assert.ok(people.filter((p) => Object.values(ids).includes(p.id) && p.id !== ids.acc).every((p) => p.can_mark && p.mark_block === null));
+});
+
+test("nobody marks their own days except admin and the CEO: the accountant gets 403 and the 'who marks' line", async () => {
+  const day = "2026-10-09";
+  assert.equal((await api("accountant", `/people/${ids.acc}/days/${day}`, "PUT", { status: "completed" })).status, 403, "the accountant does not mark herself");
+  const own = (await api("accountant", `/people/${ids.acc}/pay?month=${OCT}`)).data;
+  assert.equal(own.can_mark, false);
+  assert.equal(own.mark_block, "own");
+  const row = (await api("accountant", "/people")).data.people.find((p) => p.id === ids.acc);
+  assert.equal(row.can_mark, false);
+  assert.equal(row.mark_block, "own");
+  assert.equal((await api("ceo", `/people/${ids.ceo}/days/${day}`, "PUT", { status: "completed" })).status, 200, "the CEO marks his own days");
+  assert.equal((await api("ceo", `/people/${ids.acc}/days/${day}`, "PUT", { status: "completed" })).status, 200, "admin / the CEO mark the accountant");
+  assert.equal((await api("ceo", `/people/${ids.ceo}/pay?month=${OCT}`)).data.can_mark, true);
+  await api("ceo", `/people/${ids.ceo}/days/${day}`, "PUT", { status: null });
+  await api("ceo", `/people/${ids.acc}/days/${day}`, "PUT", { status: null });
+});
+
+test("every day mark set / change / clear is in the person's History, in the same transaction as the mark", async () => {
+  const day = "2026-10-20";
+  const put = (body) => api("accountant", `/people/${ids.rep2}/days/${day}`, "PUT", body);
+  const log = async () => (await pool.query("SELECT before, after, actor_name, staff_name FROM staff_audit WHERE staff_id = $1 AND action = 'day_marked' AND COALESCE(after, before)->>'day' = $2 ORDER BY id", [ids.rep2, day])).rows;
+  assert.equal((await put({ status: "sick", note: "Flu" })).status, 200);
+  assert.equal((await put({ status: "sick" })).status, 200, "the same again: nothing new to log");
+  assert.equal((await put({ status: "vacation" })).status, 200);
+  assert.equal((await put({ status: null })).status, 200);
+  assert.equal((await put({ status: null })).status, 200, "clearing an empty day: nothing to log");
+  const rows = await log();
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows[0].before, null);
+  assert.deepEqual(rows[0].after, { day, status: "sick", note: "Flu" });
+  assert.deepEqual(rows[1].before, { day, status: "sick", note: "Flu" });
+  assert.deepEqual(rows[1].after, { day, status: "vacation", note: "Flu" });
+  assert.deepEqual(rows[2].before, { day, status: "vacation", note: "Flu" });
+  assert.equal(rows[2].after, null);
+  assert.equal(rows[0].actor_name, "ITest TS Accountant");
+  assert.equal(rows[0].staff_name, "ITest TS Rep Two");
+  // the History sheet (admin / CEO) lists them like the other pay changes
+  const hist = (await api("admin", `/people/${ids.rep2}/history`)).data.entries.filter((e) => e.action === "day_marked" && (e.after ?? e.before).day === day);
+  assert.equal(hist.length, 3);
+  // a refused mark leaves neither a mark nor a log line
+  assert.equal((await api("rep", `/people/${ids.rep2}/days/${day}`, "PUT", { status: "sick" })).status, 403);
+  assert.equal((await log()).length, 3);
+});
+
+test("the notes and who marked are shown only to those who may mark the person, not to the person himself", async () => {
+  const day = "2026-10-21";
+  assert.equal((await api("accountant", `/people/${ids.rep}/days/${day}`, "PUT", { status: "unpaid", note: "Private reason" })).status, 200);
+  const mine = (await api("rep", `/people/${ids.rep}/pay?month=${OCT}`)).data.days.find((x) => x.date === day);
+  assert.equal(mine.mark, "unpaid", "the person sees the kind of his day");
+  assert.equal(mine.note, undefined);
+  assert.equal(mine.marked_by_name, undefined);
+  assert.equal(mine.marked_at, undefined);
+  const boss = (await api("director", `/people/${ids.rep}/pay?month=${OCT}`)).data.days.find((x) => x.date === day);
+  assert.equal(boss.note, "Private reason", "his boss marks him, so he sees the note");
+  assert.equal(boss.marked_by_name, "ITest TS Accountant");
+  assert.equal((await api("accountant", `/people/${ids.rep}/days/${day}`, "PUT", { status: null })).status, 200);
 });
 
 test("new kinds through the API, Sunday work pays one extra day, a Sunday takes only 'worked', impossible dates are refused", async () => {
@@ -114,8 +197,12 @@ test("new kinds through the API, Sunday work pays one extra day, a Sunday takes 
   assert.equal((await put("2026-10-12", { status: "sick" })).status, 200);
   assert.equal((await put("2026-10-13", { status: "vacation" })).status, 200);
   assert.equal((await put("2026-10-14", { status: "half_day" })).status, 200);
-  assert.equal((await put("2026-10-18", { status: "completed" })).status, 200, "work on a Sunday");
+  assert.equal((await put("2026-10-18", { status: "extra" })).status, 200, "work on a Sunday");
   assert.equal((await put("2026-10-25", { status: "sick" })).status, 400, "a Sunday can only be marked as worked");
+  assert.equal((await put("2026-10-25", { status: "completed" })).status, 200, "'worked' sent for a Sunday is stored as the explicit extra");
+  assert.equal((await pool.query("SELECT status FROM staff_days WHERE staff_id = $1 AND day = '2026-10-25'", [ids.rep])).rows[0].status, "extra");
+  assert.equal((await put("2026-10-25", { status: null })).status, 200);
+  assert.equal((await put("2026-10-15", { status: "extra" })).status, 400, "a working day is not 'worked on a day off'");
   assert.equal((await put("2027-02-30", { status: "completed" })).status, 400, "an impossible date is a 400, not a 500");
   assert.equal((await put("2026-13-01", { status: "completed" })).status, 400);
   assert.equal((await put("2026-10-15", { status: "bogus" })).status, 400);
@@ -148,8 +235,12 @@ test("a note stays when the kind changes, comes back with who marked and when, a
   assert.equal(d.note, "Flu, doctor's note", "the note is kept");
   assert.equal((await put({ status: "vacation", note: "Moved to vacation" })).status, 200);
   assert.equal((await get()).note, "Moved to vacation");
-  assert.equal((await put({ status: "vacation", note: "" })).status, 200);
-  assert.equal((await get()).note, null, "an emptied note is cleared");
+  assert.equal((await put({ status: "vacation", note: "" })).status, 200, "an older phone always sends an empty note");
+  assert.equal((await get()).note, "Moved to vacation", "an empty note keeps the one there");
+  assert.equal((await put({ status: "sick", note: "  " })).status, 200);
+  assert.equal((await get()).note, "Moved to vacation");
+  assert.equal((await put({ status: "vacation", clear_note: true })).status, 200);
+  assert.equal((await get()).note, null, "clear_note clears it");
   assert.equal((await put({ status: null })).status, 200);
 });
 
@@ -190,6 +281,44 @@ test("a salary change applies from the month it is made: earlier months keep the
   const { rows } = await pool.query("SELECT after FROM staff_audit WHERE staff_id = $1 AND action = 'pay_settings_changed'", [ids.rep2]);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].after.effective_from, now);
+});
+
+test("a pay change can apply from last month: that month uses the new salary, the month before keeps the old; other months are refused", async () => {
+  const now = yerevanToday().slice(0, 7);
+  const last = shiftMonth(now, -1);
+  const older = shiftMonth(now, -2);
+  const r = await api("admin", "/people", "POST", { name: "ITest TS Effective", position: "TimesheetIT Effective", kind: "office", fixed_salary_amd: 270000, start_date: "2025-01-01" });
+  const id = r.data.id;
+  const salary = async (m) => (await api("accountant", `/people/${id}/pay?month=${m}`)).data.fixed_salary_amd;
+  assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 300000, effective_from: shiftMonth(now, -2) })).status, 400, "two months back is refused");
+  assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 300000, effective_from: shiftMonth(now, 1) })).status, 400, "next month is refused");
+  assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 300000, effective_from: "bogus" })).status, 400);
+  assert.equal(await salary(last), 270000, "a refused change changes nothing");
+  assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 300000, effective_from: last, reason: "Raise for last month" })).status, 200);
+  assert.equal(await salary(last), 300000, "last month uses the new salary");
+  assert.equal(await salary(now), 300000);
+  assert.equal(await salary(older), 270000, "the month before keeps the old one");
+  const { rows } = await pool.query("SELECT after FROM staff_audit WHERE staff_id = $1 AND action = 'pay_settings_changed'", [id]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].after.effective_from, last, "the log says from when");
+  // this month (the default) over it: last month keeps last month's change
+  assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 330000 })).status, 200);
+  assert.equal(await salary(last), 300000);
+  assert.equal(await salary(now), 330000);
+});
+
+test("a first salary edit of a person with no history (added by SQL) keeps the old salary in past months", async () => {
+  const { rows } = await pool.query(
+    "INSERT INTO staff_members (name, position, kind, fixed_salary_amd, start_date) VALUES ('ITest TS NoHistory', 'TimesheetIT NoHistory', 'office', 270000, '2025-03-10') RETURNING id"
+  );
+  const id = rows[0].id;
+  const now = yerevanToday().slice(0, 7);
+  assert.equal((await api("accountant", `/people/${id}/pay?month=${OCT}`)).data.fixed_salary_amd, 270000);
+  assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 400000 })).status, 200);
+  assert.equal((await api("accountant", `/people/${id}/pay?month=${shiftMonth(now, -2)}`)).data.fixed_salary_amd, 270000, "a past month keeps the old salary");
+  assert.equal((await api("accountant", `/people/${id}/pay?month=${now}`)).data.fixed_salary_amd, 400000);
+  const hist = (await pool.query("SELECT effective_month::text AS m, fixed_salary_amd::float8 AS s FROM staff_salary_history WHERE staff_id = $1 ORDER BY effective_month", [id])).rows;
+  assert.deepEqual(hist, [{ m: "2025-03-01", s: 270000 }, { m: `${now}-01`, s: 400000 }], "the old terms from the start month, then the new");
 });
 
 test("the payroll list counts the days nobody checked, per person and in total", async () => {

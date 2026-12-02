@@ -7,12 +7,13 @@ import { activateDialog, escapeHtml, showToast, bindAmdInput, parseAmd, formatDa
 import { deskSelectChips } from "../deskTable.js";
 import { state } from "../state.js";
 import { seesAllStaff, staffIsStructureOnly } from "../shared/roles.js";
-import { DAY_MARKS, MARKS_ON_NON_WORKING_DAYS } from "../shared/staffDays.js";
+import { MARKS_ON_NON_WORKING_DAYS, MARKS_ON_WORKING_DAYS } from "../shared/staffDays.js";
 
 const TABS = ["pay", "people", "tree", "rules"];
 const KINDS = ["executive", "director", "rep", "office", "warehouse", "driver"];
 const nf = (n) => Math.round(Number(n) || 0).toLocaleString("en-US");
-const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replace(`{${k}}`, String(v)), t(key));
+// every {name} of the text replaced in one pass, so a value that itself holds "{x}" (a person's name) is never replaced again
+const fill = (key, vars) => t(key).replace(/\{(\w+)\}/g, (all, k) => (Object.hasOwn(vars, k) ? String(vars[k]) : all));
 // the company's month (Yerevan), not the phone's clock: a phone set to another zone opened the wrong month around midnight
 const thisMonth = () => yerevanToday().slice(0, 7);
 const shiftMonth = (m, delta) => {
@@ -48,6 +49,9 @@ const HIST_FIELD_KEY = {
   effective_from: "st_effective_from",
 };
 const histField = (k) => (HIST_FIELD_KEY[k] ? t(HIST_FIELD_KEY[k]) : k);
+const ymdDate = (ymd) => new Date(Number(ymd.slice(0, 4)), Number(ymd.slice(5, 7)) - 1, Number(ymd.slice(8, 10)));
+// a day mark in the history: its kind and note, or "—" (not marked)
+const histMark = (m) => (m?.status ? `${t(DAY_KIND_TEXT[m.status]?.[0] ?? m.status)}${m.note ? ` · ${m.note}` : ""}` : "—");
 function historyEntry(e) {
   const when = new Date(e.created_at).toLocaleString(getLang() === "hy" ? "hy-AM" : "en-GB", { timeZone: "Asia/Yerevan", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
   const b = e.before ?? {};
@@ -60,6 +64,9 @@ function historyEntry(e) {
     lines = [`${escapeHtml(histValue("kind", it.kind))} · <strong>${it.kind === "deduction" ? "−" : ""}${escapeHtml(nf(it.amount_amd))}</strong> · ${escapeHtml(it.month ?? "")}${it.note ? ` · ${escapeHtml(it.note)}` : ""}`];
   } else if (e.action === "claim_not_duplicate" || e.action === "claim_duplicate_again") {
     lines = [`${escapeHtml(t("st_claim"))} · <strong>${escapeHtml(nf(a.amount_amd))}</strong>`];
+  } else if (e.action === "day_marked") {
+    const day = a.day ?? b.day;
+    lines = [`${escapeHtml(day ? formatDayMonth(ymdDate(day), { weekday: true, year: true }) : "")}: ${escapeHtml(histMark(e.before))} → <strong>${escapeHtml(histMark(e.after))}</strong>`];
   } else if (e.action === "person_created" || e.action === "person_deleted") {
     const p = e.action === "person_created" ? a : b;
     lines = [`${histField("fixed_salary_amd")}: <strong>${escapeHtml(histValue("fixed_salary_amd", p.fixed_salary_amd))}</strong>${p.commission_basis && p.commission_basis !== "none" ? ` · ${histField("commission_pct")}: ${escapeHtml(histValue("commission_pct", p.commission_pct))}` : ""}`];
@@ -378,6 +385,7 @@ async function renderMain(root, navigate, month0, access, tab0) {
         <label>${t("st_reports_to")}<select name="reports_to">${opt("", t("st_reports_none"), !v.reports_to)}${bosses.map((b) => opt(b.id, `${b.name} · ${b.position}`, b.id === v.reports_to)).join("")}</select></label>
         <label>${t("st_channel")}<input name="channel" value="${escapeHtml(v.channel ?? "")}" /></label>
         <label>${t("st_fixed_salary")}<input name="fixed_salary_amd" inputmode="numeric" value="${v.fixed_salary_amd ? nf(v.fixed_salary_amd) : ""}" /></label>
+        ${p ? `<label>${t("st_pay_effective")}<select name="effective_from">${opt(thisMonth(), fill("st_effective_this", { m: monthTitle(thisMonth()) }), true)}${opt(shiftMonth(thisMonth(), -1), fill("st_effective_last", { m: monthTitle(shiftMonth(thisMonth(), -1)) }), false)}</select></label>` : ""}
         <label class="checkbox-row"><input type="checkbox" name="visit_based" ${v.visit_based ? "checked" : ""} /> ${t("st_visit_based")}</label>
         <label>${t("st_min_visit")}<input name="min_visit_pct" type="number" min="1" max="100" inputmode="numeric" value="${v.min_visit_pct ?? ""}" /></label>
         <label>${t("st_dayoffs")}<input name="paid_dayoffs_per_month" type="number" min="0" max="31" inputmode="numeric" value="${v.paid_dayoffs_per_month ?? 0}" /></label>
@@ -447,6 +455,8 @@ async function renderMain(root, navigate, month0, access, tab0) {
         // why pay changed: kept in the person's History (plan 1.8); ignored when nothing pay-related changes
         reason: f.get("reason") || undefined,
       };
+      // a new salary / commission % applies from this month or the one before (the form's choice); sent only when one of them changed
+      if (p && (data.fixed_salary_amd !== Number(p.fixed_salary_amd) || data.commission_pct !== Number(p.commission_pct))) data.effective_from = f.get("effective_from");
       const btn = e.target.querySelector('button[type="submit"]');
       btn.disabled = true;
       try {
@@ -491,7 +501,7 @@ const STATE_CLASS = {
 // The legend: every kind the calendar can show, then "not checked" (a past working day nobody marked: paid by the automatic rule).
 const LEGEND = ["paid", "half", "vacation", "dayoff_paid", "dayoff_unpaid", "sick", "unpaid", "extra", "unchecked"];
 // The short sign inside a marked day (owner, 2026-12-02: a ✓ on an unpaid day read as "paid").
-const MARK_SIGN = { completed: "✓", half_day: "½", vacation: "V", dayoff: "Off", birthday_off: "B", sick: "✚", unpaid: "✕" };
+const MARK_SIGN = { completed: "✓", extra: "+1", half_day: "½", vacation: "V", dayoff: "Off", birthday_off: "B", sick: "✚", unpaid: "✕" };
 const MARK_SIGN_HY = { vacation: "Ար", dayoff: "Հն", birthday_off: "Ծն" };
 const markSign = (mark) => (getLang() === "hy" && MARK_SIGN_HY[mark]) || MARK_SIGN[mark] || "";
 // The colour class of a day: an unmarked day the automatic rule paid is "not checked" (grey, dashed); one it did not pay stays red, dashed.
@@ -500,6 +510,7 @@ const stateLabel = (s) => t(`st_state_${s}`);
 // The day sheet's buttons: kind -> [label, what it does to pay, the colour it gets]
 const DAY_KIND_TEXT = {
   completed: ["st_day_completed", "st_state_paid", "paid"],
+  extra: ["st_day_worked_off", "st_pay_extra", "extra"], // worked on a Sunday / holiday
   half_day: ["st_day_half", "st_pay_half", "half"],
   vacation: ["st_day_vacation", "st_state_paid", "vacation"],
   dayoff: ["st_day_dayoff", "st_pay_allowance", "dayoff_paid"],
@@ -576,7 +587,7 @@ async function renderPerson(root, navigate, id, month0, access) {
     }${c.payroll_not_duplicate ? `<small class="muted">${escapeHtml(t("st_claim_marked_separate"))}</small>` : ""}${action}</span><strong>${dup ? `<s>${nf(c.amount_amd)}</s>` : nf(c.amount_amd)}</strong></div>`;
   }
 
-  const dateOf = (ymd) => new Date(Number(ymd.slice(0, 4)), Number(ymd.slice(5, 7)) - 1, Number(ymd.slice(8, 10)));
+  const dateOf = ymdDate;
   const weekday = (n) => {
     if (getLang() === "hy") return HY_WEEKDAYS_NARROW[Number(n) - 1];
     // 2024-01-01 is a Monday
@@ -640,9 +651,9 @@ async function renderPerson(root, navigate, id, month0, access) {
     const info = nonWorking ? "" : day.planned ? fill("st_day_visits", { d: day.done, p: day.planned, pct: day.pct }) : t("st_day_noplan");
     const shown = day.checked === false && day.state === "paid" ? "unchecked" : day.state;
     // each kind with what it does to pay, so the accountant does not have to remember it
-    const kinds = DAY_MARKS.filter((k) => !nonWorking || MARKS_ON_NON_WORKING_DAYS.includes(k));
+    const kinds = nonWorking ? MARKS_ON_NON_WORKING_DAYS : MARKS_ON_WORKING_DAYS;
     const btn = (status) => {
-      const [label, effect, look] = nonWorking ? ["st_day_worked_off", "st_pay_extra", "extra"] : DAY_KIND_TEXT[status];
+      const [label, effect, look] = DAY_KIND_TEXT[status];
       return `<button type="button" class="btn btn-block st-kind st-kind-${status}${day.mark === status ? " st-kind-on" : ""}" data-status="${status}" aria-pressed="${day.mark === status}">
         <i class="st-dot st-dot-${STATE_CLASS[look]}"></i><span>${escapeHtml(t(label))}</span><small class="muted">${escapeHtml(t(effect))}</small></button>`;
     };
@@ -651,7 +662,6 @@ async function renderPerson(root, navigate, id, month0, access) {
       <h2>${escapeHtml(formatDayMonth(dateOf(day.date), { weekday: true, year: true }))}</h2>
       <p class="muted st-small"><i class="st-dot st-dot-${shown === "unchecked" ? "unchecked" : STATE_CLASS[shown]}"></i>${escapeHtml(stateLabel(shown))}${info ? ` · ${escapeHtml(info)}` : ""}</p>
       ${who ? `<p class="muted st-small st-day-who">${escapeHtml(who)}</p>` : ""}
-      ${!d.can_mark && day.note ? `<p class="st-small st-day-note-text">${escapeHtml(t("st_note"))}: ${escapeHtml(day.note)}</p>` : ""}
       ${d.can_mark
         ? `<div class="st-day-actions">
             ${kinds.map(btn).join("")}
@@ -667,7 +677,9 @@ async function renderPerson(root, navigate, id, month0, access) {
         const status = b.dataset.status === "clear" ? null : b.dataset.status;
         overlay.querySelectorAll("[data-status]").forEach((x) => (x.disabled = true));
         try {
-          await api.markStaffDay(id, day.date, { status, note: overlay.querySelector("#st-day-note")?.value ?? "" });
+          // a typed note sets it; an emptied field clears it explicitly (a missing or empty note keeps the one there: older phones send "")
+          const typed = (overlay.querySelector("#st-day-note")?.value ?? "").trim();
+          await api.markStaffDay(id, day.date, typed ? { status, note: typed } : day.note ? { status, clear_note: true } : { status });
           overlay.remove();
           paint();
         } catch (err) {

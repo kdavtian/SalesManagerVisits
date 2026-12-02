@@ -2,8 +2,9 @@
 //   pay = daily rate x paid days + commission + premiums + bonuses - deductions        (balance = pay - what Cashflow already paid)
 //   daily rate = fixed salary / the month's working days (Mon-Sat, minus company holidays)
 //   a day is PAID when: it is marked completed (worked) or vacation; or it is a day off inside the person's paid allowance, or the birthday
-//     gift; a half_day pays half; sick and unpaid pay nothing (sick does not use the allowance); work marked on a Sunday / company holiday
-//     pays one extra day on top (owner, 2026-12-02; the kinds: shared/staffDays.js); or nothing marks it and
+//     gift; a half_day pays half; sick and unpaid pay nothing (sick does not use the allowance); a Sunday / company holiday marked "extra"
+//     (worked on a day off) pays one extra day on top (owner, 2026-12-02; the kinds: shared/staffDays.js; an old "completed" there pays
+//     nothing extra, as before); or nothing marks it and
 //     - the person is visit-based and >= min % of that day's planned visits were done (company default 75 %), or
 //     - the person is not visit-based (a normal working day), or the day has no planned customers (owner, 2026-10-23: a forgotten plan
 //       is paid automatically; there is nothing to measure against). Planned = field/plannedCustomers.js: since 2026-12-01 (plan 1.3)
@@ -171,7 +172,7 @@ export function computeMonthPay(staff, month, ctx) {
   const days = [];
   let paidDays = 0; // working days paid (a half day counts 0.5)
   let paidDaysToDate = 0;
-  let extraDays = 0; // work marked on a Sunday / holiday: one more daily rate each
+  let extraDays = 0; // a Sunday / holiday marked "extra" (worked on a day off): one more daily rate each
   let extraDaysToDate = 0;
   let uncheckedDays = 0; // past working days nobody marked: paid (or not) by the automatic rule, not confirmed by a person
   for (const d of b.days) {
@@ -182,9 +183,11 @@ export function computeMonthPay(staff, month, ctx) {
     const v = ctx.visits?.get(d) ?? null;
     const pct = v && v.planned > 0 ? Math.round((v.done / v.planned) * 100) : null;
     let state;
-    if (!working) state = mark === "completed" && !outside ? "extra" : "off"; // Sunday / holiday: not in the basis; work on it pays extra
+    // Sunday / holiday: not in the basis; only the explicit "extra" pays one more day (an old "completed" there, or a holiday added later on
+    // a day already marked "completed", stays a day off: never a silent +1)
+    if (!working) state = mark === "extra" && !outside ? "extra" : "off";
     else if (outside) state = "outside";
-    else if (mark === "completed") state = "paid";
+    else if (mark === "completed" || mark === "extra") state = "paid"; // "extra" on a day that is a working day again (holiday removed): worked
     else if (mark === "unpaid") state = "unpaid";
     else if (mark === "sick") state = "sick"; // not paid, and the paid-day-off allowance stays untouched (owner, 2026-12-02)
     else if (mark === "vacation") state = "vacation"; // paid
@@ -207,8 +210,9 @@ export function computeMonthPay(staff, month, ctx) {
       extraDays++;
       if (d <= ctx.today) extraDaysToDate++;
     }
-    // not checked (owner, 2026-12-02): still paid by the automatic rule, but nobody confirmed it; the accountant sees how many are left
-    const checked = !working || outside || !!mark || state === "future";
+    // not checked (owner, 2026-12-02): a PAST working day still paid by the automatic rule that nobody confirmed; the accountant sees how many
+    // are left. Today and later days are never "not checked" (the day is not over).
+    const checked = !working || outside || !!mark || d >= ctx.today;
     if (!checked) uncheckedDays++;
     days.push({
       date: d, state, mark, checked, planned: v?.planned ?? null, done: v?.done ?? null, pct,
@@ -378,19 +382,24 @@ export async function marksOf(staffId, month, db = pool) {
   return new Map(rows.map(({ day, ...r }) => [day, r]));
 }
 
-// Marks one day (status null = clear it). note: a string or null sets it; undefined keeps the note already there (owner, 2026-12-02: changing
-// the kind of a day must not lose the reason typed before).
+// Marks one day (status null = clear it). note: a string sets it, null clears it, undefined keeps the note already there (owner, 2026-12-02:
+// changing the kind of a day must not lose the reason typed before). Run it inside the caller's transaction: it returns the day as it was and as
+// it is now ({ status, note } or null each), for the staff_audit line the caller writes in the same transaction.
 export async function setDayMark(staffId, day, status, { note, actorId = null, db = pool } = {}) {
+  const { rows } = await db.query("SELECT status, note FROM staff_days WHERE staff_id = $1 AND day = $2 FOR UPDATE", [staffId, day]);
+  const before = rows[0] ? { status: rows[0].status, note: rows[0].note ?? null } : null;
   if (status === null) {
     await db.query("DELETE FROM staff_days WHERE staff_id = $1 AND day = $2", [staffId, day]);
-    return;
+    return { before, after: null };
   }
-  await db.query(
+  const { rows: saved } = await db.query(
     `INSERT INTO staff_days (staff_id, day, status, note, marked_by) VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (staff_id, day) DO UPDATE SET status = EXCLUDED.status, note = CASE WHEN $6 THEN EXCLUDED.note ELSE staff_days.note END,
-       marked_by = EXCLUDED.marked_by, marked_at = now()`,
+       marked_by = EXCLUDED.marked_by, marked_at = now()
+     RETURNING status, note`,
     [staffId, day, status, note ?? null, actorId, note !== undefined]
   );
+  return { before, after: { status: saved[0].status, note: saved[0].note ?? null } };
 }
 
 export async function itemsOf(staffId, month, db = pool) {
@@ -418,9 +427,10 @@ export async function claimsOf(staff, month, db = pool) {
   return rows;
 }
 
-export async function payForStaff(staff0, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null } = {}) {
+// history: a Map(staff id -> salary history rows) loaded once for a whole list (payHistoryOf); without it the person's rows are read here.
+export async function payForStaff(staff0, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null, history = null } = {}) {
   // the fixed salary and commission % in force in THAT month (owner, 2026-12-02): a later change does not rewrite it
-  const staff = await withTermsOf(staff0, month, db);
+  const staff = await withTermsOf(staff0, month, db, history ? (history.get(staff0.id) ?? []) : null);
   const [marks, visits, commissionBase, items, paid, claims, prevItems, prevClaims] = await Promise.all([
     marksOf(staff.id, month, db),
     staff.visit_based ? visitsOf(staff.user_id, month, db, today) : new Map(),

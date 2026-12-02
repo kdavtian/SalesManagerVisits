@@ -1,9 +1,10 @@
 -- Timesheet for the accountant (owner, 2026-12-02).
--- 1. New day kinds: sick (not paid, does not use the paid-day-off allowance), vacation (paid), half_day (half the daily rate). "completed" on a
---    Sunday / company holiday now means work on a day off and pays one extra day (no new value needed). Existing marks stay valid.
+-- 1. New day kinds: sick (not paid, does not use the paid-day-off allowance), vacation (paid), half_day (half the daily rate), extra (worked on a
+--    Sunday / company holiday: one extra paid day). Only "extra" pays extra: an older "completed" on a Sunday / holiday (or on a day that becomes
+--    a holiday later) keeps being ignored as before, so no past month changes. No data is changed here; existing marks stay valid.
 ALTER TABLE staff_days DROP CONSTRAINT IF EXISTS staff_days_status_check;
 ALTER TABLE staff_days ADD CONSTRAINT staff_days_status_check
-  CHECK (status IN ('completed', 'dayoff', 'unpaid', 'birthday_off', 'sick', 'vacation', 'half_day'));
+  CHECK (status IN ('completed', 'dayoff', 'unpaid', 'birthday_off', 'sick', 'vacation', 'half_day', 'extra'));
 
 -- 2. Pay terms by month: a salary (or commission %) change applies from the month it was made; earlier months keep what they had.
 --    The terms of month M = the row with the latest effective_month <= M (before the first row: the first row). staff_members keeps the
