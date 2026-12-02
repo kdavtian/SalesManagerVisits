@@ -20,10 +20,13 @@ const shiftMonth = (m, delta) => {
   const d = new Date(Date.UTC(y, mo - 1 + delta, 1));
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 };
+// Armenian names written out: many phones (and headless Chrome) have no hy-AM in Intl and showed "October 2026" on the Armenian screen
+const HY_MONTHS = ["Հունվար", "Փետրվար", "Մարտ", "Ապրիլ", "Մայիս", "Հունիս", "Հուլիս", "Օգոստոս", "Սեպտեմբեր", "Հոկտեմբեր", "Նոյեմբեր", "Դեկտեմբեր"];
+const HY_WEEKDAYS_NARROW = ["Եր", "Եք", "Չո", "Հի", "Ու", "Շա", "Կի"]; // Monday first
 const monthTitle = (m) => {
   const [y, mo] = m.split("-").map(Number);
-  const lang = getLang() === "hy" ? "hy-AM" : "en-GB";
-  return new Intl.DateTimeFormat(lang, { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(y, mo - 1, 1)));
+  if (getLang() === "hy") return `${HY_MONTHS[mo - 1]} ${y}`;
+  return new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(y, mo - 1, 1)));
 };
 const signed = (n) => `${n < 0 ? "−" : ""}${nf(Math.abs(n))}`;
 
@@ -382,7 +385,7 @@ async function renderMain(root, navigate, month0, access, tab0) {
         <label>${t("st_commission_pct")}<input name="commission_pct" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${v.commission_pct ?? 0}" /></label>
         <label>${t("st_commission_channels")}<input name="commission_channels" value="${escapeHtml((v.commission_channels ?? []).join(", "))}" /></label>
         <label>${t("st_commission_excluded")}<input name="commission_excluded" value="${escapeHtml((v.commission_excluded ?? []).join(", "))}" /></label>
-        <label>${t("st_birthday")}<span class="st-birthday"><input name="birth_day" type="number" min="1" max="31" inputmode="numeric" placeholder="${t("st_birth_day")}" value="${v.birth_day ?? ""}" /><select name="birth_month"><option value="">${t("st_birth_month")}</option>${Array.from({ length: 12 }, (_, i) => opt(i + 1, new Intl.DateTimeFormat(getLang() === "hy" ? "hy" : "en", { month: "long" }).format(new Date(2000, i, 1)), v.birth_month === i + 1)).join("")}</select></span></label>
+        <label>${t("st_birthday")}<span class="st-birthday"><input name="birth_day" type="number" min="1" max="31" inputmode="numeric" placeholder="${t("st_birth_day")}" value="${v.birth_day ?? ""}" /><select name="birth_month"><option value="">${t("st_birth_month")}</option>${Array.from({ length: 12 }, (_, i) => opt(i + 1, getLang() === "hy" ? HY_MONTHS[i] : new Intl.DateTimeFormat("en", { month: "long" }).format(new Date(2000, i, 1)), v.birth_month === i + 1)).join("")}</select></span></label>
         <p class="muted st-small">${t("st_birthday_hint")}</p>
         <label>${t("st_start")}<input name="start_date" type="date" value="${v.start_date ?? ""}" /></label>
         <label>${t("st_end")}<input name="end_date" type="date" value="${v.end_date ?? ""}" /></label>
@@ -575,9 +578,9 @@ async function renderPerson(root, navigate, id, month0, access) {
 
   const dateOf = (ymd) => new Date(Number(ymd.slice(0, 4)), Number(ymd.slice(5, 7)) - 1, Number(ymd.slice(8, 10)));
   const weekday = (n) => {
-    const lang = getLang() === "hy" ? "hy-AM" : "en-GB";
+    if (getLang() === "hy") return HY_WEEKDAYS_NARROW[Number(n) - 1];
     // 2024-01-01 is a Monday
-    return new Intl.DateTimeFormat(lang, { weekday: "narrow", timeZone: "UTC" }).format(new Date(Date.UTC(2024, 0, Number(n))));
+    return new Intl.DateTimeFormat("en-GB", { weekday: "narrow", timeZone: "UTC" }).format(new Date(Date.UTC(2024, 0, Number(n))));
   };
 
   function dayCell(day) {
