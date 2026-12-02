@@ -1,0 +1,136 @@
+import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
+
+// Owner, 2026-12-02: the accountant records the timesheet. At 390 px in Armenian: she opens a person's October, marks Sick / Vacation /
+// Half day / work on a Sunday (and the other kinds), every kind gets its own colour (computed, so a stylesheet-order bug that painted every
+// day white cannot come back), a note stays when the kind changes, and the payroll list counts the days nobody checked.
+// SHOTS_DIR=<dir> saves timesheet-calendar-390.png, timesheet-day-sheet-390.png, timesheet-payroll-390.png, timesheet-calendar-320.png.
+test.use({ viewport: { width: 390, height: 844 } });
+test.describe.configure({ mode: "serial" });
+const SHOTS = process.env.SHOTS_DIR;
+const MONTH = "2026-10"; // a past month: Sundays 4, 11, 18, 25; 27 working days
+
+test.beforeAll(async () => {
+  await pool.query("DELETE FROM staff_members WHERE position LIKE 'E2E TS %'");
+});
+test.afterAll(async () => {
+  await pool.query("DELETE FROM staff_members WHERE position LIKE 'E2E TS %'");
+});
+
+test("accountant marks every day kind, sees each colour and the kept note; payroll counts the unchecked days", async ({ page, fixtures }) => {
+  await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+  const acc = await fixtures.createUser("accountant", { name: "E2E Հաշվապահ" });
+  const repUser = await fixtures.createUser("sales_manager");
+  const { rows: [p] } = await pool.query(
+    `INSERT INTO staff_members (name, position, kind, fixed_salary_amd, paid_dayoffs_per_month, start_date, user_id)
+     VALUES ('E2E Արամ Գրիգորյան', 'E2E TS SM', 'rep', 270000, 1, '2025-01-01', $1) RETURNING id`,
+    [repUser.id]
+  );
+
+  await loginViaUi(page, acc.email);
+  await page.goto(`/#/staff/${p.id}?month=${MONTH}`);
+  await expect(page.locator(".st-cal")).toBeVisible({ timeout: 15000 });
+  const day = (d) => page.locator(`.st-day[data-day="${MONTH}-${d}"]`);
+
+  // before anything is marked, a past working day is "not checked"
+  await expect(day("09")).toHaveClass(/st-day-unchecked/);
+
+  const mark = async (d, status, note) => {
+    await day(d).click();
+    await expect(page.locator("#st-day-close")).toBeVisible();
+    if (note !== undefined) await page.locator("#st-day-note").fill(note);
+    await page.locator(`.sheet [data-status="${status}"]`).click();
+    await expect(page.locator("#st-day-close")).toHaveCount(0);
+  };
+  // the day sheet's title is a readable date, not "2026-10-01"
+  await day("01").click();
+  await expect(page.locator(".sheet h2")).toContainText("Հկտ");
+  await expect(page.locator(".sheet h2")).not.toContainText("2026-10-01");
+  await expect(page.locator(".sheet .st-kind")).toHaveCount(7);
+  await page.locator("#st-day-close").click();
+
+  await mark("01", "sick", "Գրիպ");
+  await expect(day("01")).toHaveClass(/st-day-sick/);
+  await mark("02", "vacation");
+  await mark("03", "half_day");
+  // a Sunday offers only "worked" and pays one extra day
+  await day("04").click();
+  await expect(page.locator(".sheet .st-kind")).toHaveCount(1);
+  await page.locator('.sheet [data-status="completed"]').click();
+  await expect(day("04")).toHaveClass(/st-day-extra/);
+  await mark("05", "dayoff");
+  await mark("06", "dayoff"); // over the allowance of 1
+  await mark("07", "birthday_off");
+  await mark("08", "unpaid");
+  await mark("10", "completed");
+  await expect(day("02")).toHaveClass(/st-day-vacation/);
+  await expect(day("03")).toHaveClass(/st-day-half/);
+  await expect(day("05")).toHaveClass(/st-day-off-paid/);
+  await expect(day("06")).toHaveClass(/st-day-off-unpaid/);
+  await expect(day("08")).toHaveClass(/st-day-bad/);
+  await expect(day("10")).toHaveClass(/st-day-ok/);
+
+  // the note stays when the kind changes, and the sheet says who marked
+  await mark("01", "unpaid");
+  await day("01").click();
+  await expect(page.locator("#st-day-note")).toHaveValue("Գրիպ");
+  await expect(page.locator(".st-day-who")).toContainText("E2E Հաշվապահ");
+  await page.locator('.sheet [data-status="sick"]').click();
+  await expect(day("01")).toHaveClass(/st-day-sick/);
+  await day("01").click();
+  await expect(page.locator("#st-day-note")).toHaveValue("Գրիպ");
+  await page.locator("#st-day-close").click();
+
+  // every kind has its own colour (computed: the stylesheet order is part of what is tested)
+  const bg = async (d) => day(d).evaluate((el) => getComputedStyle(el).backgroundColor);
+  const colours = {
+    sick: await bg("01"), vacation: await bg("02"), half: await bg("03"), extra: await bg("04"), dayoff_paid: await bg("05"),
+    dayoff_unpaid: await bg("06"), unpaid: await bg("08"), worked: await bg("10"), unchecked: await bg("09"),
+  };
+  const white = await page.locator(".st-card").first().evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(new Set(Object.values(colours)).size, JSON.stringify(colours)).toBe(Object.keys(colours).length);
+  for (const [k, c] of Object.entries(colours)) expect(c, `${k} is not the plain card colour`).not.toBe(white);
+  expect(await bg("07")).toBe(colours.dayoff_paid); // the birthday gift is a paid day off
+  // the unchecked count on the person's card: 27 working days, 8 of them marked (the Sunday is not a working day)
+  await expect(page.locator(".st-card .st-row-unchecked")).toContainText("19");
+  await expect(page.locator(".st-legend")).toContainText("Չստուգված");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  const showCalendar = () => page.locator("h2.section-title").first().evaluate((el) => el.scrollIntoView({ block: "start" }));
+  if (SHOTS) await showCalendar(), await page.waitForTimeout(300), await page.screenshot({ path: `${SHOTS}/timesheet-calendar-390.png` });
+
+  // the day sheet with every kind (an unchecked day)
+  await day("09").click();
+  await expect(page.locator(".sheet .st-kind")).toHaveCount(7);
+  if (SHOTS) await page.waitForTimeout(400), await page.screenshot({ path: `${SHOTS}/timesheet-day-sheet-390.png` });
+  await page.locator("#st-day-close").click();
+
+  if (SHOTS) {
+    await page.setViewportSize({ width: 320, height: 720 });
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    await showCalendar();
+    await page.screenshot({ path: `${SHOTS}/timesheet-calendar-320.png` });
+    await page.setViewportSize({ width: 390, height: 844 });
+  }
+
+  // the payroll list: the person's not-checked days
+  await page.goto(`/#/staff?month=${MONTH}`);
+  const row = page.locator(".st-row", { hasText: "E2E Արամ Գրիգորյան" });
+  await expect(row).toBeVisible({ timeout: 15000 });
+  await expect(row.locator(".st-row-unchecked")).toContainText("19 չստուգված օր");
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/timesheet-payroll-390.png` });
+});
+
+test("someone who may not mark sees why instead of an empty sheet", async ({ page, fixtures }) => {
+  await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+  const repUser = await fixtures.createUser("sales_manager");
+  const { rows: [p] } = await pool.query(
+    "INSERT INTO staff_members (name, position, kind, fixed_salary_amd, start_date, user_id) VALUES ('E2E Ռեպ', 'E2E TS SM2', 'rep', 200000, '2025-01-01', $1) RETURNING id",
+    [repUser.id]
+  );
+  await loginViaUi(page, repUser.email);
+  await page.goto(`/#/staff/${p.id}?month=${MONTH}`);
+  await expect(page.locator(".st-cal")).toBeVisible({ timeout: 15000 });
+  await page.locator(`.st-day[data-day="${MONTH}-09"]`).click();
+  await expect(page.locator(".st-mark-block")).toBeVisible();
+  await expect(page.locator(".sheet [data-status]")).toHaveCount(0);
+});

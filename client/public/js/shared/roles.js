@@ -669,7 +669,7 @@ export const CASH_EDIT_WINDOW_DAYS = 3;
 
 // Staff (owner, 2026-10-23): people, hierarchy, payroll. Everything about money is the owner's circle: admin, CEO and the accountant see and edit
 // everyone; the CEO / admin alone set the company rules. Anyone else sees only themselves and the people below them in the tree (the sales
-// director -> the reps), and a boss marks the days of those below -- scoping happens in routes/staff.js.
+// director -> the reps); the days are marked by admin / CEO / accountant and by a boss for those below -- scoping happens in routes/staff.js.
 export function seesAllStaff(role) {
   return role === "admin" || role === "ceo" || role === "accountant";
 }
@@ -678,6 +678,15 @@ export function canManageStaff(role) {
 }
 export function canSetStaffRules(role) {
   return approves("staffRules", role);
+}
+// Marking the days of the timesheet (owner, 2026-12-02: "the accountant should be able to record the time table so that she pays the salary"):
+// admin, the CEO and the accountant mark anybody's days; a boss marks the days of the people below them (not their own).
+export function marksAnyStaffDay(role) {
+  return role === "admin" || role === "ceo" || role === "accountant";
+}
+/** May `role` mark this person's days? `isBossOf` = the user is above the person in the tree. */
+export function canMarkStaffDays(role, { isBossOf = false } = {}) {
+  return marksAnyStaffDay(role) || isBossOf === true;
 }
 // The pay history of a person (plan 1.8, owner 2026-11-29): every pay-setting change and premium / bonus / deduction, who and when.
 // Admin and the CEO read it; the accountant edits pay but does not read the log of their own edits.

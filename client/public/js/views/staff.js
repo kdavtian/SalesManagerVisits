@@ -3,19 +3,18 @@
 // it and lets the right people change it: admin / CEO / accountant manage, a boss marks the days of the people below, everybody sees their own.
 import { api } from "../api.js";
 import { t, getLang } from "../i18n.js";
-import { activateDialog, escapeHtml, showToast, bindAmdInput, parseAmd } from "../util.js";
+import { activateDialog, escapeHtml, showToast, bindAmdInput, parseAmd, formatDayMonth, formatDateTime, yerevanToday } from "../util.js";
 import { deskSelectChips } from "../deskTable.js";
 import { state } from "../state.js";
 import { seesAllStaff, staffIsStructureOnly } from "../shared/roles.js";
+import { DAY_MARKS, MARKS_ON_NON_WORKING_DAYS } from "../shared/staffDays.js";
 
 const TABS = ["pay", "people", "tree", "rules"];
 const KINDS = ["executive", "director", "rep", "office", "warehouse", "driver"];
 const nf = (n) => Math.round(Number(n) || 0).toLocaleString("en-US");
 const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replace(`{${k}}`, String(v)), t(key));
-const thisMonth = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-};
+// the company's month (Yerevan), not the phone's clock: a phone set to another zone opened the wrong month around midnight
+const thisMonth = () => yerevanToday().slice(0, 7);
 const shiftMonth = (m, delta) => {
   const [y, mo] = m.split("-").map(Number);
   const d = new Date(Date.UTC(y, mo - 1 + delta, 1));
@@ -43,6 +42,7 @@ const HIST_FIELD_KEY = {
   fixed_salary_amd: "st_fixed_salary", commission_basis: "st_commission_basis", commission_pct: "st_commission_pct", commission_channels: "st_commission_channels",
   commission_excluded: "st_commission_excluded", visit_based: "st_visit_based", min_visit_pct: "st_min_visit", paid_dayoffs_per_month: "st_dayoffs",
   pay_keys: "st_pay_keys", start_date: "st_start", end_date: "st_end", active: "st_active", user_id: "st_login", position: "st_position",
+  effective_from: "st_effective_from",
 };
 const histField = (k) => (HIST_FIELD_KEY[k] ? t(HIST_FIELD_KEY[k]) : k);
 function historyEntry(e) {
@@ -186,6 +186,7 @@ async function renderMain(root, navigate, month0, access, tab0) {
         <div><span class="cf-sum-label">${t("st_paid")}</span><strong>${nf(payroll.totals.paid)}</strong></div>
         <div><span class="cf-sum-label">${t("st_balance")}</span><strong class="${payroll.totals.balance > 0 ? "cf-out" : "cf-in"}">${signed(payroll.totals.balance)}</strong></div>
       </div>` : ""}
+      ${payroll.totals.unchecked_days ? `<p class="st-unchecked-total"><i class="st-dot st-dot-unchecked"></i>${escapeHtml(fill("st_unchecked_days", { n: payroll.totals.unchecked_days }))}</p>` : ""}
       <div class="st-list">${rows.length ? rows.map(payRow).join("") : `<p class="muted">${t("st_none")}</p>`}</div>
       ${unmatchedHtml(payroll.unmatched ?? [])}`;
     wireMonth();
@@ -250,7 +251,8 @@ async function renderMain(root, navigate, month0, access, tab0) {
     <button type="button" class="st-row" data-person="${r.id}">
       <span class="st-row-main">
         <strong>${escapeHtml(r.name)}</strong>
-        <span class="muted st-row-sub">${escapeHtml(r.position)}${r.working_days ? ` · ${fill("st_days_paid", { n: r.paid_days, w: r.working_days })}` : ""}</span>
+        <span class="muted st-row-sub">${escapeHtml(r.position)}${r.active === false ? ` · ${t("st_inactive")}` : ""}${r.working_days ? ` · ${fill("st_days_paid", { n: r.paid_days, w: r.working_days })}` : ""}</span>
+        ${r.unchecked_days ? `<span class="st-row-unchecked">${escapeHtml(fill("st_unchecked_days", { n: r.unchecked_days }))}</span>` : ""}
       </span>
       <span class="st-row-amt">
         <strong>${nf(r.total)}</strong>
@@ -479,7 +481,29 @@ async function renderMain(root, navigate, month0, access, tab0) {
 }
 
 // ---- one person's month ------------------------------------------------------------------------------------------------------------
-const STATE_CLASS = { paid: "ok", unpaid: "bad", dayoff_paid: "off-paid", dayoff_unpaid: "off-unpaid", future: "future", off: "none", outside: "none" };
+const STATE_CLASS = {
+  paid: "ok", unpaid: "bad", dayoff_paid: "off-paid", dayoff_unpaid: "off-unpaid", sick: "sick", vacation: "vacation", half: "half", extra: "extra",
+  future: "future", off: "none", outside: "none",
+};
+// The legend: every kind the calendar can show, then "not checked" (a past working day nobody marked: paid by the automatic rule).
+const LEGEND = ["paid", "half", "vacation", "dayoff_paid", "dayoff_unpaid", "sick", "unpaid", "extra", "unchecked"];
+// The short sign inside a marked day (owner, 2026-12-02: a ✓ on an unpaid day read as "paid").
+const MARK_SIGN = { completed: "✓", half_day: "½", vacation: "V", dayoff: "Off", birthday_off: "B", sick: "✚", unpaid: "✕" };
+const MARK_SIGN_HY = { vacation: "Ար", dayoff: "Հն", birthday_off: "Ծն" };
+const markSign = (mark) => (getLang() === "hy" && MARK_SIGN_HY[mark]) || MARK_SIGN[mark] || "";
+// The colour class of a day: an unmarked day the automatic rule paid is "not checked" (grey, dashed); one it did not pay stays red, dashed.
+const dayClass = (day) => (day.checked === false ? (day.state === "paid" ? "unchecked" : `${STATE_CLASS[day.state]} st-day-auto`) : STATE_CLASS[day.state]);
+const stateLabel = (s) => t(`st_state_${s}`);
+// The day sheet's buttons: kind -> [label, what it does to pay, the colour it gets]
+const DAY_KIND_TEXT = {
+  completed: ["st_day_completed", "st_state_paid", "paid"],
+  half_day: ["st_day_half", "st_pay_half", "half"],
+  vacation: ["st_day_vacation", "st_state_paid", "vacation"],
+  dayoff: ["st_day_dayoff", "st_pay_allowance", "dayoff_paid"],
+  birthday_off: ["st_day_birthday", "st_state_paid", "dayoff_paid"],
+  sick: ["st_day_sick", "st_state_unpaid", "sick"],
+  unpaid: ["st_day_unpaid", "st_state_unpaid", "unpaid"],
+};
 
 async function renderPerson(root, navigate, id, month0, access) {
   let month = month0;
@@ -505,7 +529,7 @@ async function renderPerson(root, navigate, id, month0, access) {
         ${monthBar(month)}
         <div class="st-card">
           ${line(t("st_day_pay"), nf(d.day_pay))}
-          <p class="muted st-small">${fill("st_days_paid", { n: d.paid_days, w: d.working_days })} · ${t("st_daily")} ${nf(d.daily_rate)}${d.day_pay_max !== d.day_pay ? `<br>${fill("st_day_pay_to_date", { a: nf(d.day_pay_to_date), b: nf(d.day_pay_max) })}` : ""}</p>
+          <p class="muted st-small">${fill("st_days_paid", { n: d.paid_days, w: d.working_days })} · ${t("st_daily")} ${nf(d.daily_rate)}${d.extra_days ? `<br>${fill("st_extra_days", { n: d.extra_days })}` : ""}${d.unchecked_days ? `<br><span class="st-row-unchecked">${escapeHtml(fill("st_unchecked_days", { n: d.unchecked_days }))}</span>` : ""}${d.day_pay_max !== d.day_pay ? `<br>${fill("st_day_pay_to_date", { a: nf(d.day_pay_to_date), b: nf(d.day_pay_max) })}` : ""}</p>
           ${p.commission_basis !== "none" ? line(`${t("st_commission")} <small class="muted">${fill("st_commission_line", { pct: d.commission.pct, base: nf(d.commission.base_amd) })}</small>`, nf(d.commission.amount)) : ""}
           ${d.premiums ? line(t("st_premiums"), nf(d.premiums)) : ""}
           ${d.bonuses ? line(t("st_bonuses"), nf(d.bonuses)) : ""}
@@ -520,7 +544,7 @@ async function renderPerson(root, navigate, id, month0, access) {
         <h2 class="section-title">${t("st_calendar")}</h2>
         <div class="st-cal-head">${["1", "2", "3", "4", "5", "6", "7"].map((n) => `<span>${weekday(n)}</span>`).join("")}</div>
         <div class="st-cal" id="st-cal">${cells.join("")}</div>
-        <div class="st-legend">${["paid", "unpaid", "dayoff_paid", "dayoff_unpaid"].map((s) => `<span><i class="st-dot st-dot-${STATE_CLASS[s]}"></i>${t(`st_state_${s}`)}</span>`).join("")}</div>
+        <div class="st-legend">${LEGEND.map((s) => `<span><i class="st-dot st-dot-${s === "unchecked" ? "unchecked" : STATE_CLASS[s]}"></i>${stateLabel(s)}</span>`).join("")}</div>
         <h2 class="section-title">${t("st_items")}</h2>
         <div id="st-items">${d.items.map((i) => `<div class="st-line"><span>${t(`st_item_${i.kind}`)}${i.note ? ` <small class="muted">${escapeHtml(i.note)}</small>` : ""}</span>
           <strong>${i.kind === "deduction" ? "−" : ""}${nf(i.amount_amd)}${d.can_manage ? ` <button type="button" class="st-x" data-del="${i.id}" aria-label="${escapeHtml(t("delete"))}">×</button>` : ""}</strong></div>`).join("")}
@@ -549,6 +573,7 @@ async function renderPerson(root, navigate, id, month0, access) {
     }${c.payroll_not_duplicate ? `<small class="muted">${escapeHtml(t("st_claim_marked_separate"))}</small>` : ""}${action}</span><strong>${dup ? `<s>${nf(c.amount_amd)}</s>` : nf(c.amount_amd)}</strong></div>`;
   }
 
+  const dateOf = (ymd) => new Date(Number(ymd.slice(0, 4)), Number(ymd.slice(5, 7)) - 1, Number(ymd.slice(8, 10)));
   const weekday = (n) => {
     const lang = getLang() === "hy" ? "hy-AM" : "en-GB";
     // 2024-01-01 is a Monday
@@ -556,10 +581,10 @@ async function renderPerson(root, navigate, id, month0, access) {
   };
 
   function dayCell(day) {
-    const cls = STATE_CLASS[day.state];
     const n = Number(day.date.slice(8));
-    const sub = day.pct != null ? `${day.pct}%` : day.mark ? "✓" : "";
-    return `<button type="button" class="st-day st-day-${cls}" data-day="${day.date}" data-state="${day.state}" aria-label="${escapeHtml(`${day.date} ${t(`st_state_${day.state}`)}`)}"><b>${n}</b><small>${sub}</small></button>`;
+    const sub = day.mark && day.state !== "off" && day.state !== "outside" ? markSign(day.mark) : day.pct != null ? `${day.pct}%` : "";
+    const label = `${formatDayMonth(dateOf(day.date), { weekday: true })} ${stateLabel(day.checked === false && day.state === "paid" ? "unchecked" : day.state)}`;
+    return `<button type="button" class="st-day st-day-${dayClass(day)}" data-day="${day.date}" data-state="${day.state}" data-checked="${day.checked !== false}" aria-label="${escapeHtml(label)}"><b>${n}</b><small>${sub}</small></button>`;
   }
 
   function wire(d) {
@@ -585,7 +610,8 @@ async function renderPerson(root, navigate, id, month0, access) {
     root.querySelectorAll(".st-day[data-day]").forEach((el) =>
       el.addEventListener("click", () => {
         const day = d.days.find((x) => x.date === el.dataset.day);
-        if (day && day.state !== "off") openDaySheet(d, day);
+        // a Sunday / holiday opens only to mark work on it (or to show / clear a mark already there)
+        if (day && (day.state !== "off" || d.can_mark || day.mark)) openDaySheet(d, day);
       })
     );
     root.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => openDeleteSheet(d.items.find((i) => String(i.id) === b.dataset.del))));
@@ -607,32 +633,42 @@ async function renderPerson(root, navigate, id, month0, access) {
   }
 
   function openDaySheet(d, day) {
-    const info = day.planned ? fill("st_day_visits", { d: day.done, p: day.planned, pct: day.pct }) : t("st_day_noplan");
-    const btn = (status, label, cls = "") => `<button type="button" class="btn btn-block ${cls}" data-status="${status}">${label}</button>`;
+    const nonWorking = day.state === "off" || day.state === "extra";
+    const info = nonWorking ? "" : day.planned ? fill("st_day_visits", { d: day.done, p: day.planned, pct: day.pct }) : t("st_day_noplan");
+    const shown = day.checked === false && day.state === "paid" ? "unchecked" : day.state;
+    // each kind with what it does to pay, so the accountant does not have to remember it
+    const kinds = DAY_MARKS.filter((k) => !nonWorking || MARKS_ON_NON_WORKING_DAYS.includes(k));
+    const btn = (status) => {
+      const [label, effect, look] = nonWorking ? ["st_day_worked_off", "st_pay_extra", "extra"] : DAY_KIND_TEXT[status];
+      return `<button type="button" class="btn btn-block st-kind st-kind-${status}${day.mark === status ? " st-kind-on" : ""}" data-status="${status}" aria-pressed="${day.mark === status}">
+        <i class="st-dot st-dot-${STATE_CLASS[look]}"></i><span>${escapeHtml(t(label))}</span><small class="muted">${escapeHtml(t(effect))}</small></button>`;
+    };
+    const who = day.mark && day.marked_by_name ? fill("st_day_marked_by", { name: day.marked_by_name, when: day.marked_at ? formatDateTime(day.marked_at) : "" }) : "";
     const overlay = openSheet(`
-      <h2>${escapeHtml(day.date)}</h2>
-      <p class="muted">${t(`st_state_${day.state}`)} · ${info}</p>
+      <h2>${escapeHtml(formatDayMonth(dateOf(day.date), { weekday: true, year: true }))}</h2>
+      <p class="muted st-small"><i class="st-dot st-dot-${shown === "unchecked" ? "unchecked" : STATE_CLASS[shown]}"></i>${escapeHtml(stateLabel(shown))}${info ? ` · ${escapeHtml(info)}` : ""}</p>
+      ${who ? `<p class="muted st-small st-day-who">${escapeHtml(who)}</p>` : ""}
+      ${!d.can_mark && day.note ? `<p class="st-small st-day-note-text">${escapeHtml(t("st_note"))}: ${escapeHtml(day.note)}</p>` : ""}
       ${d.can_mark
         ? `<div class="st-day-actions">
-            ${btn("completed", t("st_day_completed"), "btn-primary")}
-            ${btn("dayoff", t("st_day_dayoff"))}
-            ${btn("birthday_off", t("st_day_birthday"))}
-            ${btn("unpaid", t("st_day_unpaid"))}
-            ${day.mark ? btn("clear", t("st_day_clear")) : ""}
+            ${kinds.map(btn).join("")}
+            ${day.mark ? `<button type="button" class="btn btn-block" data-status="clear">${t("st_day_clear")}</button>` : ""}
           </div>
-          <label class="st-field">${t("st_note")}<input id="st-day-note" maxlength="300" /></label>`
-        : ""}
+          <label class="st-field">${t("st_note")}<input id="st-day-note" maxlength="300" value="${escapeHtml(day.note ?? "")}" /></label>`
+        : `<p class="st-small st-mark-block">${escapeHtml(t(`st_mark_block_${d.mark_block || "not_boss"}`))}</p>`}
       <p class="form-error" id="st-day-error" hidden></p>
       <div class="sheet-actions"><button type="button" class="btn" id="st-day-close">${t("cancel")}</button></div>`);
     overlay.querySelector("#st-day-close").addEventListener("click", () => overlay.remove());
     overlay.querySelectorAll("[data-status]").forEach((b) =>
       b.addEventListener("click", async () => {
         const status = b.dataset.status === "clear" ? null : b.dataset.status;
+        overlay.querySelectorAll("[data-status]").forEach((x) => (x.disabled = true));
         try {
           await api.markStaffDay(id, day.date, { status, note: overlay.querySelector("#st-day-note")?.value ?? "" });
           overlay.remove();
           paint();
         } catch (err) {
+          overlay.querySelectorAll("[data-status]").forEach((x) => (x.disabled = false));
           const e = overlay.querySelector("#st-day-error");
           e.textContent = err.message;
           e.hidden = false;

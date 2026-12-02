@@ -180,9 +180,40 @@
 .st-day b { font-size: 0.95rem; }
 .st-day small { font-size: 0.68rem; min-height: 0.8em; }
 .st-day-blank { border: 0; background: none; }
+/* The day states. They come AFTER .st-day (same specificity): when they sat in styles.css, which loads before this file, the base
+   background won and every day showed white (2026-12-02). server/test/e2e/staff-timesheet.spec.mjs checks the computed colours. */
+.st-day-ok { border-color: var(--success); background: color-mix(in srgb, var(--success) 14%, var(--bg-card)); }
+.st-day-bad { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--bg-card)); }
+.st-day-off-paid { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg-card)); }
+.st-day-off-unpaid { border-color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, var(--bg-card)); }
+.st-day-sick { border-color: var(--cat-purple); background: color-mix(in srgb, var(--cat-purple) 16%, var(--bg-card)); }
+.st-day-vacation { border-color: var(--cat-indigo); background: color-mix(in srgb, var(--cat-indigo) 16%, var(--bg-card)); }
+.st-day-half { border-color: var(--cat-teal); background: color-mix(in srgb, var(--cat-teal) 20%, var(--bg-card)); }
+.st-day-extra { border: 2px solid var(--success); background: color-mix(in srgb, var(--success) 34%, var(--bg-card)); }
+.st-day-unchecked { border: 1px dashed var(--control-border); background: var(--bg-card-pressed); color: var(--text-dim); }
+.st-day-auto { border-style: dashed; }
+.st-day-future { color: var(--text-dim); }
+.st-day-none { opacity: 0.4; }
+.st-dot-ok { background: var(--success); border-color: var(--success); }
+.st-dot-bad { background: var(--danger); border-color: var(--danger); }
+.st-dot-off-paid { background: var(--accent); border-color: var(--accent); }
+.st-dot-off-unpaid { background: var(--warning); border-color: var(--warning); }
+.st-dot-sick { background: var(--cat-purple); border-color: var(--cat-purple); }
+.st-dot-vacation { background: var(--cat-indigo); border-color: var(--cat-indigo); }
+.st-dot-half { background: var(--cat-teal); border-color: var(--cat-teal); }
+.st-dot-extra { background: color-mix(in srgb, var(--success) 60%, var(--bg-card)); border: 2px solid var(--success); }
+.st-dot-unchecked { background: var(--bg-card-pressed); border: 1px dashed var(--control-border); }
 .st-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 0.78rem; color: var(--text-dim); }
-.st-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; border: 1px solid var(--border); }
+.st-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; border: 1px solid var(--border); flex: none; }
 .st-day-actions { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.st-kind { display: flex; align-items: center; gap: 8px; text-align: left; min-height: 44px; }
+.st-kind span { flex: 1; }
+.st-kind small { font-size: 0.75rem; max-width: 45%; text-align: right; }
+.st-kind-on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
+.st-mark-block { margin: 4px 0 10px; color: var(--text-dim); }
+.st-day-who { margin-top: -4px; }
+.st-row-unchecked { font-size: 0.78rem; color: var(--warning); }
+.st-unchecked-total { display: flex; align-items: center; margin: 0; font-size: 0.85rem; color: var(--warning); }
 .st-tree, .st-tree ul { list-style: none; margin: 0; padding: 0; }
 .st-tree ul { margin-left: 14px; padding-left: 12px; border-left: 2px solid var(--border); }
 .st-tree li { margin: 6px 0; position: relative; }

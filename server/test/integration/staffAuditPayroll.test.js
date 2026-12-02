@@ -7,6 +7,7 @@ import { startTestServer, stopTestServer, cleanupAll, createUser, apiRequest, lo
 import { pool } from "../../src/db/pool.js";
 import { computeMonthPay, markClaimDuplicates } from "../../src/money/payroll.js";
 import { payDiff } from "../../src/team/staffAudit.js";
+import { yerevanToday } from "../../src/utils/yerevanDate.js";
 
 const MONTH = "2026-10";
 let admin, ceo, accountant, director, repUser, cookies = {}, staffId, templateId, roundId;
@@ -85,7 +86,8 @@ test("who may edit pay is unchanged; every pay change is logged with who, before
   const change = entries.find((e) => e.action === "pay_settings_changed");
   assert.ok(change, "the salary change is logged");
   assert.deepEqual(change.before, { fixed_salary_amd: 200000, commission_basis: "none", commission_pct: 0 });
-  assert.deepEqual(change.after, { fixed_salary_amd: 250000, commission_basis: "collected", commission_pct: 1.5 });
+  // a salary / commission % change applies from the month it was made (owner, 2026-12-02): the log says from when
+  assert.deepEqual(change.after, { fixed_salary_amd: 250000, commission_basis: "collected", commission_pct: 1.5, effective_from: yerevanToday().slice(0, 7) });
   assert.equal(change.reason, "Raise from November");
   assert.equal(change.actor_name, "ITest Audit Accountant");
   assert.equal(entries.filter((e) => e.action === "pay_settings_changed").length, 1, "a note change is not logged as pay");

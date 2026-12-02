@@ -1,7 +1,9 @@
 // Payroll rules (owner, 2026-10-23). Pure calculation in computeMonthPay; the loaders below feed it from the database.
 //   pay = daily rate x paid days + commission + premiums + bonuses - deductions        (balance = pay - what Cashflow already paid)
 //   daily rate = fixed salary / the month's working days (Mon-Sat, minus company holidays)
-//   a day is PAID when: the boss marked it completed; or it is a day off inside the person's paid allowance; or nothing marks it and
+//   a day is PAID when: it is marked completed (worked) or vacation; or it is a day off inside the person's paid allowance, or the birthday
+//     gift; a half_day pays half; sick and unpaid pay nothing (sick does not use the allowance); work marked on a Sunday / company holiday
+//     pays one extra day on top (owner, 2026-12-02; the kinds: shared/staffDays.js); or nothing marks it and
 //     - the person is visit-based and >= min % of that day's planned visits were done (company default 75 %), or
 //     - the person is not visit-based (a normal working day), or the day has no planned customers (owner, 2026-10-23: a forgotten plan
 //       is paid automatically; there is nothing to measure against). Planned = field/plannedCustomers.js: since 2026-12-01 (plan 1.3)
@@ -15,6 +17,7 @@
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { plannedDaysOf, weeklyPlanPayFrom } from "../field/plannedCustomers.js";
+import { withTermsOf } from "./salaryHistory.js";
 
 export const STAFF_DEFAULTS = Object.freeze({ min_visit_pct: 75 });
 export const MONTHS_EN = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
@@ -137,7 +140,7 @@ export async function salaryLines(db = pool) {
   });
 }
 
-function workedInMonth(s, month) {
+export function workedInMonth(s, month) {
   const first = `${month}-01`;
   const last = `${month}-31`; // compared as text: every real date of the month is <= "YYYY-MM-31"
   return (!s.start_date || s.start_date <= last) && (!s.end_date || s.end_date >= first);
@@ -153,7 +156,7 @@ export async function unmatchedSalaryLines(month, db = pool, lines = null) {
 /**
  * @param staff        a staff_members row
  * @param month        "YYYY-MM"
- * @param ctx          { today: "YYYY-MM-DD", holidays: Set, defaultMinPct, marks: Map(day -> status), visits: Map(day -> {planned, done}),
+ * @param ctx          { today: "YYYY-MM-DD", holidays: Set, defaultMinPct, marks: Map(day -> status | { status, note, marked_by_name, marked_at }), visits: Map(day -> {planned, done}),
  *                       commissionBase: number, items: [{id, kind, amount_amd}], claims: [{id, amount_amd, status}], paid: number }
  */
 export function computeMonthPay(staff, month, ctx) {
@@ -166,19 +169,26 @@ export function computeMonthPay(staff, month, ctx) {
   const minPct = staff.min_visit_pct ?? ctx.defaultMinPct ?? STAFF_DEFAULTS.min_visit_pct;
   let dayoffsLeft = Number(staff.paid_dayoffs_per_month) || 0;
   const days = [];
-  let paidDays = 0;
+  let paidDays = 0; // working days paid (a half day counts 0.5)
   let paidDaysToDate = 0;
+  let extraDays = 0; // work marked on a Sunday / holiday: one more daily rate each
+  let extraDaysToDate = 0;
+  let uncheckedDays = 0; // past working days nobody marked: paid (or not) by the automatic rule, not confirmed by a person
   for (const d of b.days) {
     const working = !isSunday(d) && !holidays.has(d);
-    const mark = ctx.marks?.get(d) ?? null;
+    const m = ctx.marks?.get(d) ?? null;
+    const mark = typeof m === "string" ? m : (m?.status ?? null);
     const outside = (staff.start_date && d < String(staff.start_date).slice(0, 10)) || (staff.end_date && d > String(staff.end_date).slice(0, 10));
     const v = ctx.visits?.get(d) ?? null;
     const pct = v && v.planned > 0 ? Math.round((v.done / v.planned) * 100) : null;
     let state;
-    if (!working) state = "off"; // Sunday / holiday: not a working day, not in the basis
+    if (!working) state = mark === "completed" && !outside ? "extra" : "off"; // Sunday / holiday: not in the basis; work on it pays extra
     else if (outside) state = "outside";
     else if (mark === "completed") state = "paid";
     else if (mark === "unpaid") state = "unpaid";
+    else if (mark === "sick") state = "sick"; // not paid, and the paid-day-off allowance stays untouched (owner, 2026-12-02)
+    else if (mark === "vacation") state = "vacation"; // paid
+    else if (mark === "half_day") state = "half"; // half the daily rate
     else if (mark === "birthday_off") state = "dayoff_paid"; // the birthday gift (owner, 2026-11-03): paid, and it does not use the paid-day-off allowance
     else if (mark === "dayoff") {
       if (dayoffsLeft > 0) {
@@ -190,16 +200,26 @@ export function computeMonthPay(staff, month, ctx) {
     else if (!v || v.planned <= 0) state = "paid"; // nothing planned that day: paid automatically (owner's rule)
     else if (pct >= minPct) state = "paid";
     else state = d === ctx.today ? "future" : "unpaid"; // the day is not over yet
-    const pays = state === "paid" || state === "dayoff_paid";
-    if (pays) {
-      paidDays++;
-      if (d <= ctx.today) paidDaysToDate++;
+    const units = state === "paid" || state === "dayoff_paid" || state === "vacation" ? 1 : state === "half" ? 0.5 : 0;
+    paidDays += units;
+    if (d <= ctx.today) paidDaysToDate += units;
+    if (state === "extra") {
+      extraDays++;
+      if (d <= ctx.today) extraDaysToDate++;
     }
-    days.push({ date: d, state, mark, planned: v?.planned ?? null, done: v?.done ?? null, pct });
+    // not checked (owner, 2026-12-02): still paid by the automatic rule, but nobody confirmed it; the accountant sees how many are left
+    const checked = !working || outside || !!mark || state === "future";
+    if (!checked) uncheckedDays++;
+    days.push({
+      date: d, state, mark, checked, planned: v?.planned ?? null, done: v?.done ?? null, pct,
+      note: m && typeof m === "object" ? (m.note ?? null) : null,
+      marked_by_name: m && typeof m === "object" ? (m.marked_by_name ?? null) : null,
+      marked_at: m && typeof m === "object" ? (m.marked_at ?? null) : null,
+    });
   }
   const futureDays = days.filter((x) => x.state === "future").length;
   const round = (n) => Math.round(n);
-  const dayPay = round(dailyRate * paidDays);
+  const dayPay = round(dailyRate * (paidDays + extraDays));
   const commissionBase = Number(ctx.commissionBase) || 0;
   const commission = staff.commission_basis !== "none" ? round((commissionBase * (Number(staff.commission_pct) || 0)) / 100) : 0;
   const sum = (kind) => (ctx.items ?? []).filter((i) => i.kind === kind).reduce((s, i) => s + Number(i.amount_amd), 0);
@@ -219,11 +239,13 @@ export function computeMonthPay(staff, month, ctx) {
     working_days: W,
     daily_rate: round(dailyRate),
     paid_days: paidDays,
+    extra_days: extraDays,
+    unchecked_days: uncheckedDays,
     future_days: futureDays,
     day_pay: dayPay,
     // what is already earned today, and what the month can still reach if every remaining day is paid
-    day_pay_to_date: round(dailyRate * paidDaysToDate),
-    day_pay_max: round(dailyRate * (paidDays + futureDays)),
+    day_pay_to_date: round(dailyRate * (paidDaysToDate + extraDaysToDate)),
+    day_pay_max: round(dailyRate * (paidDays + extraDays + futureDays)),
     commission: { basis: staff.commission_basis, pct: Number(staff.commission_pct) || 0, base_amd: round(commissionBase), amount: commission },
     premiums,
     bonuses,
@@ -345,10 +367,30 @@ export async function paidOf(staff, month, db = pool, lines = null) {
   return { paid, count };
 }
 
+// day -> { status, note, marked_by, marked_by_name, marked_at }: who marked the day, when, and the note they left (shown in the day sheet).
 export async function marksOf(staffId, month, db = pool) {
   const b = monthBounds(month);
-  const { rows } = await db.query("SELECT day::text AS day, status FROM staff_days WHERE staff_id = $1 AND day BETWEEN $2 AND $3", [staffId, b.start, b.end]);
-  return new Map(rows.map((r) => [r.day, r.status]));
+  const { rows } = await db.query(
+    `SELECT d.day::text AS day, d.status, d.note, d.marked_by, u.name AS marked_by_name, d.marked_at
+     FROM staff_days d LEFT JOIN users u ON u.id = d.marked_by WHERE d.staff_id = $1 AND d.day BETWEEN $2 AND $3`,
+    [staffId, b.start, b.end]
+  );
+  return new Map(rows.map(({ day, ...r }) => [day, r]));
+}
+
+// Marks one day (status null = clear it). note: a string or null sets it; undefined keeps the note already there (owner, 2026-12-02: changing
+// the kind of a day must not lose the reason typed before).
+export async function setDayMark(staffId, day, status, { note, actorId = null, db = pool } = {}) {
+  if (status === null) {
+    await db.query("DELETE FROM staff_days WHERE staff_id = $1 AND day = $2", [staffId, day]);
+    return;
+  }
+  await db.query(
+    `INSERT INTO staff_days (staff_id, day, status, note, marked_by) VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (staff_id, day) DO UPDATE SET status = EXCLUDED.status, note = CASE WHEN $6 THEN EXCLUDED.note ELSE staff_days.note END,
+       marked_by = EXCLUDED.marked_by, marked_at = now()`,
+    [staffId, day, status, note ?? null, actorId, note !== undefined]
+  );
 }
 
 export async function itemsOf(staffId, month, db = pool) {
@@ -376,7 +418,9 @@ export async function claimsOf(staff, month, db = pool) {
   return rows;
 }
 
-export async function payForStaff(staff, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null } = {}) {
+export async function payForStaff(staff0, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null } = {}) {
+  // the fixed salary and commission % in force in THAT month (owner, 2026-12-02): a later change does not rewrite it
+  const staff = await withTermsOf(staff0, month, db);
   const [marks, visits, commissionBase, items, paid, claims, prevItems, prevClaims] = await Promise.all([
     marksOf(staff.id, month, db),
     staff.visit_based ? visitsOf(staff.user_id, month, db, today) : new Map(),
@@ -403,5 +447,5 @@ export async function payForStaff(staff, month, { settings, holidays, today = ye
     prevBonusItems: prevItems.filter((i) => i.kind === "bonus" && !usedPrev.has(i.id)),
     paid: paid.paid,
   });
-  return { ...pay, items, payments: paid.count };
+  return { ...pay, items, payments: paid.count, fixed_salary_amd: Number(staff.fixed_salary_amd) || 0 };
 }

@@ -9,6 +9,7 @@ import { enabled as pushEnabled } from "../shared/push.js";
 import { notifyUser } from "../shared/notifications.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { plannedForUsers } from "./plannedCustomers.js";
+import { ABSENCE_MARKS } from "../shared/staffDays.js";
 
 const lastNotifiedDate = new Map(); // user_id -> "YYYY-MM-DD" already notified
 
@@ -25,15 +26,15 @@ export async function checkOverdueReminders() {
   const { rows: holiday } = await pool.query("SELECT 1 FROM company_holidays WHERE holiday_date = $1", [today]);
   if (holiday.length) return;
 
-  // Everyone with a day plan or a weekly route rule for today, minus a person on a marked day off (staff_days), as pay counts them.
+  // Everyone with a day plan or a weekly route rule for today, minus a person marked away that day (day off, birthday, sick, vacation).
   const { rows: people } = await pool.query(
     `SELECT u.id FROM users u
      WHERE u.status = 'active'
        AND (EXISTS (SELECT 1 FROM visit_plans p WHERE p.user_id = u.id AND p.plan_date = $1)
             OR EXISTS (SELECT 1 FROM visit_plan_rules r WHERE r.user_id = u.id AND r.day_of_week = $2 AND r.active))
        AND NOT EXISTS (SELECT 1 FROM staff_members s JOIN staff_days d ON d.staff_id = s.id
-                       WHERE s.user_id = u.id AND d.day = $1 AND d.status IN ('dayoff', 'birthday_off'))`,
-    [today, new Date(`${today}T00:00:00Z`).getUTCDay()]
+                       WHERE s.user_id = u.id AND d.day = $1 AND d.status = ANY($3))`,
+    [today, new Date(`${today}T00:00:00Z`).getUTCDay(), ABSENCE_MARKS]
   );
   const waiting = people.map((p) => p.id).filter((id) => lastNotifiedDate.get(id) !== today);
   // plannedCustomers.js: the approved day plan, else the plan in force before a waiting change, else the weekly rule (plan 1.3)
