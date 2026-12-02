@@ -3,7 +3,8 @@
 import "dotenv/config"; // routes/orders.js imports db/pool.js, which needs DATABASE_URL set at import time
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NEXT_STATUS, applyDiscount, formatOrderCode } from "../src/orders/routes/orders.js";
+import { NEXT_STATUS, applyDiscount } from "../src/orders/routes/orders.js";
+import { formatOrderCode } from "../src/orders/orderCode.js";
 
 test("NEXT_STATUS: the exact status machine, draft -> submitted -> confirmed -> packed_stock_out -> delivered -> recorded", () => {
   assert.deepEqual(NEXT_STATUS.draft, ["submitted"]);

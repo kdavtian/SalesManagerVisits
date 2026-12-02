@@ -9,6 +9,7 @@ import { t } from "../i18n.js";
 import { escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, showToast } from "../util.js";
 import { refreshAllBadgesFromServer } from "../badges.js";
 import { promoTagHtml } from "../promoTag.js";
+import { approvalToast } from "../orderReturnSummary.js";
 
 const KINDS = ["discount", "return", "customer_edit", "payment", "cashflow", "visit_plan", "perf_plan", "bonus_claim", "competitor_brand"];
 
@@ -19,7 +20,8 @@ const kindLabel = (kind, request) => t(kind === "return" && (request?.details?.r
 // Each kind's own approve / deny endpoint (the server checks who may, exactly as on that kind's own screen).
 const DECIDE = {
   discount: { approve: (r) => api.approveOrderDiscount(r.id), deny: (r, reason) => api.rejectOrderDiscount(r.id, reason) },
-  return: { approve: (r) => api.approveReturn(r.id), deny: (r, reason) => api.rejectReturn(r.id, reason) },
+  // a return: the approver's choice of outcome (reduce the total / send a replacement) goes with the approval
+  return: { approve: (r) => api.approveReturn(r.id, "", r.details?.resolution ?? undefined), deny: (r, reason) => api.rejectReturn(r.id, reason) },
   customer_edit: { approve: (r) => api.reviewEditRequest(r.id, "approve"), deny: (r, reason) => api.reviewEditRequest(r.id, "reject", reason) },
   payment: { approve: (r) => api.approvePayment(r.id), deny: (r, reason) => api.rejectPayment(r.id, reason) },
   cashflow: { approve: (r) => api.decideCashRequest(r.id, "approve"), deny: (r, reason) => api.decideCashRequest(r.id, "reject", reason) },
@@ -156,6 +158,16 @@ export function renderRequestCard(root, navigate, kind, id) {
       ${detailsHtml(r)}
       ${r.source_url ? `<a class="btn btn-block req-source" href="${escapeHtml(String(r.source_url).replace(/^\/?/, "/"))}">${t("req_open_source")}</a>` : ""}
     `;
+    // a return waiting for this person: they may change what happens next before approving (sent with the approval)
+    cardEl.querySelector("#req-rt-res")?.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-res]");
+      if (!b) return;
+      r.details.resolution = b.dataset.res;
+      cardEl.querySelectorAll("#req-rt-res [data-res]").forEach((x) => {
+        x.classList.toggle("pl-reason-on", x === b);
+        x.setAttribute("aria-pressed", String(x === b));
+      });
+    });
     cardEl.querySelector(".req-source")?.addEventListener("click", (e) => {
       e.preventDefault();
       navigate(String(r.source_url).replace(/^\/?#?/, "#"));
@@ -245,9 +257,9 @@ export function renderRequestCard(root, navigate, kind, id) {
     busy = true;
     view.querySelectorAll(".req-bar button, .req-bar textarea").forEach((el) => (el.disabled = true));
     try {
-      if (action === "approve") await DECIDE[kind].approve(request);
-      else await DECIDE[kind].deny(request, reason);
-      showToast(t(action === "approve" ? "req_done_approved" : "req_done_denied"));
+      const done = action === "approve" ? await DECIDE[kind].approve(request) : await DECIDE[kind].deny(request, reason);
+      // a replacement for a closed customer is approved as a reduced total: the toast says so (orderReturnSummary.js)
+      showToast(action === "approve" && done?.replacement_skipped ? approvalToast(done, "req_done_approved") : t(action === "approve" ? "req_done_approved" : "req_done_denied"));
       if (CHANGED_EVENTS[kind]) window.dispatchEvent(new Event(CHANGED_EVENTS[kind]));
       refreshAllBadgesFromServer({ force: true });
       busy = false;
@@ -277,6 +289,17 @@ export function renderRequestCard(root, navigate, kind, id) {
 
 // ---- What each kind asks for ----------------------------------------------------------------------------------------------------------
 
+// What happens after a return (owner, 2026-12-02): shown, and changeable while the request waits for this person's decision.
+function returnOutcomeHtml(r) {
+  const d = r.details;
+  if (r.status === "pending" && r.can_decide) {
+    const chip = (v) => `<button type="button" class="pl-reason-chip${d.resolution === v ? " pl-reason-on" : ""}" data-res="${v}" aria-pressed="${d.resolution === v}">${escapeHtml(t(`rt_res_${v}`))}<small>${escapeHtml(t(`rt_res_${v}_hint`))}</small></button>`;
+    return `<h3 class="req-section-title">${escapeHtml(t("rt_res_title"))}</h3><div class="rt-res" id="req-rt-res" role="group" aria-label="${escapeHtml(t("rt_res_title"))}">${chip("credit")}${chip("replacement")}</div>`;
+  }
+  const label = t(d.resolution === "replacement" ? "rt_res_replacement" : "rt_res_credit");
+  return row(t("rt_res_title"), `<strong>${escapeHtml(label)}</strong>${d.replacement_order?.order_code ? `<span class="muted req-when">${escapeHtml(d.replacement_order.order_code)}</span>` : ""}`);
+}
+
 function detailsHtml(r) {
   const d = r.details ?? {};
   switch (r.kind) {
@@ -287,6 +310,7 @@ function detailsHtml(r) {
         <section class="card req-section">
           ${row(t("req_order"), escapeHtml(d.order_code ?? ""))}
           ${row(t("req_reason"), escapeHtml(t(`rt_reason_${d.reason}`)))}
+          ${d.return_kind === "return" && d.resolution ? returnOutcomeHtml(r) : ""}
           <h3 class="req-section-title">${escapeHtml(t(d.return_kind === "cancel" ? "req_kind_cancel" : "req_return_kind_return"))}</h3>
           ${(d.lines ?? [])
             .map((l) => `<div class="req-line"><span class="req-line-name">${escapeHtml(l.product_name)} <span class="muted">× ${escapeHtml(groupDigits(l.quantity))}</span></span>${d.return_kind === "return" ? `<span class="req-line-amount">${escapeHtml(amd(l.line_credit_amd))}</span>` : ""}</div>`)

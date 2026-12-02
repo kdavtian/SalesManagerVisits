@@ -13,7 +13,7 @@ import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import { pool } from "../src/db/pool.js";
 import { ROLES } from "../src/shared/roles.js";
-import { formatOrderCode } from "../src/orders/routes/orders.js";
+import { formatOrderCode } from "../src/orders/orderCode.js";
 import fs from "node:fs";
 import path from "node:path";
 import { uploadDirPath } from "../src/shared/upload.js";
