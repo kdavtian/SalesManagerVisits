@@ -5,13 +5,13 @@
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { seesAllStaff, canManageStaff, canSetStaffRules, seesCompanyStructure, seesStaffHistory, marksClaimNotDuplicate, canMarkStaffDays } from "../../shared/roles.js";
-import { DAY_MARKS, MARKS_ON_NON_WORKING_DAYS, MARKS_ON_WORKING_DAYS } from "../../shared/staffDays.js";
+import { seesAllStaff, canManageStaff, canSetStaffRules, seesCompanyStructure, seesStaffHistory, marksClaimNotDuplicate, canMarkStaffDays, exportsStaffTimesheet } from "../../shared/roles.js";
 import { recordPayTerms, payHistoryOf, allowedEffectiveMonth } from "../../money/salaryHistory.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { isRealBirthday } from "../birthdays.js";
-import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines, workedInMonth, setDayMark } from "../../money/payroll.js";
+import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines, workedInMonth } from "../../money/payroll.js";
 import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf, setClaimNotDuplicate } from "../staffAudit.js";
+import { checkDayKind, writeDayMark, isRealDay, DAY_RULE_ERRORS, applyBulkMarks, buildTimesheet, timesheetWorkbook, MAX_BULK_MARKS } from "../staffTimesheet.js";
 
 export const staffRouter = Router();
 staffRouter.use(requireAuth);
@@ -57,6 +57,9 @@ async function scopeOf(user) {
 // the day sheet: "own" = the person's own days, "not_boss" = somebody else's team.
 const canMarkFor = (user, scope, id) => canMarkStaffDays(user.role, { isBossOf: !scope.all && scope.bossOf(id), isSelf: scope.self?.id === id });
 const markBlock = (user, scope, id) => (canMarkFor(user, scope, id) ? null : scope.self?.id === id ? "own" : "not_boss");
+// The people of a month's Payroll list (and of the team grid): those working now, plus whoever left but worked part of this month (owner,
+// 2026-12-02: a person who left disappeared from the month he was still paid for).
+const payrollPeople = (scope, month) => scope.rows.filter((r) => scope.ids.has(r.id) && (r.active || (r.end_date && workedInMonth(r, month))));
 
 function cleanPerson(b, { partial = false } = {}) {
   const err = (m) => ({ error: m });
@@ -255,9 +258,7 @@ staffRouter.get("/payroll", async (req, res) => {
   const month = monthOf(String(req.query.month ?? ""));
   const [settings, holidays, lines] = await Promise.all([getStaffSettings(), holidaysOf(month), salaryLines()]);
   const today = yerevanToday();
-  // the people working now, plus whoever left but worked part of this month (owner, 2026-12-02: a person who left disappeared from the
-  // month he was still paid for)
-  const people = scope.rows.filter((r) => scope.ids.has(r.id) && (r.active || (r.end_date && workedInMonth(r, month))));
+  const people = payrollPeople(scope, month);
   const history = await payHistoryOf(people.map((p) => p.id)); // everybody's pay terms in one query
   const rows = [];
   for (const p of people) {
@@ -317,32 +318,62 @@ staffRouter.get("/people/:id/pay", async (req, res) => {
 staffRouter.put("/people/:id/days/:day", async (req, res) => {
   const id = Number(req.params.id);
   const day = req.params.day;
-  if (!DATE.test(day) || !monthBounds(day.slice(0, 7))?.days.includes(day)) return res.status(400).json({ error: "Bad date" });
+  if (!isRealDay(day)) return res.status(400).json({ error: "Bad date" });
   const scope = await scopeOf(req.user);
   if (!scope.ids.has(id)) return res.status(403).json({ error: "Not allowed" });
   if (!canMarkFor(req.user, scope, id)) return res.status(403).json({ error: "Only the accountant, admin / CEO or the boss of this person can mark days" });
-  let status = req.body?.status ?? null;
-  if (status !== null && !DAY_MARKS.includes(status)) return res.status(400).json({ error: "Unknown status" });
-  if (status !== null) {
-    const holidays = await holidaysOf(day.slice(0, 7));
-    const nonWorking = new Date(`${day}T00:00:00Z`).getUTCDay() === 0 || holidays.has(day);
-    // "worked" sent for a Sunday / holiday means worked on a day off: stored as the explicit "extra" (only that kind pays extra)
-    if (nonWorking && status === "completed") status = "extra";
-    if (nonWorking && !MARKS_ON_NON_WORKING_DAYS.includes(status)) {
-      return res.status(400).json({ error: "A Sunday or a holiday can only be marked as worked", code: "non_working_day" });
-    }
-    if (!nonWorking && !MARKS_ON_WORKING_DAYS.includes(status)) {
-      return res.status(400).json({ error: "Only a Sunday or a holiday can be marked as worked on a day off", code: "working_day" });
-    }
-  }
+  const person = scope.rows.find((r) => r.id === id);
+  // the kind allowed that day (staffTimesheet.js, the same rule as the bulk mark); "worked" sent for a Sunday / holiday means worked on a day
+  // off and is stored as the explicit "extra" (only that kind pays extra)
+  const rule = checkDayKind({ day, status: req.body?.status ?? null, holidays: await holidaysOf(day.slice(0, 7)), person, sundayWorked: true });
+  if (rule.reason) return res.status(400).json({ error: DAY_RULE_ERRORS[rule.reason], ...(rule.reason === "unknown_status" ? {} : { code: rule.reason }) });
   const text = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 300) : "";
   const note = req.body?.clear_note === true ? null : text || undefined; // undefined = keep the note
-  await inTransaction(async (db) => {
-    const { before, after } = await setDayMark(id, day, status, { note, actorId: req.user.id, db });
-    if (JSON.stringify(before) === JSON.stringify(after)) return; // the same kind and note again: nothing to log
-    await logStaffChange(db, { staffId: id, staffName: await nameOf(db, id), action: "day_marked", before: before && { day, ...before }, after: after && { day, ...after }, actor: req.user });
-  });
+  await inTransaction((db) => writeDayMark(db, { staffId: id, staffName: person.name, day, status: rule.status, note, actor: req.user }));
   res.json({ ok: true });
+});
+
+// ---- the team timesheet (owner, 2026-12-02): the whole team x the days, many days at once, the .xlsx -------------------------------------
+// The month for everybody on this user's Payroll list, in one answer: each person's days (state, kind, checked) and totals from payForStaff,
+// whether this user may mark the row and, when not, why ("own" / "not_boss").
+async function timesheetOf(req, scope) {
+  const month = monthOf(String(req.query.month ?? ""));
+  const who = { canMark: (id) => canMarkFor(req.user, scope, id), blockOf: (id) => markBlock(req.user, scope, id), selfId: scope.self?.id ?? null };
+  return buildTimesheet({ people: payrollPeople(scope, month), month, today: yerevanToday(), who });
+}
+staffRouter.get("/timesheet", async (req, res) => {
+  const scope = await scopeOf(req.user);
+  if (!scope.all && !scope.ids.size) return res.status(403).json({ error: "Not allowed" });
+  res.json({ ...(await timesheetOf(req, scope)), can_export: exportsStaffTimesheet(req.user.role) });
+});
+// The same month as an .xlsx (people x days with short Armenian codes, totals, legend): admin / CEO / accountant only.
+staffRouter.get("/timesheet.xlsx", async (req, res) => {
+  if (!exportsStaffTimesheet(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const scope = await scopeOf(req.user);
+  const grid = await timesheetOf(req, scope);
+  const wb = await timesheetWorkbook(grid);
+  res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  res.setHeader("Content-Disposition", `attachment; filename="timesheet-${grid.month}.xlsx"`);
+  await wb.xlsx.write(res);
+  res.end();
+});
+
+// Many days at once: { month, marks: [{ staff_id, day, status | null, note?, clear_note? }], only_unmarked? }. Each mark is checked like the
+// one-day PUT; the allowed ones are written in ONE transaction (one staff_audit line per changed day), the rest come back with the reason.
+staffRouter.post("/days/bulk", async (req, res) => {
+  const month = String(req.body?.month ?? "");
+  const marks = req.body?.marks;
+  if (!monthBounds(month)) return res.status(400).json({ error: "Bad month" });
+  if (!Array.isArray(marks) || !marks.length) return res.status(400).json({ error: "No days to mark" });
+  if (marks.length > MAX_BULK_MARKS) return res.status(400).json({ error: `At most ${MAX_BULK_MARKS} days at once` });
+  const scope = await scopeOf(req.user);
+  if (!scope.all && !scope.ids.size) return res.status(403).json({ error: "Not allowed" });
+  const who = {
+    people: new Map(scope.rows.filter((r) => scope.ids.has(r.id)).map((r) => [r.id, r])),
+    canMark: (id) => canMarkFor(req.user, scope, id),
+    blockOf: (id) => markBlock(req.user, scope, id),
+  };
+  res.json(await applyBulkMarks({ month, marks, onlyUnmarked: req.body?.only_unmarked === true, actor: req.user, who }));
 });
 
 // Premiums, bonuses, deductions.
