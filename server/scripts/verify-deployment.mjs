@@ -4,10 +4,10 @@ const delayMs = Number(process.env.DEPLOY_VERIFY_DELAY_MS || 1500);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function request(path) {
+async function request(path, timeoutMs = 5000) {
   const response = await fetch(`${baseUrl}${path}`, {
     headers: { "cache-control": "no-cache" },
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const body = await response.text();
   if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`);
@@ -64,7 +64,9 @@ const checks = [
 let failures = 0;
 for (const [label, path, marker] of checks) {
   try {
-    const { body } = await request(path);
+    // the stylesheet is joined and minified once after a start (app.js warmCss): on the 1 GB droplet that can take several seconds, so the
+    // pages get more time than the 5 s of the health checks (2026-12-04: css/app.css timed out after a deploy while the app was fine)
+    const { body } = await request(path, 30000);
     if (!marker.test(body)) throw new Error("expected content marker was missing");
     console.log(`PASS  ${label} (${path})`);
   } catch (error) {

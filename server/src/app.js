@@ -341,17 +341,37 @@ async function inlineCssImports(filePath, seen = new Set()) {
   parts.push(raw.slice(last));
   return parts.join("");
 }
+// The cache holds the promise, so requests that arrive while a file is still being joined and minified wait for that one run instead of
+// each starting their own (after a deploy every phone asks for css/app.css at once).
+function minifiedCss(filePath) {
+  let pending = cssMinifyCache.get(filePath);
+  if (!pending) {
+    pending = (async () => {
+      const { default: CleanCSS } = await import("clean-css");
+      const raw = await inlineCssImports(filePath);
+      return new CleanCSS({}).minify(raw).styles;
+    })();
+    if (process.env.NODE_ENV === "production") {
+      cssMinifyCache.set(filePath, pending);
+      pending.catch(() => cssMinifyCache.delete(filePath)); // a failed run is tried again by the next request
+    }
+  }
+  return pending;
+}
+/** Joins and minifies the start-up stylesheet once, right after the server starts (index.js), so the first phone after a deploy -- and
+ *  the deploy check (scripts/verify-deployment.mjs) -- get it from memory. On the 1 GB droplet the first run took over 5 s (2026-12-04:
+ *  the deploy check timed out on css/app.css while everything else passed). Production only, like the cache. */
+export function warmCss() {
+  if (process.env.NODE_ENV !== "production") return Promise.resolve();
+  return minifiedCss(path.join(clientDir, "css", "app.css")).then(
+    () => undefined,
+    (err) => console.error("css warm-up failed:", err.message)
+  );
+}
 app.get(/^\/css\/.*\.css$/, async (req, res, next) => {
   const filePath = path.join(clientDir, req.path);
   try {
-    let minified = cssMinifyCache.get(filePath);
-    if (!minified) {
-      const { default: CleanCSS } = await import("clean-css");
-      const raw = await inlineCssImports(filePath);
-      minified = new CleanCSS({}).minify(raw).styles;
-      if (process.env.NODE_ENV === "production") cssMinifyCache.set(filePath, minified);
-    }
-    res.type("css").send(minified);
+    res.type("css").send(await minifiedCss(filePath));
   } catch {
     next();
   }

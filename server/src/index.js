@@ -1,4 +1,4 @@
-import { app } from "./app.js";
+import { app, warmCss } from "./app.js";
 import { startBackgroundJobs, stopBackgroundJobs } from "./jobs/index.js";
 import { loadCustomPlaces } from "./customers/places.js";
 import { runPricelistSeedOnce } from "./products/pricelistSeed.js";
@@ -13,6 +13,7 @@ useWebLimits();
 await runLongWork(() => loadChannelRulesAtStart());
 const server = app.listen(port, () => {
   console.log(`Field Visits server listening on :${port}`);
+  warmCss(); // the start-up stylesheet is joined and minified now, not by the first phone (app.js)
   startBackgroundJobs(); // every background job, one scheduler (jobs/index.js)
   runLongWork(() => {
     loadCustomPlaces().catch((err) => console.error("custom places failed to load", err));
