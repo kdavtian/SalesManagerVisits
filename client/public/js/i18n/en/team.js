@@ -292,7 +292,7 @@ export const enTeam = {
     st_link_title: "Whose salary is this?",
     st_linked: "Linked: counts for {name}",
     st_balance: "Balance",
-    st_day_formula: "{fixed} ÷ {w} working days = {rate} a day × {n} days",
+    st_day_formula: "{fixed} ÷ {w} working days × {n} days",
     st_unpaid_days_n: "Unpaid days: {n}",
     st_by_channel: "by direction",
     st_no_channel: "No direction",

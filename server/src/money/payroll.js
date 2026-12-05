@@ -389,21 +389,24 @@ export async function commissionPartsOf(staff, month, db = pool) {
   const excluded = (staff.commission_excluded ?? []).map((c) => c.toLowerCase());
   const { rows } = await db.query(
     staff.commission_basis === "collected"
-      ? `SELECT COALESCE(NULLIF(trim(e.sales_rep), ''), '') AS channel, SUM(e.amount_amd)::float8 AS amd
+      ? `SELECT max(trim(COALESCE(e.sales_rep, ''))) AS channel, SUM(e.amount_amd)::float8 AS amd
            FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id
           WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2
             AND ($3::text[] IS NULL OR lower(e.sales_rep) = ANY($3))
             AND NOT (lower(COALESCE(e.sales_rep, '')) = ANY($4))
-          GROUP BY 1 HAVING SUM(e.amount_amd) <> 0 ORDER BY 2 DESC, 1`
-      : `SELECT COALESCE(NULLIF(trim(l.sales_rep), ''), '') AS channel, SUM(l.revenue_amd)::float8 AS amd
+          GROUP BY lower(trim(COALESCE(e.sales_rep, ''))) HAVING SUM(e.amount_amd) <> 0 ORDER BY 2 DESC, 1`
+      : `SELECT max(trim(COALESCE(l.sales_rep, ''))) AS channel, SUM(l.revenue_amd)::float8 AS amd
            FROM erp_order_lines l
           WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000'
             AND ($3::text[] IS NULL OR lower(l.sales_rep) = ANY($3))
             AND NOT (lower(COALESCE(l.sales_rep, '')) = ANY($4))
-          GROUP BY 1 HAVING SUM(l.revenue_amd) <> 0 ORDER BY 2 DESC, 1`,
+          GROUP BY lower(trim(COALESCE(l.sales_rep, ''))) HAVING SUM(l.revenue_amd) <> 0 ORDER BY 2 DESC, 1`,
     [b.start, b.end, channels, excluded]
   );
-  return rows.map((r) => ({ channel: r.channel, amd: Math.round(r.amd) }));
+  const parts = rows.map((r) => ({ channel: r.channel, amd: Math.round(r.amd) }));
+  // each part is rounded to a dram; the leftover dram or two goes to the biggest one, so the list adds up to the base shown above it
+  if (parts.length) parts[0].amd += Math.round(rows.reduce((sum, r) => sum + r.amd, 0)) - parts.reduce((sum, c) => sum + c.amd, 0);
+  return parts;
 }
 
 // day -> { status, note, marked_by, marked_by_name, marked_at }: who marked the day, when, and the note they left (shown in the day sheet).

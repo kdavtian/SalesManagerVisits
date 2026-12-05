@@ -289,7 +289,7 @@ export const hyTeam = {
     st_link_title: "Ու՞մ աշխատավարձն է",
     st_linked: "Կապված է․ հաշվվում է՝ {name}",
     st_balance: "Մնացորդ",
-    st_day_formula: "{fixed} ÷ {w} աշխատանքային օր = օրը {rate} × {n} օր",
+    st_day_formula: "{fixed} ÷ {w} աշխատանքային օր × {n} օր",
     st_unpaid_days_n: "Չվճարվող օրեր՝ {n}",
     st_by_channel: "ըստ ուղղությունների",
     st_no_channel: "Առանց ուղղության",
