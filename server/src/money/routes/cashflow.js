@@ -23,10 +23,26 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 // Bank statements (phase 3): upload, reconcile with the ledger.
 cashflowRouter.use("/bank", bankRouter);
 
+// Rows made in the app (by hand or from a bank line) that the Excel sheet now holds too: the same day, amount, currency, customer and category
+// (owner, 2026-12-05: one 63,500 payment typed in the app and later in Excel was counted twice). Such a row doubles the totals until it is
+// deleted here; the screen lists them. The newest five, with the count of all. A row without a customer (fuel, salary ...) must also be on
+// the same account: two equal expenses on one day from two accounts are two expenses.
+const EXCEL_TWINS_SQL = `SELECT m.id, m.entry_date::text AS date, m.amount::float8 AS amount, m.currency, m.erp_customer_id, cu.name AS customer_name, c.name AS category,
+         COUNT(*) OVER ()::int AS total
+    FROM cash_entries m
+    LEFT JOIN cash_categories c ON c.id = m.category_id
+    LEFT JOIN customers cu ON cu.erp_customer_id = m.erp_customer_id
+   WHERE m.origin <> 'excel'
+     AND EXISTS (SELECT 1 FROM cash_entries x
+                  WHERE x.origin = 'excel' AND x.entry_date = m.entry_date AND x.amount = m.amount AND x.currency = m.currency
+                    AND x.erp_customer_id IS NOT DISTINCT FROM m.erp_customer_id AND x.category_id IS NOT DISTINCT FROM m.category_id
+                    AND (m.erp_customer_id IS NOT NULL OR x.account_id IS NOT DISTINCT FROM m.account_id))
+   ORDER BY m.entry_date DESC, m.id DESC LIMIT 5`;
+
 // Accounts with their balance (as of `asOf`, default today) in their own currencies, the categories, and the last refresh.
 cashflowRouter.get("/meta", async (req, res) => {
   const asOf = DATE.test(String(req.query.as_of ?? "")) ? req.query.as_of : yerevanToday();
-  const [{ rows: accounts }, { rows: categories }, { rows: [sync] }, { rows: [range] }, { rows: [rate] }, { rows: noRate }] = await Promise.all([
+  const [{ rows: accounts }, { rows: categories }, { rows: [sync] }, { rows: [range] }, { rows: [rate] }, { rows: noRate }, { rows: twins }] = await Promise.all([
     pool.query(
       `SELECT a.id, a.name, a.kind, a.active, a.sort_order,
               COALESCE(json_agg(json_build_object('currency', b.currency, 'balance', b.balance, 'amd', b.amd) ORDER BY b.currency) FILTER (WHERE b.currency IS NOT NULL), '[]') AS balances
@@ -45,11 +61,13 @@ cashflowRouter.get("/meta", async (req, res) => {
     pool.query("SELECT fx_rate::float8 AS rate FROM cash_entries WHERE currency = 'USD' AND fx_rate IS NOT NULL AND NOT fx_estimated ORDER BY entry_date DESC, id DESC LIMIT 1"),
     // dollar rows of the Excel sheet with no rate anywhere (plan 0.9): counted as 0 AMD until the accountant types the rate; the Excel row numbers
     pool.query("SELECT excel_row, COUNT(*) OVER ()::int AS total FROM cash_entries WHERE fx_missing ORDER BY excel_row NULLS LAST, id LIMIT 10"),
+    pool.query(EXCEL_TWINS_SQL),
   ]);
   const management = isCashflowManagement(req.user.role);
   const { rows: [pending] } = await pool.query("SELECT COUNT(*)::int AS n FROM cash_entry_requests WHERE status = 'pending'" + (management ? "" : " AND requested_by = $1"), management ? [] : [req.user.id]);
   res.json({
     as_of: asOf, accounts, categories, last_sync: sync ?? null, range, usd_rate: rate?.rate ?? null,
+    excel_twins: { n: twins[0]?.total ?? 0, rows: twins.map(({ total, ...r }) => r) },
     no_rate: { n: noRate[0]?.total ?? 0, excel_rows: noRate.map((r) => r.excel_row).filter((x) => x != null) }, can_edit: canEditCashflow(req.user.role),
     is_management: management, edit_window_days: CASH_EDIT_WINDOW_DAYS, pending_requests: pending.n, can_manage_categories: canManageCashCategories(req.user.role),
   });

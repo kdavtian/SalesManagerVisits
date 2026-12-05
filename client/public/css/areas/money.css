@@ -1245,6 +1245,8 @@
 }
 /* Plan 0.9: dollar rows of the Excel sheet with no rate (counted 0 AMD) */
 .cf-no-rate { margin: 6px 0 0; padding: 8px 10px; border-radius: 10px; font-size: 0.85rem; overflow-wrap: anywhere; background: color-mix(in srgb, var(--danger, #e33b43) 12%, transparent); }
+.cf-twins { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 4px; }
+.cf-twin { min-height: 44px; padding: 6px 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: start; cursor: pointer; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 /* Cashflow phase 2: tappable rows (every row opens its details), add button in the header */
 button.cf-row { width: 100%; text-align: left; color: inherit; font: inherit; cursor: pointer; }
 .cf-head #cf-add { min-height: 44px; }

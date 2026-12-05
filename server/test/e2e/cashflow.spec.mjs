@@ -175,3 +175,37 @@ test("a sales manager and a sales director who open the Cashflow address land on
     await expect(page.locator(".cf-view")).toHaveCount(0);
   }
 });
+
+// Owner, 2026-12-05: a payment typed in the app and later in Excel was counted twice (63,500). The screen names such rows; a tap opens the
+// row, where Delete is.
+test("a row made in the app that Excel holds too is named as counted twice; tap, delete, the warning is gone", async ({ page, fixtures }) => {
+  const acc = await fixtures.createUser("accountant");
+  const { rows: [x] } = await pool.query("SELECT entry_date, amount, currency, amount_amd, category_id, account_id FROM cash_entries WHERE info = 'Garage Masters Mall payment'");
+  const { rows: [twin] } = await pool.query(
+    "INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, account_id, info, origin, created_by) VALUES ($1, $2, $3, $4, $5, $6, 'typed in the app too', 'manual', $7) RETURNING id",
+    [x.entry_date, x.amount, x.currency, x.amount_amd, x.category_id, x.account_id, acc.id]
+  );
+  await loginViaUi(page, acc.email);
+  if (SHOTS) await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+  for (const width of SHOTS ? [320, 390] : [390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/#/cashflow");
+    if (SHOTS) await page.reload(); // the language is read at load
+    const warn = page.locator("#cf-twins");
+    await expect(warn).toBeVisible({ timeout: 15000 });
+    await expect(warn.locator(".cf-twin")).toHaveCount(1);
+    await expect(warn.locator(".cf-twin")).toContainText("+1,500,000");
+    expect(await warn.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect((await warn.locator(".cf-twin").boundingBox()).height).toBeGreaterThanOrEqual(44);
+    if (SHOTS) {
+      await warn.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${SHOTS}/cf-twins-${width}.png` });
+    }
+  }
+  await page.locator("#cf-twins .cf-twin").click();
+  await page.locator("#cf-d-del").click();
+  await page.locator("#cf-d-del").click();
+  await expect(page.locator("#cf-twins")).toBeHidden();
+  expect((await pool.query("SELECT 1 FROM cash_entries WHERE id = $1", [twin.id])).rowCount).toBe(0);
+  expect((await pool.query("SELECT 1 FROM cash_entries WHERE info = 'Garage Masters Mall payment'")).rowCount).toBe(1);
+});

@@ -329,3 +329,32 @@ test("edit window, change requests, history with date and time; In / Out counts;
   const customers = (await send("accountant", "/customers", "GET")).data.customers;
   assert.ok(Array.isArray(customers));
 });
+
+test("a row made in the app that Excel holds too is listed as possibly counted twice (owner, 2026-12-05); a different amount, day, customer or account is not", async () => {
+  // the newest five are listed: these rows are dated after every other test's
+  const listed = async () => (await apiRequest("/api/cashflow/meta", { cookie: cookies.accountant })).data.excel_twins.rows;
+  const cat = (await pool.query("INSERT INTO cash_categories (name, kind) VALUES ($1, 'income') RETURNING id", [`ITest twins ${Date.now()}`])).rows[0].id;
+  const [box, bank] = (await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'cash'), ($2, 'bank') RETURNING id", [`ITest twin box ${Date.now()}`, `ITest twin bank ${Date.now()}`])).rows.map((r) => r.id);
+  const add = async (origin, date, amount, customer, account = box) =>
+    (await pool.query("INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, erp_customer_id, account_id, origin) VALUES ($1, $2, 'AMD', $2, $3, $4, $5, $6) RETURNING id", [date, amount, cat, customer, account, origin])).rows[0].id;
+  await add("excel", "2099-03-30", 63500, "itest-77");
+  await add("excel", "2099-03-06", 63500, "itest-78"); // the same amount of another customer on another day
+  const twin = await add("manual", "2099-03-30", 63500, "itest-77", bank); // a customer's payment pairs whatever account was chosen
+  const others = [
+    await add("manual", "2099-03-30", 63400, "itest-77"), // another amount
+    await add("bank", "2099-03-29", 63500, "itest-77"), // another day
+    await add("manual", "2099-03-30", 63500, "itest-79"), // another customer
+  ];
+  const noCustomer = await add("manual", "2099-03-31", -5000, null); // not in Excel yet
+  let rows = await listed();
+  assert.deepEqual(rows.find((r) => r.id === twin), { id: twin, date: "2099-03-30", amount: 63500, currency: "AMD", erp_customer_id: "itest-77", customer_name: null, category: rows.find((r) => r.id === twin)?.category });
+  assert.ok(!rows.some((r) => [...others, noCustomer].includes(r.id)));
+  // a row without a customer pairs by its category and account: the same expense from another account is another expense
+  await add("excel", "2099-03-31", -5000, null, bank);
+  assert.ok(!(await listed()).some((r) => r.id === noCustomer));
+  await add("excel", "2099-03-31", -5000, null, box);
+  assert.ok((await listed()).some((r) => r.id === noCustomer));
+  // deleted in the app: the warning is gone
+  assert.equal((await apiRequest(`/api/cashflow/entries/${twin}`, { method: "DELETE", cookie: cookies.admin })).status, 200);
+  assert.ok(!(await listed()).some((r) => r.id === twin));
+});
