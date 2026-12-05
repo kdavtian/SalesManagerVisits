@@ -535,6 +535,10 @@ async function renderPerson(root, navigate, id, month0, access) {
       return;
     }
     const p = d.person;
+    // a small "show the lines" button under a number: what it is made of opens in place
+    const more = (id, label) => `<button type="button" class="st-more" data-more="${id}" aria-expanded="false" aria-controls="${id}">${escapeHtml(label)}<span aria-hidden="true"> ▾</span></button>`;
+    // how the money left: a cash desk, a bank account or a card; any other account is named by its own name only
+    const payType = (l) => (["cash", "bank", "card"].includes(l.account_kind) ? t(`st_pay_${l.account_kind}`) : "");
     const line = (label, value, cls = "") => `<div class="st-line ${cls}"><span>${label}</span><strong>${value}</strong></div>`;
     const lead = (new Date(`${month}-01T00:00:00Z`).getUTCDay() + 6) % 7; // Monday first
     const cells = [...Array(lead).fill(`<span class="st-day st-day-blank"></span>`), ...d.days.map(dayCell)];
@@ -545,8 +549,10 @@ async function renderPerson(root, navigate, id, month0, access) {
         ${monthBar(month)}
         <div class="st-card">
           ${line(t("st_day_pay"), nf(d.day_pay))}
-          <p class="muted st-small">${fill("st_days_paid", { n: d.paid_days, w: d.working_days })} · ${t("st_daily")} ${nf(d.daily_rate)}${d.extra_days ? `<br>${fill("st_extra_days", { n: d.extra_days })}` : ""}${d.unchecked_days ? `<br><span class="st-row-unchecked">${escapeHtml(fill("st_unchecked_days", { n: d.unchecked_days }))}</span>` : ""}${d.day_pay_max !== d.day_pay ? `<br>${fill("st_day_pay_to_date", { a: nf(d.day_pay_to_date), b: nf(d.day_pay_max) })}` : ""}</p>
+          <p class="muted st-small">${d.fixed_salary_amd ? `${escapeHtml(fill("st_day_formula", { fixed: nf(d.fixed_salary_amd), w: d.working_days, n: d.paid_days + d.extra_days }))}<br>` : ""}${fill("st_days_paid", { n: d.paid_days, w: d.working_days })} · ${t("st_daily")} ${nf(d.daily_rate)}${d.unpaid_days ? `<br>${escapeHtml(fill("st_unpaid_days_n", { n: d.unpaid_days }))}` : ""}${d.extra_days ? `<br>${fill("st_extra_days", { n: d.extra_days })}` : ""}${d.unchecked_days ? `<br><span class="st-row-unchecked">${escapeHtml(fill("st_unchecked_days", { n: d.unchecked_days }))}</span>` : ""}${d.day_pay_max !== d.day_pay ? `<br>${fill("st_day_pay_to_date", { a: nf(d.day_pay_to_date), b: nf(d.day_pay_max) })}` : ""}</p>
           ${p.commission_basis !== "none" ? line(`${t("st_commission")} <small class="muted">${fill("st_commission_line", { pct: d.commission.pct, base: nf(d.commission.base_amd) })}</small>`, nf(d.commission.amount)) : ""}
+          ${p.commission_basis !== "none" && d.commission.parts?.length ? `${more("st-comm-parts", `${t(`st_basis_${p.commission_basis}`)} · ${t("st_by_channel")}`)}
+          <div class="st-more-list" id="st-comm-parts" hidden>${d.commission.parts.map((c) => `<div class="st-line st-small"><span>${escapeHtml(c.channel || t("st_no_channel"))}</span><strong>${nf(c.amd)}</strong></div>`).join("")}</div>` : ""}
           ${d.premiums ? line(t("st_premiums"), nf(d.premiums)) : ""}
           ${d.bonuses ? line(t("st_bonuses"), nf(d.bonuses)) : ""}
           ${d.claim_bonuses ? line(t("st_claim_bonuses"), nf(d.claim_bonuses)) : ""}
@@ -554,6 +560,8 @@ async function renderPerson(root, navigate, id, month0, access) {
           ${line(t("st_total"), nf(d.total), "st-line-total")}
           ${line(`${t("st_paid_cashflow")} <span role="button" tabindex="0" class="settings-inline-hint-icon" id="st-paid-hint" aria-expanded="false" aria-controls="st-paid-text" aria-label="${t("more_info")}">!</span>`, nf(d.paid_cashflow ?? d.paid))}
           <p class="muted st-small" id="st-paid-text" hidden>${fill("st_paid_count", { n: d.payments })}. ${t("st_paid_hint")}</p>
+          ${d.payment_lines?.length ? `${more("st-pay-lines", fill("st_payments_n", { n: d.payment_lines.length }))}
+          <div class="st-more-list" id="st-pay-lines" hidden>${d.payment_lines.map((l) => `<div class="st-line st-small"><span>${escapeHtml([formatDayMonth(ymdDate(l.date)), payType(l)].filter(Boolean).join(" · "))}${l.account ? ` <span class="muted">${escapeHtml(l.account)}</span>` : ""}</span><strong>${nf(l.amount_amd)}</strong></div>`).join("")}</div>` : ""}
           ${d.paid_claims ? line(t("st_paid_claims"), nf(d.paid_claims)) : ""}
           ${line(t("st_balance"), signed(d.balance), `st-line-total ${d.balance > 0 ? "cf-out" : "cf-in"}`)}
         </div>
@@ -620,6 +628,13 @@ async function renderPerson(root, navigate, id, month0, access) {
     };
     hint.addEventListener("click", toggle);
     hint.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), toggle()));
+    root.querySelectorAll("[data-more]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const open = b.getAttribute("aria-expanded") === "true";
+        b.setAttribute("aria-expanded", String(!open));
+        root.querySelector(`#${b.dataset.more}`).hidden = open;
+      })
+    );
     const errEl = root.querySelector("#st-error");
     const fail = (err) => ((errEl.textContent = err.message), (errEl.hidden = false));
 

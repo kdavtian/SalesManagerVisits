@@ -170,6 +170,10 @@
 .st-line strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .st-line-total { padding-top: 6px; border-top: 1px solid var(--border); font-size: 1.05rem; }
 .st-small { margin: 0; font-size: 0.8rem; }
+.st-more { align-self: flex-start; min-height: 44px; margin: -8px 0; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 0.85rem; text-align: start; cursor: pointer; }
+.st-more[aria-expanded="true"] > span { display: inline-block; transform: rotate(180deg); }
+.st-more-list { display: flex; flex-direction: column; gap: 4px; padding: 6px 0 4px 10px; border-inline-start: 2px solid var(--border); }
+.st-more-list[hidden] { display: none; }
 .st-form { display: flex; flex-direction: column; gap: 10px; }
 .st-form label:not(.checkbox-row) { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; }
 .st-x { background: none; border: 0; color: var(--danger); font-size: 1.2rem; min-width: 32px; min-height: 32px; }

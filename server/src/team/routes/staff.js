@@ -6,10 +6,10 @@ import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { seesAllStaff, canManageStaff, canSetStaffRules, seesCompanyStructure, seesStaffHistory, marksClaimNotDuplicate, canMarkStaffDays, exportsStaffTimesheet } from "../../shared/roles.js";
-import { recordPayTerms, payHistoryOf, allowedEffectiveMonth } from "../../money/salaryHistory.js";
+import { recordPayTerms, payHistoryOf, allowedEffectiveMonth, withTermsOf } from "../../money/salaryHistory.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { isRealBirthday } from "../birthdays.js";
-import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines, workedInMonth } from "../../money/payroll.js";
+import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines, workedInMonth, commissionPartsOf } from "../../money/payroll.js";
 import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf, setClaimNotDuplicate } from "../staffAudit.js";
 import { checkDayKind, writeDayMark, isRealDay, DAY_RULE_ERRORS, applyBulkMarks, buildTimesheet, timesheetWorkbook, MAX_BULK_MARKS } from "../staffTimesheet.js";
 
@@ -263,7 +263,7 @@ staffRouter.get("/payroll", async (req, res) => {
   const rows = [];
   for (const p of people) {
     const pay = await payForStaff(p, month, { settings, holidays, today, lines, history });
-    const { days, items, ...rest } = pay;
+    const { days, items, payment_lines, ...rest } = pay; // the list shows the sums; one person's screen has the lines
     rows.push({ id: p.id, name: p.name, position: p.position, kind: p.kind, reports_to: p.reports_to, active: p.active, end_date: p.end_date, ...rest });
   }
   const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
@@ -306,6 +306,8 @@ staffRouter.get("/people/:id/pay", async (req, res) => {
   const person = scope.rows.find((r) => r.id === id);
   const month = monthOf(String(req.query.month ?? ""));
   const pay = await payForStaff(person, month);
+  // what the commission line is made of, direction by direction, with the terms in force that month
+  pay.commission.parts = await commissionPartsOf(await withTermsOf(person, month), month);
   const canMark = canMarkFor(req.user, scope, id);
   // the day notes and who marked are for the people who mark this person; the person himself (or anyone else who only views) sees the kinds
   if (!canMark) pay.days = pay.days.map(({ note, marked_by_name, marked_at, ...day }) => day);
