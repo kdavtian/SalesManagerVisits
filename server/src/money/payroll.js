@@ -109,7 +109,7 @@ function salaryMatchScore(key, staff) {
 export async function salaryLines(db = pool) {
   const [{ rows }, { rows: staff }] = await Promise.all([
     db.query(
-      `SELECT e.id, e.entry_date::text AS date, e.info, e.amount_amd::float8 AS amt, a.name AS account
+      `SELECT e.id, e.entry_date::text AS date, e.info, e.amount_amd::float8 AS amt, a.name AS account, a.kind AS account_kind
        FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id LEFT JOIN cash_accounts a ON a.id = e.account_id
        WHERE lower(c.name) = 'salary'`
     ),
@@ -365,16 +365,45 @@ export async function commissionBaseOf(staff, month, db = pool) {
 }
 
 // What Cashflow already paid this person for the month: Salary rows whose Info names the person (see parseSalaryInfo / salaryKeyMatches).
+// `lines` = those rows, oldest first: the day, the amount and where the money came from (a cash desk or a bank account), for the
+// person's "Paid" list (owner, 2026-12-05).
 export async function paidOf(staff, month, db = pool, lines = null) {
   let paid = 0;
-  let count = 0;
+  const mine = [];
   for (const l of lines ?? (await salaryLines(db))) {
     if (l.month === month && l.staff_id === staff.id) {
       paid += -l.amt; // salary rows are negative (money out)
-      count++;
+      mine.push({ id: l.id, date: l.date, amount_amd: -l.amt, account: l.account ?? null, account_kind: l.account_kind ?? null });
     }
   }
-  return { paid, count };
+  mine.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
+  return { paid, count: mine.length, lines: mine };
+}
+
+// The commission base split by direction (the Sales Rep of each row), biggest first: what the person's "% of ..." line is made of. The
+// same rows, filters and month as commissionBaseOf, so the parts add up to its number.
+export async function commissionPartsOf(staff, month, db = pool) {
+  if (staff.commission_basis === "none") return [];
+  const b = monthBounds(month);
+  const channels = staff.commission_channels?.length ? staff.commission_channels.map((c) => c.toLowerCase()) : null;
+  const excluded = (staff.commission_excluded ?? []).map((c) => c.toLowerCase());
+  const { rows } = await db.query(
+    staff.commission_basis === "collected"
+      ? `SELECT COALESCE(NULLIF(trim(e.sales_rep), ''), '') AS channel, SUM(e.amount_amd)::float8 AS amd
+           FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id
+          WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2
+            AND ($3::text[] IS NULL OR lower(e.sales_rep) = ANY($3))
+            AND NOT (lower(COALESCE(e.sales_rep, '')) = ANY($4))
+          GROUP BY 1 HAVING SUM(e.amount_amd) <> 0 ORDER BY 2 DESC, 1`
+      : `SELECT COALESCE(NULLIF(trim(l.sales_rep), ''), '') AS channel, SUM(l.revenue_amd)::float8 AS amd
+           FROM erp_order_lines l
+          WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000'
+            AND ($3::text[] IS NULL OR lower(l.sales_rep) = ANY($3))
+            AND NOT (lower(COALESCE(l.sales_rep, '')) = ANY($4))
+          GROUP BY 1 HAVING SUM(l.revenue_amd) <> 0 ORDER BY 2 DESC, 1`,
+    [b.start, b.end, channels, excluded]
+  );
+  return rows.map((r) => ({ channel: r.channel, amd: Math.round(r.amd) }));
 }
 
 // day -> { status, note, marked_by, marked_by_name, marked_at }: who marked the day, when, and the note they left (shown in the day sheet).
@@ -480,5 +509,5 @@ export async function payForStaff(staff0, month, { settings, holidays, today = y
     prevBonusItems: prevItems.filter((i) => i.kind === "bonus" && !usedPrev.has(i.id)),
     paid: paid.paid,
   });
-  return { ...pay, items, payments: paid.count, fixed_salary_amd: Number(staff.fixed_salary_amd) || 0 };
+  return { ...pay, items, payments: paid.count, payment_lines: paid.lines, fixed_salary_amd: Number(staff.fixed_salary_amd) || 0 };
 }

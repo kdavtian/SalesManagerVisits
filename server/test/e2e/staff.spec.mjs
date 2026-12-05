@@ -124,3 +124,48 @@ test("admin: payroll list, structure tree, mark a day, add a premium; the rep se
   void month;
   void bossId;
 });
+
+// Owner, 2026-12-05: "add how each staff member's salary was calculated ... whenever it shows already some paid amount, it need to show the
+// details: the dates and the payment amount and payment type (cash or card)".
+test("a person's month: the day-pay formula, and the Paid number opens into its payments (day, cash or bank, amount)", async ({ page, fixtures }) => {
+  const admin = await fixtures.createUser("admin");
+  const stamp = Date.now();
+  const { rows: [cat] } = await pool.query("SELECT id FROM cash_categories WHERE lower(name) = 'salary' LIMIT 1");
+  test.skip(!cat, "no Salary category in this database");
+  const { rows: [desk] } = await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'cash') RETURNING id", [`E2E Desk ${stamp}`]);
+  const { rows: [bank] } = await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'bank') RETURNING id", [`E2E Bank ${stamp}`]);
+  try {
+    for (const [day, amount, acc] of [["05", 60000, desk.id], ["18", 90000, bank.id]]) {
+      await pool.query(
+        "INSERT INTO cash_entries (entry_date, amount, amount_amd, category_id, account_id, info, origin) VALUES ($1, $2, $2, $3, $4, 'E2E SM YVN', 'manual')",
+        [`${month}-${day}`, -amount, cat.id, acc]
+      );
+    }
+    await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+    await loginViaUi(page, admin.email);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto("/#/dashboard");
+      await page.goto(`/#/staff/${repId}`);
+      await expect(page.locator(".st-cal")).toBeVisible({ timeout: 15000 });
+      await expect(page.locator(".st-card").first()).toContainText("200,000 ÷");
+      const open = page.locator('[data-more="st-pay-lines"]');
+      await expect(open).toContainText("2");
+      await expect(page.locator("#st-pay-lines")).toBeHidden();
+      await open.click();
+      const lines = page.locator("#st-pay-lines .st-line");
+      await expect(lines).toHaveCount(2);
+      await expect(lines.nth(0)).toContainText(/^5 \S+ · Կանխիկ/);
+      await expect(lines.nth(0)).toContainText("60,000");
+      await expect(lines.nth(1)).toContainText(/^18 \S+ · Բանկ/);
+      await expect(lines.nth(1)).toContainText("90,000");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+      if (process.env.STAFF_PAY_SHOTS) await page.screenshot({ path: `${process.env.STAFF_PAY_SHOTS}/pay-lines-hy-${width}.png`, fullPage: true });
+      await open.click();
+      await expect(page.locator("#st-pay-lines")).toBeHidden();
+    }
+  } finally {
+    await pool.query("DELETE FROM cash_entries WHERE account_id = ANY($1)", [[desk.id, bank.id]]);
+    await pool.query("DELETE FROM cash_accounts WHERE id = ANY($1)", [[desk.id, bank.id]]);
+  }
+});

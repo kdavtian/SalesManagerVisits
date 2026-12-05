@@ -265,7 +265,14 @@ test("a salary payment that names nobody is listed on Payroll and can be linked 
   assert.equal((await api("director", `/people/${ids.rep2}/pay-keys`, "POST", { entry_id: row.id })).status, 403);
   const paidBefore = (await api("admin", `/people/${ids.rep2}/pay?month=2026-10`)).data.paid;
   assert.equal((await api("admin", `/people/${ids.rep2}/pay-keys`, "POST", { entry_id: row.id })).status, 200);
-  assert.equal((await api("admin", `/people/${ids.rep2}/pay?month=2026-10`)).data.paid, paidBefore + 199700);
+  const linked = (await api("admin", `/people/${ids.rep2}/pay?month=2026-10`)).data;
+  assert.equal(linked.paid, paidBefore + 199700);
+  // the person's screen lists each payment: the day, the amount, and whether it left a cash desk or a bank account (owner, 2026-12-05)
+  const { rows: [accRow] } = await pool.query("SELECT name, kind FROM cash_accounts WHERE id = $1", [acc.id]);
+  assert.deepEqual(linked.payment_lines.find((l) => l.id === row.id), { id: row.id, date: "2026-10-09", amount_amd: 199700, account: accRow.name, account_kind: accRow.kind });
+  assert.equal(linked.payment_lines.reduce((sum, l) => sum + l.amount_amd, 0), linked.paid_cashflow, "the lines add up to the Paid number");
+  assert.equal(linked.payment_lines.length, linked.payments);
+  assert.ok((await api("admin", "/payroll?month=2026-10")).data.rows.every((r) => r.payment_lines === undefined), "the list carries the sums only");
   assert.ok(!(await api("admin", "/payroll?month=2026-10")).data.unmatched.some((u) => u.id === row.id));
   await pool.query("DELETE FROM cash_entries WHERE id = $1", [row.id]);
   await pool.query("DELETE FROM cash_accounts WHERE id = $1", [acc.id]);
@@ -285,11 +292,17 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   assert.ok(rep.commission.base_amd >= 1500000, "the rep's own channel only (other channels' test money may exist in the shared DB)");
   assert.equal(rep.commission.pct, 2);
   assert.equal(rep.commission.amount, Math.round((rep.commission.base_amd * 2) / 100));
+  // what the base is made of, direction by direction (owner, 2026-12-05): the parts add up to the base
+  assert.deepEqual(rep.commission.parts.map((c) => c.channel), ["SM YVN"]);
+  assert.equal(rep.commission.parts[0].amd, rep.commission.base_amd);
   await api("admin", `/people/${ids.boss}`, "PUT", { commission_basis: "collected", commission_pct: 2, commission_channels: [], commission_excluded: ["KF", "CAS"] });
   const withKf = (await api("director", `/people/${ids.boss}/pay?month=2026-10`)).data;
   await pool.query("DELETE FROM cash_entries WHERE info = 'ITest Pos' AND sales_rep = 'KF'");
   const noKf = (await api("director", `/people/${ids.boss}/pay?month=2026-10`)).data;
   assert.equal(withKf.commission.base_amd, noKf.commission.base_amd, "KF never counts for the director");
+  assert.ok(!withKf.commission.parts.some((c) => c.channel === "KF"));
+  assert.ok(withKf.commission.parts.find((c) => c.channel === "SM Shirak").amd >= 700000);
+  assert.equal(withKf.commission.parts.reduce((sum, c) => sum + c.amd, 0), withKf.commission.base_amd);
   assert.ok(noKf.commission.base_amd >= 2200000);
   await pool.query("DELETE FROM cash_entries WHERE info = 'ITest Pos'");
   await pool.query("DELETE FROM cash_accounts WHERE name LIKE 'ITest Acc2%'");
