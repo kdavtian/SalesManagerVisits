@@ -11,7 +11,7 @@ export const salesPerformanceRouter = Router();
 
 salesPerformanceRouter.use(requireAuth);
 
-const SALES_DIRECTOR_REP_NAME = "Sales Director";
+export const SALES_DIRECTOR_REP_NAME = "Sales Director";
 
 // A Sales Manager's rep_name is their `position` (e.g. "SM YVN") -- the
 // same free-text field admins already set to match Castrol's per-channel

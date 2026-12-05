@@ -219,7 +219,7 @@ function channelCardHtml(row) {
 // exact same mergedBarHtml as each individual channel card below it.
 // plan_id/channel_id are left null so mergedBarHtml doesn't try to wire a
 // per-channel drilldown on the aggregate's own pending hint.
-function aggregateBarHtml(channels) {
+function aggregateBarHtml(channels, outsidePlan = []) {
   const totals = channels.reduce(
     (acc, row) => {
       acc.salesActual += Number(row.sales.actual) || 0;
@@ -247,6 +247,26 @@ function aggregateBarHtml(channels) {
     <div class="card perf-channel-card perf-aggregate-card">
       <div class="perf-channel-head"><strong>${t("perf_total_all_channels")}</strong></div>
       ${mergedBarHtml(aggRow)}
+      ${outsidePlanHtml(outsidePlan)}
+    </div>
+  `;
+}
+
+// Directions Excel has numbers for that are not in this plan: in no card, so not in the total above (the server lists them).
+function outsidePlanHtml(rows) {
+  if (!rows?.length) return "";
+  return `
+    <div class="perf-recommendations perf-outside-plan" id="perf-outside-plan">
+      <p class="perf-recommendation perf-recommendation-medium">${REC_ICON.medium} ${escapeHtml(t("perf_outside_plan"))}</p>
+      ${rows
+        .map(
+          (r) =>
+            `<p class="perf-recommendation perf-outside-row">• <strong>${escapeHtml(r.rep_name)}</strong>${labelColon()}${[["perf_sales", r.sales_amd], ["perf_collections", r.collected_amd]]
+              .filter(([, v]) => Math.round(v))
+              .map(([k, v]) => `${t(k)} ${formatAmd(Math.round(v))}`)
+              .join(" · ")}</p>`
+        )
+        .join("")}
     </div>
   `;
 }
@@ -465,7 +485,7 @@ async function renderManagementView(root, navigate, managerId, initialTab = null
         ${managerId == null ? needsAttentionHtml(dashboard.needs_attention) : ""}
       </div>
       ${scopedNote}
-      ${managerId == null && channels.length ? aggregateBarHtml(channels) : ""}
+      ${managerId == null && channels.length ? aggregateBarHtml(channels, dashboard.outside_plan) : ""}
       <div class="perf-channel-grid">${channels.map(channelCardHtml).join("")}</div>
     `;
     wireDrilldowns(bodyEl);

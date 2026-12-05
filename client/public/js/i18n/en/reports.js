@@ -155,6 +155,7 @@ export const enReports = {
     perf_revise_reason_prompt: "Reason for this revision:",
     perf_sales: "Sales",
     perf_collections: "Collections",
+    perf_outside_plan: "Not in this total: Excel has numbers for a direction that is not in this plan.",
     perf_total_all_channels: "Total (all channels)",
     perf_pending_not_recorded: "not yet recorded in Excel",
     perf_forecast: "Projected result",

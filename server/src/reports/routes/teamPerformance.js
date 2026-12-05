@@ -9,6 +9,7 @@ import { workingDaysForMonth } from "../../shared/workingDays.js";
 import { kpiProgress } from "../perfCalc.js";
 import { buildRecommendations, buildNeedsAttention } from "../perfRecommendations.js";
 import { channelFromPosition } from "../../customers/salesChannelAutofill.js";
+import { SALES_DIRECTOR_REP_NAME } from "./salesPerformance.js";
 
 export const teamPerformanceRouter = Router();
 
@@ -293,12 +294,24 @@ teamPerformanceRouter.get("/plans/:id/dashboard", async (req, res) => {
     );
   }
 
+  // Directions Excel has numbers for this month that are not a channel of this plan: they are in no card and so not in the total
+  // (owner, 2026-12-05: "SM CAS" collected 70,000 and the total was 70,000 under Excel). The shared "Sales Director" block is a sum of
+  // other directions, not a direction.
+  const { rows: outsidePlan } = await pool.query(
+    `SELECT rep_name, sales_amd::float8 AS sales_amd, collected_amd::float8 AS collected_amd
+       FROM sales_performance
+      WHERE month = $1 AND rep_name <> ALL($2::text[]) AND rep_name <> $3 AND (sales_amd <> 0 OR collected_amd <> 0)
+      ORDER BY rep_name`,
+    [monthStr, rows.map((r) => r.channel_code), SALES_DIRECTOR_REP_NAME]
+  );
+
   res.json({
     plan_id: detail.id,
     month: detail.month,
     status: detail.status,
     working_days: wd,
     channels: rows,
+    outside_plan: outsidePlan,
     needs_attention: buildNeedsAttention(rows),
   });
 });
