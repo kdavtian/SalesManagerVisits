@@ -354,7 +354,7 @@ export const enMoney = {
     cf_usd_note: "USD at {rate} AMD",
     cf_never_synced: "Nothing imported from Excel yet",
     cf_no_rate: "Dollar rows with no rate in the Excel Cashflow sheet: {n}. They count as 0 AMD until the accountant types the rate.",
-    cf_twins: "Entered in the app and also in Excel, counted twice: {n}. Open the row and delete it.",
+    cf_twins: "Possibly entered twice (in the app and in Excel): {n}. Open the row to check; the extra one is deleted there.",
     cf_no_rate_rows: "Excel rows: {rows}.",
     cf_rate_filled: "Dollar rows without a rate that took the nearest known rate: {n}.",
     cf_custom: "Custom period",

@@ -25,7 +25,8 @@ cashflowRouter.use("/bank", bankRouter);
 
 // Rows made in the app (by hand or from a bank line) that the Excel sheet now holds too: the same day, amount, currency, customer and category
 // (owner, 2026-12-05: one 63,500 payment typed in the app and later in Excel was counted twice). Such a row doubles the totals until it is
-// deleted here; the screen lists them. The newest five, with the count of all.
+// deleted here; the screen lists them. The newest five, with the count of all. A row without a customer (fuel, salary ...) must also be on
+// the same account: two equal expenses on one day from two accounts are two expenses.
 const EXCEL_TWINS_SQL = `SELECT m.id, m.entry_date::text AS date, m.amount::float8 AS amount, m.currency, m.erp_customer_id, cu.name AS customer_name, c.name AS category,
          COUNT(*) OVER ()::int AS total
     FROM cash_entries m
@@ -34,7 +35,8 @@ const EXCEL_TWINS_SQL = `SELECT m.id, m.entry_date::text AS date, m.amount::floa
    WHERE m.origin <> 'excel'
      AND EXISTS (SELECT 1 FROM cash_entries x
                   WHERE x.origin = 'excel' AND x.entry_date = m.entry_date AND x.amount = m.amount AND x.currency = m.currency
-                    AND x.erp_customer_id IS NOT DISTINCT FROM m.erp_customer_id AND x.category_id IS NOT DISTINCT FROM m.category_id)
+                    AND x.erp_customer_id IS NOT DISTINCT FROM m.erp_customer_id AND x.category_id IS NOT DISTINCT FROM m.category_id
+                    AND (m.erp_customer_id IS NOT NULL OR x.account_id IS NOT DISTINCT FROM m.account_id))
    ORDER BY m.entry_date DESC, m.id DESC LIMIT 5`;
 
 // Accounts with their balance (as of `asOf`, default today) in their own currencies, the categories, and the last refresh.
