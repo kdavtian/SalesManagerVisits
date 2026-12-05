@@ -155,6 +155,7 @@ export const hyReports = {
     perf_revise_reason_prompt: "Այս փոփոխության պատճառը.",
     perf_sales: "Վաճառք",
     perf_collections: "Հավաքագրումներ",
+    perf_outside_plan: "Այս ընդամենի մեջ չկա․ Excel-ում թվեր կան ուղղության համար, որը այս պլանում չէ։",
     perf_total_all_channels: "Ընդամենը (բոլոր ուղղությունները)",
     perf_pending_not_recorded: "դեռ գրանցված չէ Excel-ում",
     perf_forecast: "Կանխատեսվող արդյունք",
