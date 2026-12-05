@@ -4,6 +4,7 @@
 import { orderCostCheck, effectiveDiscountPct } from "../../orders/discountPolicy.js";
 import { getAccountantDirectApproval } from "../../money/cashRoute.js";
 import { CASH_COUNTED_SQL } from "../../money/cashCustody.js";
+import { changedOnly } from "../../customers/editChanges.js";
 
 const n = (v) => (v === null || v === undefined ? null : Number(v));
 
@@ -19,7 +20,9 @@ const PENDING_SQL = {
            FROM order_returns r JOIN customers c ON c.id = r.customer_id LEFT JOIN users u ON u.id = r.requested_by
            WHERE r.status = 'requested'`,
   customer_edit: `SELECT q.id, q.requested_by AS requested_by_id, u.name AS requested_by_name, q.created_at AS requested_at, c.name AS customer_name,
-                         c.erp_customer_id AS erp_id, NULL::numeric AS amount_amd, array_to_string(ARRAY(SELECT jsonb_object_keys(q.changes)), ',') AS extra
+                         c.erp_customer_id AS erp_id, NULL::numeric AS amount_amd, COALESCE(NULLIF(array_to_string(ARRAY(SELECT e.key FROM jsonb_each_text(q.changes) e
+                                  WHERE NULLIF(e.value, '') IS DISTINCT FROM NULLIF(to_jsonb(c) ->> e.key, '')), ','), ''),
+                                  array_to_string(ARRAY(SELECT jsonb_object_keys(q.changes)), ',')) AS extra
                   FROM customer_edit_requests q JOIN customers c ON c.id = q.customer_id LEFT JOIN users u ON u.id = q.requested_by
                   WHERE q.status = 'pending'`,
   payment: `SELECT p.id, p.created_by AS requested_by_id, u.name AS requested_by_name, p.created_at AS requested_at, p.customer_name_snapshot AS customer_name,
@@ -224,7 +227,13 @@ const LOADERS = {
     );
     if (!q) return null;
     const { rows: [c] } = await db.query("SELECT * FROM customers WHERE id = $1", [q.customer_id]);
-    const changes = q.changes ?? {};
+    // A waiting request shows only what differs from the card now (owner, 2026-12-05): older requests hold every field of the edit sheet.
+    // A decided one shows what it held: the card has its values by then. Nothing differs any more = the request as it was made.
+    let changes = q.changes ?? {};
+    if (q.status === "pending" && c) {
+      const differs = changedOnly(c, changes);
+      if (Object.keys(differs).length) changes = differs;
+    }
     // a manager is shown by name, not by id
     const managerIds = [changes.assigned_manager_id, c?.assigned_manager_id].map(Number).filter((v) => Number.isInteger(v) && v > 0);
     const { rows: managers } = managerIds.length ? await db.query("SELECT id, name FROM users WHERE id = ANY($1)", [managerIds]) : { rows: [] };

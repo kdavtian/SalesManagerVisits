@@ -8,6 +8,7 @@ import { normalizeIncomingPlaces, recordPlaceReviews } from "../placeReviews.js"
 import { movesAnyPinAtOnce, canReviewCustomerEdits } from "../../shared/roles.js";
 import { notifyApproversOf, notifyDecisionOf } from "../../system/requests/notify.js";
 import { cleanReason } from "../../system/requests/rules.js";
+import { changedOnly } from "../editChanges.js";
 
 export const editRequestsRouter = Router();
 
@@ -89,6 +90,13 @@ async function applyRequestChanges(client, request, reviewerId) {
   }
 }
 
+// The card's current values of the proposed fields (field names come from EDITABLE_FIELDS only).
+async function cardNow(customerId, changes) {
+  const cols = Object.keys(changes).map((f) => `"${f}"`).join(", ");
+  const { rows: [current] } = await pool.query(`SELECT ${cols}, visit_frequency_manual FROM customers WHERE id = $1`, [customerId]);
+  return current;
+}
+
 editRequestsRouter.post("/", async (req, res) => {
   const { customer_id, changes, note } = req.body ?? {};
   const customerId = Number(customer_id);
@@ -142,19 +150,8 @@ editRequestsRouter.post("/", async (req, res) => {
   if (canReviewCustomerEdits(req.user.role)) {
     // The edit sheet sends every field. Only what differs from the card is written, so a director fixing the phone does not overwrite
     // (and supersede) a rep's waiting request for the tier or the address (review, 2026-11-19).
-    const cols = Object.keys(filtered).map((f) => `"${f}"`).join(", ");
-    const { rows: [current] } = await pool.query(`SELECT ${cols}, visit_frequency_manual FROM customers WHERE id = $1`, [customerId]);
-    const empty = (v) => v === null || v === undefined || v === "";
-    const same = (field, value) => {
-      if (field === "visit_frequency_days" && (empty(value) || value === 0)) return !current.visit_frequency_manual;
-      const was = current[field];
-      if (empty(was) || empty(value)) return empty(was) && empty(value);
-      if (String(was) === String(value)) return true;
-      const a = Number(was);
-      const b = Number(value);
-      return typeof value !== "boolean" && Number.isFinite(a) && Number.isFinite(b) && a === b;
-    };
-    for (const field of Object.keys(filtered)) if (same(field, filtered[field])) delete filtered[field];
+    const changed = changedOnly(await cardNow(customerId, filtered), filtered);
+    for (const field of Object.keys(filtered)) if (!(field in changed)) delete filtered[field];
     if (!Object.keys(filtered).length) return res.status(200).json({ status: "approved", self_approved: true, unchanged: true, changes: {} });
 
     const client = await pool.connect();
@@ -179,11 +176,15 @@ editRequestsRouter.post("/", async (req, res) => {
     }
   }
 
+  // Only what differs from the card is asked for (owner, 2026-12-05): the reviewer sees exactly what he approves, and an approval no longer
+  // rewrites untouched fields with the values they had when the request was made.
+  const asked = changedOnly(await cardNow(customerId, filtered), filtered);
+  if (!Object.keys(asked).length) return res.status(200).json({ status: "unchanged", unchanged: true, changes: {} });
   const { rows } = await pool.query(
     `INSERT INTO customer_edit_requests (customer_id, requested_by, changes, note)
      VALUES ($1, $2, $3, $4)
      RETURNING *`,
-    [customerId, req.user.id, JSON.stringify(filtered), note ?? null]
+    [customerId, req.user.id, JSON.stringify(asked), note ?? null]
   );
   res.status(201).json(rows[0]);
   // every person who may review it gets a push that opens the request card (owner, 2026-11-08)
@@ -231,10 +232,15 @@ editRequestsRouter.get("/", async (req, res) => {
     const wanted = [...new Set(rows.flatMap((r) => Object.keys(r.changes ?? {})))].filter((f) => EDITABLE_FIELDS.includes(f));
     if (wanted.length) {
       const cols = wanted.map((f) => `"${f}"`).join(", ");
-      const { rows: now } = await pool.query(`SELECT id, ${cols} FROM customers WHERE id = ANY($1)`, [[...new Set(rows.map((r) => r.customer_id))]]);
+      const { rows: now } = await pool.query(`SELECT id, visit_frequency_manual, ${cols} FROM customers WHERE id = ANY($1)`, [[...new Set(rows.map((r) => r.customer_id))]]);
       const byId = new Map(now.map((c) => [c.id, c]));
       for (const r of rows) {
         const c = byId.get(r.customer_id);
+        // a waiting request made before 1.630.0 holds every field of the edit sheet: the reviewer is shown only what differs from the card
+        if (c && r.status === "pending") {
+          const differs = changedOnly(c, r.changes ?? {});
+          if (Object.keys(differs).length) r.changes = differs;
+        }
         r.current = c ? Object.fromEntries(Object.keys(r.changes ?? {}).filter((f) => wanted.includes(f)).map((f) => [f, c[f] ?? null])) : {};
       }
     }
