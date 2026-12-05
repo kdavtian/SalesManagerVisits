@@ -49,6 +49,7 @@ export async function renderCashflow(root, navigate) {
         <label>${t("date_to")}<input type="date" id="cf-to" /></label>
       </div>
       <div id="cf-summary"></div>
+      <div class="cf-no-rate cf-twins" id="cf-twins" role="status" hidden></div>
       <div class="cf-body">
       <div class="cf-side">
       <h2 class="section-title">${t("cf_accounts")}</h2>
@@ -266,6 +267,18 @@ export async function renderCashflow(root, navigate) {
     const nr = meta.no_rate;
     warn.hidden = !nr?.n;
     if (nr?.n) warn.textContent = `! ${fill("cf_no_rate", { n: nr.n })}${nr.excel_rows?.length ? ` ${fill("cf_no_rate_rows", { rows: nr.excel_rows.join(", ") + (nr.n > nr.excel_rows.length ? "…" : "") })}` : ""}`;
+    // rows made in the app that Excel now holds too (counted twice until deleted here): tap one to open it, Delete is there
+    const twins = $("#cf-twins");
+    const tw = meta.excel_twins;
+    twins.hidden = !tw?.n;
+    twins.innerHTML = tw?.n
+      ? `<span>! ${escapeHtml(fill("cf_twins", { n: tw.n }))}</span>${tw.rows
+          .map(
+            (r) =>
+              `<button type="button" class="cf-twin" data-entry="${r.id}">${escapeHtml(formatDateDMY(r.date))} · ${r.amount < 0 ? "−" : "+"}${money(Math.abs(r.amount), r.currency)} · ${escapeHtml(r.customer_name || r.category || "")}<span aria-hidden="true"> ›</span></button>`
+          )
+          .join("")}`
+      : "";
     const filled = $("#cf-rate-filled");
     filled.hidden = !s?.rows_rate_filled;
     if (s?.rows_rate_filled) filled.textContent = fill("cf_rate_filled", { n: s.rows_rate_filled });
@@ -794,6 +807,10 @@ export async function renderCashflow(root, navigate) {
     });
   });
   $("#cf-list").addEventListener("click", (e) => {
+    const row = e.target.closest("[data-entry]");
+    if (row) openDetails(row.dataset.entry);
+  });
+  $("#cf-twins").addEventListener("click", (e) => {
     const row = e.target.closest("[data-entry]");
     if (row) openDetails(row.dataset.entry);
   });

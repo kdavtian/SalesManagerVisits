@@ -329,3 +329,29 @@ test("edit window, change requests, history with date and time; In / Out counts;
   const customers = (await send("accountant", "/customers", "GET")).data.customers;
   assert.ok(Array.isArray(customers));
 });
+
+test("a row made in the app that Excel holds too is listed as counted twice (owner, 2026-12-05); a different amount, day or customer is not", async () => {
+  const meta = async () => (await apiRequest("/api/cashflow/meta", { cookie: cookies.accountant })).data.excel_twins;
+  const before = (await meta()).n;
+  const cat = (await pool.query("INSERT INTO cash_categories (name, kind) VALUES ($1, 'income') RETURNING id", [`ITest twins ${Date.now()}`])).rows[0].id;
+  const add = async (origin, date, amount, customer) =>
+    (await pool.query("INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, erp_customer_id, origin) VALUES ($1, $2, 'AMD', $2, $3, $4, $5) RETURNING id", [date, amount, cat, customer, origin])).rows[0].id;
+  await add("excel", "2032-03-30", 63500, "itest-77");
+  await add("excel", "2032-03-06", 63500, "itest-78"); // the same amount of another customer on another day
+  const twin = await add("manual", "2032-03-30", 63500, "itest-77");
+  await add("manual", "2032-03-30", 63400, "itest-77"); // another amount
+  await add("bank", "2032-03-29", 63500, "itest-77"); // another day
+  await add("manual", "2032-03-30", 63500, "itest-79"); // another customer
+  await add("manual", "2032-03-31", 5000, null); // not in Excel at all
+  let tw = await meta();
+  assert.equal(tw.n, before + 1);
+  assert.deepEqual(tw.rows.find((r) => r.id === twin), { id: twin, date: "2032-03-30", amount: 63500, currency: "AMD", erp_customer_id: "itest-77", customer_name: null, category: tw.rows.find((r) => r.id === twin).category });
+  // a row without a customer pairs by its category
+  await add("excel", "2032-03-31", 5000, null);
+  assert.equal((await meta()).n, before + 2);
+  // deleted in the app: the warning is gone
+  assert.equal((await apiRequest(`/api/cashflow/entries/${twin}`, { method: "DELETE", cookie: cookies.admin })).status, 200);
+  tw = await meta();
+  assert.equal(tw.n, before + 1);
+  assert.ok(!tw.rows.some((r) => r.id === twin));
+});
