@@ -4,6 +4,7 @@
 import { orderCostCheck, effectiveDiscountPct } from "../../orders/discountPolicy.js";
 import { getAccountantDirectApproval } from "../../money/cashRoute.js";
 import { CASH_COUNTED_SQL } from "../../money/cashCustody.js";
+import { changedOnly } from "../../customers/editChanges.js";
 
 const n = (v) => (v === null || v === undefined ? null : Number(v));
 
@@ -224,7 +225,13 @@ const LOADERS = {
     );
     if (!q) return null;
     const { rows: [c] } = await db.query("SELECT * FROM customers WHERE id = $1", [q.customer_id]);
-    const changes = q.changes ?? {};
+    // A waiting request shows only what differs from the card now (owner, 2026-12-05): older requests hold every field of the edit sheet.
+    // A decided one shows what it held: the card has its values by then. Nothing differs any more = the request as it was made.
+    let changes = q.changes ?? {};
+    if (q.status === "pending" && c) {
+      const differs = changedOnly(c, changes);
+      if (Object.keys(differs).length) changes = differs;
+    }
     // a manager is shown by name, not by id
     const managerIds = [changes.assigned_manager_id, c?.assigned_manager_id].map(Number).filter((v) => Number.isInteger(v) && v > 0);
     const { rows: managers } = managerIds.length ? await db.query("SELECT id, name FROM users WHERE id = ANY($1)", [managerIds]) : { rows: [] };

@@ -57,3 +57,45 @@ test("the sales director can reject too", async () => {
   assert.equal(rejected.status, 200);
   assert.equal(rejected.data.status, "rejected");
 });
+
+// Owner, 2026-12-05: "Show only CHANGED fields. So that user understands what exactly needs change approval." The edit sheet sends every
+// field of the card; only the ones that differ are asked for, stored, shown and (on approval) written.
+test("a request holds only the fields that differ from the card; nothing differs = no request; an older full request is shown trimmed", async () => {
+  await pool.query("UPDATE customers SET name = 'Gavar Shop', phone = '+37499451338', address = 'Gavar 13', notes = NULL, tin = NULL, lat = 40.35, lng = 45.12 WHERE id = $1", [customer.id]);
+  const sheet = { name: "Gavar Shop", phone: "+374 99 451338", address: "Gavar 13", notes: "", tin: null, lat: 40.35, lng: 45.12 };
+  const send = (changes) => apiRequest("/api/edit-requests", { method: "POST", cookie: cookies.rep, body: { customer_id: customer.id, changes } });
+  const count = async () => (await pool.query("SELECT count(*)::int AS n FROM customer_edit_requests WHERE customer_id = $1", [customer.id])).rows[0].n;
+
+  const before = await count();
+  const same = await send(sheet);
+  assert.equal(same.status, 200, JSON.stringify(same.data));
+  assert.equal(same.data.unchanged, true);
+  assert.equal(await count(), before, "nothing to approve, nothing stored");
+
+  const made = await send({ ...sheet, address: "Gavar 15" });
+  assert.equal(made.status, 201, JSON.stringify(made.data));
+  assert.deepEqual(made.data.changes, { address: "Gavar 15" });
+  const card = await apiRequest(`/api/requests/customer_edit/${made.data.id}`, { cookie: cookies.director });
+  assert.deepEqual(card.data.details.changes, [{ field: "address", old: "Gavar 13", new: "Gavar 15" }]);
+  // the card moves on while the request waits: approving it writes the address only
+  await pool.query("UPDATE customers SET name = 'Gavar Shop 2' WHERE id = $1", [customer.id]);
+  assert.equal((await apiRequest(`/api/edit-requests/${made.data.id}`, { method: "PATCH", cookie: cookies.director, body: { action: "approve" } })).status, 200);
+  assert.deepEqual((await pool.query("SELECT name, address FROM customers WHERE id = $1", [customer.id])).rows[0], { name: "Gavar Shop 2", address: "Gavar 15" });
+  // once decided, the card shows what the request held
+  const done = await apiRequest(`/api/requests/customer_edit/${made.data.id}`, { cookie: cookies.director });
+  assert.deepEqual(done.data.details.changes.map((c) => c.field), ["address"]);
+
+  // a moved pin keeps both numbers although one of them is the same
+  const pin = await send({ ...sheet, name: "Gavar Shop 2", address: "Gavar 15", lat: 40.36, notes: "call first" });
+  assert.deepEqual(pin.data.changes, { notes: "call first", lat: 40.36, lng: 45.12 });
+  await pool.query("DELETE FROM customer_edit_requests WHERE id = $1", [pin.data.id]);
+
+  // a waiting request stored the old way (every field): the request card and the review list show only what differs
+  const { rows: [old] } = await pool.query("INSERT INTO customer_edit_requests (customer_id, requested_by, changes) VALUES ($1, $2, $3) RETURNING id", [
+    customer.id, rep.id, JSON.stringify({ name: "Gavar Shop 2", phone: "+37499451338", address: "Gavar 15", notes: null, tin: "01234567" }),
+  ]);
+  const oldCard = await apiRequest(`/api/requests/customer_edit/${old.id}`, { cookie: cookies.director });
+  assert.deepEqual(oldCard.data.details.changes, [{ field: "tin", old: null, new: "01234567" }]);
+  const queue = await apiRequest("/api/edit-requests?status=pending", { cookie: cookies.director });
+  assert.deepEqual(queue.data.find((r) => r.id === old.id).changes, { tin: "01234567" });
+});
