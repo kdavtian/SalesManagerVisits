@@ -20,7 +20,9 @@ const PENDING_SQL = {
            FROM order_returns r JOIN customers c ON c.id = r.customer_id LEFT JOIN users u ON u.id = r.requested_by
            WHERE r.status = 'requested'`,
   customer_edit: `SELECT q.id, q.requested_by AS requested_by_id, u.name AS requested_by_name, q.created_at AS requested_at, c.name AS customer_name,
-                         c.erp_customer_id AS erp_id, NULL::numeric AS amount_amd, array_to_string(ARRAY(SELECT jsonb_object_keys(q.changes)), ',') AS extra
+                         c.erp_customer_id AS erp_id, NULL::numeric AS amount_amd, COALESCE(NULLIF(array_to_string(ARRAY(SELECT e.key FROM jsonb_each_text(q.changes) e
+                                  WHERE NULLIF(e.value, '') IS DISTINCT FROM NULLIF(to_jsonb(c) ->> e.key, '')), ','), ''),
+                                  array_to_string(ARRAY(SELECT jsonb_object_keys(q.changes)), ',')) AS extra
                   FROM customer_edit_requests q JOIN customers c ON c.id = q.customer_id LEFT JOIN users u ON u.id = q.requested_by
                   WHERE q.status = 'pending'`,
   payment: `SELECT p.id, p.created_by AS requested_by_id, u.name AS requested_by_name, p.created_at AS requested_at, p.customer_name_snapshot AS customer_name,

@@ -98,4 +98,15 @@ test("a request holds only the fields that differ from the card; nothing differs
   assert.deepEqual(oldCard.data.details.changes, [{ field: "tin", old: null, new: "01234567" }]);
   const queue = await apiRequest("/api/edit-requests?status=pending", { cookie: cookies.director });
   assert.deepEqual(queue.data.find((r) => r.id === old.id).changes, { tin: "01234567" });
+  // ... and so does its line in the requests inbox
+  const inbox = await apiRequest("/api/requests?kind=customer_edit", { cookie: cookies.director });
+  const line = (inbox.data.items ?? inbox.data.rows ?? inbox.data).find((r) => r.kind === "customer_edit" && r.id === old.id);
+  assert.equal(line.extra, "tin");
+  await pool.query("DELETE FROM customer_edit_requests WHERE id = $1", [old.id]);
+
+  // a text field is compared as text: a TIN that gains its leading zero is a real change, not "the same number"
+  await pool.query("UPDATE customers SET tin = '1234567' WHERE id = $1", [customer.id]);
+  const zero = await send({ ...sheet, name: "Gavar Shop 2", address: "Gavar 15", tin: "01234567" });
+  assert.equal(zero.status, 201, JSON.stringify(zero.data));
+  assert.deepEqual(zero.data.changes, { tin: "01234567" });
 });
