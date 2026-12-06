@@ -3,6 +3,8 @@
 -- payments of one customer on one day): the person says so once, and the row is not listed again.
 ALTER TABLE cash_entries ADD COLUMN IF NOT EXISTS twin_checked_at TIMESTAMPTZ;
 ALTER TABLE cash_entries ADD COLUMN IF NOT EXISTS twin_checked_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+-- how many Excel rows matched when it was checked: one more later (the second payment typed into Excel too) lists the row again
+ALTER TABLE cash_entries ADD COLUMN IF NOT EXISTS twin_checked_n INTEGER;
 
 ALTER TABLE cash_entry_log DROP CONSTRAINT IF EXISTS cash_entry_log_action_check;
 ALTER TABLE cash_entry_log ADD CONSTRAINT cash_entry_log_action_check

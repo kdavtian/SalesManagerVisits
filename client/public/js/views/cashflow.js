@@ -143,7 +143,7 @@ export async function renderCashflow(root, navigate) {
       const rows = sum.by_category.filter((c) => c.kind === k && (c.in_amd || c.out_amd)).sort((a, b) => String(a.parent ?? a.name).localeCompare(String(b.parent ?? b.name)));
       // the customer payments, once tapped, open into what each sales direction collected (owner, 2026-12-06); a direction filters the list
       const channelsOf = (r) =>
-        r.name.toLowerCase() === "oil order" && picked.has(String(r.id)) && sum.oil_by_channel?.length
+        r.name.toLowerCase() === "oil order" && st.categories.length === 1 && picked.has(String(r.id)) && sum.oil_by_channel?.length
           ? `<div class="cf-cat-subs" role="group" aria-label="${escapeHtml(t("cf_by_channel"))}">${sum.oil_by_channel
               .map((c) => {
                 const on = st.channel !== null && st.channel.toLowerCase() === c.channel.toLowerCase();
@@ -411,6 +411,12 @@ export async function renderCashflow(root, navigate) {
       }
       const btn = ev.target.closest("[data-twin-del], [data-twin-ok]");
       if (!btn) return;
+      // deleting asks a second tap, as in the row's own sheet
+      if (btn.dataset.twinDel && !btn.dataset.armed) {
+        btn.dataset.armed = "1";
+        btn.textContent = t("cf_delete_confirm");
+        return;
+      }
       btn.disabled = true;
       try {
         if (btn.dataset.twinOk) await api.markCashTwinOk(btn.dataset.twinOk);
@@ -634,7 +640,12 @@ export async function renderCashflow(root, navigate) {
       el.erp_customer_id.disabled = !oilRow;
       el.sales_rep.disabled = !oilRow;
       paintCustomerName();
+      // any choice made after "Yes, save it" is another movement: the question is asked again
+      confirmTwin = false;
+      twinAsk.hidden = true;
     };
+    let confirmTwin = false;
+    const twinAsk = overlay.querySelector("#cf-twin-ask");
     paint();
     loadCustomers().then((list) => {
       customers = list;
@@ -732,8 +743,6 @@ export async function renderCashflow(root, navigate) {
 
     overlay.querySelector("#cf-cancel").addEventListener("click", () => overlay.remove());
     // Excel already holds the same movement: the person confirms it is a second one, then it is saved (and not listed as a duplicate)
-    let confirmTwin = false;
-    const twinAsk = overlay.querySelector("#cf-twin-ask");
     overlay.querySelector("#cf-twin-yes").addEventListener("click", () => {
       confirmTwin = true;
       form.requestSubmit();
@@ -747,7 +756,13 @@ export async function renderCashflow(root, navigate) {
       btn.disabled = true;
       try {
         let accountId = f.account;
-        if (accountId === "__new") accountId = (await api.addCashAccount({ name: el.new_account.value, kind: el.new_account_kind.value })).id;
+        if (accountId === "__new") {
+          // made once: a second try (after "Yes, save it" or a failed save) uses it instead of making another account of the same name
+          accountId = (await api.addCashAccount({ name: el.new_account.value, kind: el.new_account_kind.value })).id;
+          meta.accounts.push({ id: accountId, name: el.new_account.value, balances: [] });
+          accById.set(String(accountId), meta.accounts.at(-1));
+          f.account = String(accountId);
+        }
         let categoryId = f.category;
         if (!categoryId) throw new Error(t("cf_need_subcategory"));
         if (categoryId === "__new") categoryId = (await api.addCashCategory({ name: el.new_category.value, parent_id: Number(f.group) })).id;
@@ -773,6 +788,8 @@ export async function renderCashflow(root, navigate) {
         if (er.body?.code === "excel_twin") twinAsk.hidden = false;
         else fail(er.message);
         btn.disabled = false;
+      } finally {
+        confirmTwin = false;
       }
     });
   }

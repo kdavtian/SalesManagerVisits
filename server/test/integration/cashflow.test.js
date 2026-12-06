@@ -377,6 +377,15 @@ test("a row made in the app that Excel holds too is listed as possibly counted t
   const saved = await apiRequest("/api/cashflow/entries", { method: "POST", cookie: cookies.accountant, body: { ...body, confirm_twin: true } });
   assert.equal(saved.status, 201, JSON.stringify(saved.data));
   assert.ok(!(await listed()).some((r) => r.id === saved.data.id));
+  // review: the second payment is later typed into Excel too (three rows for two payments) -> listed again
+  await add("excel", "2099-03-30", 63500, "itest-77");
+  assert.ok((await listed()).some((r) => r.id === saved.data.id), "one more Excel row than at the check lists it again");
+  // review: an edited row is a new movement -> an earlier "both are right" does not carry over
+  assert.equal((await apiRequest(`/api/cashflow/entries/${saved.data.id}/twin-ok`, { method: "POST", cookie: cookies.accountant })).status, 200);
+  assert.ok(!(await listed()).some((r) => r.id === saved.data.id));
+  const moved = { ...body, date: "2099-03-06", erp_customer_id: "itest-78" }; // the other customer's Excel payment
+  assert.equal((await apiRequest(`/api/cashflow/entries/${saved.data.id}`, { method: "PUT", cookie: cookies.admin, body: moved })).status, 200);
+  assert.ok((await listed()).some((r) => r.id === saved.data.id), "edited onto another Excel row: listed");
   // another amount is saved straight away
   assert.equal((await apiRequest("/api/cashflow/entries", { method: "POST", cookie: cookies.accountant, body: { ...body, amount: 63499 } })).status, 201);
   await pool.query("DELETE FROM cash_entries WHERE category_id = $1", [cat]);

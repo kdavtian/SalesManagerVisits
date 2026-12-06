@@ -77,7 +77,7 @@ function filters(q, params) {
   if (q.dir === "in") where.push("e.amount > 0");
   if (q.dir === "out") where.push("e.amount < 0");
   // one sales direction of the customer payments ("" = the rows with no direction)
-  if (q.channel !== undefined) where.push(`lower(trim(COALESCE(e.sales_rep, ''))) = $${params.push(String(q.channel).trim().toLowerCase())}`);
+  if (q.channel !== undefined) where.push(`lower(trim(COALESCE(e.sales_rep, ''))) = lower(trim($${params.push(String(q.channel))}))`);
   if (q.customer) where.push(`e.erp_customer_id = $${params.push(String(q.customer))}`);
   const text = String(q.q ?? "").trim();
   if (text) {
@@ -246,7 +246,8 @@ async function changeIn(client, id, action, value, userId, logAction = action, n
   const before = await rowOf(client, id);
   if (!before) return false;
   if (action === "delete") await client.query("DELETE FROM cash_entries WHERE id = $1", [id]);
-  else await client.query(`UPDATE cash_entries SET ${ENTRY_COLS.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now() WHERE id = $${ENTRY_COLS.length + 1}`, [...ENTRY_COLS.map((k) => value[k]), id]);
+  // an edited row is a new movement for the "entered twice" check: an earlier "both are right" no longer holds
+  else await client.query(`UPDATE cash_entries SET ${ENTRY_COLS.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now(), twin_checked_at = NULL, twin_checked_n = NULL WHERE id = $${ENTRY_COLS.length + 1}`, [...ENTRY_COLS.map((k) => value[k]), id]);
   await logEntry(client, id, logAction, userId, { before, after: action === "delete" ? null : await rowOf(client, id), note });
   return true;
 }

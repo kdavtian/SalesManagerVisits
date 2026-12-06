@@ -178,13 +178,23 @@ export async function renderRoute(ctx) {
     // 2026-12-06: a customer card showed "{n} unpaid orders" and "visit_every_prefix7visit_every_suffix"). The in-place swap of i18n.js
     // cannot do it: it puts the bare text in, without the number the screen had filled in. Not while a sheet is open or a field is being
     // typed in: that work must not be lost for a label.
+    // Only while nobody has touched the screen yet: a tap, a key or a scroll means work (a cart, a filter, a note) that a fresh draw would
+    // throw away, and a label left raw is the smaller harm.
     if (!allTextsLoaded()) {
+      let touched = false;
+      const mark = () => (touched = true);
+      const kinds = ["pointerdown", "keydown", "input", "wheel", "touchmove"];
+      for (const kind of kinds) document.addEventListener(kind, mark, { capture: true, passive: true });
+      const unhook = () => {
+        for (const kind of kinds) document.removeEventListener(kind, mark, { capture: true });
+      };
       loadAllTexts()
         .then(() => {
-          const busy = document.querySelector(".sheet-overlay, dialog[open]") || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? "");
+          const busy = touched || document.querySelector(".sheet-overlay, dialog[open]");
           if (location.hash === hash && ctx.lastRenderedHash === hash && !busy) ctx.render();
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(unhook);
     }
   }
   if (ctx.HOME_TREE_ROUTES.has(hash.split("?")[0])) ctx.lastHomeHash = hash;

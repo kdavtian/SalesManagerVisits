@@ -317,7 +317,10 @@ function detailsHtml(r) {
             .join("")}
         </section>`;
     case "customer_edit":
-      return changesHtml(customerChanges(d.changes ?? []));
+      // a waiting request whose every field already matches the card (made before 1.630.0): say so, not "same -> same" per field
+      return d.nothing_changes
+        ? `<section class="card req-section"><h3 class="req-section-title">${escapeHtml(t("req_changes"))}</h3><p class="muted">${escapeHtml(t("req_nothing_changes"))}</p></section>`
+        : changesHtml(customerChanges(d.changes ?? []));
     case "payment":
       return `
         <section class="card req-section">

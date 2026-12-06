@@ -1761,6 +1761,7 @@ export const hyCommon = {
     req_not_found: "Հայցը չի գտնվել",
     req_open_source: "Բացել ամբողջությամբ",
     req_changes: "Ինչ է փոխվում",
+    req_nothing_changes: "Ոչինչ չի տարբերվում քարտից․ հաստատելը ոչինչ չի փոխի, մերժելը կփակի հարցումը։",
     req_order: "Պատվեր",
     req_lines: "Ապրանքներ",
     req_subtotal: "Մինչ զեղչը",

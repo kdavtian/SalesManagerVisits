@@ -1760,6 +1760,7 @@ export const enCommon = {
     req_not_found: "Request not found",
     req_open_source: "Open the full record",
     req_changes: "What changes",
+    req_nothing_changes: "Nothing differs from the card: approving changes nothing, rejecting closes the request.",
     req_order: "Order",
     req_lines: "Lines",
     req_subtotal: "Before discount",

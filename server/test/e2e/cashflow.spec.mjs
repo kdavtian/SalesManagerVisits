@@ -212,7 +212,9 @@ test("possibly entered twice: one line, a sheet with Delete the app copy / Both 
     await page.locator(`[data-twin-ok="${second}"]`).click();
     await expect(page.locator(".cf-twin")).toHaveCount(1);
     expect((await pool.query("SELECT twin_checked_by FROM cash_entries WHERE id = $1", [second])).rows[0].twin_checked_by).toBe(acc.id);
-    // delete the app copy: the sheet closes with the last row, the line is gone
+    // delete the app copy: a second tap confirms; the sheet closes with the last row, the line is gone
+    await page.locator(`[data-twin-del="${first}"]`).click();
+    expect((await pool.query("SELECT 1 FROM cash_entries WHERE id = $1", [first])).rowCount).toBe(1);
     await page.locator(`[data-twin-del="${first}"]`).click();
     await expect(page.locator("#cf-twins")).toBeHidden();
     await expect(page.locator(".cf-twins-sheet")).toHaveCount(0);

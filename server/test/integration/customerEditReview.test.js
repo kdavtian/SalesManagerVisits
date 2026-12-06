@@ -104,6 +104,21 @@ test("a request holds only the fields that differ from the card; nothing differs
   assert.equal(line.extra, "tin");
   await pool.query("DELETE FROM customer_edit_requests WHERE id = $1", [old.id]);
 
+  // a waiting request where nothing differs any more (owner, 2026-12-06: every field showed "same -> same"): an empty list, said plainly
+  const { rows: [same2] } = await pool.query("INSERT INTO customer_edit_requests (customer_id, requested_by, changes) VALUES ($1, $2, $3) RETURNING id", [
+    customer.id, rep.id, JSON.stringify({ name: "Gavar Shop 2", phone: "+37499451338", address: "Gavar 15", notes: null, tin: "" }),
+  ]);
+  const sameCard = await apiRequest(`/api/requests/customer_edit/${same2.id}`, { cookie: cookies.director });
+  assert.deepEqual(sameCard.data.details.changes, []);
+  assert.equal(sameCard.data.details.nothing_changes, true);
+  const sameRow = (await apiRequest("/api/edit-requests?status=pending", { cookie: cookies.director })).data.find((r) => r.id === same2.id);
+  assert.deepEqual(sameRow.changes, {});
+  assert.equal(sameRow.nothing_changes, true);
+  const sameLine = (await apiRequest("/api/requests?kind=customer_edit", { cookie: cookies.director })).data;
+  assert.equal((sameLine.items ?? sameLine.rows ?? sameLine).find((r) => r.kind === "customer_edit" && r.id === same2.id).extra, "—");
+  assert.equal((await apiRequest(`/api/edit-requests/${same2.id}`, { method: "PATCH", cookie: cookies.director, body: { action: "approve" } })).status, 200, "approving it is harmless");
+  assert.equal((await pool.query("SELECT name FROM customers WHERE id = $1", [customer.id])).rows[0].name, "Gavar Shop 2");
+
   // a text field is compared as text: a TIN that gains its leading zero is a real change, not "the same number"
   await pool.query("UPDATE customers SET tin = '1234567' WHERE id = $1", [customer.id]);
   const zero = await send({ ...sheet, name: "Gavar Shop 2", address: "Gavar 15", tin: "01234567" });
