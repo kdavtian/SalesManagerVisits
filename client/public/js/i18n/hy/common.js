@@ -1574,6 +1574,7 @@ export const hyCommon = {
     cf_log_request: "Փոփոխության հարցում",
     cf_log_approve: "Հարցումը հաստատվել է",
     cf_log_reject: "Հարցումը մերժվել է",
+    cf_log_twin_ok: "Ստուգված է՝ կրկնակի չէ",
     cf_req_update: "փոփոխություն",
     cf_req_delete: "ջնջում",
     qa_purchases: "Գնումներ",

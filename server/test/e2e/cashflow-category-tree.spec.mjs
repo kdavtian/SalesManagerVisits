@@ -24,7 +24,8 @@ test("@smoke Cashflow: OUT -> Running costs -> Fuel is saved; the admin opens th
     await page.screenshot({ path: "test-results/cashflow-add.png" });
     await form.locator('button[type="submit"]').click();
     await expect.poll(async () => (await pool.query("SELECT amount::float8 AS a, c.name FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id WHERE e.info = $1", [note])).rows[0] ?? null, { timeout: 10000 }).toEqual({ a: -12000, name: "Fuel" });
-    await page.locator("#cf-categories-btn").click();
+    await page.locator("#cf-settings").click();
+    await page.locator('.cf-pick[data-value="categories"]').click();
     await expect(page.locator(".ccm-sheet")).toContainText("Running costs");
     await expect(page.locator(".ccm-sheet")).toContainText("Fuel");
     await page.waitForTimeout(500);

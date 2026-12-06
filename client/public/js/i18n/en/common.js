@@ -1573,6 +1573,7 @@ export const enCommon = {
     cf_log_request: "Change requested",
     cf_log_approve: "Request approved",
     cf_log_reject: "Request rejected",
+    cf_log_twin_ok: "Checked: not a duplicate",
     cf_req_update: "change",
     cf_req_delete: "deletion",
     qa_purchases: "Purchases",
