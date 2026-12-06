@@ -70,6 +70,27 @@ test("@smoke a screen opened while the other text areas are still loading waits 
   expect(raw).toEqual([]);
 });
 
+// Owner, 2026-12-06 (a phone on a weak connection): the wait for the texts has a limit, so a customer card was drawn without them and
+// the in-place swap then showed "{n} unpaid orders" and "visit_every_prefix7visit_every_suffix". The screen is drawn again once they are in.
+test("a screen drawn before its texts arrived (the wait ran out) is drawn again with them: no raw names, no {n}", async ({ page, context, fixtures }) => {
+  const admin = await fixtures.createUser("admin");
+  const customer = await fixtures.createCustomer({ created_by: admin.id });
+  await loginViaUi(page, admin.email);
+  // the customers area takes longer than the 4 s limit
+  await context.route(/\/js\/i18n\/en\/customers\.js$/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 6000));
+    await route.continue();
+  });
+  await page.goto("/#/dashboard");
+  await page.reload();
+  await expect(page.locator("#top-bar")).toBeVisible();
+  await page.evaluate((id) => (location.hash = `#/customers/${id}`), customer.id);
+  await expect(page.locator(".detail-fact").first()).toBeVisible({ timeout: 15000 });
+  await expect.poll(() => page.evaluate(async () => (await import("/js/i18n.js")).allTextsLoaded()), { timeout: 15000 }).toBe(true);
+  await expect.poll(() => page.evaluate(() => document.querySelector("#app").innerText.match(/\b[a-z]+_[a-z0-9_]+\b|\{n\}/g) ?? []), { timeout: 10000 }).toEqual([]);
+  await expect(page.locator("#app")).toContainText(/Visit every \d+/);
+});
+
 // Codex on #518: a text missing before the background load finished loaded the other areas, and when it was still missing (a newer
 // release's text) nothing fetched it fresh.
 test("a text still missing once the other areas are in is fetched fresh too", async ({ page, context, fixtures }) => {

@@ -25,7 +25,7 @@ const localToday = () => {
 
 export async function renderCashflow(root, navigate) {
   // dir: "" = all, "in" / "out" = the In / Out card tapped; custom = { from, to } when the calendar tab is chosen.
-  const st = { base: "month", previous: false, all: false, custom: null, q: "", account: "", categories: [], dir: "" };
+  const st = { base: "month", previous: false, all: false, custom: null, q: "", account: "", categories: [], dir: "", channel: null };
   let meta = null;
   let seq = 0;
   let entries = [];
@@ -38,7 +38,7 @@ export async function renderCashflow(root, navigate) {
         <div class="cf-head-actions">
           <button type="button" class="btn" id="cf-requests" hidden>${t("cf_requests")} <span class="count-badge" id="cf-requests-badge"></span></button>
           <button type="button" class="btn" id="cf-bank" hidden>${t("bk_btn")} <span class="count-badge" id="cf-bank-badge" hidden></span></button>
-          <button type="button" class="btn" id="cf-categories-btn" hidden>${t("ccm_title")}</button>
+          <button type="button" class="btn cf-gear" id="cf-settings" aria-label="${escapeHtml(t("cf_settings"))}" title="${escapeHtml(t("cf_settings"))}" hidden>${icons.settings}</button>
           <button type="button" class="btn btn-primary" id="cf-add" hidden>${t("cf_add")}</button>
         </div>
       </div>
@@ -49,7 +49,7 @@ export async function renderCashflow(root, navigate) {
         <label>${t("date_to")}<input type="date" id="cf-to" /></label>
       </div>
       <div id="cf-summary"></div>
-      <div class="cf-no-rate cf-twins" id="cf-twins" role="status" hidden></div>
+      <div id="cf-twins" role="status" hidden></div>
       <div class="cf-body">
       <div class="cf-side">
       <h2 class="section-title">${t("cf_accounts")}</h2>
@@ -72,7 +72,6 @@ export async function renderCashflow(root, navigate) {
       <p class="muted cf-foot" id="cf-rate-filled" hidden></p>
       </div>
       </div>
-      <button type="button" class="btn btn-block desk-inline" id="cf-import" hidden>${t("cf_import")}</button>
       <input type="file" id="cf-file" accept=".xlsx,.xlsm" hidden />
       <p class="form-error" id="cf-error" hidden></p>
     </div>`;
@@ -142,13 +141,23 @@ export async function renderCashflow(root, navigate) {
     $("#cf-categories").innerHTML = KINDS.map((k) => {
       // within a kind, the rows of one category (group) stay together: "Running costs › Fuel"
       const rows = sum.by_category.filter((c) => c.kind === k && (c.in_amd || c.out_amd)).sort((a, b) => String(a.parent ?? a.name).localeCompare(String(b.parent ?? b.name)));
+      // the customer payments, once tapped, open into what each sales direction collected (owner, 2026-12-06); a direction filters the list
+      const channelsOf = (r) =>
+        r.name.toLowerCase() === "oil order" && st.categories.length === 1 && picked.has(String(r.id)) && sum.oil_by_channel?.length
+          ? `<div class="cf-cat-subs" role="group" aria-label="${escapeHtml(t("cf_by_channel"))}">${sum.oil_by_channel
+              .map((c) => {
+                const on = st.channel !== null && st.channel.toLowerCase() === c.channel.toLowerCase();
+                return `<button type="button" class="cf-cat cf-cat-sub ${on ? "cf-cat-active" : ""}" data-channel="${escapeHtml(c.channel)}" aria-pressed="${on}"><span>${escapeHtml(c.channel || t("cf_no_channel"))} <small class="muted">${c.n}</small></span><span>${c.in_amd ? `<span class="cf-in">+${nf(c.in_amd)}</span>` : ""}${c.out_amd ? `<span class="cf-out">−${nf(c.out_amd)}</span>` : ""}</span></button>`;
+              })
+              .join("")}</div>`
+          : "";
       if (!rows.length) return "";
       const kin = rows.reduce((s, r) => s + r.in_amd, 0);
       const kout = rows.reduce((s, r) => s + r.out_amd, 0);
       return `<details class="cf-kind" ${k === "internal" ? "" : "open"}>
         <summary><span>${t(`cf_kind_${k}`)}</span><span class="cf-kind-total">${kin ? `<span class="cf-in">+${nf(kin)}</span>` : ""}${kout ? `<span class="cf-out">−${nf(kout)}</span>` : ""}</span></summary>
         ${rows
-          .map((r) => `<button type="button" class="cf-cat ${picked.has(String(r.id)) ? "cf-cat-active" : ""}" data-category="${r.id}" aria-pressed="${picked.has(String(r.id))}"><span>${r.parent ? `<small class="muted">${escapeHtml(r.parent)} › </small>` : ""}${escapeHtml(r.name)} <small class="muted">${r.n}</small></span><span>${r.in_amd ? `<span class="cf-in">+${nf(r.in_amd)}</span>` : ""}${r.out_amd ? `<span class="cf-out">−${nf(r.out_amd)}</span>` : ""}</span></button>`)
+          .map((r) => `<button type="button" class="cf-cat ${picked.has(String(r.id)) ? "cf-cat-active" : ""}" data-category="${r.id}" aria-pressed="${picked.has(String(r.id))}"><span>${r.parent ? `<small class="muted">${escapeHtml(r.parent)} › </small>` : ""}${escapeHtml(r.name)} <small class="muted">${r.n}</small></span><span>${r.in_amd ? `<span class="cf-in">+${nf(r.in_amd)}</span>` : ""}${r.out_amd ? `<span class="cf-out">−${nf(r.out_amd)}</span>` : ""}</span></button>${channelsOf(r)}`)
           .join("")}
       </details>`;
     }).join("");
@@ -189,6 +198,7 @@ export async function renderCashflow(root, navigate) {
       ...common(),
       ...(st.categories.length ? { categories: st.categories.join(",") } : {}),
       ...(st.q ? { q: st.q } : {}),
+      ...(st.channel !== null ? { channel: st.channel } : {}),
       ...(st.dir ? { dir: st.dir, real: "1" } : {}),
       limit: PAGE,
       offset,
@@ -221,6 +231,12 @@ export async function renderCashflow(root, navigate) {
     paintCategories(sum);
   }
 
+  // another period or account: the direction chosen under the customer payments may not exist there, so it is let go
+  const reloadScope = () => {
+    st.channel = null;
+    return reload();
+  };
+
   async function reload() {
     errorEl.hidden = true;
     paintPeriods();
@@ -231,9 +247,8 @@ export async function renderCashflow(root, navigate) {
       meta = m;
       paintAccounts();
       paintFoot();
-      $("#cf-import").hidden = !meta.can_edit;
       $("#cf-add").hidden = !meta.can_edit;
-      $("#cf-categories-btn").hidden = !meta.can_manage_categories;
+      $("#cf-settings").hidden = !meta.can_manage_categories && !meta.can_edit;
       $("#cf-bank").hidden = !meta.can_edit;
       $("#cf-requests").hidden = !meta.pending_requests;
       $("#cf-requests-badge").textContent = String(meta.pending_requests || "");
@@ -267,18 +282,11 @@ export async function renderCashflow(root, navigate) {
     const nr = meta.no_rate;
     warn.hidden = !nr?.n;
     if (nr?.n) warn.textContent = `! ${fill("cf_no_rate", { n: nr.n })}${nr.excel_rows?.length ? ` ${fill("cf_no_rate_rows", { rows: nr.excel_rows.join(", ") + (nr.n > nr.excel_rows.length ? "…" : "") })}` : ""}`;
-    // rows made in the app that Excel now holds too (counted twice until deleted here): tap one to open it, Delete is there
+    // rows made in the app that Excel now holds too: one line here, the check itself in a sheet (openTwins)
     const twins = $("#cf-twins");
     const tw = meta.excel_twins;
     twins.hidden = !tw?.n;
-    twins.innerHTML = tw?.n
-      ? `<span>! ${escapeHtml(fill("cf_twins", { n: tw.n }))}</span>${tw.rows
-          .map(
-            (r) =>
-              `<button type="button" class="cf-twin" data-entry="${r.id}">${escapeHtml(formatDateDMY(r.date))} · ${r.amount < 0 ? "−" : "+"}${money(Math.abs(r.amount), r.currency)} · ${escapeHtml(r.customer_name || r.category || "")}<span aria-hidden="true"> ›</span></button>`
-          )
-          .join("")}`
-      : "";
+    twins.innerHTML = tw?.n ? `<button type="button" class="cf-twins-btn" id="cf-twins-open"><span>! ${escapeHtml(fill("cf_twins", { n: tw.n }))}</span><strong>${escapeHtml(t("cf_twins_check"))} ›</strong></button>` : "";
     const filled = $("#cf-rate-filled");
     filled.hidden = !s?.rows_rate_filled;
     if (s?.rows_rate_filled) filled.textContent = fill("cf_rate_filled", { n: s.rows_rate_filled });
@@ -376,6 +384,57 @@ export async function renderCashflow(root, navigate) {
         ev.currentTarget.disabled = false;
       }
     });
+  }
+
+  // ---- possibly entered twice (owner, 2026-12-06: "too confusing ... user should also be able to mark checked") ---------------------
+  // One row per app movement that Excel holds too, with the two answers right on it: delete the app copy, or both are right.
+  function openTwins() {
+    const overlay = openSheet(`<h2>${t("cf_twins_title")}</h2><p class="muted cf-twins-hint">${escapeHtml(t("cf_twins_hint"))}</p><div id="cf-twins-list"></div>`, "cf-twins-sheet");
+    const listEl = overlay.querySelector("#cf-twins-list");
+    const paint = () => {
+      const rows = meta.excel_twins?.rows ?? [];
+      if (!rows.length) return overlay.remove();
+      listEl.innerHTML = rows
+        .map(
+          (r) => `<div class="cf-twin" data-twin="${r.id}">
+            <button type="button" class="cf-twin-main" data-open="${r.id}"><span><strong>${escapeHtml(r.customer_name || r.category || "—")}</strong><span class="muted cf-row-sub">${escapeHtml([formatDateDMY(r.date), r.customer_name ? r.category : "", r.account].filter(Boolean).join(" · "))}</span></span><span class="cf-row-amt ${r.amount < 0 ? "cf-out" : "cf-in"}">${r.amount < 0 ? "−" : "+"}${money(Math.abs(r.amount), r.currency)}</span></button>
+            <div class="cf-twin-actions"><button type="button" class="btn btn-danger" data-twin-del="${r.id}">${t("cf_twin_delete")}</button><button type="button" class="btn" data-twin-ok="${r.id}">${t("cf_twin_keep")}</button></div>
+          </div>`
+        )
+        .join("");
+    };
+    listEl.addEventListener("click", async (ev) => {
+      const open = ev.target.closest("[data-open]");
+      if (open) {
+        overlay.remove();
+        return openDetails(open.dataset.open);
+      }
+      const btn = ev.target.closest("[data-twin-del], [data-twin-ok]");
+      if (!btn) return;
+      // deleting asks a second tap, as in the row's own sheet
+      if (btn.dataset.twinDel && !btn.dataset.armed) {
+        btn.dataset.armed = "1";
+        btn.textContent = t("cf_delete_confirm");
+        return;
+      }
+      btn.disabled = true;
+      try {
+        if (btn.dataset.twinOk) await api.markCashTwinOk(btn.dataset.twinOk);
+        else await api.deleteCashEntry(btn.dataset.twinDel);
+        showToast(t(btn.dataset.twinOk ? "cf_twin_kept" : "cf_saved"));
+        await reload();
+        paint();
+      } catch (er) {
+        // an older row is deleted through a request to management: the row's own sheet has it
+        showToast(er.message);
+        btn.disabled = false;
+        if (er.body?.needs_request) {
+          overlay.remove();
+          openDetails(btn.dataset.twinDel);
+        }
+      }
+    });
+    paint();
   }
 
   // ---- requests waiting for management (management decides; the accountant sees their own) ----------------------------------------
@@ -530,6 +589,7 @@ export async function renderCashflow(root, navigate) {
         <input class="cf-f-row" name="info" maxlength="300" placeholder="${escapeHtml(t("cf_note_ph"))}" aria-label="${escapeHtml(t("cf_f_info"))}" value="${escapeHtml(e?.info ?? "")}" />
         ${mode === "request" ? `<label class="cf-f-row">${t("cf_request_reason")}<input name="reason" maxlength="300" /></label>` : ""}
         <p class="form-error" id="cf-form-error" hidden></p>
+        <div class="cf-twin-ask" id="cf-twin-ask" role="alert" hidden><p>${escapeHtml(t("cf_twin_save_q"))}</p><button type="button" class="btn" id="cf-twin-yes">${t("cf_twin_save_yes")}</button></div>
         <div class="sheet-actions sheet-actions-floating">
           <button type="button" class="btn" id="cf-cancel">${t("cancel")}</button>
           <button type="submit" class="btn btn-primary">${mode === "request" ? t("cf_request_send") : t("save")}</button>
@@ -540,6 +600,8 @@ export async function renderCashflow(root, navigate) {
     const err = overlay.querySelector("#cf-form-error");
     const fail = (m) => ((err.textContent = m), (err.hidden = false));
     bindAmdInput(el.amount);
+    // a new movement starts at the amount: the rest is already filled with the usual choice (cash, Oil order, today)
+    if (!e) requestAnimationFrame(() => el.amount.focus());
 
     let customers = [];
     const custName = overlay.querySelector("#cf-cust-name");
@@ -574,12 +636,16 @@ export async function renderCashflow(root, navigate) {
       flowEl.querySelectorAll("[data-flow]").forEach((b) => b.classList.toggle("cf-dir-on", b.dataset.flow === f.flow));
       // Customer ID: active for Oil order, a ghost otherwise (kept, not cleared, so switching back does not lose it)
       const oilRow = isOil();
-      overlay.querySelector("#cf-customer-row").classList.toggle("cf-ghost", !oilRow);
+      overlay.querySelector("#cf-customer-row").hidden = !oilRow;
       el.erp_customer_id.disabled = !oilRow;
       el.sales_rep.disabled = !oilRow;
-      el.erp_customer_id.placeholder = oilRow ? t("cf_customer_search") : t("cf_customer_ghost");
       paintCustomerName();
+      // any choice made after "Yes, save it" is another movement: the question is asked again
+      confirmTwin = false;
+      twinAsk.hidden = true;
     };
+    let confirmTwin = false;
+    const twinAsk = overlay.querySelector("#cf-twin-ask");
     paint();
     loadCustomers().then((list) => {
       customers = list;
@@ -676,14 +742,27 @@ export async function renderCashflow(root, navigate) {
     el.month.addEventListener("change", composeSalary);
 
     overlay.querySelector("#cf-cancel").addEventListener("click", () => overlay.remove());
+    // Excel already holds the same movement: the person confirms it is a second one, then it is saved (and not listed as a duplicate)
+    overlay.querySelector("#cf-twin-yes").addEventListener("click", () => {
+      confirmTwin = true;
+      form.requestSubmit();
+    });
+    form.addEventListener("input", () => ((confirmTwin = false), (twinAsk.hidden = true)));
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       err.hidden = true;
+      twinAsk.hidden = true;
       const btn = form.querySelector('button[type="submit"]');
       btn.disabled = true;
       try {
         let accountId = f.account;
-        if (accountId === "__new") accountId = (await api.addCashAccount({ name: el.new_account.value, kind: el.new_account_kind.value })).id;
+        if (accountId === "__new") {
+          // made once: a second try (after "Yes, save it" or a failed save) uses it instead of making another account of the same name
+          accountId = (await api.addCashAccount({ name: el.new_account.value, kind: el.new_account_kind.value })).id;
+          meta.accounts.push({ id: accountId, name: el.new_account.value, balances: [] });
+          accById.set(String(accountId), meta.accounts.at(-1));
+          f.account = String(accountId);
+        }
         let categoryId = f.category;
         if (!categoryId) throw new Error(t("cf_need_subcategory"));
         if (categoryId === "__new") categoryId = (await api.addCashCategory({ name: el.new_category.value, parent_id: Number(f.group) })).id;
@@ -700,21 +779,33 @@ export async function renderCashflow(root, navigate) {
           showToast(t("cf_request_sent"));
         } else {
           if (e) await api.updateCashEntry(e.id, data);
-          else await api.addCashEntry(data);
+          else await api.addCashEntry(confirmTwin ? { ...data, confirm_twin: true } : data);
           showToast(t("cf_saved"));
         }
         overlay.remove();
         await reload();
       } catch (er) {
-        fail(er.message);
+        if (er.body?.code === "excel_twin") twinAsk.hidden = false;
+        else fail(er.message);
         btn.disabled = false;
+      } finally {
+        confirmTwin = false;
       }
     });
   }
 
   // --- wiring ---
   // the IN / OUT -> category -> subcategory tree (admin / CEO): cashflowCategories.js
-  $("#cf-categories-btn").addEventListener("click", async () => (await import("./cashflowCategories.js")).openCashCategoryManager({ onChanged: () => reload() }));
+  // the gear (owner, 2026-12-06): what is set up rarely -- the category tree, the Excel import -- sits behind one icon, not in the header
+  $("#cf-settings").addEventListener("click", async () => {
+    const options = [
+      ...(meta?.can_manage_categories ? [{ value: "categories", label: t("ccm_title") }] : []),
+      ...(meta?.can_edit ? [{ value: "import", label: t("cf_import") }] : []),
+    ];
+    const v = await pickOne(t("cf_settings"), options, null);
+    if (v === "categories") (await import("./cashflowCategories.js")).openCashCategoryManager({ onChanged: () => reload() });
+    if (v === "import") $("#cf-file").click();
+  });
   const hintBtn = $("#cf-hint-btn");
   const hintText = $("#cf-hint-text");
   const toggleHint = () => {
@@ -740,14 +831,14 @@ export async function renderCashflow(root, navigate) {
       const next = tapPeriod({ base: st.all || st.custom ? "" : st.base, previous: st.previous }, base);
       Object.assign(st, { all: false, custom: null, base: next.base, previous: next.previous });
     }
-    reload();
+    reloadScope();
   });
   const onCustom = () => {
     const from = $("#cf-from").value;
     const to = $("#cf-to").value;
     if (!from || !to) return;
     st.custom = from <= to ? { from, to } : { from: to, to: from };
-    reload();
+    reloadScope();
   };
   $("#cf-from").addEventListener("change", onCustom);
   $("#cf-to").addEventListener("change", onCustom);
@@ -762,13 +853,21 @@ export async function renderCashflow(root, navigate) {
     const b = e.target.closest("[data-account]");
     if (!b) return;
     st.account = b.dataset.account === "" || st.account === b.dataset.account ? "" : b.dataset.account;
-    reload();
+    reloadScope();
   });
   $("#cf-categories").addEventListener("click", (e) => {
+    const ch = e.target.closest("[data-channel]");
+    if (ch) {
+      st.channel = st.channel !== null && st.channel.toLowerCase() === ch.dataset.channel.toLowerCase() ? null : ch.dataset.channel;
+      if (lastSummary) paintCategories(lastSummary);
+      reloadList();
+      return;
+    }
     const b = e.target.closest("[data-category]");
     if (!b) return;
     const id = Number(b.dataset.category);
     st.categories = st.categories.length === 1 && st.categories[0] === id ? [] : [id];
+    st.channel = null;
     paintCategoryButton();
     if (lastSummary) paintCategories(lastSummary);
     reloadList();
@@ -800,6 +899,7 @@ export async function renderCashflow(root, navigate) {
       searchPlaceholder: t("cf_search"),
       onApply: (ids) => {
         st.categories = [...ids].map(Number);
+        st.channel = null;
         paintCategoryButton();
         if (lastSummary) paintCategories(lastSummary);
         reloadList();
@@ -810,10 +910,7 @@ export async function renderCashflow(root, navigate) {
     const row = e.target.closest("[data-entry]");
     if (row) openDetails(row.dataset.entry);
   });
-  $("#cf-twins").addEventListener("click", (e) => {
-    const row = e.target.closest("[data-entry]");
-    if (row) openDetails(row.dataset.entry);
-  });
+  $("#cf-twins").addEventListener("click", (e) => e.target.closest("#cf-twins-open") && openTwins());
   let qTimer;
   $("#cf-q").addEventListener("input", (e) => {
     clearTimeout(qTimer);
@@ -837,14 +934,11 @@ export async function renderCashflow(root, navigate) {
   });
   $("#cf-add").addEventListener("click", () => openEntrySheet(null));
   $("#cf-requests").addEventListener("click", openRequests);
-  $("#cf-import").addEventListener("click", () => $("#cf-file").click());
   $("#cf-file").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    const btn = $("#cf-import");
-    btn.disabled = true;
-    btn.textContent = t("cf_importing");
+    showToast(t("cf_importing"));
     try {
       const r = await api.importCashWorkbook(file);
       showToast(fill("cf_import_done", { n: r.rows }));
@@ -852,8 +946,6 @@ export async function renderCashflow(root, navigate) {
     } catch (err) {
       showToast(err.message);
     }
-    btn.disabled = false;
-    btn.textContent = t("cf_import");
   });
 
   await reload();

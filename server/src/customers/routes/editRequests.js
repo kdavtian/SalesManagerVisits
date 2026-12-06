@@ -238,8 +238,8 @@ editRequestsRouter.get("/", async (req, res) => {
         const c = byId.get(r.customer_id);
         // a waiting request made before 1.630.0 holds every field of the edit sheet: the reviewer is shown only what differs from the card
         if (c && r.status === "pending") {
-          const differs = changedOnly(c, r.changes ?? {});
-          if (Object.keys(differs).length) r.changes = differs;
+          r.changes = changedOnly(c, r.changes ?? {}); // nothing differs = an empty list, not every field
+          r.nothing_changes = !Object.keys(r.changes).length;
         }
         r.current = c ? Object.fromEntries(Object.keys(r.changes ?? {}).filter((f) => wanted.includes(f)).map((f) => [f, c[f] ?? null])) : {};
       }

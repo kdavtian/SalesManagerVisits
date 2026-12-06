@@ -1245,8 +1245,22 @@
 }
 /* Plan 0.9: dollar rows of the Excel sheet with no rate (counted 0 AMD) */
 .cf-no-rate { margin: 6px 0 0; padding: 8px 10px; border-radius: 10px; font-size: 0.85rem; overflow-wrap: anywhere; background: color-mix(in srgb, var(--danger, #e33b43) 12%, transparent); }
-.cf-twins { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 4px; }
-.cf-twin { min-height: 44px; padding: 6px 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: start; cursor: pointer; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+/* possibly entered twice: one quiet line under the totals; the check is a sheet with two answers per row */
+.cf-twins-btn { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; margin: 8px 0 4px; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--warning, #b7791f) 45%, var(--border)); border-radius: 12px; background: color-mix(in srgb, var(--warning, #b7791f) 10%, var(--bg-card)); color: inherit; font: inherit; font-size: 0.9rem; text-align: start; cursor: pointer; }
+.cf-twins-btn strong { flex: none; color: var(--accent); }
+.cf-twins-sheet h2 { padding-right: 52px; text-align: start; }
+.cf-twins-hint { margin: 0 0 10px; font-size: 0.85rem; }
+.cf-twin { padding: 10px 0; border-top: 1px solid var(--border); }
+.cf-twin-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.cf-twin-main > span:first-child { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.cf-twin-actions { display: flex; gap: 8px; margin-top: 8px; }
+.cf-twin-actions .btn { flex: 1; min-width: 0; min-height: 44px; padding: 8px 10px; line-height: 1.2; }
+.cf-twin-ask { padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--warning, #b7791f) 45%, var(--border)); border-radius: 12px; background: color-mix(in srgb, var(--warning, #b7791f) 10%, var(--bg-card)); font-size: 0.9rem; }
+.cf-twin-ask[hidden] { display: none; }
+.cf-twin-ask p { margin: 0 0 8px; }
+.cf-twin-ask .btn { min-height: 44px; }
+.cf-cat-subs { display: flex; flex-direction: column; margin: 0 0 4px 14px; border-inline-start: 2px solid var(--border); }
+.cf-cat-sub { font-size: 0.9rem; }
 /* Cashflow phase 2: tappable rows (every row opens its details), add button in the header */
 button.cf-row { width: 100%; text-align: left; color: inherit; font: inherit; cursor: pointer; }
 .cf-head #cf-add { min-height: 44px; }
@@ -1283,7 +1297,20 @@ button.cf-row { width: 100%; text-align: left; color: inherit; font: inherit; cu
 .count-badge-quiet { background: var(--text-dim); }
 /* Cashflow redesign (owner, 2026-10-27) ---------------------------------------------------------------------------------------- */
 /* Period row (also the Bank sheet's tabs): one compact row of equal-height pills, no extra side padding, scrolls when it does not fit. */
+/* one row that scrolls sideways (owner, 2026-12-06): the periods never take a second line; the chosen one is scrolled into view */
 .cf-periods { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+#cf-periods { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; margin-inline: -16px; padding: 2px 16px; scroll-padding-inline: 16px; }
+#cf-periods::-webkit-scrollbar { display: none; }
+#cf-periods .cf-period { flex: 0 0 auto; padding: 0 14px; white-space: nowrap; }
+.cf-period-pair { display: contents; }
+.cf-gear { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0; }
+.cf-gear svg { width: 20px; height: 20px; }
+/* the Add sheet: the X sits in the corner of the first row, the rows under it use the whole width */
+.sheet.cf-entry-sheet { position: relative; }
+.sheet.cf-entry-sheet > .sheet-close-x { position: absolute; top: 16px; right: 16px; float: none; margin: 0; }
+.cf-entry-sheet .cf-f-row1 { padding-right: 52px; min-height: 44px; }
+.cf-cust-name:empty { display: none; }
+.cf-customer-row[hidden] { display: none; }
 /* Narrow phones: the title on its own line, the buttons under it on the right (Armenian "Ավելացնել" no longer runs off the screen) */
 .cf-head { flex-wrap: wrap; }
 .cf-head h1 { min-width: 0; }
@@ -1357,7 +1384,6 @@ label.cf-f-row { flex-direction: column; align-items: stretch; gap: 4px; font-si
 .cf-customer-wrap { flex: 3 1 0; position: relative; min-width: 0; display: block; }
 .cf-customer-wrap input { width: 100%; }
 .cf-channel { flex: 2 1 0; width: 100%; }
-.cf-ghost { opacity: 0.45; }
 .cf-cust-name { margin: -4px 0 0 4px; min-height: 1em; font-size: 0.85rem; color: var(--text-dim); }
 .cf-cust-unknown { color: var(--danger); }
 .cf-pick-list { display: flex; flex-direction: column; max-height: 60vh; overflow-y: auto; }

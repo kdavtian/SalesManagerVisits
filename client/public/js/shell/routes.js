@@ -172,7 +172,31 @@ export async function renderRoute(ctx) {
   // are in (normally they already are: they load in idle time right after the first screen). A text that arrives after a screen was drawn
   // can be swapped in only when it is plain, not when the screen put a value into it ("Payment term: {n} days").
   // (only then a wait: when everything is in, the route goes on at once, as before)
-  if (ctx.lastRenderedHash && !allTextsLoaded()) await fresh(atMost(loadAllTexts().catch(() => {}), WAIT_LIMIT_MS), "texts");
+  if (ctx.lastRenderedHash && !allTextsLoaded()) {
+    await fresh(atMost(loadAllTexts().catch(() => {}), WAIT_LIMIT_MS), "texts");
+    // Still not in (a weak connection): the screen is drawn with what there is, and drawn once more when the texts arrive (owner,
+    // 2026-12-06: a customer card showed "{n} unpaid orders" and "visit_every_prefix7visit_every_suffix"). The in-place swap of i18n.js
+    // cannot do it: it puts the bare text in, without the number the screen had filled in. Not while a sheet is open or a field is being
+    // typed in: that work must not be lost for a label.
+    // Only while nobody has touched the screen yet: a tap, a key or a scroll means work (a cart, a filter, a note) that a fresh draw would
+    // throw away, and a label left raw is the smaller harm.
+    if (!allTextsLoaded()) {
+      let touched = false;
+      const mark = () => (touched = true);
+      const kinds = ["pointerdown", "keydown", "input", "wheel", "touchmove"];
+      for (const kind of kinds) document.addEventListener(kind, mark, { capture: true, passive: true });
+      const unhook = () => {
+        for (const kind of kinds) document.removeEventListener(kind, mark, { capture: true });
+      };
+      loadAllTexts()
+        .then(() => {
+          const busy = touched || document.querySelector(".sheet-overlay, dialog[open]");
+          if (location.hash === hash && ctx.lastRenderedHash === hash && !busy) ctx.render();
+        })
+        .catch(() => {})
+        .finally(unhook);
+    }
+  }
   if (ctx.HOME_TREE_ROUTES.has(hash.split("?")[0])) ctx.lastHomeHash = hash;
 
   // Restore from the back-cache -- only on a genuine back/forward

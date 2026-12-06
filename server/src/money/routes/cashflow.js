@@ -12,6 +12,7 @@ import { readCashWorkbook, applyCashLedger, cleanEntry } from "../cashflow.js";
 import { refreshBooksTrack } from "../payments2/books.js";
 import { bankRouter } from "./bankStatements.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
+import { excelTwins, excelHasSame, markTwinChecked } from "../cashTwins.js";
 
 export const cashflowRouter = Router();
 cashflowRouter.use(requireAuth);
@@ -23,26 +24,10 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 // Bank statements (phase 3): upload, reconcile with the ledger.
 cashflowRouter.use("/bank", bankRouter);
 
-// Rows made in the app (by hand or from a bank line) that the Excel sheet now holds too: the same day, amount, currency, customer and category
-// (owner, 2026-12-05: one 63,500 payment typed in the app and later in Excel was counted twice). Such a row doubles the totals until it is
-// deleted here; the screen lists them. The newest five, with the count of all. A row without a customer (fuel, salary ...) must also be on
-// the same account: two equal expenses on one day from two accounts are two expenses.
-const EXCEL_TWINS_SQL = `SELECT m.id, m.entry_date::text AS date, m.amount::float8 AS amount, m.currency, m.erp_customer_id, cu.name AS customer_name, c.name AS category,
-         COUNT(*) OVER ()::int AS total
-    FROM cash_entries m
-    LEFT JOIN cash_categories c ON c.id = m.category_id
-    LEFT JOIN customers cu ON cu.erp_customer_id = m.erp_customer_id
-   WHERE m.origin <> 'excel'
-     AND EXISTS (SELECT 1 FROM cash_entries x
-                  WHERE x.origin = 'excel' AND x.entry_date = m.entry_date AND x.amount = m.amount AND x.currency = m.currency
-                    AND x.erp_customer_id IS NOT DISTINCT FROM m.erp_customer_id AND x.category_id IS NOT DISTINCT FROM m.category_id
-                    AND (m.erp_customer_id IS NOT NULL OR x.account_id IS NOT DISTINCT FROM m.account_id))
-   ORDER BY m.entry_date DESC, m.id DESC LIMIT 5`;
-
 // Accounts with their balance (as of `asOf`, default today) in their own currencies, the categories, and the last refresh.
 cashflowRouter.get("/meta", async (req, res) => {
   const asOf = DATE.test(String(req.query.as_of ?? "")) ? req.query.as_of : yerevanToday();
-  const [{ rows: accounts }, { rows: categories }, { rows: [sync] }, { rows: [range] }, { rows: [rate] }, { rows: noRate }, { rows: twins }] = await Promise.all([
+  const [{ rows: accounts }, { rows: categories }, { rows: [sync] }, { rows: [range] }, { rows: [rate] }, { rows: noRate }, twins] = await Promise.all([
     pool.query(
       `SELECT a.id, a.name, a.kind, a.active, a.sort_order,
               COALESCE(json_agg(json_build_object('currency', b.currency, 'balance', b.balance, 'amd', b.amd) ORDER BY b.currency) FILTER (WHERE b.currency IS NOT NULL), '[]') AS balances
@@ -61,13 +46,13 @@ cashflowRouter.get("/meta", async (req, res) => {
     pool.query("SELECT fx_rate::float8 AS rate FROM cash_entries WHERE currency = 'USD' AND fx_rate IS NOT NULL AND NOT fx_estimated ORDER BY entry_date DESC, id DESC LIMIT 1"),
     // dollar rows of the Excel sheet with no rate anywhere (plan 0.9): counted as 0 AMD until the accountant types the rate; the Excel row numbers
     pool.query("SELECT excel_row, COUNT(*) OVER ()::int AS total FROM cash_entries WHERE fx_missing ORDER BY excel_row NULLS LAST, id LIMIT 10"),
-    pool.query(EXCEL_TWINS_SQL),
+    excelTwins(),
   ]);
   const management = isCashflowManagement(req.user.role);
   const { rows: [pending] } = await pool.query("SELECT COUNT(*)::int AS n FROM cash_entry_requests WHERE status = 'pending'" + (management ? "" : " AND requested_by = $1"), management ? [] : [req.user.id]);
   res.json({
     as_of: asOf, accounts, categories, last_sync: sync ?? null, range, usd_rate: rate?.rate ?? null,
-    excel_twins: { n: twins[0]?.total ?? 0, rows: twins.map(({ total, ...r }) => r) },
+    excel_twins: twins,
     no_rate: { n: noRate[0]?.total ?? 0, excel_rows: noRate.map((r) => r.excel_row).filter((x) => x != null) }, can_edit: canEditCashflow(req.user.role),
     is_management: management, edit_window_days: CASH_EDIT_WINDOW_DAYS, pending_requests: pending.n, can_manage_categories: canManageCashCategories(req.user.role),
   });
@@ -91,6 +76,8 @@ function filters(q, params) {
   if (["income", "expense", "owner", "internal"].includes(q.kind)) where.push(`c.kind = $${params.push(q.kind)}`);
   if (q.dir === "in") where.push("e.amount > 0");
   if (q.dir === "out") where.push("e.amount < 0");
+  // one sales direction of the customer payments ("" = the rows with no direction)
+  if (q.channel !== undefined) where.push(`lower(trim(COALESCE(e.sales_rep, ''))) = lower(trim($${params.push(String(q.channel))}))`);
   if (q.customer) where.push(`e.erp_customer_id = $${params.push(String(q.customer))}`);
   const text = String(q.q ?? "").trim();
   if (text) {
@@ -139,7 +126,7 @@ cashflowRouter.get("/entries", async (req, res) => {
 cashflowRouter.get("/summary", async (req, res) => {
   const params = [];
   const where = filters({ from: req.query.from, to: req.query.to, account: req.query.account }, params);
-  const [{ rows: byCategory }, { rows: byMonth }] = await Promise.all([
+  const [{ rows: byCategory }, { rows: byMonth }, { rows: byChannel }] = await Promise.all([
     pool.query(
       `SELECT c.id, c.name, c.kind, c.parent_id, pc.name AS parent, c.section,
               COALESCE(SUM(e.amount_amd) FILTER (WHERE e.amount > 0), 0)::float8 AS in_amd,
@@ -155,6 +142,16 @@ cashflowRouter.get("/summary", async (req, res) => {
        ${FROM} ${where} GROUP BY 1 ORDER BY 1`,
       params
     ),
+    // the customer payments ("Oil order") by sales direction (owner, 2026-12-06): what each direction collected in the period
+    pool.query(
+      `SELECT max(trim(COALESCE(e.sales_rep, ''))) AS channel,
+              COALESCE(SUM(e.amount_amd) FILTER (WHERE e.amount > 0), 0)::float8 AS in_amd,
+              COALESCE(-SUM(e.amount_amd) FILTER (WHERE e.amount < 0), 0)::float8 AS out_amd,
+              COUNT(*)::int AS n
+       ${FROM} ${where ? `${where} AND` : "WHERE"} lower(c.name) = 'oil order'
+       GROUP BY lower(trim(COALESCE(e.sales_rep, ''))) ORDER BY SUM(e.amount_amd) DESC, 1`,
+      params
+    ),
   ]);
   const real = byCategory.filter((r) => r.kind !== "internal");
   res.json({
@@ -162,6 +159,7 @@ cashflowRouter.get("/summary", async (req, res) => {
     out_amd: real.reduce((s, r) => s + r.out_amd, 0),
     by_category: byCategory,
     by_month: byMonth,
+    oil_by_channel: byChannel,
   });
 });
 
@@ -221,6 +219,9 @@ cashflowRouter.post("/entries", async (req, res) => {
   if (!canEditCashflow(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   const c = await cleanEntry(req.body ?? {});
   if (c.error) return res.status(400).json({ error: c.error });
+  // Excel already holds this movement: saved only when the person says it is a second, real one (then it is not listed as a possible duplicate)
+  const twin = await excelHasSame(c.value);
+  if (twin && req.body?.confirm_twin !== true) return res.status(409).json({ error: "Excel already has this movement (same day, amount and customer)", code: "excel_twin" });
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -228,6 +229,7 @@ cashflowRouter.post("/entries", async (req, res) => {
       `INSERT INTO cash_entries (${ENTRY_COLS.join(", ")}, origin, created_by) VALUES (${ENTRY_COLS.map((_, i) => `$${i + 1}`).join(", ")}, 'manual', $${ENTRY_COLS.length + 1}) RETURNING id`,
       [...ENTRY_COLS.map((k) => c.value[k]), req.user.id]
     );
+    if (twin) await markTwinChecked(client, rows[0].id, req.user.id);
     await logEntry(client, rows[0].id, "create", req.user.id, { after: await rowOf(client, rows[0].id) });
     await client.query("COMMIT");
     res.status(201).json({ id: rows[0].id });
@@ -244,7 +246,8 @@ async function changeIn(client, id, action, value, userId, logAction = action, n
   const before = await rowOf(client, id);
   if (!before) return false;
   if (action === "delete") await client.query("DELETE FROM cash_entries WHERE id = $1", [id]);
-  else await client.query(`UPDATE cash_entries SET ${ENTRY_COLS.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now() WHERE id = $${ENTRY_COLS.length + 1}`, [...ENTRY_COLS.map((k) => value[k]), id]);
+  // an edited row is a new movement for the "entered twice" check: an earlier "both are right" no longer holds
+  else await client.query(`UPDATE cash_entries SET ${ENTRY_COLS.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now(), twin_checked_at = NULL, twin_checked_n = NULL WHERE id = $${ENTRY_COLS.length + 1}`, [...ENTRY_COLS.map((k) => value[k]), id]);
   await logEntry(client, id, logAction, userId, { before, after: action === "delete" ? null : await rowOf(client, id), note });
   return true;
 }
@@ -313,6 +316,19 @@ cashflowRouter.delete("/entries/:id", async (req, res) => {
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
   if (changeRight(req.user, row) !== "now") return tooOld(res);
   await applyChange(id, "delete", null, req.user.id);
+  res.json({ ok: true });
+});
+
+// "Both are right": a row listed as possibly entered twice is a second, real movement. Logged; the row is not listed again.
+cashflowRouter.post("/entries/:id/twin-ok", async (req, res) => {
+  if (!canEditCashflow(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const id = Number(req.params.id);
+  const done = await inTransaction(async (client) => {
+    if (!(await markTwinChecked(client, id, req.user.id))) return false;
+    await logEntry(client, id, "twin_ok", req.user.id);
+    return true;
+  });
+  if (!done) return res.status(404).json({ error: "Not found" });
   res.json({ ok: true });
 });
 

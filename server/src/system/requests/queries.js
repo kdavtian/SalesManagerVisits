@@ -21,8 +21,7 @@ const PENDING_SQL = {
            WHERE r.status = 'requested'`,
   customer_edit: `SELECT q.id, q.requested_by AS requested_by_id, u.name AS requested_by_name, q.created_at AS requested_at, c.name AS customer_name,
                          c.erp_customer_id AS erp_id, NULL::numeric AS amount_amd, COALESCE(NULLIF(array_to_string(ARRAY(SELECT e.key FROM jsonb_each_text(q.changes) e
-                                  WHERE NULLIF(e.value, '') IS DISTINCT FROM NULLIF(to_jsonb(c) ->> e.key, '')), ','), ''),
-                                  array_to_string(ARRAY(SELECT jsonb_object_keys(q.changes)), ',')) AS extra
+                                  WHERE NULLIF(e.value, '') IS DISTINCT FROM NULLIF(to_jsonb(c) ->> e.key, '')), ','), ''), '—') AS extra
                   FROM customer_edit_requests q JOIN customers c ON c.id = q.customer_id LEFT JOIN users u ON u.id = q.requested_by
                   WHERE q.status = 'pending'`,
   payment: `SELECT p.id, p.created_by AS requested_by_id, u.name AS requested_by_name, p.created_at AS requested_at, p.customer_name_snapshot AS customer_name,
@@ -228,12 +227,11 @@ const LOADERS = {
     if (!q) return null;
     const { rows: [c] } = await db.query("SELECT * FROM customers WHERE id = $1", [q.customer_id]);
     // A waiting request shows only what differs from the card now (owner, 2026-12-05): older requests hold every field of the edit sheet.
-    // A decided one shows what it held: the card has its values by then. Nothing differs any more = the request as it was made.
+    // A decided one shows what it held: the card has its values by then. Nothing differs at all = an empty list and a plain "nothing to
+    // change" (owner, 2026-12-06: such a request used to list every field as "same -> same").
     let changes = q.changes ?? {};
-    if (q.status === "pending" && c) {
-      const differs = changedOnly(c, changes);
-      if (Object.keys(differs).length) changes = differs;
-    }
+    const pendingNow = q.status === "pending" && c;
+    if (pendingNow) changes = changedOnly(c, changes);
     // a manager is shown by name, not by id
     const managerIds = [changes.assigned_manager_id, c?.assigned_manager_id].map(Number).filter((v) => Number.isInteger(v) && v > 0);
     const { rows: managers } = managerIds.length ? await db.query("SELECT id, name FROM users WHERE id = ANY($1)", [managerIds]) : { rows: [] };
@@ -255,6 +253,7 @@ const LOADERS = {
       facts: {},
       details: {
         changes: Object.entries(changes).map(([field, value]) => ({ field, old: shown(field, c ? c[field] ?? null : null), new: shown(field, value) })),
+        nothing_changes: Boolean(pendingNow) && !Object.keys(changes).length,
       },
       source_url: c ? `/#/customers/${c.id}` : null,
     };

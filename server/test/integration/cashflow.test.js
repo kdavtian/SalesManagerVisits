@@ -331,7 +331,7 @@ test("edit window, change requests, history with date and time; In / Out counts;
 });
 
 test("a row made in the app that Excel holds too is listed as possibly counted twice (owner, 2026-12-05); a different amount, day, customer or account is not", async () => {
-  // the newest five are listed: these rows are dated after every other test's
+  // the newest are listed first: these rows are dated after every other test's
   const listed = async () => (await apiRequest("/api/cashflow/meta", { cookie: cookies.accountant })).data.excel_twins.rows;
   const cat = (await pool.query("INSERT INTO cash_categories (name, kind) VALUES ($1, 'income') RETURNING id", [`ITest twins ${Date.now()}`])).rows[0].id;
   const [box, bank] = (await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'cash'), ($2, 'bank') RETURNING id", [`ITest twin box ${Date.now()}`, `ITest twin bank ${Date.now()}`])).rows.map((r) => r.id);
@@ -347,14 +347,76 @@ test("a row made in the app that Excel holds too is listed as possibly counted t
   ];
   const noCustomer = await add("manual", "2099-03-31", -5000, null); // not in Excel yet
   let rows = await listed();
-  assert.deepEqual(rows.find((r) => r.id === twin), { id: twin, date: "2099-03-30", amount: 63500, currency: "AMD", erp_customer_id: "itest-77", customer_name: null, category: rows.find((r) => r.id === twin)?.category });
+  const { category, account, ...found } = rows.find((r) => r.id === twin);
+  assert.deepEqual(found, { id: twin, date: "2099-03-30", amount: 63500, currency: "AMD", erp_customer_id: "itest-77", customer_name: null, origin: "manual" });
+  assert.ok(category && account, "the row names its category and account");
   assert.ok(!rows.some((r) => [...others, noCustomer].includes(r.id)));
   // a row without a customer pairs by its category and account: the same expense from another account is another expense
   await add("excel", "2099-03-31", -5000, null, bank);
   assert.ok(!(await listed()).some((r) => r.id === noCustomer));
   await add("excel", "2099-03-31", -5000, null, box);
   assert.ok((await listed()).some((r) => r.id === noCustomer));
+  // "both are right" (owner, 2026-12-06): the row stays in the ledger, leaves the list, and the row's history says who checked it
+  assert.equal((await apiRequest(`/api/cashflow/entries/${noCustomer}/twin-ok`, { method: "POST", cookie: cookies.rep })).status, 403, "only who sees Cashflow");
+  assert.equal((await apiRequest(`/api/cashflow/entries/${noCustomer}/twin-ok`, { method: "POST", cookie: cookies.accountant })).status, 200);
+  assert.ok(!(await listed()).some((r) => r.id === noCustomer));
+  assert.equal((await pool.query("SELECT 1 FROM cash_entries WHERE id = $1", [noCustomer])).rowCount, 1);
+  assert.deepEqual((await apiRequest(`/api/cashflow/entries/${noCustomer}`, { cookie: cookies.accountant })).data.log.map((l) => l.action), ["twin_ok"]);
+  // an Excel row cannot be marked (nothing to check on it)
+  const excelRow = (await pool.query("SELECT id FROM cash_entries WHERE origin = 'excel' AND erp_customer_id = 'itest-77' LIMIT 1")).rows[0].id;
+  assert.equal((await apiRequest(`/api/cashflow/entries/${excelRow}/twin-ok`, { method: "POST", cookie: cookies.accountant })).status, 404);
   // deleted in the app: the warning is gone
   assert.equal((await apiRequest(`/api/cashflow/entries/${twin}`, { method: "DELETE", cookie: cookies.admin })).status, 200);
   assert.ok(!(await listed()).some((r) => r.id === twin));
+
+  // adding in the app what Excel already holds: asked first; saved once confirmed, and then not listed as a duplicate
+  const body = { date: "2099-03-30", direction: "in", amount: 63500, currency: "AMD", account_id: box, category_id: cat, erp_customer_id: "itest-77", info: "" };
+  const asked = await apiRequest("/api/cashflow/entries", { method: "POST", cookie: cookies.accountant, body });
+  assert.equal(asked.status, 409);
+  assert.equal(asked.data.code, "excel_twin");
+  const saved = await apiRequest("/api/cashflow/entries", { method: "POST", cookie: cookies.accountant, body: { ...body, confirm_twin: true } });
+  assert.equal(saved.status, 201, JSON.stringify(saved.data));
+  assert.ok(!(await listed()).some((r) => r.id === saved.data.id));
+  // review: the second payment is later typed into Excel too (three rows for two payments) -> listed again
+  await add("excel", "2099-03-30", 63500, "itest-77");
+  assert.ok((await listed()).some((r) => r.id === saved.data.id), "one more Excel row than at the check lists it again");
+  // review: an edited row is a new movement -> an earlier "both are right" does not carry over
+  assert.equal((await apiRequest(`/api/cashflow/entries/${saved.data.id}/twin-ok`, { method: "POST", cookie: cookies.accountant })).status, 200);
+  assert.ok(!(await listed()).some((r) => r.id === saved.data.id));
+  const moved = { ...body, date: "2099-03-06", erp_customer_id: "itest-78" }; // the other customer's Excel payment
+  assert.equal((await apiRequest(`/api/cashflow/entries/${saved.data.id}`, { method: "PUT", cookie: cookies.admin, body: moved })).status, 200);
+  assert.ok((await listed()).some((r) => r.id === saved.data.id), "edited onto another Excel row: listed");
+  // another amount is saved straight away
+  assert.equal((await apiRequest("/api/cashflow/entries", { method: "POST", cookie: cookies.accountant, body: { ...body, amount: 63499 } })).status, 201);
+  await pool.query("DELETE FROM cash_entries WHERE category_id = $1", [cat]);
+});
+
+test("the customer payments by sales direction, and the list of one direction (owner, 2026-12-06)", async () => {
+  const oil = (await pool.query("SELECT id FROM cash_categories WHERE lower(name) = 'oil order' LIMIT 1")).rows[0].id;
+  const acc = (await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'cash') RETURNING id", [`ITest channel box ${Date.now()}`])).rows[0].id;
+  const add = (amount, channel, category = oil) =>
+    pool.query("INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, account_id, sales_rep, origin) VALUES ('2098-07-10', $1, 'AMD', $1, $2, $3, $4, 'excel')", [amount, category, acc, channel]);
+  try {
+    await add(100000, "SM YVN");
+    await add(50000, "sm yvn "); // the same direction, typed another way
+    await add(30000, "CVO");
+    await add(7000, null);
+    await add(-2000, "CVO"); // money given back
+    const other = (await pool.query("INSERT INTO cash_categories (name, kind) VALUES ($1, 'income') RETURNING id", [`ITest not oil ${Date.now()}`])).rows[0].id;
+    await add(999, "CVO", other); // not a customer payment: not in the split
+    const q = "from=2098-07-01&to=2098-07-31";
+    const sum = (await apiRequest(`/api/cashflow/summary?${q}`, { cookie: cookies.accountant })).data;
+    assert.deepEqual(sum.oil_by_channel.map((c) => [c.channel.toLowerCase(), c.in_amd, c.out_amd, c.n]), [["sm yvn", 150000, 0, 2], ["cvo", 30000, 2000, 2], ["", 7000, 0, 1]]);
+    const oilRow = sum.by_category.find((c) => c.id === oil);
+    assert.equal(sum.oil_by_channel.reduce((s, c) => s + c.in_amd - c.out_amd, 0), oilRow.in_amd - oilRow.out_amd, "the directions add up to the category");
+    const list = async (channel) => (await apiRequest(`/api/cashflow/entries?${q}&categories=${oil}&channel=${encodeURIComponent(channel)}`, { cookie: cookies.accountant })).data;
+    assert.equal((await list("SM YVN")).entries.length, 2);
+    assert.equal((await list("SM YVN")).in_amd, 150000);
+    assert.equal((await list("cvo")).entries.length, 2);
+    assert.equal((await list("")).entries.length, 1);
+    await pool.query("DELETE FROM cash_categories WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM cash_entries WHERE category_id = $1 AND account_id <> $2)", [other, acc]).catch(() => {});
+  } finally {
+    await pool.query("DELETE FROM cash_entries WHERE account_id = $1", [acc]);
+    await pool.query("DELETE FROM cash_accounts WHERE id = $1", [acc]);
+  }
 });

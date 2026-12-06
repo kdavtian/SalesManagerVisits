@@ -18,6 +18,7 @@ export const moneyApi = {
   updateCashEntry: (id, data) => json(`/cashflow/entries/${id}`, "PUT", data),
   deleteCashEntry: (id) => request(`/cashflow/entries/${id}`, { method: "DELETE" }),
   getCashEntry: (id) => request(`/cashflow/entries/${id}`, { fresh: true }),
+  markCashTwinOk: (id) => json(`/cashflow/entries/${id}/twin-ok`, "POST", {}),
   requestCashChange: (id, body) => json(`/cashflow/entries/${id}/requests`, "POST", body),
   getCashRequests: () => request("/cashflow/requests", { fresh: true }),
   decideCashRequest: (id, decision, reason) => json(`/cashflow/requests/${id}/${decision}`, "POST", { reason }),
