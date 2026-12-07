@@ -436,6 +436,62 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   assert.equal((await payOf()).commission.base_amd, full);
   const actions = (await api("admin", `/people/${ids.rep}/history`)).data.entries.map((h) => h.action);
   assert.ok(actions.includes("channel_given") && actions.includes("channel_ended"));
+  // Owner, 2026-12-06: "I can also give ... some clients to another sales rep lets say from 17/12/26". One client of the rep's direction
+  // goes to rep two from the 17th: that client's money counts for rep two from then on, and no longer for the rep through the direction.
+  const cid = `itest-cl-${Date.now()}`;
+  await pool.query("INSERT INTO customers (name, erp_customer_id, sales_channel, lat, lng, created_by) VALUES ('ITest Given Client', $1, 'SM YVN', 40.18, 44.51, (SELECT id FROM users ORDER BY id LIMIT 1))", [cid]);
+  const pays = (day, amt) => pool.query(
+    "INSERT INTO cash_entries (entry_date, amount, amount_amd, category_id, account_id, sales_rep, erp_customer_id, info, origin) VALUES ($1, $2, $2, $3, $4, 'SM YVN', $5, 'ITest Pos', 'manual')",
+    [day, amt, cat.id, acc.id, cid]);
+  await pays("2026-10-16", 40000);
+  await pays("2026-10-18", 60000);
+  assert.equal((await payOf()).commission.base_amd, full + 100000, "both payments are the rep's while nobody else has the client");
+  await api("admin", `/people/${ids.rep2}`, "PUT", { commission_basis: "collected", commission_pct: 1 });
+  const payTwo = async () => (await api("admin", `/people/${ids.rep2}/pay?month=2026-10`)).data;
+  assert.equal((await give(ids.rep2, { erp_customer_id: "no-such-client", from_date: "2026-10-17" })).data.code, "unknown_customer");
+  // nobody has the client by name, but the rep has its direction and loses the money: asked first, by name, and written in the rep's History
+  const ask = await give(ids.rep2, { erp_customer_id: cid, from_date: "2026-10-17" });
+  assert.equal(ask.status, 409);
+  assert.equal(ask.data.through, true);
+  assert.ok(ask.data.taken.some((x) => x.staff_id === ids.rep));
+  assert.equal((await payOf()).commission.base_amd, full + 100000, "asking changes nothing");
+  assert.equal((await give(ids.rep2, { erp_customer_id: cid, from_date: "2026-10-17", mode: "move" })).status, 201);
+  assert.ok((await api("admin", `/people/${ids.rep}/history`)).data.entries.some((h) => h.action === "client_ended" && h.after?.moved_to));
+  assert.equal((await payOf()).commission.base_amd, full + 40000, "the 18th is not the rep's any more");
+  const twoPay = await payTwo();
+  assert.equal(twoPay.commission.base_amd, 60000, "rep two has no direction, only this client from the 17th");
+  assert.equal(twoPay.commission.no_channels, false);
+  assert.deepEqual(twoPay.clients.map((c) => [c.erp_customer_id, c.name, c.from_date]), [[cid, "ITest Given Client", "2026-10-17"]]);
+  assert.equal(twoPay.commission.parts.reduce((sum, c) => sum + c.amd, 0), 60000);
+  // the money never counts for nobody: a client's person who left before the day, has no percentage, or counts every direction anyway
+  // does not take it away from the direction
+  const setTwo = (sql) => pool.query(`UPDATE staff_members SET ${sql} WHERE id = $1`, [ids.rep2]);
+  await setTwo("end_date = '2026-10-17'");
+  assert.equal((await payOf()).commission.base_amd, full + 100000, "rep two left on the 17th: the 18th is the rep's again");
+  await setTwo("end_date = NULL, commission_basis = 'none'");
+  assert.equal((await payOf()).commission.base_amd, full + 100000);
+  await setTwo("commission_basis = 'collected', commission_all_channels = true");
+  assert.equal((await payOf()).commission.base_amd, full + 100000);
+  await setTwo("commission_all_channels = false");
+  assert.equal((await payOf()).commission.base_amd, full + 40000);
+  // "never counted" is about directions: the client given by name still counts
+  assert.equal((await api("admin", `/people/${ids.rep2}`, "PUT", { commission_excluded: ["SM YVN"] })).status, 200);
+  assert.equal((await payTwo()).commission.base_amd, 60000);
+  await api("admin", `/people/${ids.rep2}`, "PUT", { commission_excluded: [] });
+  // the director (all directions) is not touched by who has a client
+  const dirBase = (await api("director", `/people/${ids.boss}/pay?month=2026-10`)).data.commission.base_amd;
+  assert.ok(dirBase >= full + 100000);
+  // the client goes back to the rep from the 18th: asked first, then moved -- rep two keeps the 17th only
+  const again = await give(ids.rep, { erp_customer_id: cid, from_date: "2026-10-18" });
+  assert.equal(again.data.code, "taken");
+  assert.equal((await give(ids.rep, { erp_customer_id: cid, from_date: "2026-10-18", mode: "move" })).status, 201);
+  assert.equal((await payOf()).commission.base_amd, full + 100000);
+  assert.equal((await payTwo()).commission.base_amd, 0);
+  const hist = (await api("admin", `/people/${ids.rep2}/history`)).data.entries.map((h) => h.action);
+  assert.ok(hist.includes("client_given") && hist.includes("client_ended"));
+  await pool.query("DELETE FROM staff_assignments WHERE erp_customer_id = $1", [cid]);
+  await pool.query("DELETE FROM cash_entries WHERE erp_customer_id = $1", [cid]);
+  await pool.query("DELETE FROM customers WHERE erp_customer_id = $1", [cid]);
   // back to how the other tests expect the two reps
   await api("admin", `/people/${ids.rep2}`, "PUT", { commission_basis: "none", commission_pct: 0 });
   await pool.query("UPDATE staff_assignments SET from_date = '2000-01-01' WHERE id = $1", [mine[0].id]);

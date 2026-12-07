@@ -362,16 +362,25 @@ export function commissionWindow(staff, month) {
   return from > to ? null : { from, to, whole: from === b.start && to === b.end };
 }
 
-// Which rows count for the person. "All directions" (commission_all_channels): every row. Otherwise only the rows of a direction that is
-// theirs ON THE ROW'S DAY (staff_assignments, team/staffAssignments.js): a direction given from the 17th counts from the 17th.
-// $3 = the person's id, $4 = the directions never counted. `col` = the row's Sales Rep column, `day` = its date column.
-const mineSql = (staff, col, day) =>
+// Which rows count for the person. "All directions" (commission_all_channels): every row. Otherwise the rows that are theirs ON THE
+// ROW'S DAY (staff_assignments, team/staffAssignments.js): a direction given from the 17th counts from the 17th. A client given to one
+// person beats the direction: that client's rows count for the person named on the client row, and for nobody through the direction.
+// The client row takes the money away from the direction only while its person can earn it that day: works here then, has a percentage,
+// and is not an "all directions" person (a manager above the rep). Otherwise the money would count for nobody.
+// The "never counted" list is about directions: a client given by name counts whatever its rows' direction is.
+// $3 = the person's id, $4 = the directions never counted. `col` = the row's Sales Rep column, `day` = its date, `cust` = its client id.
+const covers = (day) => `a.from_date <= ${day} AND (a.to_date IS NULL OR a.to_date >= ${day})`;
+const mineSql = (staff, col, day, cust) =>
   `${staff.commission_all_channels === true
-    ? "($3::int IS NULL OR TRUE)"
-    : `EXISTS (SELECT 1 FROM staff_assignments a WHERE a.staff_id = $3 AND a.channel_code IS NOT NULL
-               AND lower(trim(a.channel_code)) = lower(trim(COALESCE(${col}, '')))
-               AND a.from_date <= ${day} AND (a.to_date IS NULL OR a.to_date >= ${day}))`}
-   AND NOT (lower(trim(COALESCE(${col}, ''))) = ANY($4))`;
+    ? `($3::int IS NULL OR TRUE) AND NOT (lower(trim(COALESCE(${col}, ''))) = ANY($4))`
+    : `(EXISTS (SELECT 1 FROM staff_assignments a WHERE a.staff_id = $3 AND a.erp_customer_id IS NOT NULL AND a.erp_customer_id = ${cust} AND ${covers(day)})
+        OR (EXISTS (SELECT 1 FROM staff_assignments a WHERE a.staff_id = $3 AND a.channel_code IS NOT NULL
+                     AND lower(trim(a.channel_code)) = lower(trim(COALESCE(${col}, ''))) AND ${covers(day)})
+            AND NOT (lower(trim(COALESCE(${col}, ''))) = ANY($4))
+            AND NOT EXISTS (SELECT 1 FROM staff_assignments a JOIN staff_members h ON h.id = a.staff_id
+                             WHERE a.erp_customer_id IS NOT NULL AND a.erp_customer_id = ${cust} AND ${covers(day)}
+                               AND h.commission_all_channels IS NOT TRUE AND h.commission_basis <> 'none'
+                               AND (h.start_date IS NULL OR h.start_date <= ${day}) AND (h.end_date IS NULL OR h.end_date >= ${day}))))`}`;
 const excludedOf = (staff) => (staff.commission_excluded ?? []).map((c) => String(c).trim().toLowerCase());
 
 // The commission base of one person for a month: money collected ("Oil order" cash in the ledger) or sales (order lines), by channel,
@@ -385,7 +394,7 @@ export async function commissionBaseOf(staff, month, db = pool) {
     const { rows } = await db.query(
       `SELECT COALESCE(SUM(e.amount_amd), 0)::float8 AS base
        FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id
-       WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2 AND ${mineSql(staff, "e.sales_rep", "e.entry_date")}`,
+       WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2 AND ${mineSql(staff, "e.sales_rep", "e.entry_date", "e.erp_customer_id")}`,
       params
     );
     return rows[0].base;
@@ -393,7 +402,7 @@ export async function commissionBaseOf(staff, month, db = pool) {
   const { rows } = await db.query(
     `SELECT COALESCE(SUM(l.revenue_amd), 0)::float8 AS base
      FROM erp_order_lines l
-     WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000' AND ${mineSql(staff, "l.sales_rep", "l.order_date")}`,
+     WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000' AND ${mineSql(staff, "l.sales_rep", "l.order_date", "l.erp_customer_id")}`,
     params
   );
   return rows[0].base;
@@ -425,11 +434,11 @@ export async function commissionPartsOf(staff, month, db = pool) {
     staff.commission_basis === "collected"
       ? `SELECT max(trim(COALESCE(e.sales_rep, ''))) AS channel, SUM(e.amount_amd)::float8 AS amd
            FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id
-          WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2 AND ${mineSql(staff, "e.sales_rep", "e.entry_date")}
+          WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2 AND ${mineSql(staff, "e.sales_rep", "e.entry_date", "e.erp_customer_id")}
           GROUP BY lower(trim(COALESCE(e.sales_rep, ''))) HAVING SUM(e.amount_amd) <> 0 ORDER BY 2 DESC, 1`
       : `SELECT max(trim(COALESCE(l.sales_rep, ''))) AS channel, SUM(l.revenue_amd)::float8 AS amd
            FROM erp_order_lines l
-          WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000' AND ${mineSql(staff, "l.sales_rep", "l.order_date")}
+          WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000' AND ${mineSql(staff, "l.sales_rep", "l.order_date", "l.erp_customer_id")}
           GROUP BY lower(trim(COALESCE(l.sales_rep, ''))) HAVING SUM(l.revenue_amd) <> 0 ORDER BY 2 DESC, 1`,
     [b.from, b.to, staff.id ?? null, excludedOf(staff)]
   );
@@ -519,7 +528,7 @@ export async function payForStaff(staff0, month, { settings, holidays, today = y
   const staff = await withTermsOf(staff0, month, db, history ? (history.get(staff0.id) ?? []) : null);
   // the person's directions that cover a day of the month the % is counted for (shown on their page; none = the % counts nothing)
   const window = commissionWindow(staff, month);
-  const mine = (assignments ?? (await assignmentsOf([staff.id], db))).filter((a) => a.staff_id === staff.id && a.channel_code);
+  const mine = (assignments ?? (await assignmentsOf([staff.id], db))).filter((a) => a.staff_id === staff.id);
   const channels = window && staff.commission_all_channels !== true && staff.commission_basis !== "none" ? coveringRows(mine, window.from, window.to) : [];
   const [marks, visits, commissionBase, items, paid, claims, prevItems, prevClaims] = await Promise.all([
     marksOf(staff.id, month, db),
@@ -550,6 +559,8 @@ export async function payForStaff(staff0, month, { settings, holidays, today = y
   });
   return {
     ...pay, items, payments: paid.count, payment_lines: paid.lines, fixed_salary_amd: Number(staff.fixed_salary_amd) || 0,
-    channels: channels.map((a) => ({ code: a.channel_code, name: a.channel_name ?? null, from_date: a.from_date, to_date: a.to_date })),
+    channels: channels.filter((a) => a.channel_code).map((a) => ({ code: a.channel_code, name: a.channel_name ?? null, from_date: a.from_date, to_date: a.to_date })),
+    // single clients given to the person: counted for them whoever has the client's direction
+    clients: channels.filter((a) => a.erp_customer_id).map((a) => ({ erp_customer_id: a.erp_customer_id, name: a.customer_name ?? null, from_date: a.from_date, to_date: a.to_date })),
   };
 }

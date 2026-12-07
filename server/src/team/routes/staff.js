@@ -11,7 +11,7 @@ import { yerevanToday } from "../../utils/yerevanDate.js";
 import { isRealBirthday } from "../birthdays.js";
 import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines, onPayrollOf, commissionPartsOf } from "../../money/payroll.js";
 import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf, setClaimNotDuplicate } from "../staffAudit.js";
-import { assignmentsOf, giveChannel, changeAssignment } from "../staffAssignments.js";
+import { assignmentsOf, giveAssignment, changeAssignment } from "../staffAssignments.js";
 import { checkDayKind, writeDayMark, isRealDay, DAY_RULE_ERRORS, applyBulkMarks, buildTimesheet, timesheetWorkbook, MAX_BULK_MARKS } from "../staffTimesheet.js";
 
 export const staffRouter = Router();
@@ -67,7 +67,7 @@ const payrollPeople = (scope, month) => scope.rows.filter((r) => scope.ids.has(r
 // empty list used to mean the whole company (owner, 2026-12-06). A NEW person has no directions yet: they are added right after.
 async function needsChannels(db, p) {
   if (!p.commission_basis || p.commission_basis === "none" || p.commission_all_channels) return false;
-  const { rows } = await db.query("SELECT 1 FROM staff_assignments WHERE staff_id = $1 AND channel_code IS NOT NULL LIMIT 1", [p.id]);
+  const { rows } = await db.query("SELECT 1 FROM staff_assignments WHERE staff_id = $1 LIMIT 1", [p.id]);
   return !rows.length;
 }
 // The day stored when a person is switched off without an end date: today, never before the start date.
@@ -285,13 +285,14 @@ staffRouter.get("/people/:id/assignments", async (req, res) => {
 
 const ASSIGN_ERRORS = {
   unknown_channel: [400, "Unknown direction"],
-  already: [409, "The person already has this direction on these days"],
+  unknown_customer: [400, "Unknown client"],
+  already: [409, "The person already has this on these days"],
   bad_date: [400, "Bad date"],
   not_found: [404, "Not found"],
 };
 const assignError = (res, code) => res.status(ASSIGN_ERRORS[code][0]).json({ error: ASSIGN_ERRORS[code][1], code });
 
-// Give a direction from a day on. Somebody else has it then -> 409 { code: "taken", taken: [...] } until the request says what to do:
+// Give a direction ({ channel_code }) or one client ({ erp_customer_id }) from a day on. Somebody else has it then -> 409 { code: "taken", taken: [...] } until the request says what to do:
 // mode "move" (theirs ends the day before) or "share" (both count).
 staffRouter.post("/people/:id/assignments", async (req, res) => {
   if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
@@ -299,10 +300,10 @@ staffRouter.post("/people/:id/assignments", async (req, res) => {
   const out = await inTransaction(async (db) => {
     const { rows } = await db.query("SELECT id, name FROM staff_members WHERE id = $1 FOR UPDATE", [id]);
     if (!rows[0]) return { error: "not_found" };
-    return giveChannel(db, { staff: rows[0], channel: req.body?.channel_code, from: req.body?.from_date, mode: req.body?.mode, actor: req.user });
+    return giveAssignment(db, { staff: rows[0], channel: req.body?.channel_code, customer: req.body?.erp_customer_id, from: req.body?.from_date, mode: req.body?.mode, actor: req.user });
   });
   if (out.error) return assignError(res, out.error);
-  if (out.taken) return res.status(409).json({ error: "Somebody else has this direction on these days", code: "taken", taken: out.taken });
+  if (out.taken) return res.status(409).json({ error: "Somebody else has this direction on these days", code: "taken", taken: out.taken, through: out.through === true });
   res.status(201).json({ id: out.id });
 });
 
@@ -335,7 +336,7 @@ staffRouter.get("/payroll", async (req, res) => {
   const rows = [];
   for (const p of people) {
     const pay = await payForStaff(p, month, { settings, holidays, today, lines, history, assignments });
-    const { days, items, payment_lines, channels, ...rest } = pay; // the list shows the sums; one person's screen has the lines
+    const { days, items, payment_lines, channels, clients, ...rest } = pay; // the list shows the sums; one person's screen has the lines
     rows.push({ id: p.id, name: p.name, position: p.position, kind: p.kind, reports_to: p.reports_to, active: p.active, end_date: p.end_date, ...rest });
   }
   const sum = (k) => rows.reduce((s, r) => s + r[k], 0);

@@ -338,3 +338,5 @@
 .st-ch-to { min-height: 44px; max-width: 150px; }
 .st-ch-taken { padding: 8px 10px; border-radius: 10px; background: var(--surface-2, rgba(0, 0, 0, 0.05)); }
 .st-ch-taken p { margin: 0 0 8px; }
+.st-cl-found { display: flex; flex-direction: column; gap: 4px; }
+.st-cl-hit { min-height: 44px; padding: 8px 10px; text-align: left; border: 1px solid var(--border); border-radius: 10px; background: transparent; color: inherit; font: inherit; overflow-wrap: anywhere; }
