@@ -32,7 +32,7 @@ understands without explanation. One point or small group per PR; tick the box a
 - [x] 2. An empty channel list no longer means "whole company": "All channels" is an explicit choice.
 - [x] 3. A person who left stays on the months they worked (from now on the day they are switched off is stored as the end date;
       people switched off earlier without a date need it typed once). A
-      visit-based person without a login shows a warning (softened: see Done log).
+      visit-based person without a login: from December 2026 a day nobody marked is not paid (owner, 2026-12-07).
 
 ### B. One source of truth
 - [x] 4. One "Channels & clients" list per person: channel, from date, to date; picked from the channel list, never typed.
@@ -95,4 +95,5 @@ understands without explanation. One point or small group per PR; tick the box a
   differed are left as they are (the salary rows are matched by them). Known limit until point 11: pay set two or more months
   after the login was made cannot be back-dated further than the month before.
 - 2026-12-07, point 3 made strict (owner: "no pay"), APP 1.636.0: a visit-based person without a login is not paid for a past day
-  nobody marked; the accountant marks the days worked or links the login. The red note says so.
+  nobody marked, from 2026-12-01 (`NO_LOGIN_UNPAID_FROM`; months before keep the soft rule they were paid by). "Confirm not-checked
+  days" leaves those days (reason `no_login`): stored as absences they would stay after the login is linked. The red note says so.

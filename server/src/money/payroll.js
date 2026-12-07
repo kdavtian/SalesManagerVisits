@@ -168,6 +168,9 @@ export async function unmatchedSalaryLines(month, db = pool, lines = null) {
 // The unpaid part of a working day by its state (the team timesheet's "unpaid" column; "future" and "off" days are not counted).
 const UNPAID_UNITS = { unpaid: 1, sick: 1, dayoff_unpaid: 1, half: 0.5 };
 
+// the first day the visit rule without a login stops paying unmarked days (owner's answer, 2026-12-07)
+export const NO_LOGIN_UNPAID_FROM = "2026-12-01";
+
 export function computeMonthPay(staff, month, ctx) {
   const b = monthBounds(month);
   const fixed = Number(staff.fixed_salary_amd) || 0;
@@ -210,8 +213,9 @@ export function computeMonthPay(staff, month, ctx) {
     } else if (d > ctx.today) state = "future";
     else if (!staff.visit_based) state = "paid";
     // the visit rule with no login: the visits cannot be read, so a day nobody marked is not paid (owner, 2026-12-07: "no pay"); the
-    // accountant marks the days worked, or links the login
-    else if (!staff.user_id) state = d === ctx.today ? "future" : "unpaid";
+    // accountant marks the days worked, or links the login. From December 2026 on: months before keep what they were paid by.
+    else if (!staff.user_id && d >= NO_LOGIN_UNPAID_FROM) state = d === ctx.today ? "future" : "unpaid";
+    else if (!staff.user_id) state = "paid";
     else if (!v || v.planned <= 0) state = "paid"; // nothing planned that day: paid automatically (owner's rule)
     else if (pct >= minPct) state = "paid";
     else state = d === ctx.today ? "future" : "unpaid"; // the day is not over yet

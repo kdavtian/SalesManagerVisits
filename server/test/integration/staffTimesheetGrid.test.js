@@ -296,6 +296,12 @@ test("confirm the not-checked days: each becomes what the automatic rule decided
     for (const k of ["total", "paid_days", "unpaid_days", "day_pay", "balance"]) assert.equal(vb1[k], vb0[k], `the visit-based rep's ${k} is the same before and after`);
     assert.equal(vb1.days[6].state, "unpaid");
     assert.equal(rep21.paid_days, rep20.paid_days - 1, "rep2: the same pay, minus the day the boss marked absent");
+    // a visit-rule person without a login: confirming would store absences that stay after the login is linked -- left for a person
+    await pool.query("UPDATE staff_members SET user_id = NULL WHERE id = $1", [vb]);
+    const noLogin = await bulk("accountant", [{ staff_id: vb, day: "2026-10-09" }], { confirm_unchecked: true });
+    assert.deepEqual(noLogin.data.skipped, [{ staff_id: vb, day: "2026-10-09", reason: "no_login" }]);
+    assert.ok((await grid("accountant")).rows.find((r) => r.id === vb).visits_unknown);
+    await pool.query("UPDATE staff_members SET user_id = $2 WHERE id = $1", [vb, u.id]);
     // again: nothing left to confirm
     const again = await bulk("accountant", marks, { confirm_unchecked: true });
     assert.equal(again.data.applied, 0);

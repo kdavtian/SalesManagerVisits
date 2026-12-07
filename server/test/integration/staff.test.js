@@ -94,13 +94,15 @@ test("people who are not visit-based are paid every working day; commission, pre
   assert.equal(computeMonthPay({ ...REP, user_id: null }, OCT, { today: "2026-10-31" }).visits_unknown, true);
   assert.equal(computeMonthPay({ ...REP, user_id: 7 }, OCT, { today: "2026-10-31" }).visits_unknown, false);
   // ... and its unmarked past days are not paid (owner, 2026-12-07: "no pay"); a marked day is paid, today is not over yet
-  const noLogin = computeMonthPay({ ...REP, visit_based: true, user_id: null }, OCT, { today: "2026-10-15", marks: new Map([["2026-10-01", "completed"]]) });
-  assert.equal(noLogin.days.find((x) => x.date === "2026-10-01").state, "paid");
-  assert.equal(noLogin.days.find((x) => x.date === "2026-10-02").state, "unpaid");
-  assert.equal(noLogin.days.find((x) => x.date === "2026-10-15").state, "future");
+  // from December 2026 (NO_LOGIN_UNPAID_FROM); months before keep the rule they were paid by
+  const noLogin = computeMonthPay({ ...REP, visit_based: true, user_id: null }, "2026-12", { today: "2026-12-15", marks: new Map([["2026-12-01", "completed"]]) });
+  assert.equal(noLogin.days.find((x) => x.date === "2026-12-01").state, "paid");
+  assert.equal(noLogin.days.find((x) => x.date === "2026-12-02").state, "unpaid");
+  assert.equal(noLogin.days.find((x) => x.date === "2026-12-15").state, "future");
   assert.equal(noLogin.paid_days, 1);
+  assert.equal(computeMonthPay({ ...REP, visit_based: true, user_id: null }, OCT, { today: "2026-10-15" }).days.find((x) => x.date === "2026-10-02").state, "paid", "October keeps its pay");
   // the same person without the visit rule: every unmarked past day is paid
-  assert.equal(computeMonthPay({ ...REP, visit_based: false, user_id: null }, OCT, { today: "2026-10-15" }).days.find((x) => x.date === "2026-10-02").state, "paid");
+  assert.equal(computeMonthPay({ ...REP, visit_based: false, user_id: null }, "2026-12", { today: "2026-12-15" }).days.find((x) => x.date === "2026-12-02").state, "paid");
 });
 
 // ---- through the API ---------------------------------------------------------------------------------------------------------------------

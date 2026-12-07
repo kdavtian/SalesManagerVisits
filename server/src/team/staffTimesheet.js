@@ -105,6 +105,9 @@ export async function applyBulkMarks({ month, marks, onlyUnmarked = false, confi
     const key = `${staffId}:${day}`;
     if (seen.has(key)) { skip("duplicate"); continue; }
     seen.add(key);
+    // a visit-rule person without a login: their unmarked days are unpaid only because nobody can read their visits; confirming would store
+    // them as absences that stay after the login is linked. Left for a person to mark.
+    if (confirmUnchecked && person.visit_based && !person.user_id) { skip("no_login"); continue; }
     if (confirmUnchecked) { todo.push({ staffId, day, person, name: person.name }); continue; } // the kind is the rule's, at apply time
     if (!m || typeof m !== "object" || !Object.hasOwn(m, "status")) { skip("unknown_status"); continue; }
     const rule = checkDayKind({ day, status: m.status, holidays, person });
@@ -198,6 +201,7 @@ export async function buildTimesheet({ people, month, today, who }) {
       can_mark: canMark, mark_block: canMark ? null : who.blockOf(p.id), is_self: who.selfId === p.id,
       working_days: pay.working_days, daily_rate: pay.daily_rate, paid_days: pay.paid_days, extra_days: pay.extra_days, unpaid_days: pay.unpaid_days,
       unchecked_days: pay.unchecked_days, day_pay: pay.day_pay, total: pay.total, paid: pay.paid, balance: pay.balance,
+      visits_unknown: pay.visits_unknown,
       days: pay.days.map((d) => cellOf(d, canMark)),
     };
   });
