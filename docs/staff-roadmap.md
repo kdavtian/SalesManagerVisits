@@ -38,7 +38,7 @@ understands without explanation. One point or small group per PR; tick the box a
 - [x] 4. One "Channels & clients" list per person: channel, from date, to date; picked from the channel list, never typed.
 - [ ] 5. The admin "Sales channel", the Staff "Sales channel", "Channels counted" and the channel "owner" all read from that list;
       the old fields leave the forms.
-- [ ] 6. Individual clients can be given to another rep from a date; a client rule beats the channel rule.
+- [x] 6. Individual clients can be given to another rep from a date; a client rule beats the channel rule.
 - [x] 7. One channel or client belongs to one rep at a time: giving it to someone else closes the previous one on that date, with
       a warning before saving.
 - [ ] 8. One person, two linked sides: Admin = login and access, Staff = pay. A new sales rep login creates the staff record;
@@ -83,3 +83,5 @@ understands without explanation. One point or small group per PR; tick the box a
   `staff_assignments` + `server/src/team/staffAssignments.js`; pay reads the rows by the day of each payment / sale; the typed
   `commission_channels` list is no longer read (kept in the table as it was). "Move" or "count for both" is asked when
   somebody else has the direction on those days.
+- 2026-12-07, step B part 2 (point 6), APP 1.634.0: a client row in `staff_assignments` beats the direction rows: the client's
+  payments and sales count for the person named on it (by the day of the money), and for nobody through the direction.
