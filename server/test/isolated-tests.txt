@@ -1,3 +1,9 @@
+# changes report access and a user status other files read
+# plan 0.5: remembers the last sync's counts and switches the one big-drop guard (would refuse other files' syncs)
+# runs the payments v2 bridge (copies EVERY payment in the database: other files' users then cannot be deleted) and reads the live debt,
+# the monthly competitor price alert notifies every admin / CEO in the database
+# the monthly market report notifies every admin / CEO in the database
+# which depends on the newest Excel dates of the whole database (plan 1.5, driver cash)
 test/integration/adminSettingsAndLockdown.test.js
 test/integration/bonusBadges.test.js
 test/integration/bonusChallengeEngine.test.js
@@ -8,42 +14,37 @@ test/integration/bonusReconciliation.test.js
 test/integration/bonusRewardClaims.test.js
 test/integration/bonusRewardClaimsRoutes.test.js
 test/integration/bonusSummaryRoutes.test.js
+test/integration/cashCategoryTree.test.js
+test/integration/cashOneRoute.test.js
+test/integration/channelOwners.test.js
 test/integration/dashboardKpis.test.js
 test/integration/debtCollectionTasks.test.js
+test/integration/deliveryCash.test.js
 test/integration/docTextsVisitDefaults.test.js
 test/integration/erpSync.test.js
+test/integration/erpSyncGuard.test.js
+test/integration/erpSyncPause.test.js
 test/integration/erpSyncStatus.test.js
 test/integration/excelBalance.test.js
+test/integration/excelBalanceHandoffs.test.js
 test/integration/lockdownEngage.test.js
+test/integration/marketGaps.test.js
+test/integration/marketMonthly.test.js
+test/integration/marketPrices.test.js
+test/integration/opsApi.test.js
 test/integration/opsHome.test.js
+test/integration/orderGroupPost.test.js
+test/integration/paymentExcelState.test.js
 test/integration/payments2.test.js
 test/integration/payments2Bank.test.js
+test/integration/productAdd.test.js
+test/integration/purchases.test.js
+test/integration/purchasesPlus.test.js
 test/integration/routePlanScopes.test.js
 test/integration/routePlanSets.test.js
+test/integration/salesStrategy.test.js
 test/integration/speedBudget.test.js
 test/integration/stockCount.test.js
 test/integration/taskAutoComplete.test.js
 test/integration/vaghinak.test.js
 test/integration/vaghinakFullDigest.test.js
-test/integration/erpSyncPause.test.js
-test/integration/productAdd.test.js
-test/integration/purchases.test.js
-test/integration/cashCategoryTree.test.js
-test/integration/purchasesPlus.test.js
-test/integration/opsApi.test.js
-test/integration/salesStrategy.test.js
-test/integration/excelBalanceHandoffs.test.js
-test/integration/cashOneRoute.test.js
-test/integration/orderGroupPost.test.js
-# the monthly competitor price alert notifies every admin / CEO in the database
-test/integration/marketPrices.test.js
-# changes report access and a user status other files read
-test/integration/marketGaps.test.js
-# the monthly market report notifies every admin / CEO in the database
-test/integration/marketMonthly.test.js
-# plan 0.5: remembers the last sync's counts and switches the one big-drop guard (would refuse other files' syncs)
-test/integration/erpSyncGuard.test.js
-test/integration/paymentExcelState.test.js
-# runs the payments v2 bridge (copies EVERY payment in the database: other files' users then cannot be deleted) and reads the live debt,
-# which depends on the newest Excel dates of the whole database (plan 1.5, driver cash)
-test/integration/deliveryCash.test.js

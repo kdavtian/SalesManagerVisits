@@ -11,6 +11,7 @@ import { ensureRepDesk } from "../../money/payments2/desks.js";
 import { CASH_IN_HAND_SQL } from "../../money/cashCustody.js";
 import { staffForLogin, loginStatusToStaff, loginNameToStaff, dropEmptyStaffOf } from "../staffLink.js";
 import { inTransaction } from "../staffAudit.js";
+import { staffLeads, syncChannelOwners, afterSync } from "../channelOwners.js";
 
 // Every sales rep has a cash desk of his own (owner, 2026-11-02): made when he is created or becomes a rep. A failure here must not undo
 // the account itself -- the desk can still be made from Bank & cash desks.
@@ -107,8 +108,11 @@ usersRouter.patch("/:id", async (req, res) => {
 
   const updates = [];
   const params = [];
+  // a sales rep's "Sales channel" follows the Staff list once it leads (channelOwners.js): an older app still sends it with every save
+  const skipPosition = req.body?.position !== undefined && (await staffLeads()) && (await pool.query("SELECT role FROM users WHERE id = $1", [req.params.id])).rows[0]?.role === "sales_manager";
   for (const field of EDITABLE_PROFILE_FIELDS) {
     if (req.body?.[field] === undefined) continue;
+    if (field === "position" && skipPosition) continue;
     const value = field === "email" ? String(req.body.email).toLowerCase() : field === "phone" ? normalizePhoneForStorage(req.body.phone) : req.body[field] || null;
     params.push(value);
     updates.push(`${field} = $${params.length}`);
@@ -285,7 +289,10 @@ usersRouter.post("/:id/status", async (req, res) => {
     if (status !== "active") await client.query("DELETE FROM push_subscriptions WHERE user_id = $1", [userId]);
     // left: the linked Staff person's last working day; back after leaving: works again (team/staffLink.js). Saved with the status.
     const staff = await loginStatusToStaff(client, userId, target[0].status, status, req.user);
+    // a login switched off no longer owns a channel; switched back on it can again (channelOwners.js)
+    const synced = await syncChannelOwners(client);
     await client.query("COMMIT");
+    await afterSync(synced);
     res.json({ user: rows[0], moved_customers: movedCustomers, moved_tasks: movedTasks, staff });
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});

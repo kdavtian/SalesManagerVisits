@@ -326,6 +326,7 @@ export const enSettings = {
     team_management: "Team management",
     new_user_staff_hint: "A Staff record is made for this person too: set the pay in Staff.",
     offboard_staff_hint: "In Staff, today becomes this person's last working day.",
+    channel_from_staff: "Set in Staff: the person's \"Channels & clients\"",
     add_team_member: "Add team member",
     temp_password: "Temporary password",
     create_account: "Create account",

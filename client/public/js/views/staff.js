@@ -306,6 +306,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
   function paintPeople() {
     const byId = new Map(people.map((p) => [p.id, p]));
     body.innerHTML = `
+      <div id="st-ch-check"></div>
       <button type="button" class="btn btn-primary btn-block desk-inline" id="st-add">${t("st_add_person")}</button>
       <div class="st-list">${people.length ? people
         .map(
@@ -317,6 +318,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         )
         .join("") : `<p class="muted">${t("st_none")}</p>`}</div>`;
     body.querySelector("#st-add").addEventListener("click", () => openPersonSheet(null));
+    paintChannelCheck(body.querySelector("#st-ch-check"));
     body.querySelectorAll("[data-edit]").forEach((el) => el.addEventListener("click", () => openPersonSheet(people.find((p) => String(p.id) === el.dataset.edit))));
   }
 
@@ -389,6 +391,89 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
     });
   }
 
+  // -- one place says whose a channel is (roadmap point 5): until it is finished once, a card on People leads to the check --
+  async function paintChannelCheck(el) {
+    let check;
+    try {
+      check = await api.getChannelCheck();
+    } catch {
+      return; // the card is a pointer, never a blocker
+    }
+    if (check.lead || !el.isConnected) return;
+    const n = check.channels.length + check.logins.length;
+    el.innerHTML = `<button type="button" class="st-chk-card" id="st-chk-open">
+        <strong>${t("st_chk_title")}</strong>
+        <span class="muted st-small">${escapeHtml(n ? fill("st_chk_card_n", { n }) : t("st_chk_card_none"))}</span>
+      </button>`;
+    el.querySelector("#st-chk-open").addEventListener("click", () => openChannelCheck(check));
+  }
+
+  function openChannelCheck(check) {
+    const who = (x) => (x ? escapeHtml(x.name) : `<span class="muted">${t("st_chk_nobody")}</span>`);
+    const today = yerevanToday();
+    const overlay = openSheet(`
+      <h2>${t("st_chk_title")}</h2>
+      <p class="muted st-small">${t("st_chk_intro")}</p>
+      <div id="st-chk-list" class="st-chk-list">
+        ${check.channels.map((c) => `<div class="st-chk-row" data-chk="${c.id}">
+            <div class="st-chk-name"><strong>${escapeHtml(c.code)}</strong>${c.name && c.name !== c.code ? ` <small class="muted">${escapeHtml(c.name)}</small>` : ""}</div>
+            <div class="st-chk-sides"><span>${t("st_chk_admin")}: ${who(c.admin)}</span><span>${t("st_chk_staff")}: <strong>${who(c.staff)}</strong></span></div>
+            ${c.admin && c.admin_staff_id ? `<div class="st-chk-acts"><label class="st-small">${t("st_chk_from")}<input type="date" class="st-chk-from" value="${today}" /></label>
+              <button type="button" class="btn btn-sm" data-admin-right="${c.id}" data-staff="${c.admin_staff_id}" data-code="${escapeHtml(c.code)}">${escapeHtml(fill("st_chk_admin_right", { who: c.admin.name }))}</button></div>`
+              : c.admin ? `<p class="muted st-small">${escapeHtml(fill("st_chk_no_person", { who: c.admin.name }))}</p>` : ""}
+          </div>`).join("")}
+        ${check.logins.map((u) => `<div class="st-chk-row">
+            <div class="st-chk-name"><strong>${escapeHtml(u.name)}</strong> <small class="muted">${t("sales_channel")}</small></div>
+            <div class="st-chk-sides"><span>${t("st_chk_admin")}: ${u.position ? escapeHtml(u.position) : `<span class="muted">${t("st_chk_nobody")}</span>`}</span><span>${t("st_chk_staff")}: <strong>${escapeHtml(u.becomes)}</strong></span></div>
+          </div>`).join("")}
+        ${check.channels.length || check.logins.length ? "" : `<p class="st-small">${t("st_chk_all_agree")}</p>`}
+      </div>
+      <p class="form-error" id="st-chk-error" hidden></p>
+      <p class="muted st-small">${t("st_chk_finish_hint")}</p>
+      <div class="sheet-actions">
+        <button type="button" class="btn" id="st-chk-close">${t("cancel")}</button>
+        <button type="button" class="btn btn-primary" id="st-chk-finish">${t("st_chk_finish")}</button>
+      </div>`);
+    const errEl = overlay.querySelector("#st-chk-error");
+    const fail = (err) => ((errEl.textContent = err.message), (errEl.hidden = false));
+    overlay.querySelector("#st-chk-close").addEventListener("click", () => overlay.remove());
+    // the Admin owner is right: the channel is given to that person in Staff from the day chosen (the Staff person loses it then)
+    overlay.querySelectorAll("[data-admin-right]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        errEl.hidden = true;
+        b.disabled = true;
+        try {
+          const from = b.closest(".st-chk-row").querySelector(".st-chk-from").value;
+          await api.giveStaffChannel(Number(b.dataset.staff), { channel_code: b.dataset.code, from_date: from, mode: "move" });
+          const row = b.closest(".st-chk-row");
+          row.querySelector(".st-chk-acts").innerHTML = `<p class="st-small">✓ ${escapeHtml(t("st_chk_done"))}</p>`;
+        } catch (err) {
+          b.disabled = false;
+          fail(err);
+        }
+      })
+    );
+    // finished: a second tap confirms (from now on every place reads the Staff list)
+    const finish = overlay.querySelector("#st-chk-finish");
+    finish.addEventListener("click", async () => {
+      if (!finish.dataset.sure) {
+        finish.dataset.sure = "1";
+        finish.textContent = t("st_chk_finish_sure");
+        return;
+      }
+      finish.disabled = true;
+      try {
+        await api.finishChannelCheck();
+        overlay.remove();
+        showToast(t("st_chk_finished"));
+        paint();
+      } catch (err) {
+        finish.disabled = false;
+        fail(err);
+      }
+    });
+  }
+
   // -- add / edit a person --
   async function openPersonSheet(p) {
     const candidates = access.can_manage ? await api.getStaffCandidates().catch(() => []) : [];
@@ -407,7 +492,6 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         <label>${t("st_kind")}<select name="kind">${KINDS.map((k) => opt(k, t(`st_kind_${k}`), k === v.kind)).join("")}</select></label>
         <label>${t("st_login")}<select name="user_id">${opt("", t("st_login_none"), !v.user_id)}${loginOptions.map((u) => opt(u.id, u.name, u.id === v.user_id)).join("")}</select></label>
         <label>${t("st_reports_to")}<select name="reports_to">${opt("", t("st_reports_none"), !v.reports_to)}${bosses.map((b) => opt(b.id, `${b.name} · ${b.position}`, b.id === v.reports_to)).join("")}</select></label>
-        <label>${t("st_channel")}<input name="channel" value="${escapeHtml(v.channel ?? "")}" /></label>
         <label>${t("st_fixed_salary")}<input name="fixed_salary_amd" inputmode="numeric" value="${v.fixed_salary_amd ? nf(v.fixed_salary_amd) : ""}" /></label>
         ${p ? `<label>${t("st_pay_effective")}<select name="effective_from">${opt(thisMonth(), fill("st_effective_this", { m: monthTitle(thisMonth()) }), true)}${opt(shiftMonth(thisMonth(), -1), fill("st_effective_last", { m: monthTitle(shiftMonth(thisMonth(), -1)) }), false)}</select></label>` : ""}
         <label class="checkbox-row"><input type="checkbox" name="visit_based" ${v.visit_based ? "checked" : ""} /> ${t("st_visit_based")}</label>
@@ -626,7 +710,6 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         kind: f.get("kind"),
         user_id: num("user_id"),
         reports_to: num("reports_to"),
-        channel: f.get("channel"),
         fixed_salary_amd: parseAmd(f.get("fixed_salary_amd")) || 0,
         visit_based: f.get("visit_based") === "on",
         min_visit_pct: num("min_visit_pct"),

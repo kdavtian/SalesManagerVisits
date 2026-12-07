@@ -287,3 +287,58 @@ test("the % counts from the start date only, and says so; a % cannot be saved wi
     await pool.query("DELETE FROM sales_channels WHERE code = $1", [channel]);
   }
 });
+
+// Roadmap point 5 (owner, 2026-12-07: "1 yes"): one place says whose a channel is. A card on People leads to the one-time check; "Admin is
+// right" gives the channel in Staff; finishing makes Admin follow Staff, and the admin "Sales channel" is then shown read-only.
+test("whose channel: the check lists what differs, Admin can be right once, then Staff decides and Admin shows it read-only", async ({ page, fixtures }) => {
+  const admin = await fixtures.createUser("admin");
+  const stamp = Date.now();
+  const channel = `E2E OWN ${stamp}`;
+  // the earlier tests' logins are gone with their test: the rep gets one again
+  const repUser = (await fixtures.createUser("sales_manager")).id;
+  await pool.query("UPDATE staff_members SET user_id = $2, active = true, start_date = NULL, end_date = NULL WHERE id = $1", [repId, repUser]); // working today
+  await pool.query("UPDATE app_settings SET staff_channels_lead = false WHERE id = 1");
+  try {
+    await pool.query("INSERT INTO sales_channels (code, name, manager_user_id, display_order) VALUES ($1, $1, $2, 9500)", [channel, repUser]);
+    await pool.query("UPDATE users SET name = 'E2E Rep Aram' WHERE id = $1", [repUser]);
+    await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+    await loginViaUi(page, admin.email);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto("/#/dashboard");
+      await page.goto("/#/staff");
+      await page.locator('[data-tab="people"]').click();
+      await expect(page.locator("#st-chk-open")).toBeVisible({ timeout: 15000 });
+      if (process.env.STAFF_A_SHOTS) await page.screenshot({ path: `${process.env.STAFF_A_SHOTS}/owner-card-hy-${width}.png` });
+      await page.locator("#st-chk-open").click();
+      const row = page.locator(".st-chk-row", { hasText: channel });
+      await expect(row).toContainText("E2E Rep Aram");
+      await expect(row).toContainText("ոչ ոք"); // Staff: nobody has it yet
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+      if (process.env.STAFF_A_SHOTS) await page.locator(".sheet").screenshot({ path: `${process.env.STAFF_A_SHOTS}/owner-check-hy-${width}.png` });
+      await page.locator("#st-chk-close").click();
+    }
+    await page.locator("#st-chk-open").click();
+    const row = page.locator(".st-chk-row", { hasText: channel });
+    await row.locator("[data-admin-right]").click();
+    await expect(row).toContainText("Տրված է Աշխատակազմում");
+    expect((await pool.query("SELECT 1 FROM staff_assignments WHERE staff_id = $1 AND channel_code = $2", [repId, channel])).rowCount).toBe(1);
+    await page.locator("#st-chk-finish").click();
+    await page.locator("#st-chk-finish").click();
+    await expect(page.locator("#st-chk-open")).toHaveCount(0);
+    expect((await pool.query("SELECT staff_channels_lead FROM app_settings WHERE id = 1")).rows[0].staff_channels_lead).toBe(true);
+    expect((await pool.query("SELECT manager_user_id FROM sales_channels WHERE code = $1", [channel])).rows[0].manager_user_id).toBe(repUser);
+    // Admin: the rep's "Sales channel" is shown, not picked
+    await page.goto("/#/settings?section=a-team");
+    await page.locator("#row-team-management").click();
+    await page.locator("#user-list .list-row", { hasText: "E2E Rep Aram" }).first().click({ timeout: 15000 });
+    const sheet = page.locator("#edit-user-form");
+    await expect(sheet.locator(".owner-readonly")).toContainText("Աշխատակազմում");
+    await expect(sheet.locator('select[name="position"]')).toHaveCount(0);
+    if (process.env.STAFF_A_SHOTS) await page.locator(".sheet").first().screenshot({ path: `${process.env.STAFF_A_SHOTS}/owner-admin-readonly-hy-390.png` });
+  } finally {
+    await pool.query("UPDATE app_settings SET staff_channels_lead = false, staff_channels_lead_at = NULL, staff_channels_lead_by = NULL WHERE id = 1");
+    await pool.query("DELETE FROM staff_assignments WHERE channel_code = $1", [channel]);
+    await pool.query("DELETE FROM sales_channels WHERE code = $1", [channel]);
+  }
+});

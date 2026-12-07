@@ -23,8 +23,10 @@ export async function renderSalesChannelsSection(container) {
   container.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
   let channels;
   let managers;
+  let staffLeads = false; // the owner is set in Staff once it leads (roadmap point 5)
   async function load() {
-    const [list, users] = await Promise.all([api.listSalesChannels({ counts: true }), api.listUsers()]);
+    const [list, users, lead] = await Promise.all([api.listSalesChannels({ counts: true }), api.listUsers(), api.getChannelLead().catch(() => ({ lead: false }))]);
+    staffLeads = lead.lead === true;
     channels = list;
     // a direction's manager: an active sales manager, sales director or accountant (the server checks the same)
     managers = users.filter((u) => ownsSalesChannels(u.role) && (u.status ?? "active") === "active");
@@ -61,9 +63,11 @@ export async function renderSalesChannelsSection(container) {
               <button type="button" class="icon-btn" data-edit="${c.id}" aria-label="${t("sc_edit")} ${escapeHtml(c.name)}">${icons.pencil}</button>
             </div>
             <div class="sc-chips">${ruleChips(c)}</div>
-            <label class="sc-manager">${t("assigned_manager")}
+            ${staffLeads
+              ? `<div class="owner-readonly"><span>${t("assigned_manager")}</span><strong>${escapeHtml(c.manager_name || t("unassigned"))}</strong><small class="muted">${t("channel_from_staff")}</small></div>`
+              : `<label class="sc-manager">${t("assigned_manager")}
               <select data-manager="${c.id}">${managerOptions(c.manager_user_id, c.manager_name)}</select>
-            </label>
+            </label>`}
             <p class="form-error" id="sc-error-${c.id}" hidden></p>
           </div>`
           )
@@ -114,7 +118,9 @@ export async function renderSalesChannelsSection(container) {
           <div>
             <label>${t("sc_order")}<input name="display_order" type="number" inputmode="numeric" min="0" value="${escapeHtml(String(v.display_order ?? ""))}" placeholder="${t("sc_order_auto")}" /></label>
           </div>
-          <label>${t("assigned_manager")}<select name="manager_user_id">${managerOptions(v.manager_user_id, v.manager_name)}</select></label>
+          ${staffLeads
+            ? `<div class="owner-readonly"><span>${t("assigned_manager")}</span><strong>${escapeHtml(v.manager_name || t("unassigned"))}</strong><small class="muted">${t("channel_from_staff")}</small></div>`
+            : `<label>${t("assigned_manager")}<select name="manager_user_id">${managerOptions(v.manager_user_id, v.manager_name)}</select></label>`}
           <h3 class="visit-detail-section-title">${t("sc_rules")}</h3>
           <label>${t("sc_visits")}
             <select name="visit_mode">${opt("field", v.visit_mode, "sc_visit_field_long")}${opt("no_visit", v.visit_mode, "sc_visit_no_long")}</select>
@@ -159,7 +165,7 @@ export async function renderSalesChannelsSection(container) {
       const body = {
         name: String(f.get("name") ?? "").trim(),
         owner_role: f.get("owner_role"),
-        manager_user_id: f.get("manager_user_id") ? Number(f.get("manager_user_id")) : null,
+        ...(staffLeads ? {} : { manager_user_id: f.get("manager_user_id") ? Number(f.get("manager_user_id")) : null }),
         visit_mode: f.get("visit_mode"),
         debt_mode: f.get("debt_mode"),
         commission_kind: f.get("commission_kind"),
@@ -173,7 +179,7 @@ export async function renderSalesChannelsSection(container) {
       if (!isNew) body.active = form.active.checked;
       // unchanged fields are not sent: an unchanged manager who has left meanwhile must not block the save; an unchanged visit type must not
       // recompute every customer of the direction
-      if (!isNew && body.manager_user_id === (v.manager_user_id ?? null)) delete body.manager_user_id;
+      if (!isNew && "manager_user_id" in body && body.manager_user_id === (v.manager_user_id ?? null)) delete body.manager_user_id;
       if (!isNew && body.visit_type_key === v.visit_type_key) delete body.visit_type_key;
       if (isNew) body.code = String(f.get("code") ?? "").trim();
       if (isNew && !body.code) {

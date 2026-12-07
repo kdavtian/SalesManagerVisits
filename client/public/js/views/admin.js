@@ -268,8 +268,16 @@ export async function renderSalesChannelOwnersSection(container) {
   // Sales Director (CVO/PCO/OEM) or, in principle, an Accountant (KF/CAS)
   // -- the full admin user list, filtered to the roles that actually own
   // channels, is needed so those managers are selectable too.
-  const [channels, allUsers] = await Promise.all([api.getPerfChannels(), api.listUsers()]);
+  const [channels, allUsers, lead] = await Promise.all([api.getPerfChannels(), api.listUsers(), api.getChannelLead().catch(() => ({ lead: false }))]);
   const managers = allUsers.filter((u) => ownsSalesChannels(u.role));
+  // once the Staff list leads (roadmap point 5) the owners are only shown here: they are set in Staff
+  if (lead.lead === true) {
+    container.innerHTML = `<p class="muted radius-help">${t("channel_from_staff")}</p><div class="card-list">${channels
+      .map((c) => `<div class="card user-row"><div class="user-row-top"><div><strong>${escapeHtml(c.name)}</strong> <span class="muted">${escapeHtml(c.code)}</span></div></div>
+        <div class="owner-readonly"><span>${t("assigned_manager")}</span><strong>${escapeHtml(allUsers.find((u) => u.id === c.manager_user_id)?.name ?? t("unassigned"))}</strong></div></div>`)
+      .join("")}</div>`;
+    return;
+  }
 
   container.innerHTML = `
     <p class="muted radius-help">${t("sales_channel_owners_hint")}</p>

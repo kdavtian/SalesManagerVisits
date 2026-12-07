@@ -13,6 +13,7 @@ import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidays
 import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf, setClaimNotDuplicate } from "../staffAudit.js";
 import { assignmentsOf, giveAssignment, changeAssignment } from "../staffAssignments.js";
 import { loginName } from "../staffLink.js";
+import { channelCheck, staffLeads, startStaffLead, syncChannelOwners, afterSync } from "../channelOwners.js";
 import { checkDayKind, writeDayMark, isRealDay, DAY_RULE_ERRORS, applyBulkMarks, buildTimesheet, timesheetWorkbook, MAX_BULK_MARKS } from "../staffTimesheet.js";
 
 export const staffRouter = Router();
@@ -230,6 +231,7 @@ staffRouter.put("/people/:id", async (req, res) => {
     effectiveFrom = allowedEffectiveMonth(String(req.body.effective_from));
     if (!effectiveFrom) return res.status(400).json({ error: "A pay change can apply from this month or the month before only" });
   }
+  let synced = null;
   try {
     const found = await inTransaction(async (db) => {
       const { rows } = await db.query(`SELECT ${PERSON_COLS} FROM staff_members WHERE id = $1 FOR UPDATE`, [id]);
@@ -259,8 +261,11 @@ staffRouter.put("/people/:id", async (req, res) => {
         diff.after.effective_from = await recordPayTerms(db, id, next, { month: effectiveFrom, actorId: req.user.id, previous: rows[0], fields: Object.keys(diff.after) });
       }
       if (diff) await logStaffChange(db, { staffId: id, staffName: v.name ?? rows[0].name, action: "pay_settings_changed", ...diff, reason: req.body?.reason, actor: req.user });
+      // working or not, the dates and the login decide who has a channel today (channelOwners.js)
+      if (diff && ["active", "start_date", "end_date", "user_id"].some((k) => k in diff.after)) synced = await syncChannelOwners(db);
       return true;
     });
+    await afterSync(synced);
     if (found === "needs_channels") return res.status(400).json({ error: NEEDS_CHANNELS, code: "needs_channels" });
     if (!found) return res.status(404).json({ error: "Not found" });
     res.json({ ok: true });
@@ -310,8 +315,12 @@ staffRouter.post("/people/:id/assignments", async (req, res) => {
   const out = await inTransaction(async (db) => {
     const { rows } = await db.query("SELECT id, name FROM staff_members WHERE id = $1 FOR UPDATE", [id]);
     if (!rows[0]) return { error: "not_found" };
-    return giveAssignment(db, { staff: rows[0], channel: req.body?.channel_code, customer: req.body?.erp_customer_id, from: req.body?.from_date, mode: req.body?.mode, actor: req.user });
+    const given = await giveAssignment(db, { staff: rows[0], channel: req.body?.channel_code, customer: req.body?.erp_customer_id, from: req.body?.from_date, mode: req.body?.mode, actor: req.user });
+    // the channel's owner and the rep's admin "Sales channel" follow the list (channelOwners.js), in the same transaction
+    if (given.id) given.synced = await syncChannelOwners(db);
+    return given;
   });
+  await afterSync(out.synced);
   if (out.error) return assignError(res, out.error);
   if (out.taken) return res.status(409).json({ error: "Somebody else has this direction on these days", code: "taken", taken: out.taken, through: out.through === true });
   res.status(201).json({ id: out.id });
@@ -322,14 +331,43 @@ staffRouter.put("/assignments/:id", async (req, res) => {
   if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   const to = req.body?.to_date === null || req.body?.to_date === "" ? null : req.body?.to_date;
   if (to === undefined) return assignError(res, "bad_date");
-  const out = await inTransaction((db) => changeAssignment(db, Number(req.params.id), { to, mode: req.body?.mode, actor: req.user }));
+  const out = await inTransaction(async (db) => {
+    const changed = await changeAssignment(db, Number(req.params.id), { to, mode: req.body?.mode, actor: req.user });
+    if (changed.ok) changed.synced = await syncChannelOwners(db);
+    return changed;
+  });
+  await afterSync(out.synced);
   if (out.taken) return res.status(409).json({ error: "Somebody else has this direction on these days", code: "taken", taken: out.taken });
   out.error ? assignError(res, out.error) : res.json({ ok: true });
 });
 staffRouter.delete("/assignments/:id", async (req, res) => {
   if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
-  const out = await inTransaction((db) => changeAssignment(db, Number(req.params.id), { remove: true, actor: req.user }));
+  const out = await inTransaction(async (db) => {
+    const changed = await changeAssignment(db, Number(req.params.id), { remove: true, actor: req.user });
+    if (changed.ok) changed.synced = await syncChannelOwners(db);
+    return changed;
+  });
+  await afterSync(out.synced);
   out.error ? assignError(res, out.error) : res.json({ ok: true });
+});
+
+// ---- one place says whose a channel is (channelOwners.js; roadmap point 5) -------------------------------------------------------------
+// Whether the Staff list already leads: the Admin screens show the channel owner / "Sales channel" read-only once it does.
+staffRouter.get("/channel-lead", async (req, res) => {
+  res.json({ lead: await staffLeads() });
+});
+// The one-time check: every channel whose Admin owner is not the person the Staff list names today, and every sales rep whose admin
+// "Sales channel" is not one of their Staff channels.
+staffRouter.get("/channel-check", async (req, res) => {
+  if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  res.json(await channelCheck());
+});
+// Finished: the Staff list leads from now on; the Admin fields are written from it at once.
+staffRouter.post("/channel-check/finish", async (req, res) => {
+  if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const done = await inTransaction((db) => startStaffLead(db, req.user));
+  await afterSync(done);
+  res.json({ ok: true, ...done });
 });
 
 // ---- payroll ---------------------------------------------------------------------------------------------------------------------

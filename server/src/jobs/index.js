@@ -37,6 +37,7 @@ import { remindOverdueDocuments } from "../orders/partnerDocuments.js";
 import { checkLatePurchases } from "../products/purchaseFollowUp.js";
 import { checkPriceDrops } from "../reports/market/priceAlerts.js";
 import { checkMonthlyMarketReport } from "../reports/market/monthlyReport.js";
+import { syncChannelOwnersJob } from "../team/channelOwners.js";
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -84,6 +85,8 @@ export const JOBS = [
   { name: "market-monthly-report", everyMs: HOUR, run: (now) => checkMonthlyMarketReport(now) },
   { name: "overdue-visit-reminders", everyMs: 2 * HOUR, run: () => checkOverdueReminders(), ...needsPush },
   // a finished day's weekly-route-rule customers are frozen for pay (from 23:30), so a later rule change does not rewrite it (plannedCustomers.js)
+  // a Staff channel row that starts or ends today changes the channel's owner without anybody saving (team/channelOwners.js)
+  { name: "channel-owners-sync", everyMs: HOUR, run: () => syncChannelOwnersJob() },
   { name: "weekly-plan-freeze", everyMs: 15 * MINUTE, run: (now) => freezeFinishedDays(now) },
 ];
 
