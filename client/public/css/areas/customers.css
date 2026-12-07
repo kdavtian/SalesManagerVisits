@@ -605,10 +605,11 @@
 }
 .detail-stat-grid .detail-stat-tile-debt { grid-column: 1 / -1; }
 .detail-stat-grid .detail-stat-tile:not(.detail-stat-tile-debt) { padding: 10px; }
-.detail-stat-grid .detail-stat-tile:not(.detail-stat-tile-debt) .detail-stat-value { font-size: 0.92rem; }
+/* a number never breaks inside itself (it would read as another amount): the line may only break at the space before the currency,
+   and the type shrinks with the screen so 9,999,999 still fits a 320 px phone's tile */
+.detail-stat-grid .detail-stat-tile:not(.detail-stat-tile-debt) .detail-stat-value { font-size: clamp(0.72rem, 3.4vw, 0.92rem); overflow-wrap: normal; word-break: keep-all; }
 @media (max-width: 359px) {
   .detail-stat-grid .detail-stat-tile:not(.detail-stat-tile-debt) { padding: 9px 8px; }
-  .detail-stat-grid .detail-stat-tile:not(.detail-stat-tile-debt) .detail-stat-value { font-size: 0.82rem; }
 }
 .detail-stat-tile-debt .detail-stat-value { font-size: 1.3rem; }
 .detail-stat-debtline { font-size: 0.82rem; font-weight: 700; color: var(--text-dim); }
@@ -2221,8 +2222,6 @@
 .detail-stat-tile {
   position: relative;
 }
-/* The due chip ("Ուշացած 172 օր") sits under the tile's text, not over its corner: a wide chip on a narrow tile used to cover the
-   payments icon (owner, 2026-11-03, customer 10001 on a MacBook Pro 14). */
 .readonly-field {
   display: flex;
   align-items: baseline;
