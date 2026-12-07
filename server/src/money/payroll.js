@@ -267,7 +267,7 @@ export function computeMonthPay(staff, month, ctx) {
     commission: {
       basis: staff.commission_basis, pct: Number(staff.commission_pct) || 0, base_amd: round(commissionBase), amount: commission,
       from: window && !window.whole ? window.from : null, to: window && !window.whole ? window.to : null, outside: !window,
-      no_channels: staff.commission_basis !== "none" && staff.commission_all_channels !== true && ctx.hasChannels === false,
+      no_channels: staff.commission_basis !== "none" && staff.commission_all_channels !== true && !!window && ctx.hasChannels === false,
     },
     // the visit rule is on but no login is linked: the visits cannot be read, so every unmarked day counts as worked until a person marks it
     visits_unknown: !!staff.visit_based && !staff.user_id,
@@ -520,7 +520,7 @@ export async function payForStaff(staff0, month, { settings, holidays, today = y
   // the person's directions that cover a day of the month the % is counted for (shown on their page; none = the % counts nothing)
   const window = commissionWindow(staff, month);
   const mine = (assignments ?? (await assignmentsOf([staff.id], db))).filter((a) => a.staff_id === staff.id && a.channel_code);
-  const channels = window ? coveringRows(mine, window.from, window.to) : [];
+  const channels = window && staff.commission_all_channels !== true && staff.commission_basis !== "none" ? coveringRows(mine, window.from, window.to) : [];
   const [marks, visits, commissionBase, items, paid, claims, prevItems, prevClaims] = await Promise.all([
     marksOf(staff.id, month, db),
     staff.visit_based ? visitsOf(staff.user_id, month, db, today) : new Map(),
@@ -541,7 +541,7 @@ export async function payForStaff(staff0, month, { settings, holidays, today = y
     marks,
     visits,
     commissionBase,
-    hasChannels: channels.length > 0,
+    hasChannels: channels.length > 0 || staff.commission_all_channels === true,
     items,
     claims,
     // a claim is matched against this month's manual bonuses first, then last month's (one item holds at most one claim of this month)

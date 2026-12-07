@@ -17,7 +17,9 @@ CREATE INDEX IF NOT EXISTS staff_assignments_channel_idx ON staff_assignments (l
 
 -- Everybody keeps exactly the directions their % is counted from today (the typed list), from their first day on: no pay changes.
 -- The old column stays as it was (nothing reads it any more).
+-- A typed list always won over the "all" flag; a row holding both (not reachable from the app) keeps being paid from its list.
+UPDATE staff_members SET commission_all_channels = false WHERE commission_all_channels AND COALESCE(cardinality(commission_channels), 0) > 0;
 INSERT INTO staff_assignments (staff_id, channel_code, from_date)
 SELECT s.id, ch, COALESCE(s.start_date, DATE '2000-01-01')
-  FROM staff_members s, LATERAL (SELECT DISTINCT trim(x) AS ch FROM unnest(s.commission_channels) AS x WHERE trim(x) <> '') c
+  FROM staff_members s, LATERAL (SELECT DISTINCT ON (lower(trim(x))) trim(x) AS ch FROM unnest(s.commission_channels) AS x WHERE trim(x) <> '' ORDER BY lower(trim(x))) c
  WHERE NOT EXISTS (SELECT 1 FROM staff_assignments a WHERE a.staff_id = s.id);

@@ -232,7 +232,9 @@ staffRouter.put("/people/:id", async (req, res) => {
       const { rows } = await db.query(`SELECT ${PERSON_COLS} FROM staff_members WHERE id = $1 FOR UPDATE`, [id]);
       if (!rows[0]) return false;
       const merged = { ...rows[0], ...v };
-      if (await needsChannels(db, merged)) return "needs_channels";
+      // refused only when THIS save makes a % with nothing to count from (switching the % on, or "all" off). A person already in that
+      // state (their direction was moved to somebody else) must stay editable: the red note on their page says what is missing.
+      if ((await needsChannels(db, merged)) && !(await needsChannels(db, rows[0]))) return "needs_channels";
       // switched off without an end date: the day is stored (today), so the person stays on the months they worked and leaves the later ones
       if (merged.active === false && !merged.end_date) v.end_date = leftOn(merged);
       // working again: an end date that has passed and was not changed in this save would keep them unpaid and off the next months' lists
@@ -309,7 +311,8 @@ staffRouter.put("/assignments/:id", async (req, res) => {
   if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   const to = req.body?.to_date === null || req.body?.to_date === "" ? null : req.body?.to_date;
   if (to === undefined) return assignError(res, "bad_date");
-  const out = await inTransaction((db) => changeAssignment(db, Number(req.params.id), { to, actor: req.user }));
+  const out = await inTransaction((db) => changeAssignment(db, Number(req.params.id), { to, mode: req.body?.mode, actor: req.user }));
+  if (out.taken) return res.status(409).json({ error: "Somebody else has this direction on these days", code: "taken", taken: out.taken });
   out.error ? assignError(res, out.error) : res.json({ ok: true });
 });
 staffRouter.delete("/assignments/:id", async (req, res) => {

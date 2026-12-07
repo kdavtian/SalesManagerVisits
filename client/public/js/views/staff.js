@@ -491,23 +491,33 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
             </div>`).join("")
           : `<p class="st-row-unchecked st-small">${t("st_channels_none")}</p>`;
       };
-      const [channels] = await Promise.all([api.listSalesChannels(), paintRows()]);
-      codeEl.insertAdjacentHTML("beforeend", channels.filter((c) => c.active !== false).map((c) => opt(c.code, c.name && c.name !== c.code ? `${c.code} · ${c.name}` : c.code, false)).join(""));
+      // loaded beside the form, never before it: the form's own buttons must work at once, and a failed load only says so here
+      paintRows().catch(fail);
+      api.listSalesChannels()
+        .then((channels) => codeEl.insertAdjacentHTML("beforeend", channels.filter((c) => c.active !== false).map((c) => opt(c.code, c.name && c.name !== c.code ? `${c.code} · ${c.name}` : c.code, false)).join("")))
+        .catch(fail);
+      let giving = false; // a second tap while the first is on its way
       const give = async (mode) => {
         chErr.hidden = true;
-        if (!codeEl.value || !fromEl.value) return;
+        if (!codeEl.value || !fromEl.value || giving) return;
+        giving = true;
         try {
           await api.giveStaffChannel(p.id, { channel_code: codeEl.value, from_date: fromEl.value, mode });
           takenEl.hidden = true;
           codeEl.value = "";
           await paintRows();
         } catch (err) {
-          if (err.body?.code !== "taken") return fail(err);
+          if (err.body?.code !== "taken") {
+            fail(err);
+            return;
+          }
           // somebody else has it then: move it (theirs ends the day before) or count it for both
           takenEl.innerHTML = `<p class="st-small">${escapeHtml(fill("st_channel_taken", { who: err.body.taken.map((x) => x.name).join(", "), ch: codeEl.value }))}</p>
             <div class="st-ch-acts"><button type="button" class="btn btn-primary btn-sm" data-ch-mode="move">${escapeHtml(fill("st_channel_move", { a: day(fromEl.value) }))}</button>
             <button type="button" class="btn btn-sm" data-ch-mode="share">${t("st_channel_share")}</button></div>`;
           takenEl.hidden = false;
+        } finally {
+          giving = false;
         }
       };
       overlay.querySelector("#st-ch-give").addEventListener("click", () => give());

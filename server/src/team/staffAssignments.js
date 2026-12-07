@@ -10,7 +10,12 @@ import { logStaffChange } from "./staffAudit.js";
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const COLS = "a.id, a.staff_id, a.channel_code, a.erp_customer_id, a.from_date::text AS from_date, a.to_date::text AS to_date";
 const dayBefore = (ymd) => new Date(Date.parse(`${ymd}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
-export const isDay = (v) => typeof v === "string" && DATE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+// a real calendar day ("2026-02-31" is not one: JavaScript would roll it over into March)
+export function isDay(v) {
+  if (typeof v !== "string" || !DATE.test(v) || v < "1990-01-01") return false;
+  const at = Date.parse(`${v}T00:00:00Z`);
+  return !Number.isNaN(at) && new Date(at).toISOString().slice(0, 10) === v;
+}
 
 // Every row of the given people (all people when ids is null), oldest first, with the direction's name.
 export async function assignmentsOf(ids = null, db = pool) {
@@ -36,10 +41,12 @@ export const coveringRows = (list, from, to) => list.filter((a) => overlaps(a.fr
  */
 export async function giveChannel(db, { staff, channel, from, mode, actor }) {
   if (!isDay(from)) return { error: "bad_date" };
-  const { rows: known } = await db.query("SELECT code FROM sales_channels WHERE lower(code) = lower(trim($1))", [String(channel ?? "")]);
+  // the direction's own row is locked first: two people giving the same direction at once go one after the other, so the second one
+  // sees the first one's row (locking only the rows found would miss a row that did not exist yet)
+  const { rows: known } = await db.query("SELECT code FROM sales_channels WHERE lower(code) = lower(trim($1)) FOR UPDATE", [String(channel ?? "")]);
   if (!known[0]) return { error: "unknown_channel" };
   const code = known[0].code;
-  // the rows of this direction that still run on or after `from`, locked: two people saving at once must not both "move" it
+  // the rows of this direction that still run on or after `from`
   const { rows: live } = await db.query(
     `SELECT ${COLS}, s.name FROM staff_assignments a JOIN staff_members s ON s.id = a.staff_id
       WHERE lower(a.channel_code) = lower($1) AND (a.to_date IS NULL OR a.to_date >= $2) ORDER BY a.from_date, a.id FOR UPDATE OF a`,
@@ -69,9 +76,10 @@ export async function giveChannel(db, { staff, channel, from, mode, actor }) {
 
 /**
  * Sets the last day of a row (to = null: still theirs) or removes the row (a mistake). Run inside the caller's transaction.
- * -> { ok, staff_id } | { error: "not_found" | "bad_date" | "already" }
+ * A longer row (a later last day, or "still theirs" again) that runs into somebody else's row asks first, as giving does: mode "share".
+ * -> { ok, staff_id } | { error: "not_found" | "bad_date" | "already" } | { taken: [...] }
  */
-export async function changeAssignment(db, id, { to, remove = false, actor }) {
+export async function changeAssignment(db, id, { to, remove = false, mode, actor }) {
   const { rows } = await db.query(`SELECT ${COLS}, s.name FROM staff_assignments a JOIN staff_members s ON s.id = a.staff_id WHERE a.id = $1 FOR UPDATE OF a`, [id]);
   const a = rows[0];
   if (!a) return { error: "not_found" };
@@ -89,6 +97,16 @@ export async function changeAssignment(db, id, { to, remove = false, actor }) {
   );
   if (own.some((o) => overlaps(o.from_date, o.to_date, a.from_date, to))) return { error: "already" };
   if (to === a.to_date) return { ok: true, staff_id: a.staff_id };
+  if (a.to_date && (to === null || to > a.to_date) && mode !== "share") {
+    // the days added: after the old last day, up to the new one
+    const { rows: others } = await db.query(
+      `SELECT x.staff_id, s.name, x.from_date::text AS from_date, x.to_date::text AS to_date
+         FROM staff_assignments x JOIN staff_members s ON s.id = x.staff_id
+        WHERE lower(x.channel_code) = lower($1) AND x.staff_id <> $2 AND (x.to_date IS NULL OR x.to_date > $3) AND ($4::date IS NULL OR x.from_date <= $4)`,
+      [a.channel_code, a.staff_id, a.to_date, to]
+    );
+    if (others.length) return { taken: others };
+  }
   await db.query("UPDATE staff_assignments SET to_date = $2 WHERE id = $1", [id, to]);
   await logStaffChange(db, { staffId: a.staff_id, staffName: a.name, action: "channel_ended", before, after: { ...before, to_date: to }, actor });
   return { ok: true, staff_id: a.staff_id };

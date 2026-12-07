@@ -363,6 +363,7 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   assert.equal((await give(ids.rep, { channel_code: "SM YVN", from_date: "2026-10-01", mode: "share" })).data.code, "already");
   assert.equal((await give(ids.rep, { channel_code: "No Such Direction", from_date: "2026-10-01" })).data.code, "unknown_channel");
   assert.equal((await give(ids.rep, { channel_code: "SM YVN", from_date: "2026-13-01" })).data.code, "bad_date");
+  assert.equal((await give(ids.rep, { channel_code: "SM Shirak", from_date: "2026-02-31" })).data.code, "bad_date", "not a calendar day");
   assert.equal((await api("rep", `/people/${ids.rep}/assignments`, "POST", { channel_code: "SM Shirak", from_date: "2026-10-01" })).status, 403, "a rep gives nothing to himself");
   assert.equal((await api("rep", `/people/${ids.rep}/assignments`)).status, 200, "but sees what his % is counted from");
   assert.equal((await api("rep", `/people/${ids.boss}/assignments`)).status, 403);
@@ -373,12 +374,14 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   assert.equal(none.commission.no_channels, true);
   assert.deepEqual(none.commission.parts, []);
   assert.deepEqual(none.channels, []);
-  const blank = await api("admin", `/people/${ids.rep}`, "PUT", { commission_excluded: [] });
-  assert.equal(blank.status, 400);
-  assert.equal(blank.data.code, "needs_channels");
+  // the person stays editable in that state (review: their only direction may have been moved to somebody else) ...
+  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_excluded: [] })).status, 200);
   assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: true })).status, 200);
   assert.ok((await payOf()).commission.base_amd >= full + 300000 + 700000, "all directions, said explicitly");
-  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: false })).status, 400, "switching all off needs a direction");
+  // ... but a save that MAKES a % with nothing to count from is refused
+  const off = await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: false });
+  assert.equal(off.status, 400, "switching all off needs a direction");
+  assert.equal(off.data.code, "needs_channels");
   // given from the 14th: the money of the 5th (300,000) is not theirs, the money of the 15th is
   assert.equal((await give(ids.rep, { channel_code: "SM YVN", from_date: "2026-10-14", mode: "share" })).status, 201);
   assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: false })).status, 200);
@@ -401,6 +404,27 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   await api("admin", `/people/${ids.rep2}`, "PUT", { commission_all_channels: false });
   const two = (await api("admin", `/people/${ids.rep2}/pay?month=2026-10`)).data;
   assert.equal(two.commission.base_amd, full, "and the new person is paid from the 15th on");
+  // review: the rep whose only direction was moved away stays editable (the red note says what is missing); making that state is refused
+  await pool.query("UPDATE staff_assignments SET from_date = '2026-10-16', to_date = NULL WHERE id = $1", [mine[0].id]);
+  assert.equal((await give(ids.rep2, { channel_code: "SM YVN", from_date: "2026-10-01", mode: "share" })).data.code, "already");
+  const { rows: [second] } = await pool.query("SELECT id FROM staff_assignments WHERE staff_id = $1", [ids.rep2]);
+  await pool.query("DELETE FROM staff_assignments WHERE id = $1", [second.id]);
+  assert.equal((await give(ids.rep2, { channel_code: "SM YVN", from_date: "2026-10-01", mode: "move" })).status, 201);
+  assert.deepEqual(await rowsOf(ids.rep), [], "a row that only starts after the day is removed whole");
+  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { note: "left" })).status, 200);
+  assert.equal((await payOf()).commission.no_channels, true);
+  // ... and taking it back: re-opening or lengthening a row that runs into somebody else's asks first too
+  assert.equal((await give(ids.rep, { channel_code: "SM YVN", from_date: "2026-10-14", mode: "move" })).status, 201);
+  mine = await rowsOf(ids.rep);
+  const back = (await rowsOf(ids.rep2))[0];
+  assert.equal(back.to_date, "2026-10-13");
+  const longer = await api("admin", `/assignments/${back.id}`, "PUT", { to_date: null });
+  assert.equal(longer.status, 409);
+  assert.equal(longer.data.code, "taken");
+  assert.equal((await api("admin", `/assignments/${back.id}`, "PUT", { to_date: "2026-10-12" })).status, 200, "a shorter row asks nothing");
+  await pool.query("DELETE FROM staff_assignments WHERE id = $1", [back.id]);
+  await pool.query("UPDATE staff_assignments SET to_date = '2026-10-14' WHERE id = $1", [mine[0].id]);
+  assert.equal((await give(ids.rep2, { channel_code: "SM YVN", from_date: "2026-10-15", mode: "share" })).status, 201);
   // the last day can be changed (never before the first), a row added by mistake removed; both are in the person's History
   const theirs = (await rowsOf(ids.rep2))[0];
   assert.equal((await api("admin", `/assignments/${theirs.id}`, "PUT", { to_date: "2026-10-01" })).data.code, "bad_date");
