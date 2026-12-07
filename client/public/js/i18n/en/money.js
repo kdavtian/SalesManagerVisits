@@ -558,4 +558,10 @@ export const enMoney = {
     xb_d_at_director: "a hand-over of this amount waits at a director",
     xb_d_twin: "the same amount was already recorded a day around: check it is not a repeat",
     xb_saved: "Saved",
+  // payment history steps (2026-12-07)
+    pay_hist_submitted: "Submitted",
+    pay_hist_reopened: "Back to awaiting approval",
+    pay_hist_from_erp: "found in the Excel",
+    pay_hist_handoff_confirmed: "cash handover #{n} confirmed",
+    pay_hist_handoff_excel: "cash handover #{n} recorded in the Excel (Balance)",
 };
