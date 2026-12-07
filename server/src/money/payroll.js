@@ -17,6 +17,7 @@
 //     NOT added again.
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { assignmentsOf, coveringRows } from "../team/staffAssignments.js";
 import { plannedDaysOf, weeklyPlanPayFrom } from "../field/plannedCustomers.js";
 import { withTermsOf } from "./salaryHistory.js";
 
@@ -266,7 +267,7 @@ export function computeMonthPay(staff, month, ctx) {
     commission: {
       basis: staff.commission_basis, pct: Number(staff.commission_pct) || 0, base_amd: round(commissionBase), amount: commission,
       from: window && !window.whole ? window.from : null, to: window && !window.whole ? window.to : null, outside: !window,
-      no_channels: staff.commission_basis !== "none" && !commissionScope(staff),
+      no_channels: staff.commission_basis !== "none" && staff.commission_all_channels !== true && ctx.hasChannels === false,
     },
     // the visit rule is on but no login is linked: the visits cannot be read, so every unmarked day counts as worked until a person marks it
     visits_unknown: !!staff.visit_based && !staff.user_id,
@@ -361,40 +362,39 @@ export function commissionWindow(staff, month) {
   return from > to ? null : { from, to, whole: from === b.start && to === b.end };
 }
 
-// Which directions count for the person: { channels: null } = every direction, said explicitly (commission_all_channels); a list = only
-// those; null = nothing is chosen, so nothing counts (owner, 2026-12-06: an empty list used to mean the whole company, silently).
-function commissionScope(staff) {
-  const list = (staff.commission_channels ?? []).map((c) => String(c).trim().toLowerCase()).filter(Boolean);
-  if (!list.length && staff.commission_all_channels !== true) return null;
-  return { channels: list.length ? list : null, excluded: (staff.commission_excluded ?? []).map((c) => String(c).trim().toLowerCase()) };
-}
+// Which rows count for the person. "All directions" (commission_all_channels): every row. Otherwise only the rows of a direction that is
+// theirs ON THE ROW'S DAY (staff_assignments, team/staffAssignments.js): a direction given from the 17th counts from the 17th.
+// $3 = the person's id, $4 = the directions never counted. `col` = the row's Sales Rep column, `day` = its date column.
+const mineSql = (staff, col, day) =>
+  `${staff.commission_all_channels === true
+    ? "($3::int IS NULL OR TRUE)"
+    : `EXISTS (SELECT 1 FROM staff_assignments a WHERE a.staff_id = $3 AND a.channel_code IS NOT NULL
+               AND lower(trim(a.channel_code)) = lower(trim(COALESCE(${col}, '')))
+               AND a.from_date <= ${day} AND (a.to_date IS NULL OR a.to_date >= ${day}))`}
+   AND NOT (lower(trim(COALESCE(${col}, ''))) = ANY($4))`;
+const excludedOf = (staff) => (staff.commission_excluded ?? []).map((c) => String(c).trim().toLowerCase());
 
 // The commission base of one person for a month: money collected ("Oil order" cash in the ledger) or sales (order lines), by channel,
 // on the days of the month the person works here (commissionWindow).
 export async function commissionBaseOf(staff, month, db = pool) {
   if (staff.commission_basis === "none") return 0;
   const b = commissionWindow(staff, month);
-  const scope = commissionScope(staff);
-  if (!b || !scope) return 0;
-  const { channels, excluded } = scope;
+  if (!b) return 0;
+  const params = [b.from, b.to, staff.id ?? null, excludedOf(staff)];
   if (staff.commission_basis === "collected") {
     const { rows } = await db.query(
       `SELECT COALESCE(SUM(e.amount_amd), 0)::float8 AS base
        FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id
-       WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2
-         AND ($3::text[] IS NULL OR lower(trim(COALESCE(e.sales_rep, ''))) = ANY($3))
-         AND NOT (lower(trim(COALESCE(e.sales_rep, ''))) = ANY($4))`,
-      [b.from, b.to, channels, excluded]
+       WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2 AND ${mineSql(staff, "e.sales_rep", "e.entry_date")}`,
+      params
     );
     return rows[0].base;
   }
   const { rows } = await db.query(
     `SELECT COALESCE(SUM(l.revenue_amd), 0)::float8 AS base
      FROM erp_order_lines l
-     WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000'
-       AND ($3::text[] IS NULL OR lower(trim(COALESCE(l.sales_rep, ''))) = ANY($3))
-       AND NOT (lower(trim(COALESCE(l.sales_rep, ''))) = ANY($4))`,
-    [b.from, b.to, channels, excluded]
+     WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000' AND ${mineSql(staff, "l.sales_rep", "l.order_date")}`,
+    params
   );
   return rows[0].base;
 }
@@ -420,24 +420,18 @@ export async function paidOf(staff, month, db = pool, lines = null) {
 export async function commissionPartsOf(staff, month, db = pool) {
   if (staff.commission_basis === "none") return [];
   const b = commissionWindow(staff, month);
-  const scope = commissionScope(staff);
-  if (!b || !scope) return [];
-  const { channels, excluded } = scope;
+  if (!b) return [];
   const { rows } = await db.query(
     staff.commission_basis === "collected"
       ? `SELECT max(trim(COALESCE(e.sales_rep, ''))) AS channel, SUM(e.amount_amd)::float8 AS amd
            FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id
-          WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2
-            AND ($3::text[] IS NULL OR lower(trim(COALESCE(e.sales_rep, ''))) = ANY($3))
-            AND NOT (lower(trim(COALESCE(e.sales_rep, ''))) = ANY($4))
+          WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2 AND ${mineSql(staff, "e.sales_rep", "e.entry_date")}
           GROUP BY lower(trim(COALESCE(e.sales_rep, ''))) HAVING SUM(e.amount_amd) <> 0 ORDER BY 2 DESC, 1`
       : `SELECT max(trim(COALESCE(l.sales_rep, ''))) AS channel, SUM(l.revenue_amd)::float8 AS amd
            FROM erp_order_lines l
-          WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000'
-            AND ($3::text[] IS NULL OR lower(trim(COALESCE(l.sales_rep, ''))) = ANY($3))
-            AND NOT (lower(trim(COALESCE(l.sales_rep, ''))) = ANY($4))
+          WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000' AND ${mineSql(staff, "l.sales_rep", "l.order_date")}
           GROUP BY lower(trim(COALESCE(l.sales_rep, ''))) HAVING SUM(l.revenue_amd) <> 0 ORDER BY 2 DESC, 1`,
-    [b.from, b.to, channels, excluded]
+    [b.from, b.to, staff.id ?? null, excludedOf(staff)]
   );
   const parts = rows.map((r) => ({ channel: r.channel, amd: Math.round(r.amd) }));
   // each part is rounded to a dram; the leftover dram or two goes to the biggest one, so the list adds up to the base shown above it
@@ -519,9 +513,14 @@ export async function claimsOf(staff, month, db = pool) {
 }
 
 // history: a Map(staff id -> salary history rows) loaded once for a whole list (payHistoryOf); without it the person's rows are read here.
-export async function payForStaff(staff0, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null, history = null } = {}) {
+// assignments: every person's direction rows loaded once for a whole list (assignmentsOf()); without it the person's rows are read here.
+export async function payForStaff(staff0, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null, history = null, assignments = null } = {}) {
   // the fixed salary and commission % in force in THAT month (owner, 2026-12-02): a later change does not rewrite it
   const staff = await withTermsOf(staff0, month, db, history ? (history.get(staff0.id) ?? []) : null);
+  // the person's directions that cover a day of the month the % is counted for (shown on their page; none = the % counts nothing)
+  const window = commissionWindow(staff, month);
+  const mine = (assignments ?? (await assignmentsOf([staff.id], db))).filter((a) => a.staff_id === staff.id && a.channel_code);
+  const channels = window ? coveringRows(mine, window.from, window.to) : [];
   const [marks, visits, commissionBase, items, paid, claims, prevItems, prevClaims] = await Promise.all([
     marksOf(staff.id, month, db),
     staff.visit_based ? visitsOf(staff.user_id, month, db, today) : new Map(),
@@ -542,11 +541,15 @@ export async function payForStaff(staff0, month, { settings, holidays, today = y
     marks,
     visits,
     commissionBase,
+    hasChannels: channels.length > 0,
     items,
     claims,
     // a claim is matched against this month's manual bonuses first, then last month's (one item holds at most one claim of this month)
     prevBonusItems: prevItems.filter((i) => i.kind === "bonus" && !usedPrev.has(i.id)),
     paid: paid.paid,
   });
-  return { ...pay, items, payments: paid.count, payment_lines: paid.lines, fixed_salary_amd: Number(staff.fixed_salary_amd) || 0 };
+  return {
+    ...pay, items, payments: paid.count, payment_lines: paid.lines, fixed_salary_amd: Number(staff.fixed_salary_amd) || 0,
+    channels: channels.map((a) => ({ code: a.channel_code, name: a.channel_name ?? null, from_date: a.from_date, to_date: a.to_date })),
+  };
 }

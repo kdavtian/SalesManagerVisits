@@ -70,6 +70,11 @@ export const teamApi = {
   staffTimesheetXlsxUrl: (month) => `/api/staff/timesheet.xlsx?month=${month}`,
   addStaffItem: (id, data) => json(`/staff/people/${id}/items`, "POST", data),
   deleteStaffItem: (itemId, reason = "") => json(`/staff/items/${itemId}`, "DELETE", { reason }),
+  // whose direction it is, with dates (server/src/team/staffAssignments.js)
+  getStaffAssignments: (id) => request(`/staff/people/${id}/assignments`, { fresh: true }),
+  giveStaffChannel: (id, data) => json(`/staff/people/${id}/assignments`, "POST", data),
+  endStaffAssignment: (assignmentId, toDate) => json(`/staff/assignments/${assignmentId}`, "PUT", { to_date: toDate }),
+  removeStaffAssignment: (assignmentId) => request(`/staff/assignments/${assignmentId}`, { method: "DELETE" }),
   getStaffHistory: (id) => request(`/staff/people/${id}/history`, { fresh: true }),
   setClaimNotDuplicate: (claimId, notDuplicate, reason = "") => json(`/staff/claims/${claimId}/not-duplicate`, "PUT", { not_duplicate: notDuplicate, reason }),
 };

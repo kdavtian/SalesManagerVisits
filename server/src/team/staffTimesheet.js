@@ -7,6 +7,7 @@ import ExcelJS from "exceljs";
 import { pool } from "../db/pool.js";
 import { DAY_MARKS, MARKS_ON_NON_WORKING_DAYS, MARKS_ON_WORKING_DAYS, TIMESHEET_CODES } from "../shared/staffDays.js";
 import { monthBounds, holidaysOf, payForStaff, setDayMark, getStaffSettings, salaryLines } from "../money/payroll.js";
+import { assignmentsOf } from "./staffAssignments.js";
 import { payHistoryOf } from "../money/salaryHistory.js";
 import { logStaffChange, inTransaction } from "./staffAudit.js";
 
@@ -66,10 +67,10 @@ const cleanNote = (m) => {
 // a mark made after that is safe too: the day is only INSERTed.
 const CONFIRM_AS = { paid: "completed", unpaid: "unpaid" };
 async function ruleStatesOf(people, month, today) {
-  const [settings, holidays, lines, history] = await Promise.all([getStaffSettings(), holidaysOf(month), salaryLines(), payHistoryOf(people.map((p) => p.id))]);
+  const [settings, holidays, lines, history, assignments] = await Promise.all([getStaffSettings(), holidaysOf(month), salaryLines(), payHistoryOf(people.map((p) => p.id)), assignmentsOf(people.map((p) => p.id))]);
   const out = new Map(); // "id:day" -> the day as payroll computes it
   await mapLimited(people, 6, async (p) => {
-    const pay = await payForStaff(p, month, { settings, holidays, today, lines, history });
+    const pay = await payForStaff(p, month, { settings, holidays, today, lines, history, assignments });
     for (const d of pay.days) out.set(`${p.id}:${d.date}`, d);
   });
   return out;
@@ -184,13 +185,13 @@ async function mapLimited(list, limit, fn) {
  */
 export async function buildTimesheet({ people, month, today, who }) {
   const b = monthBounds(month);
-  const [settings, holidays, lines, history, profile] = await Promise.all([
-    getStaffSettings(), holidaysOf(month), salaryLines(), payHistoryOf(people.map((p) => p.id)),
+  const [settings, holidays, lines, history, assignments, profile] = await Promise.all([
+    getStaffSettings(), holidaysOf(month), salaryLines(), payHistoryOf(people.map((p) => p.id)), assignmentsOf(people.map((p) => p.id)),
     pool.query("SELECT name FROM company_profile WHERE id = 1"),
   ]);
   const days = b.days.map((date) => ({ date, wd: (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7, off: isSunday(date) || holidays.has(date), holiday: holidays.has(date) }));
   const rows = await mapLimited(people, 6, async (p) => {
-    const pay = await payForStaff(p, month, { settings, holidays, today, lines, history });
+    const pay = await payForStaff(p, month, { settings, holidays, today, lines, history, assignments });
     const canMark = who.canMark(p.id);
     return {
       id: p.id, name: p.name, position: p.position, kind: p.kind, reports_to: p.reports_to, active: p.active, start_date: p.start_date, end_date: p.end_date,

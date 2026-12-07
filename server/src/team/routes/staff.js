@@ -11,6 +11,7 @@ import { yerevanToday } from "../../utils/yerevanDate.js";
 import { isRealBirthday } from "../birthdays.js";
 import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines, onPayrollOf, commissionPartsOf } from "../../money/payroll.js";
 import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf, setClaimNotDuplicate } from "../staffAudit.js";
+import { assignmentsOf, giveChannel, changeAssignment } from "../staffAssignments.js";
 import { checkDayKind, writeDayMark, isRealDay, DAY_RULE_ERRORS, applyBulkMarks, buildTimesheet, timesheetWorkbook, MAX_BULK_MARKS } from "../staffTimesheet.js";
 
 export const staffRouter = Router();
@@ -62,14 +63,12 @@ const markBlock = (user, scope, id) => (canMarkFor(user, scope, id) ? null : sco
 // Owner, 2026-12-06: and nobody is on the list of a month before they started or after they left.
 const payrollPeople = (scope, month) => scope.rows.filter((r) => scope.ids.has(r.id) && onPayrollOf(r, month));
 
-// A percentage needs to know what it is counted from: chosen directions, or "all of them" said explicitly. An empty list used to mean the
-// whole company (owner, 2026-12-06).
-const needsChannels = (p) => p.commission_basis && p.commission_basis !== "none" && !p.commission_all_channels && !(p.commission_channels ?? []).length;
-// One meaning per row: a list of directions, or "all" -- never both (a list saved by an older app next to the "all" flag would be wiped
-// by the next save of the form, and the person paid from the whole company). The list wins when it is the thing being saved.
-function oneScope(v, row = {}) {
-  if (v.commission_channels?.length) v.commission_all_channels = false;
-  else if (v.commission_all_channels === true && (row.commission_channels?.length || v.commission_channels !== undefined)) v.commission_channels = null;
+// A percentage needs to know what it is counted from: the person's directions (staff_assignments), or "all of them" said explicitly. An
+// empty list used to mean the whole company (owner, 2026-12-06). A NEW person has no directions yet: they are added right after.
+async function needsChannels(db, p) {
+  if (!p.commission_basis || p.commission_basis === "none" || p.commission_all_channels) return false;
+  const { rows } = await db.query("SELECT 1 FROM staff_assignments WHERE staff_id = $1 AND channel_code IS NOT NULL LIMIT 1", [p.id]);
+  return !rows.length;
 }
 // The day stored when a person is switched off without an end date: today, never before the start date.
 const leftOn = (p) => [yerevanToday(), p.start_date ?? ""].sort().at(-1);
@@ -96,11 +95,10 @@ function cleanPerson(b, { partial = false } = {}) {
   if (has("paid_dayoffs_per_month")) { v.paid_dayoffs_per_month = Math.round(Number(b.paid_dayoffs_per_month)); if (!(v.paid_dayoffs_per_month >= 0 && v.paid_dayoffs_per_month <= 31)) return err("Bad day-off allowance"); }
   if (has("commission_basis")) { if (!BASES.includes(b.commission_basis)) return err("Unknown commission basis"); v.commission_basis = b.commission_basis; }
   if (has("commission_pct")) { v.commission_pct = Number(b.commission_pct); if (!(v.commission_pct >= 0 && v.commission_pct <= 100)) return err("Commission % must be 0-100"); }
-  for (const k of ["commission_channels", "commission_excluded"]) {
-    if (has(k)) {
-      const list = (Array.isArray(b[k]) ? b[k] : String(b[k] ?? "").split(",")).map((x) => String(x).trim()).filter(Boolean).slice(0, 30);
-      v[k] = k === "commission_channels" && !list.length ? null : list;
-    }
+  // commission_channels is not read any more: a person's directions are staff_assignments rows (an older app still sends the old list)
+  if (has("commission_excluded")) {
+    const list = (Array.isArray(b.commission_excluded) ? b.commission_excluded : String(b.commission_excluded ?? "").split(",")).map((x) => String(x).trim()).filter(Boolean).slice(0, 30);
+    v.commission_excluded = list;
   }
   if (has("commission_all_channels")) v.commission_all_channels = b.commission_all_channels === true;
   for (const k of ["start_date", "end_date"]) if (has(k)) { if (b[k] && !DATE.test(b[k])) return err("Bad date"); v[k] = b[k] || null; }
@@ -193,8 +191,6 @@ staffRouter.post("/people", async (req, res) => {
   const c = cleanPerson(req.body ?? {});
   if (c.error) return res.status(400).json({ error: c.error });
   const v = c.value;
-  oneScope(v);
-  if (needsChannels(v)) return res.status(400).json({ error: NEEDS_CHANNELS, code: "needs_channels" });
   // a person added as "not working" has left: the day is stored, so the months they worked keep them
   if (v.active === false && !v.end_date) v.end_date = leftOn(v);
   try {
@@ -235,9 +231,8 @@ staffRouter.put("/people/:id", async (req, res) => {
     const found = await inTransaction(async (db) => {
       const { rows } = await db.query(`SELECT ${PERSON_COLS} FROM staff_members WHERE id = $1 FOR UPDATE`, [id]);
       if (!rows[0]) return false;
-      oneScope(v, rows[0]);
       const merged = { ...rows[0], ...v };
-      if (needsChannels(merged)) return "needs_channels";
+      if (await needsChannels(db, merged)) return "needs_channels";
       // switched off without an end date: the day is stored (today), so the person stays on the months they worked and leaves the later ones
       if (merged.active === false && !merged.end_date) v.end_date = leftOn(merged);
       // working again: an end date that has passed and was not changed in this save would keep them unpaid and off the next months' lists
@@ -277,6 +272,52 @@ staffRouter.delete("/people/:id", async (req, res) => {
   found ? res.json({ ok: true }) : res.status(404).json({ error: "Not found" });
 });
 
+// ---- whose direction it is (staffAssignments.js) -------------------------------------------------------------------------------------
+// The person's directions with their dates. Whoever may see the person's pay sees them: they say what the % is counted from.
+staffRouter.get("/people/:id/assignments", async (req, res) => {
+  const id = Number(req.params.id);
+  const scope = await scopeOf(req.user);
+  if (!scope.ids.has(id)) return res.status(403).json({ error: "Not allowed" });
+  res.json({ rows: await assignmentsOf([id]) });
+});
+
+const ASSIGN_ERRORS = {
+  unknown_channel: [400, "Unknown direction"],
+  already: [409, "The person already has this direction on these days"],
+  bad_date: [400, "Bad date"],
+  not_found: [404, "Not found"],
+};
+const assignError = (res, code) => res.status(ASSIGN_ERRORS[code][0]).json({ error: ASSIGN_ERRORS[code][1], code });
+
+// Give a direction from a day on. Somebody else has it then -> 409 { code: "taken", taken: [...] } until the request says what to do:
+// mode "move" (theirs ends the day before) or "share" (both count).
+staffRouter.post("/people/:id/assignments", async (req, res) => {
+  if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const id = Number(req.params.id);
+  const out = await inTransaction(async (db) => {
+    const { rows } = await db.query("SELECT id, name FROM staff_members WHERE id = $1 FOR UPDATE", [id]);
+    if (!rows[0]) return { error: "not_found" };
+    return giveChannel(db, { staff: rows[0], channel: req.body?.channel_code, from: req.body?.from_date, mode: req.body?.mode, actor: req.user });
+  });
+  if (out.error) return assignError(res, out.error);
+  if (out.taken) return res.status(409).json({ error: "Somebody else has this direction on these days", code: "taken", taken: out.taken });
+  res.status(201).json({ id: out.id });
+});
+
+// The last day of a row ({ to_date } -- null = still theirs), or the row removed (DELETE: it was a mistake).
+staffRouter.put("/assignments/:id", async (req, res) => {
+  if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const to = req.body?.to_date === null || req.body?.to_date === "" ? null : req.body?.to_date;
+  if (to === undefined) return assignError(res, "bad_date");
+  const out = await inTransaction((db) => changeAssignment(db, Number(req.params.id), { to, actor: req.user }));
+  out.error ? assignError(res, out.error) : res.json({ ok: true });
+});
+staffRouter.delete("/assignments/:id", async (req, res) => {
+  if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const out = await inTransaction((db) => changeAssignment(db, Number(req.params.id), { remove: true, actor: req.user }));
+  out.error ? assignError(res, out.error) : res.json({ ok: true });
+});
+
 // ---- payroll ---------------------------------------------------------------------------------------------------------------------
 // One month for everybody the user may see: the list the Payroll tab shows.
 staffRouter.get("/payroll", async (req, res) => {
@@ -286,11 +327,12 @@ staffRouter.get("/payroll", async (req, res) => {
   const [settings, holidays, lines] = await Promise.all([getStaffSettings(), holidaysOf(month), salaryLines()]);
   const today = yerevanToday();
   const people = payrollPeople(scope, month);
-  const history = await payHistoryOf(people.map((p) => p.id)); // everybody's pay terms in one query
+  // everybody's pay terms and directions in one query each
+  const [history, assignments] = await Promise.all([payHistoryOf(people.map((p) => p.id)), assignmentsOf(people.map((p) => p.id))]);
   const rows = [];
   for (const p of people) {
-    const pay = await payForStaff(p, month, { settings, holidays, today, lines, history });
-    const { days, items, payment_lines, ...rest } = pay; // the list shows the sums; one person's screen has the lines
+    const pay = await payForStaff(p, month, { settings, holidays, today, lines, history, assignments });
+    const { days, items, payment_lines, channels, ...rest } = pay; // the list shows the sums; one person's screen has the lines
     rows.push({ id: p.id, name: p.name, position: p.position, kind: p.kind, reports_to: p.reports_to, active: p.active, end_date: p.end_date, ...rest });
   }
   const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
