@@ -399,7 +399,8 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
     const overlay = openSheet(`
       <h2>${p ? t("st_edit_person") : t("st_add_person")}</h2>
       <form id="st-form" class="st-form">
-        <label>${t("st_name")}<input name="name" required value="${escapeHtml(v.name)}" /></label>
+        <label>${t("st_name")}<input name="name" required value="${escapeHtml(v.name)}" ${v.user_id ? "readonly" : ""} /></label>
+        <p class="muted st-small" id="st-name-hint" ${v.user_id ? "" : "hidden"}>${t("st_name_from_login")}</p>
         <label>${t("st_position")}<input name="position" required value="${escapeHtml(v.position)}" /></label>
         <p class="muted st-small">${t("st_position_hint")}</p>
         <label>${t("st_pay_keys")}<input name="pay_keys" value="${escapeHtml((v.pay_keys ?? []).join(", "))}" /></label>
@@ -465,6 +466,13 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
     });
     // the directions matter only with a percentage; "all" replaces the list
     const form = overlay.querySelector("#st-form");
+    // a person with a login carries the login's name (typed once, in Admin)
+    form.elements.user_id.addEventListener("change", (e) => {
+      const linked = e.target.value !== "";
+      form.elements.name.readOnly = linked;
+      overlay.querySelector("#st-name-hint").hidden = !linked;
+      if (linked) form.elements.name.value = e.target.selectedOptions[0].textContent;
+    });
     const paintChannels = () => {
       const none = form.elements.commission_basis.value === "none";
       const all = form.elements.commission_all_channels.checked;

@@ -333,6 +333,7 @@ export async function renderTeamSection(container) {
           <button type="button" class="chip chip-active" data-mode="paused">${t("offboard_mode_pause")}</button>
           <button type="button" class="chip" data-mode="offboarded">${t("offboard_mode_left")}</button>
         </div>
+        <p class="muted">${t("offboard_staff_hint")}</p>
         <div class="offboard-holds"><strong>${t("offboard_holds")}</strong><ul>${holds}</ul></div>
         ${
           info.customers_total > 0
@@ -649,6 +650,7 @@ export async function renderTeamSection(container) {
           <label id="new-user-position-field">${t("sales_channel")}
             <select name="position">${salesChannelOptionsHtml("")}</select>
           </label>
+          <p class="muted" id="new-user-staff-hint">${t("new_user_staff_hint")}</p>
           <p class="form-error" id="new-user-error" hidden></p>
           <div class="sheet-actions">
             <button type="button" class="btn" id="cancel-add-user">${t("cancel")}</button>
@@ -669,6 +671,7 @@ export async function renderTeamSection(container) {
 
     function togglePositionField() {
       positionField.hidden = roleSelect.value !== "sales_manager";
+      overlay.querySelector("#new-user-staff-hint").hidden = roleSelect.value !== "sales_manager";
     }
     roleSelect.addEventListener("change", togglePositionField);
     togglePositionField();

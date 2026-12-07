@@ -41,7 +41,7 @@ understands without explanation. One point or small group per PR; tick the box a
 - [x] 6. Individual clients can be given to another rep from a date; a client rule beats the channel rule.
 - [x] 7. One channel or client belongs to one rep at a time: giving it to someone else closes the previous one on that date, with
       a warning before saving.
-- [ ] 8. One person, two linked sides: Admin = login and access, Staff = pay. A new sales rep login creates the staff record;
+- [x] 8. One person, two linked sides: Admin = login and access, Staff = pay. A new sales rep login creates the staff record;
       deactivating sets the end date; the name is entered once.
 
 ### C. Pay rules
@@ -87,3 +87,7 @@ understands without explanation. One point or small group per PR; tick the box a
   payments and sales count for the person named on it (by the day of the money), and for nobody through the direction.
   The client row takes the money from the direction only while its person can earn it that day (works here, has a %, is not an
   "all channels" person); giving a client out of somebody's direction asks first, by name, and is written in their History.
+- 2026-12-07, point 8, APP 1.635.0: `server/src/team/staffLink.js`. A new sales rep login (or a login made a sales rep) gets its
+  Staff record (salary 0, no %, start today); pausing / offboarding the login sets the person's last working day, switching it
+  back on clears it; a linked person carries the login's name (read-only in Staff). Names that already differed are left as
+  they are until the login is renamed or relinked (the salary rows are matched by them).

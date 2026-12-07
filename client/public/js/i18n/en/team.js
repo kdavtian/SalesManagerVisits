@@ -409,6 +409,7 @@ export const enTeam = {
     st_pay_keys: "Other spellings in Cashflow (comma separated)",
     st_kind: "Type",
     st_login: "App login",
+    st_name_from_login: "The name comes from the app login: change it in Admin, Team.",
     st_login_none: "No login",
     st_reports_to: "Reports to",
     st_reports_none: "Nobody (top)",

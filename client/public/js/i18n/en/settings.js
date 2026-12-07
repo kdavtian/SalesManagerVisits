@@ -324,6 +324,8 @@ export const enSettings = {
     client_error_log_empty: "No client errors recorded yet.",
     checkin_radius_help: "Sales managers must stand within this many meters of the customer to check in; management is never limited. Off = nobody is refused (the distance is still recorded).",
     team_management: "Team management",
+    new_user_staff_hint: "A Staff record is made for this person too: set the pay in Staff.",
+    offboard_staff_hint: "In Staff, today becomes this person's last working day.",
     add_team_member: "Add team member",
     temp_password: "Temporary password",
     create_account: "Create account",

@@ -406,6 +406,7 @@ export const hyTeam = {
     st_pay_keys: "Այլ գրելաձևեր Դրամական հոսքում (ստորակետով)",
     st_kind: "Տեսակ",
     st_login: "Մուտք հավելված",
+    st_name_from_login: "Անունը գալիս է հավելվածի մուտքից. փոխեք Ադմին, Թիմ բաժնում։",
     st_login_none: "Առանց մուտքի",
     st_reports_to: "Ենթարկվում է",
     st_reports_none: "Ոչ մեկին (վերին)",

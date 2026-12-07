@@ -19,7 +19,7 @@ test.before(async () => {
   ceo = await createUser("ceo");
   accountant = await createUser("accountant", { name: "ITest Audit Accountant" });
   director = await createUser("sales_director");
-  repUser = await createUser("sales_manager");
+  repUser = await createUser("sales_manager", { name: "ITest Audit Rep" });
   for (const [k, u] of Object.entries({ admin, ceo, accountant, director, rep: repUser })) cookies[k] = await loginAs(u.email);
   const { rows: [t] } = await pool.query(
     `INSERT INTO bonus_challenge_templates (title, type, audience_mode, audience_roles, recurrence, validation_grace_days) VALUES ('ITest audit challenge', 'single_metric', 'selected_roles', ARRAY['sales_manager'], 'once', 1) RETURNING id`

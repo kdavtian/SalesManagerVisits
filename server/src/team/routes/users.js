@@ -9,6 +9,8 @@ import { isTestUser, previewPurge, purgeUser } from "../userPurge.js";
 import { handOverTasks } from "../taskHandover.js";
 import { ensureRepDesk } from "../../money/payments2/desks.js";
 import { CASH_IN_HAND_SQL } from "../../money/cashCustody.js";
+import { staffForLogin, loginStatusToStaff, loginNameToStaff } from "../staffLink.js";
+import { inTransaction } from "../staffAudit.js";
 
 // Every sales rep has a cash desk of his own (owner, 2026-11-02): made when he is created or becomes a rep. A failure here must not undo
 // the account itself -- the desk can still be made from Bank & cash desks.
@@ -17,6 +19,17 @@ async function giveRepDesk(userId) {
     await ensureRepDesk(pool, userId);
   } catch (err) {
     console.error("[users] cash desk for a new rep", err.message);
+  }
+}
+
+// A sales rep's login brings its Staff record (team/staffLink.js). Like the desk: a failure here must not undo the account -- the person
+// can still be added in Staff by hand.
+async function giveStaffRecord(user, actor) {
+  try {
+    return await inTransaction((db) => staffForLogin(db, user, actor));
+  } catch (err) {
+    console.error("[users] staff record for a new rep", err.message);
+    return null;
   }
 }
 
@@ -118,6 +131,8 @@ usersRouter.patch("/:id", async (req, res) => {
       params
     );
     if (!rows[0]) return res.status(404).json({ error: "User not found" });
+    // the name is typed once: the linked Staff person carries it too
+    if (req.body?.name !== undefined) await loginNameToStaff(pool, rows[0].id, rows[0].name);
     res.json(rows[0]);
   } catch (err) {
     if (err.code === "23505") {
@@ -153,7 +168,8 @@ usersRouter.post("/", async (req, res) => {
       [String(email).toLowerCase(), passwordHash, name, picked.role, picked.role_title, position || null]
     );
     await giveRepDesk(rows[0].id);
-    res.status(201).json(rows[0]);
+    const staffId = await giveStaffRecord(rows[0], req.user);
+    res.status(201).json({ ...rows[0], staff_id: staffId });
   } catch (err) {
     if (err.code === "23505") {
       return res.status(409).json({ error: "A user with that email already exists" });
@@ -263,8 +279,10 @@ usersRouter.post("/:id/status", async (req, res) => {
       [userId, status, status === "active" ? null : cleanNote, req.user.id]
     );
     if (status !== "active") await client.query("DELETE FROM push_subscriptions WHERE user_id = $1", [userId]);
+    // the linked Staff person stops on that day / works again (team/staffLink.js), saved together with the login's status
+    const staff = await loginStatusToStaff(client, userId, status, req.user);
     await client.query("COMMIT");
-    res.json({ user: rows[0], moved_customers: movedCustomers, moved_tasks: movedTasks });
+    res.json({ user: rows[0], moved_customers: movedCustomers, moved_tasks: movedTasks, staff });
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
@@ -296,6 +314,7 @@ usersRouter.patch("/:id/role", async (req, res) => {
   );
   if (!rows[0]) return res.status(404).json({ error: "User not found" });
   await giveRepDesk(rows[0].id);
+  await giveStaffRecord(rows[0], req.user);
   res.json(rows[0]);
 });
 
