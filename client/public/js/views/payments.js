@@ -874,8 +874,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
           ${p.history
             .map(
               (h) => `
-            <div class="order-line-row">
-              <span class="order-line-meta">${formatDateTime(h.changed_at)} · ${escapeHtml(h.changed_by_name || "")}${h.reason ? ` · ${escapeHtml(h.reason)}` : ""}</span>
+            <div class="order-line-row pay-hist-row">
+              <span class="order-line-meta"><strong>${escapeHtml(paymentStepLabel(h))}</strong> · ${[formatDateTime(h.changed_at), h.changed_by_name ? escapeHtml(h.changed_by_name) : "", escapeHtml(paymentHistoryNote(h.reason))].filter(Boolean).join(" · ")}</span>
             </div>`
             )
             .join("")}
@@ -1432,4 +1432,28 @@ function enhancePayments(root) {
 
   const actions = toolbar.querySelector(":scope > .activity-search-actions");
   installClearButton(input, toolbar, actions);
+}
+
+// A payment's history in the reader's language (owner, 2026-12-07; same as the order timeline): each step says what happened (Submitted,
+// Approved, Rejected, back to waiting), then when, who, and a note. The server writes its own notes in English: the known ones are
+// translated, a note that only repeats the step is left out, and a person's own words (why it was rejected or reopened) stay as typed.
+function paymentStepLabel(h) {
+  if (!h.old_status && h.new_status === "pending") return t("pay_hist_submitted");
+  if (h.old_status && h.new_status === "pending") return t("pay_hist_reopened");
+  return t(`payment_status_${h.new_status}`);
+}
+const PAY_HISTORY_SAME = new Set(["Submitted", "Approved"]);
+const PAY_HISTORY_PATTERNS = [
+  [/^From ERP \(payment found in the workbook\)$/, "pay_hist_from_erp"],
+  [/^Cash handoff #(\d+) confirmed$/, "pay_hist_handoff_confirmed"],
+  [/^Cash handoff #(\d+) recorded in the Excel \(Balance\)$/, "pay_hist_handoff_excel"],
+];
+function paymentHistoryNote(reason) {
+  const text = String(reason ?? "").trim();
+  if (!text || PAY_HISTORY_SAME.has(text)) return "";
+  for (const [re, key] of PAY_HISTORY_PATTERNS) {
+    const m = text.match(re);
+    if (m) return t(key).replace("{n}", () => m[1] ?? "");
+  }
+  return text;
 }

@@ -558,4 +558,10 @@ export const hyMoney = {
     xb_d_at_director: "այս գումարի հանձնումը սպասում է տնօրենի մոտ",
     xb_d_twin: "նույն գումարը արդեն գրանցվել է մոտակա օրը․ ստուգիր, կրկնություն չէ՞",
     xb_saved: "Պահպանված է",
+  // payment history steps (2026-12-07)
+    pay_hist_submitted: "Ուղարկվել է",
+    pay_hist_reopened: "Կրկին սպասում է հաստատման",
+    pay_hist_from_erp: "գտնվել է Excel-ում",
+    pay_hist_handoff_confirmed: "կանխիկի փոխանցում #{n}-ը հաստատվել է",
+    pay_hist_handoff_excel: "կանխիկի փոխանցում #{n}-ը գրանցվել է Excel-ում (Balance)",
 };
