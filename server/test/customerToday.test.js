@@ -8,12 +8,20 @@ const schedule = (over = {}) => ({ planned_today: false, visited_today: false, c
 
 test("overdue debt comes first, with the usual order size", () => {
   const a = todayAction({ ...overdueDebt, reorder_state: "late", usual_order_amd: 349500.4 }, schedule({ planned_today: true }));
-  assert.deepEqual(a, { kind: "collect", overdueAmd: 1076100, lateDays: 539, usualAmd: 349500 });
+  assert.deepEqual(a, { kind: "collect", byCall: false, overdueAmd: 1076100, lateDays: 539, usualAmd: 349500 });
 });
 
 test("a data error never asks to collect (no overdue amount is shown for it)", () => {
   const a = todayAction({ ...overdueDebt, erp_aging_bucket: "Data error - review", reorder_state: "due", reorder_days_since: 20, reorder_gap_days: 14 }, schedule());
   assert.equal(a.kind, "order");
+});
+
+test("the direction's debt mode: never chased (KF, CAS) = no collect; call (OEM, CVO, PCO, SM B2B) = by phone", () => {
+  assert.equal(todayAction({ ...overdueDebt, debt_mode: "none" }, schedule()), null);
+  assert.equal(todayAction({ ...overdueDebt, debt_mode: "none", reorder_state: "due" }, schedule()).kind, "order");
+  const call = todayAction({ ...overdueDebt, debt_mode: "call" }, schedule());
+  assert.equal(call.kind, "collect");
+  assert.equal(call.byCall, true);
 });
 
 test("debt not yet due is not an action", () => {

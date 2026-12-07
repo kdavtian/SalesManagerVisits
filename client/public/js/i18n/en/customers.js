@@ -304,6 +304,7 @@ export const enCustomers = {
   cd_debt_overdue_line: "Overdue {amount} · oldest {n} days",
   cd_today: "Today",
   cd_today_collect: "Collect the overdue debt",
+  cd_today_collect_call: "Call about the overdue debt",
   cd_today_order: "Take an order",
   cd_today_order_late: "Take an order, it is late",
   cd_today_last_order: "last order {n} days ago",

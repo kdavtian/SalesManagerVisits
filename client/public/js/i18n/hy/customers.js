@@ -304,6 +304,7 @@ export const hyCustomers = {
   cd_debt_overdue_line: "Ժամկետանց՝ {amount} · ամենահինը՝ {n} օր",
   cd_today: "Այսօր",
   cd_today_collect: "Գանձել ժամկետանց պարտքը",
+  cd_today_collect_call: "Զանգել ժամկետանց պարտքի համար",
   cd_today_order: "Վերցնել պատվեր",
   cd_today_order_late: "Վերցնել պատվեր, ուշանում է",
   cd_today_last_order: "վերջին պատվերը՝ {n} օր առաջ",

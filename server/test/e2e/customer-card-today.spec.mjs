@@ -16,18 +16,19 @@ test("customer card: the Today line says the one next action, or nothing", async
   const visit = await fixtures.createCustomer({ name: "Today visit", created_by: admin.id });
   const calm = await fixtures.createCustomer({ name: "Today nothing", created_by: admin.id });
   await pool.query("UPDATE customers SET credit_term_days = 30, visit_frequency_days = 7 WHERE id = ANY($1)", [[collect.id, order.id, visit.id, calm.id]]);
-  // collect: an invoice 539 days old (overdue) and three order days this year (the usual order = the middle one, 350,000)
+  // collect: an invoice 539 days old (overdue) and four order days this year (the usual order = their median, 350,000)
   const { rows: [d] } = await pool.query(
     `SELECT ((now() AT TIME ZONE 'Asia/Yerevan')::date - 539)::text AS d539, ((now() AT TIME ZONE 'Asia/Yerevan')::date - 100)::text AS d100,
-            ((now() AT TIME ZONE 'Asia/Yerevan')::date - 60)::text AS d60, ((now() AT TIME ZONE 'Asia/Yerevan')::date - 20)::text AS d20`
+            ((now() AT TIME ZONE 'Asia/Yerevan')::date - 60)::text AS d60, ((now() AT TIME ZONE 'Asia/Yerevan')::date - 150)::text AS d150, ((now() AT TIME ZONE 'Asia/Yerevan')::date - 20)::text AS d20`
   );
   await pool.query(
     `INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, brand, product_name, size_l, qty, unit_price_amd, revenue_amd) VALUES
      ($1, $1 || 'A', $2, 'Castrol', 'GTX', '4', 10, 107610, 1076100), ($1, $1 || 'B', $3, 'Castrol', 'GTX', '4', 1, 300000, 300000),
-     ($1, $1 || 'C', $4, 'Castrol', 'GTX', '4', 1, 400000, 400000), ($1, $1 || 'D', $5, 'Castrol', 'GTX', '4', 1, 350000, 350000)`,
-    [debtId, d.d539, d.d100, d.d60, d.d20]
+     ($1, $1 || 'C', $4, 'Castrol', 'GTX', '4', 1, 400000, 400000), ($1, $1 || 'D', $5, 'Castrol', 'GTX', '4', 1, 350000, 350000),
+     ($1, $1 || 'E', $6, 'Castrol', 'GTX', '4', 1, 350000, 350000)`,
+    [debtId, d.d539, d.d100, d.d60, d.d20, d.d150]
   );
-  await pool.query("INSERT INTO erp_customer_data (erp_customer_id, debt_amd, synced_at) VALUES ($1, 2126100, now())", [debtId]);
+  await pool.query("INSERT INTO erp_customer_data (erp_customer_id, debt_amd, synced_at) VALUES ($1, 2476100, now())", [debtId]);
   // order: usually every 14 days, the last order 20 days ago -> due
   await pool.query("INSERT INTO customer_order_rhythm (erp_customer_id, last_order_date, order_days, median_gap_days) VALUES ($1, $2, 6, 14)", [orderId, d.d20]);
   // visit: every 7 days, last visited by the rep 20 days ago
@@ -95,6 +96,16 @@ test("customer card: the Today line says the one next action, or nothing", async
     await expect(today.locator(".cd-today-action")).toHaveText("Take an order");
     await today.click();
     await expect(page).toHaveURL(new RegExp(`#/orders/new/${order.id}`));
+    // a direction whose debt is asked by phone (OEM): call, not a check-in; one never chased (KF): no collect line at all
+    await pool.query("UPDATE customers SET sales_channel = 'OEM' WHERE id = $1", [collect.id]);
+    await open(collect);
+    await page.reload();
+    await expect(today).toHaveAttribute("data-today", "call", { timeout: 15000 });
+    await expect(today.locator(".cd-today-action")).toHaveText("Call about the overdue debt");
+    await pool.query("UPDATE customers SET sales_channel = 'KF' WHERE id = $1", [collect.id]);
+    await page.reload();
+    await expect(page.locator(".detail-facts-card")).toBeVisible({ timeout: 15000 });
+    await expect(today).toHaveCount(0, { timeout: 15000 });
   } finally {
     await pool.query("DELETE FROM erp_order_lines WHERE erp_customer_id = $1", [debtId]);
     await pool.query("DELETE FROM erp_customer_data WHERE erp_customer_id = $1", [debtId]);

@@ -1,5 +1,6 @@
 // Customer card > the "Today" line under the heading (owner, 2026-12-07, plan G): the action from customerToday.js, its key facts as short
-// bullets after it (they wrap as bullets on a narrow phone). A tap starts the action: the check-in (collect, visit) or a new order.
+// bullets after it (they wrap as bullets on a narrow phone). A tap starts the action: the check-in (collect, visit), the phone call (a
+// "call" direction's debt) or a new order.
 import { escapeHtml, formatAmd } from "../../util.js";
 import { t } from "../../i18n.js";
 import { todayAction } from "../../customerToday.js";
@@ -12,7 +13,7 @@ export function todayLineHtml(customer, visitSchedule) {
   let text = "";
   const facts = [];
   if (action.kind === "collect") {
-    text = t("cd_today_collect");
+    text = t(action.byCall ? "cd_today_collect_call" : "cd_today_collect");
   } else if (action.kind === "order") {
     text = t(action.late ? "cd_today_order_late" : "cd_today_order");
     if (action.daysSince > 0) facts.push(fill("cd_today_last_order", { n: action.daysSince }));
@@ -23,13 +24,14 @@ export function todayLineHtml(customer, visitSchedule) {
   }
   // the usual size of an order: the one fact the card says nowhere else
   if (action.usualAmd) facts.push(fill("cd_today_usual", { amount: formatAmd(action.usualAmd >= 10000 ? Math.round(action.usualAmd / 1000) * 1000 : action.usualAmd) }));
-  return `<button type="button" class="cd-today cd-today-${action.kind}" data-today="${action.kind}">
+  const kind = action.kind === "collect" && action.byCall ? "call" : action.kind;
+  return `<button type="button" class="cd-today cd-today-${action.kind}" data-today="${kind}">
       <span class="cd-today-label">${escapeHtml(t("cd_today"))}</span>
       <span class="cd-today-body"><strong class="cd-today-action">${escapeHtml(text)}</strong>${facts.map((f) => `<span class="cd-today-fact">${escapeHtml(f)}</span>`).join("")}</span>
     </button>`;
 }
 
-// handlers: { collect(), order(), visit() }
+// handlers: { collect(), call(), order(), visit() }
 export function bindTodayLine(container, handlers) {
   const btn = container.querySelector("[data-today]");
   btn?.addEventListener("click", () => handlers[btn.dataset.today]?.());

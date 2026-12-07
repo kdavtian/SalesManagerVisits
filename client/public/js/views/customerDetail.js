@@ -313,9 +313,10 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
     unpaid: () => openOrdersSheet(customer),
     visit: () => container.querySelector("#checkin-btn")?.click(),
   });
-  // the "Today" line starts its action: the payment is taken at the check-in, an order on the order screen
+  // the "Today" line starts its action: the payment is taken at the check-in (or asked by phone in a "call" direction), an order on the order screen
   bindTodayLine(container, {
     collect: () => navigate(`#/checkin/${customerId}`),
+    call: () => (customer.phone ? (location.href = `tel:${customer.phone}`) : openPaymentsReceivedSheet(customer)),
     visit: () => navigate(`#/checkin/${customerId}`),
     order: () => navigate(`#/orders/new/${customerId}`),
   });
