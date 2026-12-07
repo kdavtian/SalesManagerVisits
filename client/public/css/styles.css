@@ -10929,8 +10929,10 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
 .sheet-actions.od-actions { flex-wrap: wrap; gap: 8px; }
 .sheet-actions.od-actions > .btn { order: 0; flex: 1 1 calc(50% - 4px); min-height: 44px; font-size: inherit; }
 .sheet-actions.od-actions > .btn-primary { flex-basis: 100%; min-height: 48px; font-size: 1.02rem; }
-.od-confirm-wait { flex: 1 1 100%; margin: 0; padding: 10px 12px; border-radius: var(--radius); background: var(--bg-card-pressed); color: var(--text-dim); font-size: 0.92rem; }
+.od-confirm-wait { order: -2; flex: 1 1 100%; margin: 0; padding: 10px 12px; border-radius: var(--radius); background: var(--bg-card-pressed); color: var(--text-dim); font-size: 0.92rem; }
+/* the decision card and the "decide first" line stay above every button: a generic sheet rule lifts a lone main button to order -1 */
 .od-decide {
+  order: -3;
   flex: 1 1 100%;
   min-width: 0;
   padding: 12px 14px;

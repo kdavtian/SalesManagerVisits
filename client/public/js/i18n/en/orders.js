@@ -523,4 +523,7 @@ export const enOrders = {
     od_hist_from_erp: "From the Excel (order {n})",
     od_hist_linked_erp: "Linked by hand to Excel order {n}",
     od_hist_checkin_delivered: "Delivered, reported at visit #{n}",
+    od_confirm_wait_price_other: "The price change waits for a director's decision; then the order can be approved.",
+    od_hist_recorded_excel_plain: "Recorded: found in the Excel",
+    od_hist_replaced_customer: "Changed by the customer (KAD OS), replaced by {n}",
 };

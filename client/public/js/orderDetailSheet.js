@@ -165,7 +165,7 @@ function cancelReasonHtml(order) {
 // The server writes each timeline step's note in English (order_status_history.reason). The known notes are shown in the reader's language;
 // a note that only repeats the step's own status ("Confirmed" on the Confirmed step) is left out; a person's own words (a rejection note,
 // a correction reason) stay as they were typed.
-const SAME_AS_STATUS = new Set(["Submitted", "Confirmed", "Packed", "Recorded"]);
+const SAME_AS_STATUS = new Set(["Submitted", "Confirmed", "Packed", "Recorded", "Recorded (the earlier Recorded tick)"]);
 const HISTORY_EXACT = {
   Created: "od_hist_created",
   "Created (KAD OS app)": "od_hist_created_app",
@@ -180,6 +180,7 @@ const HISTORY_EXACT = {
   "Delivery attempt failed -- back to packed": "od_hist_delivery_failed",
   "Recorded status removed": "od_hist_unrecorded",
   "Cancelled by the customer (KAD OS)": "od_hist_cancelled_customer",
+  "Recorded: found in the Excel": "od_hist_recorded_excel_plain",
 };
 const HISTORY_PATTERNS = [
   [/^Created \(replacement for return #(\d+)\)$/, "od_hist_created_replacement"],
@@ -189,6 +190,7 @@ const HISTORY_PATTERNS = [
   [/^From ERP \(order (.+) in the workbook\)$/, "od_hist_from_erp"],
   [/^Linked by hand to Excel order (.+)$/, "od_hist_linked_erp"],
   [/^Delivered - reported on check-in #(\d+)$/, "od_hist_checkin_delivered"],
+  [/^Changed by the customer \(KAD OS\) - replaced by (.+)$/, "od_hist_replaced_customer"],
 ];
 export function historyReasonText(reason) {
   const text = String(reason ?? "").trim();
@@ -199,7 +201,7 @@ export function historyReasonText(reason) {
   if (text.startsWith(byCustomer)) return `${t("od_hist_cancelled_customer")}: ${text.slice(byCustomer.length)}`;
   for (const [re, key] of HISTORY_PATTERNS) {
     const m = text.match(re);
-    if (m) return t(key).replace("{n}", m[1]);
+    if (m) return t(key).replace("{n}", () => m[1]);
   }
   return text;
 }
@@ -319,12 +321,14 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
     const canApproveCredit = canConfirmSubmittedOrders(state.user.role) && order.credit_status === "pending";
     // What still stands between this order and "Confirm" (the same checks as the server's PATCH): the text says what to decide first.
     const confirmBlock =
-      order.approval_status === "pending" ? "od_confirm_after_price" : order.approval_status === "rejected" ? "od_confirm_after_price_rejected"
+      order.approval_status === "pending" ? "od_confirm_after_price_PENDING" : order.approval_status === "rejected" ? "od_confirm_after_price_rejected"
         : order.credit_status === "pending" ? "od_confirm_after_credit" : order.credit_status === "rejected" ? "od_confirm_after_credit_rejected" : "";
     // Below net cost only the CEO / admin may approve (server: discountPolicy.js).
     const mayApprovePrice = canApproveDiscount && order.pricing_check?.can_approve_discount !== false;
     // one tap for both when the price change is the only thing left (owner, 2026-12-07)
     const canApproveBoth = mayApprovePrice && canConfirmSubmitted && !["pending", "rejected"].includes(order.credit_status);
+    // a pending price change this person cannot approve (the accountant; below net cost for a director): it waits for someone else
+    const waitKey = confirmBlock === "od_confirm_after_price_PENDING" ? (mayApprovePrice ? "od_confirm_after_price" : "od_confirm_wait_price_other") : confirmBlock;
 
     // "Price change waiting for you" (owner, 2026-12-07): what the rep asks for, in numbers, with the decision right under it.
     function decisionCardsHtml() {
@@ -339,11 +343,11 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
         const row = (label, value, cls = "") => `<div class="od-decide-row${cls}"><span>${escapeHtml(label)}</span>${value}</div>`;
         html += `<section class="od-decide" aria-label="${escapeHtml(t("od_price_waiting"))}">
           <h3 class="od-decide-title">${escapeHtml(t("od_price_waiting"))}</h3>
-          ${showsAmounts() ? `${row(t("req_subtotal"), `<span class="text-amount">${formatAmd(subtotal)}</span>`)}
-          ${row(t("req_discount"), `<strong class="od-decide-off text-amount">−${formatAmd(off)} (${pct}%)</strong>`)}
-          ${row(t("total"), `<strong class="text-amount">${formatAmd(total)}</strong>`, " od-decide-total")}` : ""}
+          ${showsAmounts() && off > 0 ? `${row(t("req_subtotal"), `<span class="text-amount">${formatAmd(subtotal)}</span>`)}
+          ${row(t("req_discount"), `<strong class="od-decide-off text-amount">−${formatAmd(off)} (${pct}%)</strong>`)}` : ""}
+          ${showsAmounts() ? row(t("total"), `<strong class="text-amount">${formatAmd(total)}</strong>`, off > 0 ? " od-decide-total" : "") : ""}
           ${margin != null ? row(t("req_margin"), `<strong class="${marginBad ? "od-decide-bad" : ""}">${margin}%</strong>`) : ""}
-          ${order.pricing_check?.below_cost ? `<p class="od-decide-warn" role="note">${escapeHtml(t("below_cost_warning"))}</p>` : ""}
+          ${order.pricing_check?.below_landing ? `<p class="od-decide-warn" role="note">⚠ ${escapeHtml(t("req_below_landing"))}</p>` : order.pricing_check?.below_cost ? `<p class="od-decide-warn" role="note">⚠ ${escapeHtml(t("below_cost_warning"))}</p>` : ""}
           <p class="od-decide-who">${escapeHtml(t("od_asked_by"))}${labelColon()}<strong>${escapeHtml(order.user_name || "")}</strong>${order.note ? `<br /><span class="od-decide-note">${escapeHtml(order.note)}</span>` : ""}</p>
           <div class="od-decide-acts">
             ${canApproveBoth ? `<button type="button" class="btn btn-primary od-decide-both" data-action="approve-both">${escapeHtml(t("od_approve_both"))}</button>` : ""}
@@ -416,11 +420,11 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
           : ""
       }
       ${
-        order.pricing_check && order.pricing_check.margin_pct !== null
+        order.pricing_check && order.pricing_check.margin_pct !== null && !canApproveDiscount
           ? `<p class="muted">${t("margin_label")}${labelColon()}${order.pricing_check.margin_pct}%</p>`
           : ""
       }
-      ${order.pricing_check?.below_cost ? `<p class="order-stock-warning order-stock-danger">${t("below_cost_warning")}</p>` : ""}
+      ${order.pricing_check?.below_cost && !canApproveDiscount ? `<p class="order-stock-warning order-stock-danger">${t("below_cost_warning")}</p>` : ""}
       ${showsAmounts() ? `<p class="order-detail-total"><span>${t("total")}${labelColon().trim()}</span> <span class="text-amount">${formatAmd(Number(order.total_amd))}</span></p>` : ""}
       ${returnSummaryHtml(order.returns_summary, { withAmounts: showsAmounts() })}
       ${order.credit_status === "pending" && !canApproveCredit ? `<p class="muted">${t("credit_status_pending_hint")}</p>` : ""}
@@ -526,7 +530,7 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
     // One order on every sheet (owner, 2026-12-07): the step forward first, then the paperwork, Edit, and the ways to stop the order last.
     const RANK = { "reorder-order": 1, "accounting-signed": 2, "link-erp": 2, "edit-order": 3, "correct-order": 3, "unconfirm-edit": 3, "reject-order": 4, "order-return": 5, "delete-order": 6 };
     buttons.sort((a, b) => (RANK[a.action] ?? 0) - (RANK[b.action] ?? 0));
-    const waitHint = canConfirmSubmitted && confirmBlock ? `<p class="od-confirm-wait" role="note">${escapeHtml(t(confirmBlock))}</p>` : "";
+    const waitHint = canConfirmSubmitted && confirmBlock ? `<p class="od-confirm-wait" role="note">${escapeHtml(t(waitKey))}</p>` : "";
     actionsEl.innerHTML = decisionCardsHtml() + waitHint + buttons
       .map(
         (b) =>
@@ -810,9 +814,18 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
             onChanged?.();
             renderView(await api.getOrder(orderId));
           } catch (err) {
-            errorEl.textContent = err.message;
-            errorEl.hidden = false;
-            actionsEl.querySelectorAll("button").forEach((b) => (b.disabled = false));
+            // someone else may have decided meanwhile: draw the order as it now is, then say why
+            try {
+              renderView(await api.getOrder(orderId));
+            } catch {
+              /* keep the current view */
+            }
+            const el = overlay.querySelector("#order-detail-error");
+            if (el) {
+              el.textContent = err.message;
+              el.hidden = false;
+            }
+            overlay.querySelectorAll("#order-detail-actions button").forEach((b) => (b.disabled = false));
           }
           return;
         }
@@ -833,11 +846,11 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
             if (priceDone) {
               notifyOrdersChanged();
               onChanged?.();
-              try {
-                renderView(await api.getOrder(orderId));
-              } catch {
-                /* keep the current view */
-              }
+            }
+            try {
+              renderView(await api.getOrder(orderId));
+            } catch {
+              /* keep the current view */
             }
             const el = overlay.querySelector("#order-detail-error");
             if (el) {

@@ -523,4 +523,7 @@ export const hyOrders = {
     od_hist_from_erp: "Excel-ից (պատվեր {n})",
     od_hist_linked_erp: "Ձեռքով կապվել է Excel պատվեր {n}-ին",
     od_hist_checkin_delivered: "Առաքվել է, նշվել է այց #{n}-ում",
+    od_confirm_wait_price_other: "Գնի փոփոխությունը սպասում է տնօրենի որոշմանը, հետո պատվերը կարելի է հաստատել։",
+    od_hist_recorded_excel_plain: "Հաշվառվել է՝ գտնվել է Excel-ում",
+    od_hist_replaced_customer: "Փոխել է հաճախորդը (KAD OS), փոխարինվել է {n}-ով",
 };

@@ -71,11 +71,20 @@ test("order sheet: price-change card, no Confirm before the decision, approve bo
   await shot("order-en-390");
 
   // 9: one tap approves the price change AND confirms the order (a second tap cannot double it: the buttons lock at once)
+  // count what the browser sends: one price approval and one confirm, even on a double tap
+  const sent = { approve: 0, patch: 0 };
+  page.on("request", (r) => {
+    const path = new URL(r.url()).pathname;
+    if (r.method() === "POST" && path === `/api/orders/${order.id}/approve-discount`) sent.approve++;
+    if (r.method() === "PATCH" && path === `/api/orders/${order.id}`) sent.patch++;
+  });
   const both = page.locator('[data-action="approve-both"]');
   await Promise.all([page.waitForResponse((r) => r.url().includes(`/orders/${order.id}`) && r.request().method() === "PATCH"), both.dblclick()]);
   await expect.poll(async () => (await pool.query("SELECT status, approval_status FROM orders WHERE id = $1", [order.id])).rows[0]).toEqual({ status: "confirmed", approval_status: "approved" });
   const confirms = await pool.query("SELECT count(*)::int AS n FROM order_status_history WHERE order_id = $1 AND new_status = 'confirmed'", [order.id]);
   expect(confirms.rows[0].n).toBe(1);
+  await page.waitForTimeout(500);
+  expect(sent).toEqual({ approve: 1, patch: 1 });
 });
 
 test("order sheet: the rep sees no decision buttons on their pending price change", async ({ page, fixtures }) => {
@@ -90,5 +99,20 @@ test("order sheet: the rep sees no decision buttons on their pending price chang
   await expect(page.locator("#order-detail-actions")).toBeVisible({ timeout: 15000 });
   await expect(page.locator(".od-decide")).toHaveCount(0);
   await expect(page.locator('[data-action="approve-discount"], [data-action="approve-both"], .od-confirm-wait')).toHaveCount(0);
+  await expect(page.locator('#order-detail-actions [data-status="confirmed"]')).toHaveCount(0);
+});
+
+test("order sheet: the accountant sees the price change waiting for a director, no decision buttons", async ({ page, fixtures }) => {
+  const accountant = await fixtures.createUser("accountant");
+  const rep = await fixtures.createUser("sales_manager");
+  const customer = await fixtures.createCustomer({ created_by: rep.id, erp_customer_id: `OA${Date.now()}` });
+  const product = await fixtures.createProduct({ unit_price_amd: 10000 });
+  const order = await fixtures.createOrder({ customer_id: customer.id, user_id: rep.id, status: "submitted", total_amd: 95000, discount_amd: 5000, approval_status: "pending", payment_method: "invoice", product, quantity: 10 });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loginViaUi(page, accountant.email);
+  await page.goto("/#/orders");
+  await page.locator(`[data-order-id="${order.id}"]`).first().click();
+  await expect(page.locator(".od-confirm-wait")).toContainText("director", { timeout: 15000 });
+  await expect(page.locator(".od-decide")).toHaveCount(0);
   await expect(page.locator('#order-detail-actions [data-status="confirmed"]')).toHaveCount(0);
 });
