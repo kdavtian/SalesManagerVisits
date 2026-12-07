@@ -13,6 +13,7 @@ export const PAY_FIELDS = [
   "commission_basis",
   "commission_pct",
   "commission_channels",
+  "commission_all_channels",
   "commission_excluded",
   "visit_based",
   "min_visit_pct",

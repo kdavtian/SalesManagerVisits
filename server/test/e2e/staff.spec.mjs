@@ -169,3 +169,66 @@ test("a person's month: the day-pay formula, and the Paid number opens into its 
     await pool.query("DELETE FROM cash_accounts WHERE id = ANY($1)", [[desk.id, bank.id]]);
   }
 });
+
+// Owner, 2026-12-06 (docs/staff-roadmap.md, step A): "when user record start date of sales rep 14/12/26, it still calculates % from cash
+// collected, even though it should start from only 14/12/26"; and an empty list of directions is no longer "the whole company".
+test("the % counts from the start date only, and says so; a % cannot be saved without directions or \"all\"", async ({ page, fixtures }) => {
+  const admin = await fixtures.createUser("admin");
+  const stamp = Date.now();
+  const channel = `E2E CH ${stamp}`;
+  const { rows: [cat] } = await pool.query("SELECT id FROM cash_categories WHERE lower(name) = 'oil order' LIMIT 1");
+  test.skip(!cat, "no Oil order category in this database");
+  const { rows: [desk] } = await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'cash') RETURNING id", [`E2E Desk ${stamp}`]);
+  try {
+    for (const [day, amount] of [["05", 400000], ["20", 1000000]]) {
+      await pool.query(
+        "INSERT INTO cash_entries (entry_date, amount, amount_amd, category_id, account_id, sales_rep, info, origin) VALUES ($1, $2, $2, $3, $4, $5, 'E2E window', 'manual')",
+        [`${month}-${day}`, amount, cat.id, desk.id, channel]
+      );
+    }
+    await pool.query(
+      "UPDATE staff_members SET commission_basis = 'collected', commission_pct = 2, commission_channels = $2, start_date = $3 WHERE id = $1",
+      [repId, [channel], `${month}-14`]
+    );
+    await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+    await loginViaUi(page, admin.email);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto("/#/dashboard");
+      await page.goto(`/#/staff/${repId}`);
+      await expect(page.locator(".st-cal")).toBeVisible({ timeout: 15000 });
+      const card = page.locator(".st-card").first();
+      await expect(card).toContainText("1,000,000"); // the money of the 20th only
+      await expect(card).toContainText("20,000"); // 2 % of it
+      await expect(card).not.toContainText("1,400,000");
+      await expect(card).toContainText("Հաշվվում է միայն 14 ");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+      if (process.env.STAFF_A_SHOTS) await page.screenshot({ path: `${process.env.STAFF_A_SHOTS}/window-hy-${width}.png`, fullPage: true });
+    }
+    // the form: with a %, either directions or "all"; an empty list is refused next to the button, in the person's language
+    await page.goto("/#/staff");
+    await page.locator('[data-tab="people"]').click();
+    await page.locator("[data-edit]", { hasText: "E2E Rep Aram" }).click();
+    const form = page.locator("#st-form");
+    await expect(form).toBeVisible();
+    await expect(form.locator('[name="commission_channels"]')).toBeVisible();
+    await form.locator('[name="commission_channels"]').fill("");
+    await form.locator('button[type="submit"]').click();
+    await expect(form).toContainText("Ընտրեք ուղղությունները");
+    if (process.env.STAFF_A_SHOTS) await page.screenshot({ path: `${process.env.STAFF_A_SHOTS}/form-refused-hy.png` });
+    await form.locator('[name="commission_all_channels"]').check();
+    await expect(form.locator('[name="commission_channels"]')).toBeHidden();
+    await form.locator('button[type="submit"]').click();
+    await expect(form).toBeHidden();
+    const { rows: [saved] } = await pool.query("SELECT commission_all_channels AS a, commission_channels AS c FROM staff_members WHERE id = $1", [repId]);
+    expect(saved).toEqual({ a: true, c: null });
+    // without a percentage the directions are not asked at all
+    await page.locator("[data-edit]", { hasText: "E2E Rep Aram" }).click();
+    await form.locator('[name="commission_basis"]').selectOption("none");
+    await expect(form.locator('[name="commission_all_channels"]')).toBeHidden();
+    await page.locator("#st-cancel").click();
+  } finally {
+    await pool.query("DELETE FROM cash_entries WHERE account_id = $1", [desk.id]);
+    await pool.query("DELETE FROM cash_accounts WHERE id = $1", [desk.id]);
+  }
+});

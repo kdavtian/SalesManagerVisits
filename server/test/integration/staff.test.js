@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
-import { computeMonthPay, monthBounds, parseSalaryInfo, salaryKeyMatches, normalizeStaffSettings } from "../../src/money/payroll.js";
+import { computeMonthPay, commissionWindow, onPayrollOf, monthBounds, parseSalaryInfo, salaryKeyMatches, normalizeStaffSettings } from "../../src/money/payroll.js";
 
 const REP = { fixed_salary_amd: 200000, visit_based: true, min_visit_pct: null, paid_dayoffs_per_month: 0, commission_basis: "none", commission_pct: 0 };
 // October 2026: 31 days, 4 Sundays (4, 11, 18, 25) -> 27 working days (the owner's example: 200,000 / 27 = 7,407)
@@ -78,6 +78,21 @@ test("people who are not visit-based are paid every working day; commission, pre
   // start / end dates keep days outside the employment out
   const joined = computeMonthPay({ ...office, start_date: "2026-10-16" }, OCT, { today: "2026-10-31" });
   assert.ok(joined.paid_days < 27 && joined.days[0].state === "outside");
+  // the days the % is counted for (owner, 2026-12-06)
+  assert.deepEqual(commissionWindow({}, OCT), { from: "2026-10-01", to: "2026-10-31", whole: true });
+  assert.deepEqual(commissionWindow({ start_date: "2026-10-14", end_date: "2026-10-20" }, OCT), { from: "2026-10-14", to: "2026-10-20", whole: false });
+  assert.deepEqual(commissionWindow({ start_date: "2026-09-01", end_date: "2026-12-31" }, OCT), { from: "2026-10-01", to: "2026-10-31", whole: true });
+  assert.equal(commissionWindow({ start_date: "2026-11-01" }, OCT), null);
+  assert.equal(commissionWindow({ end_date: "2026-09-30" }, OCT), null);
+  // who is on a month's list: only those who worked in it; a person switched off needs the day they left
+  assert.equal(onPayrollOf({ active: true, start_date: "2026-11-01" }, OCT), false);
+  assert.equal(onPayrollOf({ active: true, start_date: "2026-10-31" }, OCT), true);
+  assert.equal(onPayrollOf({ active: true, end_date: "2026-09-30" }, OCT), false);
+  assert.equal(onPayrollOf({ active: false, end_date: "2026-10-01" }, OCT), true);
+  assert.equal(onPayrollOf({ active: false, end_date: null }, OCT), false);
+  // a visit-based person without a login: said out loud
+  assert.equal(computeMonthPay({ ...REP, user_id: null }, OCT, { today: "2026-10-31" }).visits_unknown, true);
+  assert.equal(computeMonthPay({ ...REP, user_id: 7 }, OCT, { today: "2026-10-31" }).visits_unknown, false);
 });
 
 // ---- through the API ---------------------------------------------------------------------------------------------------------------------
@@ -295,7 +310,7 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   // what the base is made of, direction by direction (owner, 2026-12-05): the parts add up to the base
   assert.deepEqual(rep.commission.parts.map((c) => c.channel), ["SM YVN"]);
   assert.equal(rep.commission.parts[0].amd, rep.commission.base_amd);
-  await api("admin", `/people/${ids.boss}`, "PUT", { commission_basis: "collected", commission_pct: 2, commission_channels: [], commission_excluded: ["KF", "CAS"] });
+  await api("admin", `/people/${ids.boss}`, "PUT", { commission_basis: "collected", commission_pct: 2, commission_channels: [], commission_all_channels: true, commission_excluded: ["KF", "CAS"] });
   const withKf = (await api("director", `/people/${ids.boss}/pay?month=2026-10`)).data;
   await pool.query("DELETE FROM cash_entries WHERE info = 'ITest Pos' AND sales_rep = 'KF'");
   const noKf = (await api("director", `/people/${ids.boss}/pay?month=2026-10`)).data;
@@ -304,6 +319,62 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   assert.ok(withKf.commission.parts.find((c) => c.channel === "SM Shirak").amd >= 700000);
   assert.equal(withKf.commission.parts.reduce((sum, c) => sum + c.amd, 0), withKf.commission.base_amd);
   assert.ok(noKf.commission.base_amd >= 2200000);
+
+  // Owner, 2026-12-06: the % counts only from the start date to the end date. The rep's money is on the 15th (1,500,000).
+  const full = rep.commission.base_amd;
+  const payOf = async () => (await api("rep", `/people/${ids.rep}/pay?month=2026-10`)).data;
+  const dates = (start, end) => pool.query("UPDATE staff_members SET start_date = $2, end_date = $3 WHERE id = $1", [ids.rep, start, end]);
+  const { rows: [was] } = await pool.query("SELECT start_date::text AS s, end_date::text AS e FROM staff_members WHERE id = $1", [ids.rep]);
+  await put("SM YVN", 300000); // the 15th too
+  await pool.query("UPDATE cash_entries SET entry_date = '2026-10-05' WHERE info = 'ITest Pos' AND amount = 300000");
+  assert.equal((await payOf()).commission.base_amd, full + 300000, "no dates: the whole month");
+  assert.equal((await payOf()).commission.from, null);
+  await dates("2026-10-14", null);
+  let late = await payOf();
+  assert.equal(late.commission.base_amd, full, "started on the 14th: the money of the 5th is not theirs");
+  assert.deepEqual([late.commission.from, late.commission.to], ["2026-10-14", "2026-10-31"]);
+  assert.equal(late.commission.parts.reduce((sum, c) => sum + c.amd, 0), late.commission.base_amd, "the parts follow the same days");
+  await dates("2026-10-15", null);
+  assert.equal((await payOf()).commission.base_amd, full, "the start day itself counts");
+  await dates("2026-10-16", null);
+  assert.equal((await payOf()).commission.base_amd, 0);
+  await dates(null, "2026-10-10");
+  late = await payOf();
+  assert.equal(late.commission.base_amd, 300000, "left on the 10th: only the money up to that day");
+  assert.deepEqual([late.commission.from, late.commission.to], ["2026-10-01", "2026-10-10"]);
+  await dates("2026-11-03", null);
+  late = await payOf();
+  assert.equal(late.commission.base_amd, 0, "a month before the start date: nothing");
+  assert.equal(late.commission.outside, true);
+  assert.equal(late.commission.amount, 0);
+  assert.equal(late.day_pay, 0, "and no day of it is paid");
+  // ... and the person is not on that month's Payroll list, while on the start month's they are
+  assert.ok(!(await api("admin", "/payroll?month=2026-10")).data.rows.some((r) => r.id === ids.rep));
+  assert.ok((await api("admin", "/payroll?month=2026-11")).data.rows.some((r) => r.id === ids.rep));
+  await dates(was.s, was.e);
+
+  // Owner, 2026-12-06: an empty list is not "the whole company". Saving a % with nothing chosen is refused; "all" is said explicitly.
+  const blank = await api("admin", `/people/${ids.rep}`, "PUT", { commission_channels: [] });
+  assert.equal(blank.status, 400);
+  assert.equal(blank.data.code, "needs_channels");
+  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_channels: [], commission_all_channels: true })).status, 200);
+  assert.ok((await payOf()).commission.base_amd >= full + 300000 + 700000, "all directions, said explicitly");
+  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: false })).status, 400, "switching all off needs a list");
+  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: false, commission_channels: [" sm yvn "] })).status, 200);
+  assert.equal((await payOf()).commission.base_amd, full + 300000, "spaces and letter case around a direction do not matter");
+  // a row left without a choice (cannot be saved from the form any more) counts nothing and says so
+  await pool.query("UPDATE staff_members SET commission_channels = NULL WHERE id = $1", [ids.rep]);
+  const none = await payOf();
+  assert.equal(none.commission.base_amd, 0);
+  assert.equal(none.commission.no_channels, true);
+  assert.deepEqual(none.commission.parts, []);
+  await pool.query("UPDATE staff_members SET commission_channels = '{SM YVN}' WHERE id = $1", [ids.rep]);
+  // switching a person off without an end date stores the day (today), so the months they worked keep them
+  assert.equal((await api("admin", `/people/${ids.rep2}`, "PUT", { active: false, end_date: null })).status, 200);
+  const { rows: [left] } = await pool.query("SELECT end_date::text AS e FROM staff_members WHERE id = $1", [ids.rep2]);
+  assert.match(left.e, /^\d{4}-\d{2}-\d{2}$/);
+  assert.ok((await api("admin", `/payroll?month=${left.e.slice(0, 7)}`)).data.rows.some((r) => r.id === ids.rep2));
+  await pool.query("UPDATE staff_members SET active = true, end_date = NULL WHERE id = $1", [ids.rep2]);
   await pool.query("DELETE FROM cash_entries WHERE info = 'ITest Pos'");
   await pool.query("DELETE FROM cash_accounts WHERE name LIKE 'ITest Acc2%'");
 });

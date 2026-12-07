@@ -147,6 +147,10 @@ export function workedInMonth(s, month) {
   return (!s.start_date || s.start_date <= last) && (!s.end_date || s.end_date >= first);
 }
 
+// Is the person on the Payroll list of `month`? Only in the months they worked: not before the start date, not after the end date
+// (owner, 2026-12-06). A person switched off without an end date is on no list (the form now always stores the day they left).
+export const onPayrollOf = (s, month) => workedInMonth(s, month) && (s.active || !!s.end_date);
+
 // Salary rows of `month` that are linked to nobody: shown on Payroll so they can be linked to a person in one tap.
 export async function unmatchedSalaryLines(month, db = pool, lines = null) {
   return (lines ?? (await salaryLines(db)))
@@ -230,6 +234,7 @@ export function computeMonthPay(staff, month, ctx) {
   const round = (n) => Math.round(n);
   const dayPay = round(dailyRate * (paidDays + extraDays));
   const commissionBase = Number(ctx.commissionBase) || 0;
+  const window = commissionWindow(staff, month);
   const commission = staff.commission_basis !== "none" ? round((commissionBase * (Number(staff.commission_pct) || 0)) / 100) : 0;
   const sum = (kind) => (ctx.items ?? []).filter((i) => i.kind === kind).reduce((s, i) => s + Number(i.amount_amd), 0);
   const premiums = sum("premium");
@@ -256,7 +261,15 @@ export function computeMonthPay(staff, month, ctx) {
     // what is already earned today, and what the month can still reach if every remaining day is paid
     day_pay_to_date: round(dailyRate * (paidDaysToDate + extraDaysToDate)),
     day_pay_max: round(dailyRate * (paidDays + extraDays + futureDays)),
-    commission: { basis: staff.commission_basis, pct: Number(staff.commission_pct) || 0, base_amd: round(commissionBase), amount: commission },
+    // from / to: the days counted, when the person started or left inside the month (null = the whole month); outside: no day counts;
+    // no_channels: nothing is chosen to count, so the base is 0 until somebody picks the directions or "all"
+    commission: {
+      basis: staff.commission_basis, pct: Number(staff.commission_pct) || 0, base_amd: round(commissionBase), amount: commission,
+      from: window && !window.whole ? window.from : null, to: window && !window.whole ? window.to : null, outside: !window,
+      no_channels: staff.commission_basis !== "none" && !commissionScope(staff),
+    },
+    // the visit rule is on but no login is linked: the visits cannot be read, so every unmarked day counts as worked until a person marks it
+    visits_unknown: !!staff.visit_based && !staff.user_id,
     premiums,
     bonuses,
     deductions,
@@ -336,20 +349,42 @@ export async function visitsOf(userId, month, db = pool, today = yerevanToday(),
   return out;
 }
 
-// The commission base of one person for a month: money collected ("Oil order" cash in the ledger) or sales (order lines), by channel.
+// The days of `month` a person's percentage is counted for: only while they work here (owner, 2026-12-06: a rep who started on the 14th
+// was paid the % of the money collected from the 1st). null = no day of the month is inside the start / end dates.
+export function commissionWindow(staff, month) {
+  const b = monthBounds(month);
+  const day = (v) => (v ? String(v).slice(0, 10) : null);
+  const start = day(staff.start_date);
+  const end = day(staff.end_date);
+  const from = start && start > b.start ? start : b.start;
+  const to = end && end < b.end ? end : b.end;
+  return from > to ? null : { from, to, whole: from === b.start && to === b.end };
+}
+
+// Which directions count for the person: { channels: null } = every direction, said explicitly (commission_all_channels); a list = only
+// those; null = nothing is chosen, so nothing counts (owner, 2026-12-06: an empty list used to mean the whole company, silently).
+function commissionScope(staff) {
+  const list = (staff.commission_channels ?? []).map((c) => String(c).trim().toLowerCase()).filter(Boolean);
+  if (!list.length && staff.commission_all_channels !== true) return null;
+  return { channels: list.length ? list : null, excluded: (staff.commission_excluded ?? []).map((c) => String(c).trim().toLowerCase()) };
+}
+
+// The commission base of one person for a month: money collected ("Oil order" cash in the ledger) or sales (order lines), by channel,
+// on the days of the month the person works here (commissionWindow).
 export async function commissionBaseOf(staff, month, db = pool) {
   if (staff.commission_basis === "none") return 0;
-  const b = monthBounds(month);
-  const channels = staff.commission_channels?.length ? staff.commission_channels.map((c) => c.toLowerCase()) : null;
-  const excluded = (staff.commission_excluded ?? []).map((c) => c.toLowerCase());
+  const b = commissionWindow(staff, month);
+  const scope = commissionScope(staff);
+  if (!b || !scope) return 0;
+  const { channels, excluded } = scope;
   if (staff.commission_basis === "collected") {
     const { rows } = await db.query(
       `SELECT COALESCE(SUM(e.amount_amd), 0)::float8 AS base
        FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id
        WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2
-         AND ($3::text[] IS NULL OR lower(e.sales_rep) = ANY($3))
-         AND NOT (lower(COALESCE(e.sales_rep, '')) = ANY($4))`,
-      [b.start, b.end, channels, excluded]
+         AND ($3::text[] IS NULL OR lower(trim(COALESCE(e.sales_rep, ''))) = ANY($3))
+         AND NOT (lower(trim(COALESCE(e.sales_rep, ''))) = ANY($4))`,
+      [b.from, b.to, channels, excluded]
     );
     return rows[0].base;
   }
@@ -357,9 +392,9 @@ export async function commissionBaseOf(staff, month, db = pool) {
     `SELECT COALESCE(SUM(l.revenue_amd), 0)::float8 AS base
      FROM erp_order_lines l
      WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000'
-       AND ($3::text[] IS NULL OR lower(l.sales_rep) = ANY($3))
-       AND NOT (lower(COALESCE(l.sales_rep, '')) = ANY($4))`,
-    [b.start, b.end, channels, excluded]
+       AND ($3::text[] IS NULL OR lower(trim(COALESCE(l.sales_rep, ''))) = ANY($3))
+       AND NOT (lower(trim(COALESCE(l.sales_rep, ''))) = ANY($4))`,
+    [b.from, b.to, channels, excluded]
   );
   return rows[0].base;
 }
@@ -384,24 +419,25 @@ export async function paidOf(staff, month, db = pool, lines = null) {
 // same rows, filters and month as commissionBaseOf, so the parts add up to its number.
 export async function commissionPartsOf(staff, month, db = pool) {
   if (staff.commission_basis === "none") return [];
-  const b = monthBounds(month);
-  const channels = staff.commission_channels?.length ? staff.commission_channels.map((c) => c.toLowerCase()) : null;
-  const excluded = (staff.commission_excluded ?? []).map((c) => c.toLowerCase());
+  const b = commissionWindow(staff, month);
+  const scope = commissionScope(staff);
+  if (!b || !scope) return [];
+  const { channels, excluded } = scope;
   const { rows } = await db.query(
     staff.commission_basis === "collected"
       ? `SELECT max(trim(COALESCE(e.sales_rep, ''))) AS channel, SUM(e.amount_amd)::float8 AS amd
            FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id
           WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2
-            AND ($3::text[] IS NULL OR lower(e.sales_rep) = ANY($3))
-            AND NOT (lower(COALESCE(e.sales_rep, '')) = ANY($4))
+            AND ($3::text[] IS NULL OR lower(trim(COALESCE(e.sales_rep, ''))) = ANY($3))
+            AND NOT (lower(trim(COALESCE(e.sales_rep, ''))) = ANY($4))
           GROUP BY lower(trim(COALESCE(e.sales_rep, ''))) HAVING SUM(e.amount_amd) <> 0 ORDER BY 2 DESC, 1`
       : `SELECT max(trim(COALESCE(l.sales_rep, ''))) AS channel, SUM(l.revenue_amd)::float8 AS amd
            FROM erp_order_lines l
           WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000'
-            AND ($3::text[] IS NULL OR lower(l.sales_rep) = ANY($3))
-            AND NOT (lower(COALESCE(l.sales_rep, '')) = ANY($4))
+            AND ($3::text[] IS NULL OR lower(trim(COALESCE(l.sales_rep, ''))) = ANY($3))
+            AND NOT (lower(trim(COALESCE(l.sales_rep, ''))) = ANY($4))
           GROUP BY lower(trim(COALESCE(l.sales_rep, ''))) HAVING SUM(l.revenue_amd) <> 0 ORDER BY 2 DESC, 1`,
-    [b.start, b.end, channels, excluded]
+    [b.from, b.to, channels, excluded]
   );
   const parts = rows.map((r) => ({ channel: r.channel, amd: Math.round(r.amd) }));
   // each part is rounded to a dram; the leftover dram or two goes to the biggest one, so the list adds up to the base shown above it
