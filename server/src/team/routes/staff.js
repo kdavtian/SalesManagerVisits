@@ -9,7 +9,7 @@ import { seesAllStaff, canManageStaff, canSetStaffRules, seesCompanyStructure, s
 import { recordPayTerms, payHistoryOf, allowedEffectiveMonth, withTermsOf } from "../../money/salaryHistory.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { isRealBirthday } from "../birthdays.js";
-import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines, workedInMonth, commissionPartsOf } from "../../money/payroll.js";
+import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines, onPayrollOf, commissionPartsOf } from "../../money/payroll.js";
 import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf, setClaimNotDuplicate } from "../staffAudit.js";
 import { checkDayKind, writeDayMark, isRealDay, DAY_RULE_ERRORS, applyBulkMarks, buildTimesheet, timesheetWorkbook, MAX_BULK_MARKS } from "../staffTimesheet.js";
 
@@ -22,7 +22,7 @@ const ITEM_KINDS = ["premium", "bonus", "deduction"];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const PERSON_COLS = `id, user_id, name, position, pay_keys, kind, reports_to, channel, fixed_salary_amd::float8 AS fixed_salary_amd, visit_based, min_visit_pct,
-  paid_dayoffs_per_month, commission_basis, commission_pct::float8 AS commission_pct, commission_channels, commission_excluded,
+  paid_dayoffs_per_month, commission_basis, commission_pct::float8 AS commission_pct, commission_channels, commission_all_channels, commission_excluded,
   start_date::text AS start_date, end_date::text AS end_date, active, note, birth_day, birth_month`;
 
 const monthOf = (q) => (monthBounds(q) ? q : yerevanToday().slice(0, 7));
@@ -59,7 +59,21 @@ const canMarkFor = (user, scope, id) => canMarkStaffDays(user.role, { isBossOf: 
 const markBlock = (user, scope, id) => (canMarkFor(user, scope, id) ? null : scope.self?.id === id ? "own" : "not_boss");
 // The people of a month's Payroll list (and of the team grid): those working now, plus whoever left but worked part of this month (owner,
 // 2026-12-02: a person who left disappeared from the month he was still paid for).
-const payrollPeople = (scope, month) => scope.rows.filter((r) => scope.ids.has(r.id) && (r.active || (r.end_date && workedInMonth(r, month))));
+// Owner, 2026-12-06: and nobody is on the list of a month before they started or after they left.
+const payrollPeople = (scope, month) => scope.rows.filter((r) => scope.ids.has(r.id) && onPayrollOf(r, month));
+
+// A percentage needs to know what it is counted from: chosen directions, or "all of them" said explicitly. An empty list used to mean the
+// whole company (owner, 2026-12-06).
+const needsChannels = (p) => p.commission_basis && p.commission_basis !== "none" && !p.commission_all_channels && !(p.commission_channels ?? []).length;
+// One meaning per row: a list of directions, or "all" -- never both (a list saved by an older app next to the "all" flag would be wiped
+// by the next save of the form, and the person paid from the whole company). The list wins when it is the thing being saved.
+function oneScope(v, row = {}) {
+  if (v.commission_channels?.length) v.commission_all_channels = false;
+  else if (v.commission_all_channels === true && (row.commission_channels?.length || v.commission_channels !== undefined)) v.commission_channels = null;
+}
+// The day stored when a person is switched off without an end date: today, never before the start date.
+const leftOn = (p) => [yerevanToday(), p.start_date ?? ""].sort().at(-1);
+const NEEDS_CHANNELS = "Choose the directions the percentage is counted from, or tick \"All directions\"";
 
 function cleanPerson(b, { partial = false } = {}) {
   const err = (m) => ({ error: m });
@@ -88,6 +102,7 @@ function cleanPerson(b, { partial = false } = {}) {
       v[k] = k === "commission_channels" && !list.length ? null : list;
     }
   }
+  if (has("commission_all_channels")) v.commission_all_channels = b.commission_all_channels === true;
   for (const k of ["start_date", "end_date"]) if (has(k)) { if (b[k] && !DATE.test(b[k])) return err("Bad date"); v[k] = b[k] || null; }
   if (has("birth_day") || has("birth_month")) {
     // a day and a month, both or none (the year is never stored: nobody's age is shown)
@@ -178,6 +193,10 @@ staffRouter.post("/people", async (req, res) => {
   const c = cleanPerson(req.body ?? {});
   if (c.error) return res.status(400).json({ error: c.error });
   const v = c.value;
+  oneScope(v);
+  if (needsChannels(v)) return res.status(400).json({ error: NEEDS_CHANNELS, code: "needs_channels" });
+  // a person added as "not working" has left: the day is stored, so the months they worked keep them
+  if (v.active === false && !v.end_date) v.end_date = leftOn(v);
   try {
     const keys = Object.keys(v);
     const id = await inTransaction(async (db) => {
@@ -205,8 +224,7 @@ staffRouter.put("/people/:id", async (req, res) => {
   if (c.error) return res.status(400).json({ error: c.error });
   const v = c.value;
   if (v.reports_to !== undefined && (await wouldCycle(id, v.reports_to))) return res.status(400).json({ error: "A person cannot report to themselves or to someone below them" });
-  const keys = Object.keys(v);
-  if (!keys.length) return res.status(400).json({ error: "Nothing to change" });
+  if (!Object.keys(v).length) return res.status(400).json({ error: "Nothing to change" });
   // from which month a new salary / commission % applies: this month (default) or the one before (owner review, 2026-12-02)
   let effectiveFrom;
   if (req.body?.effective_from !== undefined && req.body?.effective_from !== null && req.body?.effective_from !== "") {
@@ -217,6 +235,14 @@ staffRouter.put("/people/:id", async (req, res) => {
     const found = await inTransaction(async (db) => {
       const { rows } = await db.query(`SELECT ${PERSON_COLS} FROM staff_members WHERE id = $1 FOR UPDATE`, [id]);
       if (!rows[0]) return false;
+      oneScope(v, rows[0]);
+      const merged = { ...rows[0], ...v };
+      if (needsChannels(merged)) return "needs_channels";
+      // switched off without an end date: the day is stored (today), so the person stays on the months they worked and leaves the later ones
+      if (merged.active === false && !merged.end_date) v.end_date = leftOn(merged);
+      // working again: an end date that has passed and was not changed in this save would keep them unpaid and off the next months' lists
+      if (rows[0].active === false && merged.active === true && merged.end_date && merged.end_date === rows[0].end_date && merged.end_date <= yerevanToday()) v.end_date = null;
+      const keys = Object.keys(v);
       await db.query(`UPDATE staff_members SET ${keys.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now() WHERE id = $${keys.length + 1}`, [...keys.map((k) => v[k]), id]);
       const diff = payDiff(rows[0], v);
       // a new salary / commission % applies from this month (or the chosen month before) on; earlier months keep theirs (owner, 2026-12-02).
@@ -228,6 +254,7 @@ staffRouter.put("/people/:id", async (req, res) => {
       if (diff) await logStaffChange(db, { staffId: id, staffName: v.name ?? rows[0].name, action: "pay_settings_changed", ...diff, reason: req.body?.reason, actor: req.user });
       return true;
     });
+    if (found === "needs_channels") return res.status(400).json({ error: NEEDS_CHANNELS, code: "needs_channels" });
     if (!found) return res.status(404).json({ error: "Not found" });
     res.json({ ok: true });
   } catch (err) {
