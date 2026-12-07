@@ -443,6 +443,8 @@ export const enTeam = {
     st_chk_from: "From",
     st_chk_admin_right: "{who} is right: give in Staff",
     st_chk_no_person: "{who} has no Staff person with this login: link the login in Staff first, or Staff stays right.",
+    st_chk_admin_holds: "{who} already has this channel in Staff, but {top} has it too and ranks higher (role): Staff names {top}. To change that, end {top}'s row in their Channels & clients.",
+    st_chk_admin_finishes: "Lines you leave as they are: Staff is right. The admin finishes the check.",
     st_chk_done: "Given in Staff",
     st_chk_all_agree: "Nothing differs.",
     st_chk_finish_hint: "Lines you leave as they are: Staff is right.",

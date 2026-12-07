@@ -63,9 +63,9 @@ async function readFields(body, { partial, currentManagerId = undefined }) {
     out.owner_role = body.owner_role;
   }
   // once the Staff list leads, the owner is set there (channelOwners.js): the same value sent back with another change is left out, a
-  // different one is refused
+  // different one is refused; a new direction just gets none (an older app sends one)
   const staffSetsOwner = has("manager_user_id") && (await staffLeads());
-  if (staffSetsOwner && (body.manager_user_id ?? null) !== (currentManagerId ?? null)) throw new Invalid(STAFF_LEADS, "staff_leads");
+  if (staffSetsOwner && currentManagerId !== undefined && (body.manager_user_id ?? null) !== (currentManagerId ?? null)) throw new Invalid(STAFF_LEADS, "staff_leads");
   if (has("manager_user_id") && !staffSetsOwner) {
     if (body.manager_user_id === null) out.manager_user_id = null;
     // the manager the direction already has is kept as it is, even when that person was paused / left meanwhile (renaming or changing a rule

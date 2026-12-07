@@ -326,6 +326,8 @@ usersRouter.patch("/:id/role", async (req, res) => {
   if (!rows[0]) return res.status(404).json({ error: "User not found" });
   await giveRepDesk(rows[0].id);
   await giveStaffRecord(rows[0], req.user);
+  // the owner of a shared channel is the highest role: a new role can change it (channelOwners.js)
+  await afterSync(await syncChannelOwners(pool));
   res.json(rows[0]);
 });
 

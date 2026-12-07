@@ -71,6 +71,12 @@ export async function channelCheck(db = pool, today = yerevanToday()) {
   const lead = await staffLeads(db);
   const owners = await ownersToday(db, today);
   const held = await repChannelsToday(db, today);
+  const { rows: holding } = await db.query(
+    `SELECT DISTINCT a.staff_id, lower(a.channel_code) AS code FROM staff_assignments a
+      WHERE a.channel_code IS NOT NULL AND a.from_date <= $1 AND (a.to_date IS NULL OR a.to_date >= $1)`,
+    [today]
+  );
+  const holds = new Set(holding.map((h) => `${h.staff_id}|${h.code}`));
   const { rows: channels } = await db.query(
     `SELECT c.id, c.code, c.name, c.manager_user_id, u.name AS manager_name, s.id AS manager_staff_id
        FROM sales_channels c LEFT JOIN users u ON u.id = c.manager_user_id LEFT JOIN staff_members s ON s.user_id = c.manager_user_id
@@ -85,6 +91,8 @@ export async function channelCheck(db = pool, today = yerevanToday()) {
       admin: c.manager_user_id ? { id: c.manager_user_id, name: c.manager_name } : null,
       staff: staff ? { id: staff.user_id, name: staff.name, staff_id: staff.staff_id } : null,
       admin_staff_id: c.manager_staff_id ?? null,
+      // the Admin person has it in Staff too, but somebody ranked higher (role) also has it: Staff names that person
+      admin_holds: c.manager_staff_id != null && holds.has(`${c.manager_staff_id}|${c.code.toLowerCase()}`),
     });
   }
   const { rows: reps } = await db.query("SELECT id, name, position FROM users WHERE role = 'sales_manager' AND status = 'active' ORDER BY name");
@@ -107,6 +115,9 @@ function positionFor(position, codes) {
 /** Writes the channel owners and the reps' "Sales channel" from the Staff list (only when Staff leads). Run in the caller's transaction or alone. */
 export async function syncChannelOwners(db = pool, today = yerevanToday(), { force = false } = {}) {
   if (!force && !(await staffLeads(db))) return { channels: 0, logins: 0 };
+  // one sync at a time (a save and the hourly job): the second waits, then reads what the first committed, so the last write is right.
+  // Held until the caller's transaction ends; alone (pool), only for this statement, which is why the job runs in a transaction.
+  await db.query("SELECT pg_advisory_xact_lock(7240501)");
   const check = await channelCheck(db, today);
   for (const c of check.channels) {
     await db.query("UPDATE sales_channels SET manager_user_id = $2, updated_at = now() WHERE id = $1", [c.id, c.staff?.id ?? null]);
@@ -122,7 +133,18 @@ export async function afterSync(done) {
 
 /** The hourly job: a row that starts or ends today changes the owner without anybody saving anything. */
 export async function syncChannelOwnersJob() {
-  const done = await syncChannelOwners(pool);
+  const client = await pool.connect();
+  let done;
+  try {
+    await client.query("BEGIN");
+    done = await syncChannelOwners(client);
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
   await afterSync(done);
   return done;
 }

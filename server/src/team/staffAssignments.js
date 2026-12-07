@@ -46,10 +46,11 @@ const logged = (a, name = a.customer_name) => (kindOf(a) === "client" ? { client
  * Gives a direction (channel) or one client (customer = its ERP id) to a person from a day on. Run inside the caller's transaction.
  * A client row beats the direction rows: that client's payments and sales count for the person named on it, whoever has the direction.
  * mode: undefined = ask when somebody else has it then; "move" = theirs ends the day before; "share" = both count.
+ * replace (with "move"): only that Staff person's rows end, anybody else's (a manager sharing it) stay (0 = nobody's).
  * -> { id } | { error: "unknown_channel" | "unknown_customer" | "already" | "bad_date" } | { taken: [{ staff_id, name, from_date, to_date }], through? }
  *    (through: nobody has the client by name, but these people have its direction and lose the client's money from that day)
  */
-export async function giveAssignment(db, { staff, channel, customer, from, mode, actor }) {
+export async function giveAssignment(db, { staff, channel, customer, from, mode, replace, actor }) {
   if (!isDay(from)) return { error: "bad_date" };
   const kind = customer != null && customer !== "" ? "client" : "channel";
   // the direction's (the client's) own row is locked first: two people giving the same one at once go one after the other, so the
@@ -94,7 +95,8 @@ export async function giveAssignment(db, { staff, channel, customer, from, mode,
     }
   }
   if (mode === "move") {
-    for (const a of live) {
+    const ending = replace != null ? live.filter((a) => a.staff_id === Number(replace)) : live;
+    for (const a of ending) {
       // a row that only starts on or after the day is not theirs any more at all; an earlier one ends the day before
       if (a.from_date >= from) await db.query("DELETE FROM staff_assignments WHERE id = $1", [a.id]);
       else await db.query("UPDATE staff_assignments SET to_date = $2 WHERE id = $1", [a.id, dayBefore(from)]);

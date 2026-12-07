@@ -418,8 +418,9 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         ${check.channels.map((c) => `<div class="st-chk-row" data-chk="${c.id}">
             <div class="st-chk-name"><strong>${escapeHtml(c.code)}</strong>${c.name && c.name !== c.code ? ` <small class="muted">${escapeHtml(c.name)}</small>` : ""}</div>
             <div class="st-chk-sides"><span>${t("st_chk_admin")}: ${who(c.admin)}</span><span>${t("st_chk_staff")}: <strong>${who(c.staff)}</strong></span></div>
-            ${c.admin && c.admin_staff_id ? `<div class="st-chk-acts"><label class="st-small">${t("st_chk_from")}<input type="date" class="st-chk-from" value="${today}" /></label>
-              <button type="button" class="btn btn-sm" data-admin-right="${c.id}" data-staff="${c.admin_staff_id}" data-code="${escapeHtml(c.code)}">${escapeHtml(fill("st_chk_admin_right", { who: c.admin.name }))}</button></div>`
+            ${c.admin && c.admin_holds ? `<p class="muted st-small">${escapeHtml(fill("st_chk_admin_holds", { who: c.admin.name, top: c.staff?.name ?? "" }))}</p>`
+              : c.admin && c.admin_staff_id ? `<div class="st-chk-acts"><label class="st-small">${t("st_chk_from")}<input type="date" class="st-chk-from" value="${today}" min="${today}" /></label>
+              <button type="button" class="btn btn-sm" data-admin-right="${c.id}" data-staff="${c.admin_staff_id}" data-replace="${c.staff?.staff_id ?? 0}" data-code="${escapeHtml(c.code)}">${escapeHtml(fill("st_chk_admin_right", { who: c.admin.name }))}</button></div>`
               : c.admin ? `<p class="muted st-small">${escapeHtml(fill("st_chk_no_person", { who: c.admin.name }))}</p>` : ""}
           </div>`).join("")}
         ${check.logins.map((u) => `<div class="st-chk-row">
@@ -429,22 +430,23 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         ${check.channels.length || check.logins.length ? "" : `<p class="st-small">${t("st_chk_all_agree")}</p>`}
       </div>
       <p class="form-error" id="st-chk-error" hidden></p>
-      <p class="muted st-small">${t("st_chk_finish_hint")}</p>
+      <p class="muted st-small">${t(check.can_finish ? "st_chk_finish_hint" : "st_chk_admin_finishes")}</p>
       <div class="sheet-actions">
         <button type="button" class="btn" id="st-chk-close">${t("cancel")}</button>
-        <button type="button" class="btn btn-primary" id="st-chk-finish">${t("st_chk_finish")}</button>
+        ${check.can_finish ? `<button type="button" class="btn btn-primary" id="st-chk-finish">${t("st_chk_finish")}</button>` : ""}
       </div>`);
     const errEl = overlay.querySelector("#st-chk-error");
     const fail = (err) => ((errEl.textContent = err.message), (errEl.hidden = false));
     overlay.querySelector("#st-chk-close").addEventListener("click", () => overlay.remove());
-    // the Admin owner is right: the channel is given to that person in Staff from the day chosen (the Staff person loses it then)
+    // the Admin owner is right: the channel is given to that person in Staff from the day chosen, today or later (the person Staff names loses it then)
     overlay.querySelectorAll("[data-admin-right]").forEach((b) =>
       b.addEventListener("click", async () => {
         errEl.hidden = true;
         b.disabled = true;
         try {
           const from = b.closest(".st-chk-row").querySelector(".st-chk-from").value;
-          await api.giveStaffChannel(Number(b.dataset.staff), { channel_code: b.dataset.code, from_date: from, mode: "move" });
+          // only the person Staff names loses it; a manager who shares it keeps theirs
+          await api.giveStaffChannel(Number(b.dataset.staff), { channel_code: b.dataset.code, from_date: from < today ? today : from, mode: "move", replace_staff_id: Number(b.dataset.replace) });
           const row = b.closest(".st-chk-row");
           row.querySelector(".st-chk-acts").innerHTML = `<p class="st-small">✓ ${escapeHtml(t("st_chk_done"))}</p>`;
         } catch (err) {
@@ -455,7 +457,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
     );
     // finished: a second tap confirms (from now on every place reads the Staff list)
     const finish = overlay.querySelector("#st-chk-finish");
-    finish.addEventListener("click", async () => {
+    finish?.addEventListener("click", async () => {
       if (!finish.dataset.sure) {
         finish.dataset.sure = "1";
         finish.textContent = t("st_chk_finish_sure");

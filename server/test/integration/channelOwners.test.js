@@ -38,7 +38,7 @@ test.after(async () => {
   await pool.query("UPDATE app_settings SET staff_channels_lead = false, staff_channels_lead_at = NULL, staff_channels_lead_by = NULL WHERE id = 1");
   await pool.query("DELETE FROM staff_assignments WHERE staff_id = ANY($1)", [Object.values(people)]);
   await pool.query("DELETE FROM staff_members WHERE id = ANY($1)", [Object.values(people)]);
-  await pool.query("DELETE FROM sales_channels WHERE code = ANY($1)", [[CH, CH2]]);
+  await pool.query("DELETE FROM sales_channels WHERE code = ANY($1)", [[CH, CH2, `ITCO3 ${stamp}`]]);
   await cleanupAll();
   await stopTestServer();
 });
@@ -57,6 +57,11 @@ test("the check lists what differs; finishing makes Admin follow Staff, and the 
   const line = check.channels.find((c) => c.code === CH);
   assert.deepEqual({ admin: line.admin.id, staff: line.staff.id, admin_staff_id: line.admin_staff_id }, { admin: rep.id, staff: rep2.id, admin_staff_id: people.rep });
   assert.deepEqual(check.logins.find((u) => u.user_id === rep2.id), { user_id: rep2.id, name: rep2.name, position: rep2.position ?? null, becomes: CH });
+
+  // only the admin finishes it (a company-wide switch of who owns what); the accountant sees the check without the button
+  assert.equal(check.can_finish, false);
+  assert.equal((await call("accountant", "/api/staff/channel-check/finish", "POST", {})).status, 403);
+  assert.equal((await call("admin", "/api/staff/channel-lead")).data.lead, false);
 
   // finished: Admin follows Staff at once
   const done = await call("admin", "/api/staff/channel-check/finish", "POST", {});
@@ -89,4 +94,17 @@ test("the check lists what differs; finishing makes Admin follow Staff, and the 
   // the person who leaves no longer owns it
   assert.equal((await call("admin", `/api/staff/people/${people.rep}`, "PUT", { active: false })).status, 200);
   assert.equal(await ownerOf(CH), null);
+
+  // "X is right" from the check ends only the row of the person Staff names (replace_staff_id): 0 = nobody's, the left person's row stays
+  assert.equal((await call("admin", `/api/staff/people/${people.rep2}/assignments`, "POST", { channel_code: CH, from_date: yerevanToday(), mode: "move", replace_staff_id: 0 })).status, 201);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM staff_assignments WHERE staff_id = $1 AND channel_code = $2 AND to_date IS NULL", [people.rep, CH])).rows[0].n, 1);
+  assert.equal(await ownerOf(CH), rep2.id);
+  // the person deleted in Staff no longer owns it
+  assert.equal((await call("admin", `/api/staff/people/${people.rep2}`, "DELETE", {})).status, 200);
+  assert.equal(await ownerOf(CH), null);
+
+  // a new direction sent with an owner by an older app is made, without the owner
+  const made = await call("admin", "/api/sales-channels", "POST", { code: `ITCO3 ${stamp}`, name: `ITCO3 ${stamp}`, manager_user_id: rep.id });
+  assert.equal(made.status, 201);
+  assert.equal(await ownerOf(`ITCO3 ${stamp}`), null);
 });

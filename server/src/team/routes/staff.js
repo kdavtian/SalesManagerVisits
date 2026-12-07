@@ -284,8 +284,9 @@ staffRouter.delete("/people/:id", async (req, res) => {
     const { rows } = await db.query(`DELETE FROM staff_members WHERE id = $1 RETURNING ${PERSON_COLS}`, [id]);
     if (!rows[0]) return false;
     await logStaffChange(db, { staffId: id, staffName: rows[0].name, action: "person_deleted", before: { ...payFieldsOf(rows[0]), items }, reason: req.body?.reason, actor: req.user });
-    return true;
+    return { synced: await syncChannelOwners(db) }; // their channel rows went with them
   });
+  await afterSync(found?.synced);
   found ? res.json({ ok: true }) : res.status(404).json({ error: "Not found" });
 });
 
@@ -315,7 +316,7 @@ staffRouter.post("/people/:id/assignments", async (req, res) => {
   const out = await inTransaction(async (db) => {
     const { rows } = await db.query("SELECT id, name FROM staff_members WHERE id = $1 FOR UPDATE", [id]);
     if (!rows[0]) return { error: "not_found" };
-    const given = await giveAssignment(db, { staff: rows[0], channel: req.body?.channel_code, customer: req.body?.erp_customer_id, from: req.body?.from_date, mode: req.body?.mode, actor: req.user });
+    const given = await giveAssignment(db, { staff: rows[0], channel: req.body?.channel_code, customer: req.body?.erp_customer_id, from: req.body?.from_date, mode: req.body?.mode, replace: Number.isInteger(req.body?.replace_staff_id) ? req.body.replace_staff_id : undefined, actor: req.user });
     // the channel's owner and the rep's admin "Sales channel" follow the list (channelOwners.js), in the same transaction
     if (given.id) given.synced = await syncChannelOwners(db);
     return given;
@@ -360,11 +361,12 @@ staffRouter.get("/channel-lead", async (req, res) => {
 // "Sales channel" is not one of their Staff channels.
 staffRouter.get("/channel-check", async (req, res) => {
   if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
-  res.json(await channelCheck());
+  res.json({ ...(await channelCheck()), can_finish: req.user.role === "admin" });
 });
 // Finished: the Staff list leads from now on; the Admin fields are written from it at once.
 staffRouter.post("/channel-check/finish", async (req, res) => {
-  if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  // a company-wide switch of who owns what (cash hand-over, routes): only the admin, as setting an owner was before
+  if (req.user.role !== "admin") return res.status(403).json({ error: "Admin access required" });
   const done = await inTransaction((db) => startStaffLead(db, req.user));
   await afterSync(done);
   res.json({ ok: true, ...done });
