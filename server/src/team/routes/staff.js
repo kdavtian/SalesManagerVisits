@@ -12,6 +12,7 @@ import { isRealBirthday } from "../birthdays.js";
 import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines, onPayrollOf, commissionPartsOf } from "../../money/payroll.js";
 import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf, setClaimNotDuplicate } from "../staffAudit.js";
 import { assignmentsOf, giveAssignment, changeAssignment } from "../staffAssignments.js";
+import { loginName } from "../staffLink.js";
 import { checkDayKind, writeDayMark, isRealDay, DAY_RULE_ERRORS, applyBulkMarks, buildTimesheet, timesheetWorkbook, MAX_BULK_MARKS } from "../staffTimesheet.js";
 
 export const staffRouter = Router();
@@ -194,8 +195,10 @@ staffRouter.post("/people", async (req, res) => {
   // a person added as "not working" has left: the day is stored, so the months they worked keep them
   if (v.active === false && !v.end_date) v.end_date = leftOn(v);
   try {
-    const keys = Object.keys(v);
     const id = await inTransaction(async (db) => {
+      // a person with a login carries the login's name: it is typed once, in Admin
+      v.name = (await loginName(db, v.user_id)) ?? v.name;
+      const keys = Object.keys(v);
       const { rows } = await db.query(
         `INSERT INTO staff_members (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")}) RETURNING ${PERSON_COLS}`,
         keys.map((k) => v[k])
@@ -231,6 +234,12 @@ staffRouter.put("/people/:id", async (req, res) => {
     const found = await inTransaction(async (db) => {
       const { rows } = await db.query(`SELECT ${PERSON_COLS} FROM staff_members WHERE id = $1 FOR UPDATE`, [id]);
       if (!rows[0]) return false;
+      // a person with a login carries the login's name (typed once, in Admin): a name typed here is not taken, and a login linked in
+      // this save brings its name
+      if (v.user_id !== undefined ? v.user_id !== null : rows[0].user_id !== null) {
+        if (v.user_id !== undefined && v.user_id !== rows[0].user_id) v.name = (await loginName(db, v.user_id)) ?? v.name ?? rows[0].name;
+        else delete v.name;
+      }
       const merged = { ...rows[0], ...v };
       // refused only when THIS save makes a % with nothing to count from (switching the % on, or "all" off). A person already in that
       // state (their direction was moved to somebody else) must stay editable: the red note on their page says what is missing.
@@ -240,6 +249,7 @@ staffRouter.put("/people/:id", async (req, res) => {
       // working again: an end date that has passed and was not changed in this save would keep them unpaid and off the next months' lists
       if (rows[0].active === false && merged.active === true && merged.end_date && merged.end_date === rows[0].end_date && merged.end_date <= yerevanToday()) v.end_date = null;
       const keys = Object.keys(v);
+      if (!keys.length) return true;
       await db.query(`UPDATE staff_members SET ${keys.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now() WHERE id = $${keys.length + 1}`, [...keys.map((k) => v[k]), id]);
       const diff = payDiff(rows[0], v);
       // a new salary / commission % applies from this month (or the chosen month before) on; earlier months keep theirs (owner, 2026-12-02).

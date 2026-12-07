@@ -5,8 +5,10 @@
 import { pool } from "../db/pool.js";
 
 // The person's fields that change what they are paid: a change to any of them is logged. The login decides which visits and bonus claims
-// count, the position which Cashflow salary rows are theirs. Name, boss, notes and the birthday are not pay.
+// count, the position which Cashflow salary rows are theirs, and so can the name (a salary row is matched by it when no key does). Boss,
+// notes and the birthday are not pay.
 export const PAY_FIELDS = [
+  "name",
   "user_id",
   "position",
   "fixed_salary_amd",

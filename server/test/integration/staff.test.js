@@ -101,9 +101,9 @@ test.before(async () => {
   await startTestServer();
   admin = await createUser("admin");
   accountant = await createUser("accountant");
-  director = await createUser("sales_director");
-  repUser = await createUser("sales_manager");
-  repUser2 = await createUser("sales_manager");
+  director = await createUser("sales_director", { name: "ITest Director" }); // a person with a login carries the login's name
+  repUser = await createUser("sales_manager", { name: "ITest Rep" });
+  repUser2 = await createUser("sales_manager", { name: "ITest Rep Two" });
   stranger = await createUser("delivery_manager");
   for (const [k, u] of Object.entries({ admin, accountant, director, rep: repUser, rep2: repUser2, stranger })) cookies[k] = await loginAs(u.email);
 });

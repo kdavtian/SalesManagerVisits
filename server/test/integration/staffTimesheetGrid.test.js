@@ -25,9 +25,9 @@ test.before(async () => {
   await pool.query("DELETE FROM staff_members WHERE position LIKE 'GridIT%'");
   users.admin = await createUser("admin");
   users.accountant = await createUser("accountant", { name: "ITest GR Accountant" });
-  users.director = await createUser("sales_director");
-  users.rep = await createUser("sales_manager");
-  users.rep2 = await createUser("sales_manager");
+  users.director = await createUser("sales_director", { name: "ITest GR Director" }); // a person with a login carries the login's name
+  users.rep = await createUser("sales_manager", { name: "ITest GR Rep" });
+  users.rep2 = await createUser("sales_manager", { name: "ITest GR Rep Two" });
   for (const [k, u] of Object.entries(users)) cookies[k] = await loginAs(u.email);
   const mk = async (body) => {
     const r = await api("admin", "/people", "POST", { start_date: "2025-01-01", fixed_salary_amd: 270000, ...body });
@@ -259,7 +259,7 @@ test("only_unmarked never overwrites a mark made while the request runs; a plain
 
 test("confirm the not-checked days: each becomes what the automatic rule decided (worked / absent), pay does not change; a day marked meanwhile is not overwritten", async () => {
   // a visit-based rep with an approved plan of two customers on the 7th, none visited: below the plan, the rule does not pay that day
-  const u = await createUser("sales_manager");
+  const u = await createUser("sales_manager", { name: "ITest GR Visit Rep" });
   const vb = (await api("admin", "/people", "POST", { name: "ITest GR Visit Rep", position: "GridIT VB", kind: "rep", reports_to: ids.boss, user_id: u.id, start_date: "2025-01-01", fixed_salary_amd: 270000, visit_based: true })).data.id;
   const c1 = (await createCustomer({ created_by: u.id, assigned_manager_id: u.id })).id;
   const c2 = (await createCustomer({ created_by: u.id, assigned_manager_id: u.id })).id;

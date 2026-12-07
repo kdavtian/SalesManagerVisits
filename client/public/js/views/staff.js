@@ -35,7 +35,7 @@ const HIST_FIELD_KEY = {
   fixed_salary_amd: "st_fixed_salary", commission_basis: "st_commission_basis", commission_pct: "st_commission_pct", commission_channels: "st_commission_channels", commission_all_channels: "st_commission_all",
   commission_excluded: "st_commission_excluded", visit_based: "st_visit_based", min_visit_pct: "st_min_visit", paid_dayoffs_per_month: "st_dayoffs",
   pay_keys: "st_pay_keys", start_date: "st_start", end_date: "st_end", active: "st_active", user_id: "st_login", position: "st_position",
-  effective_from: "st_effective_from",
+  effective_from: "st_effective_from", name: "st_name",
 };
 const histField = (k) => (HIST_FIELD_KEY[k] ? t(HIST_FIELD_KEY[k]) : k);
 // a day mark in the history: its kind and note, or "—" (not marked)
@@ -399,7 +399,8 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
     const overlay = openSheet(`
       <h2>${p ? t("st_edit_person") : t("st_add_person")}</h2>
       <form id="st-form" class="st-form">
-        <label>${t("st_name")}<input name="name" required value="${escapeHtml(v.name)}" /></label>
+        <label>${t("st_name")}<input name="name" required value="${escapeHtml(v.name)}" ${v.user_id ? "readonly" : ""} /></label>
+        <p class="muted st-small" id="st-name-hint" ${v.user_id ? "" : "hidden"}>${t("st_name_from_login")}</p>
         <label>${t("st_position")}<input name="position" required value="${escapeHtml(v.position)}" /></label>
         <p class="muted st-small">${t("st_position_hint")}</p>
         <label>${t("st_pay_keys")}<input name="pay_keys" value="${escapeHtml((v.pay_keys ?? []).join(", "))}" /></label>
@@ -465,6 +466,13 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
     });
     // the directions matter only with a percentage; "all" replaces the list
     const form = overlay.querySelector("#st-form");
+    // a person with a login carries the login's name (typed once, in Admin)
+    form.elements.user_id.addEventListener("change", (e) => {
+      const linked = e.target.value !== "";
+      form.elements.name.readOnly = linked;
+      overlay.querySelector("#st-name-hint").hidden = !linked;
+      if (linked) form.elements.name.value = e.target.selectedOptions[0].textContent;
+    });
     const paintChannels = () => {
       const none = form.elements.commission_basis.value === "none";
       const all = form.elements.commission_all_channels.checked;
