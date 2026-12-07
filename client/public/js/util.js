@@ -475,6 +475,22 @@ export function subregionLabelHy(code) {
   return hasArmenianScript(code) ? DISTRICT_LABELS_EN[code] || placeLabel(code) : code;
 }
 
+// "Yerevan · Erebuni · Khaghagh Doni 5": the region and the district once, then the address without the parts that only repeat them
+// ("Երևան, Էրեբունի, Խաղաղ Դոնի 5" -> "Խաղաղ Դոնի 5"; owner, 2026-12-07, customer card plan E). Either script, any case.
+const COUNTRY_WORDS = ["armenia", "հայաստան", "republic of armenia", "հհ"];
+export function placeText(c) {
+  const region = c.region ? regionLabelHy(c.region) : "";
+  const sub = c.subregion ? subregionLabelHy(c.subregion) : "";
+  const norm = (v) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  const said = new Set([c.region, region, c.subregion, sub, REGION_LABELS_HY[c.region], YEREVAN_DISTRICT_LABELS_HY[c.subregion], ...COUNTRY_WORDS].filter(Boolean).map(norm));
+  const head = [region, norm(sub) === norm(region) ? "" : sub].filter(Boolean);
+  const rest = String(c.address ?? "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p && !said.has(norm(p)));
+  return [...head, rest.join(", ")].filter(Boolean).join(" · ");
+}
+
 // Best-effort match of a geocoder's free-text region/subregion guess
 // against the fixed lists above -- accent/case-insensitive substring match
 // in either direction, since OSM data can spell things a little differently

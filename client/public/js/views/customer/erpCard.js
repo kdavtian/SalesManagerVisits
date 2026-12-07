@@ -2,7 +2,6 @@
 // step 6).
 import { escapeHtml, formatAmd, formatDayMonth, labelColon, parseDateOnly } from "../../util.js";
 import { t } from "../../i18n.js";
-import { dueChipHtml } from "../../debtChip.js";
 import { icons } from "../../icons.js";
 
 export function renderErpCard(customer, erpOrders) {
@@ -63,10 +62,24 @@ export function renderErpCard(customer, erpOrders) {
     ]
       .filter(Boolean)
       .join(" · "),
-    // Days past (or until) the due date of the oldest unpaid invoice, credit term deducted.
-    debtChip: !isDataError && debt > 0 ? dueChipHtml(customer.debt_summary?.oldest_due_days) : "",
+    // The overdue part and the days of the oldest unpaid invoice (credit term deducted), right under the total: the one place the card
+    // says the debt (owner, 2026-12-07, plan A: it used to be three numbers in three places).
+    debtLine: !isDataError && debt > 0 ? debtDueLine(customer.debt_summary) : "",
     lastOrderDate,
   });
+}
+
+// "Overdue 1,076,100 · oldest 509 days" (red), or "Due in 12 days" while nothing is late yet.
+export function debtDueLine(summary) {
+  const days = summary?.oldest_due_days;
+  if (days == null) return "";
+  if (days > 0 && Number(summary.overdue_amd) > 0) {
+    const text = t("cd_debt_overdue_line").replace("{amount}", formatAmd(Number(summary.overdue_amd))).replace("{n}", days);
+    return `<span class="detail-stat-debtline is-late">${escapeHtml(text)}</span>`;
+  }
+  if (days > 0) return "";
+  const text = days === 0 ? t("debt_due_today") : `${t("debt_due_in_prefix")}${Math.abs(days)}${t("debt_days_suffix")}`;
+  return `<span class="detail-stat-debtline">${escapeHtml(text)}</span>`;
 }
 
 // "Excel 120,000 (+30,000 orders, −50,000 payments)": how far the Excel is behind the live debt (empty when it is not).
@@ -82,19 +95,20 @@ function liveGapText(live) {
 // the customer's orders, Outstanding debt -> payments received, Last order ->
 // that order's details, Last visit -> that visit's details (handlers are
 // attached in renderCustomerDetail through data-stat).
-export function statTilesHtml({ customer, salesThisMonth, debtText, debtDanger, debtSub = "", debtChip = "", lastOrderDate }) {
-  const tile = (stat, icon, value, label, { danger = false, sub = "", disabled = false, chip = "" } = {}) => `
-      <button type="button" class="detail-stat-tile detail-stat-tile-btn ${danger ? "detail-stat-danger" : ""}" data-stat="${stat}" ${disabled ? "disabled" : ""}>
-        ${chip ? `<span class="detail-stat-chip">${chip}</span>` : ""}
+export function statTilesHtml({ customer, salesThisMonth, debtText, debtDanger, debtSub = "", debtLine = "", lastOrderDate }) {
+  const tile = (stat, icon, value, label, { danger = false, sub = "", disabled = false, line = "", cls = "" } = {}) => `
+      <button type="button" class="detail-stat-tile detail-stat-tile-btn ${cls} ${danger ? "detail-stat-danger" : ""}" data-stat="${stat}" ${disabled ? "disabled" : ""}>
         <span class="detail-stat-icon">${icon}</span>
         <span class="detail-stat-value">${value}</span>
         <span class="detail-stat-label">${label}</span>
+        ${line}
         ${sub ? `<span class="detail-stat-sublabel">${sub}</span>` : ""}
       </button>`;
+  // the debt block first, across the whole width; the three small tiles under it (plan A + C: they fit a 320 px phone)
   return `
     <div class="detail-stat-grid">
+      ${tile("debt", icons.payment, debtText, t("outstanding_debt"), { cls: "detail-stat-tile-debt", danger: debtDanger, sub: [debtSub, lastPaymentLine(customer)].filter(Boolean).join("<br />"), line: debtLine })}
       ${tile("sales", icons.cart, formatAmd(salesThisMonth), t("sales_this_month"))}
-      ${tile("debt", icons.payment, debtText, t("outstanding_debt"), { danger: debtDanger, sub: [debtSub, lastPaymentLine(customer)].filter(Boolean).join("<br />"), chip: debtChip })}
       ${tile("last-order", icons.box, lastOrderDate ? escapeHtml(lastOrderDate) : "—", t("last_order"), { disabled: !lastOrderDate })}
       ${
         // A customer that is never visited (10001, 10002 ...: KF/CAS/CVO/PCO/OEM channels): "Last visit" means nothing there, so the tile shows
