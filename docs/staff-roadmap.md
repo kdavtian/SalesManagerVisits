@@ -30,7 +30,8 @@ understands without explanation. One point or small group per PR; tick the box a
 ### A. Fixes
 - [x] 1. The % counts only between the start date and the end date; nobody is on the Payroll list of a month they did not work.
 - [x] 2. An empty channel list no longer means "whole company": "All channels" is an explicit choice.
-- [x] 3. A person who left stays on the months they worked (the day they were switched off is stored as the end date). A
+- [x] 3. A person who left stays on the months they worked (from now on the day they are switched off is stored as the end date;
+      people switched off earlier without a date need it typed once). A
       visit-based person without a login shows a warning (softened: see Done log).
 
 ### B. One source of truth

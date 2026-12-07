@@ -281,7 +281,8 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         <strong>${escapeHtml(r.name)}</strong>
         <span class="muted st-row-sub">${escapeHtml(r.position)}${r.active === false ? ` · ${t("st_inactive")}` : ""}${r.working_days ? ` · ${fill("st_days_paid", { n: r.paid_days, w: r.working_days })}` : ""}</span>
         ${r.unchecked_days ? `<span class="st-row-unchecked">${escapeHtml(fill("st_unchecked_days", { n: r.unchecked_days }))}</span>` : ""}
-        ${r.visits_unknown || r.commission?.no_channels ? `<span class="st-row-unchecked">${t(r.visits_unknown ? "st_visits_unknown_short" : "st_needs_channels_short")}</span>` : ""}
+        ${r.visits_unknown ? `<span class="st-row-unchecked">${t("st_visits_unknown_short")}</span>` : ""}
+        ${r.commission?.no_channels ? `<span class="st-row-unchecked">${t("st_needs_channels_short")}</span>` : ""}
       </span>
       <span class="st-row-amt">
         <strong>${nf(r.total)}</strong>
@@ -410,7 +411,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         <label>${t("st_dayoffs")}<input name="paid_dayoffs_per_month" type="number" min="0" max="31" inputmode="numeric" value="${v.paid_dayoffs_per_month ?? 0}" /></label>
         <label>${t("st_commission_basis")}<select name="commission_basis">${["none", "collected", "sales"].map((k) => opt(k, t(`st_basis_${k}`), k === v.commission_basis)).join("")}</select></label>
         <label>${t("st_commission_pct")}<input name="commission_pct" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${v.commission_pct ?? 0}" /></label>
-        <label class="checkbox-row" id="st-all-ch-row"><input type="checkbox" name="commission_all_channels" ${v.commission_all_channels ? "checked" : ""} /> ${t("st_commission_all")}</label>
+        <label class="checkbox-row" id="st-all-ch-row"><input type="checkbox" name="commission_all_channels" ${v.commission_all_channels && !v.commission_channels?.length ? "checked" : ""} /> ${t("st_commission_all")}</label>
         <label id="st-ch-row">${t("st_commission_channels")}<input name="commission_channels" value="${escapeHtml((v.commission_channels ?? []).join(", "))}" /></label>
         <label>${t("st_commission_excluded")}<input name="commission_excluded" value="${escapeHtml((v.commission_excluded ?? []).join(", "))}" /></label>
         <label>${t("st_birthday")}<span class="st-birthday"><input name="birth_day" type="number" min="1" max="31" inputmode="numeric" placeholder="${t("st_birth_day")}" value="${v.birth_day ?? ""}" /><select name="birth_month"><option value="">${t("st_birth_month")}</option>${Array.from({ length: 12 }, (_, i) => opt(i + 1, getLang() === "hy" ? HY_MONTHS[i] : new Intl.DateTimeFormat("en", { month: "long" }).format(new Date(2000, i, 1)), v.birth_month === i + 1)).join("")}</select></span></label>

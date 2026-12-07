@@ -374,7 +374,18 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   const { rows: [left] } = await pool.query("SELECT end_date::text AS e FROM staff_members WHERE id = $1", [ids.rep2]);
   assert.match(left.e, /^\d{4}-\d{2}-\d{2}$/);
   assert.ok((await api("admin", `/payroll?month=${left.e.slice(0, 7)}`)).data.rows.some((r) => r.id === ids.rep2));
-  await pool.query("UPDATE staff_members SET active = true, end_date = NULL WHERE id = $1", [ids.rep2]);
+  // ... and switching them on again clears that passed day (review: they stayed unpaid and left the next months' lists)
+  assert.equal((await api("admin", `/people/${ids.rep2}`, "PUT", { active: true, end_date: left.e })).status, 200);
+  assert.equal((await pool.query("SELECT end_date FROM staff_members WHERE id = $1", [ids.rep2])).rows[0].end_date, null);
+  // review: a list saved next to the "all" flag (an older app does not know the flag) switches the flag off; "all" clears the list
+  await pool.query("UPDATE staff_members SET commission_all_channels = true, commission_channels = NULL WHERE id = $1", [ids.rep]);
+  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_channels: ["SM YVN"] })).status, 200);
+  let scope = (await pool.query("SELECT commission_all_channels AS a, commission_channels AS c FROM staff_members WHERE id = $1", [ids.rep])).rows[0];
+  assert.deepEqual(scope, { a: false, c: ["SM YVN"] });
+  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: true })).status, 200);
+  scope = (await pool.query("SELECT commission_all_channels AS a, commission_channels AS c FROM staff_members WHERE id = $1", [ids.rep])).rows[0];
+  assert.deepEqual(scope, { a: true, c: null });
+  await pool.query("UPDATE staff_members SET commission_all_channels = false, commission_channels = '{SM YVN}' WHERE id = $1", [ids.rep]);
   await pool.query("DELETE FROM cash_entries WHERE info = 'ITest Pos'");
   await pool.query("DELETE FROM cash_accounts WHERE name LIKE 'ITest Acc2%'");
 });

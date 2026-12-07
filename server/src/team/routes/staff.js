@@ -65,6 +65,14 @@ const payrollPeople = (scope, month) => scope.rows.filter((r) => scope.ids.has(r
 // A percentage needs to know what it is counted from: chosen directions, or "all of them" said explicitly. An empty list used to mean the
 // whole company (owner, 2026-12-06).
 const needsChannels = (p) => p.commission_basis && p.commission_basis !== "none" && !p.commission_all_channels && !(p.commission_channels ?? []).length;
+// One meaning per row: a list of directions, or "all" -- never both (a list saved by an older app next to the "all" flag would be wiped
+// by the next save of the form, and the person paid from the whole company). The list wins when it is the thing being saved.
+function oneScope(v, row = {}) {
+  if (v.commission_channels?.length) v.commission_all_channels = false;
+  else if (v.commission_all_channels === true && (row.commission_channels?.length || v.commission_channels !== undefined)) v.commission_channels = null;
+}
+// The day stored when a person is switched off without an end date: today, never before the start date.
+const leftOn = (p) => [yerevanToday(), p.start_date ?? ""].sort().at(-1);
 const NEEDS_CHANNELS = "Choose the directions the percentage is counted from, or tick \"All directions\"";
 
 function cleanPerson(b, { partial = false } = {}) {
@@ -185,9 +193,10 @@ staffRouter.post("/people", async (req, res) => {
   const c = cleanPerson(req.body ?? {});
   if (c.error) return res.status(400).json({ error: c.error });
   const v = c.value;
+  oneScope(v);
   if (needsChannels(v)) return res.status(400).json({ error: NEEDS_CHANNELS, code: "needs_channels" });
   // a person added as "not working" has left: the day is stored, so the months they worked keep them
-  if (v.active === false && !v.end_date) v.end_date = yerevanToday();
+  if (v.active === false && !v.end_date) v.end_date = leftOn(v);
   try {
     const keys = Object.keys(v);
     const id = await inTransaction(async (db) => {
@@ -226,10 +235,13 @@ staffRouter.put("/people/:id", async (req, res) => {
     const found = await inTransaction(async (db) => {
       const { rows } = await db.query(`SELECT ${PERSON_COLS} FROM staff_members WHERE id = $1 FOR UPDATE`, [id]);
       if (!rows[0]) return false;
+      oneScope(v, rows[0]);
       const merged = { ...rows[0], ...v };
       if (needsChannels(merged)) return "needs_channels";
       // switched off without an end date: the day is stored (today), so the person stays on the months they worked and leaves the later ones
-      if (merged.active === false && !merged.end_date) v.end_date = yerevanToday();
+      if (merged.active === false && !merged.end_date) v.end_date = leftOn(merged);
+      // working again: an end date that has passed and was not changed in this save would keep them unpaid and off the next months' lists
+      if (rows[0].active === false && merged.active === true && merged.end_date && merged.end_date === rows[0].end_date && merged.end_date <= yerevanToday()) v.end_date = null;
       const keys = Object.keys(v);
       await db.query(`UPDATE staff_members SET ${keys.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now() WHERE id = $${keys.length + 1}`, [...keys.map((k) => v[k]), id]);
       const diff = payDiff(rows[0], v);
