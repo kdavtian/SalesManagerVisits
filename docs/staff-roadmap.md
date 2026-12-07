@@ -94,3 +94,5 @@ understands without explanation. One point or small group per PR; tick the box a
   (read-only in Staff); only a real rename is carried over, and name changes are in the History now. Names that already
   differed are left as they are (the salary rows are matched by them). Known limit until point 11: pay set two or more months
   after the login was made cannot be back-dated further than the month before.
+- 2026-12-07, point 3 made strict (owner: "no pay"), APP 1.636.0: a visit-based person without a login is not paid for a past day
+  nobody marked; the accountant marks the days worked or links the login. The red note says so.

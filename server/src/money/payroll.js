@@ -209,6 +209,9 @@ export function computeMonthPay(staff, month, ctx) {
       } else state = "dayoff_unpaid";
     } else if (d > ctx.today) state = "future";
     else if (!staff.visit_based) state = "paid";
+    // the visit rule with no login: the visits cannot be read, so a day nobody marked is not paid (owner, 2026-12-07: "no pay"); the
+    // accountant marks the days worked, or links the login
+    else if (!staff.user_id) state = d === ctx.today ? "future" : "unpaid";
     else if (!v || v.planned <= 0) state = "paid"; // nothing planned that day: paid automatically (owner's rule)
     else if (pct >= minPct) state = "paid";
     else state = d === ctx.today ? "future" : "unpaid"; // the day is not over yet
@@ -269,7 +272,7 @@ export function computeMonthPay(staff, month, ctx) {
       from: window && !window.whole ? window.from : null, to: window && !window.whole ? window.to : null, outside: !window,
       no_channels: staff.commission_basis !== "none" && staff.commission_all_channels !== true && !!window && ctx.hasChannels === false,
     },
-    // the visit rule is on but no login is linked: the visits cannot be read, so every unmarked day counts as worked until a person marks it
+    // the visit rule is on but no login is linked: the visits cannot be read, so an unmarked past day is not paid until a person marks it
     visits_unknown: !!staff.visit_based && !staff.user_id,
     premiums,
     bonuses,
