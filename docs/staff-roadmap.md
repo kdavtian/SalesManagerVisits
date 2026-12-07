@@ -85,3 +85,5 @@ understands without explanation. One point or small group per PR; tick the box a
   somebody else has the direction on those days.
 - 2026-12-07, step B part 2 (point 6), APP 1.634.0: a client row in `staff_assignments` beats the direction rows: the client's
   payments and sales count for the person named on it (by the day of the money), and for nobody through the direction.
+  The client row takes the money from the direction only while its person can earn it that day (works here, has a %, is not an
+  "all channels" person); giving a client out of somebody's direction asks first, by name, and is written in their History.

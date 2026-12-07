@@ -286,7 +286,7 @@ staffRouter.get("/people/:id/assignments", async (req, res) => {
 const ASSIGN_ERRORS = {
   unknown_channel: [400, "Unknown direction"],
   unknown_customer: [400, "Unknown client"],
-  already: [409, "The person already has this direction on these days"],
+  already: [409, "The person already has this on these days"],
   bad_date: [400, "Bad date"],
   not_found: [404, "Not found"],
 };
@@ -303,7 +303,7 @@ staffRouter.post("/people/:id/assignments", async (req, res) => {
     return giveAssignment(db, { staff: rows[0], channel: req.body?.channel_code, customer: req.body?.erp_customer_id, from: req.body?.from_date, mode: req.body?.mode, actor: req.user });
   });
   if (out.error) return assignError(res, out.error);
-  if (out.taken) return res.status(409).json({ error: "Somebody else has this direction on these days", code: "taken", taken: out.taken });
+  if (out.taken) return res.status(409).json({ error: "Somebody else has this direction on these days", code: "taken", taken: out.taken, through: out.through === true });
   res.status(201).json({ id: out.id });
 });
 

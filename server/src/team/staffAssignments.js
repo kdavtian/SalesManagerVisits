@@ -46,7 +46,8 @@ const logged = (a, name = a.customer_name) => (kindOf(a) === "client" ? { client
  * Gives a direction (channel) or one client (customer = its ERP id) to a person from a day on. Run inside the caller's transaction.
  * A client row beats the direction rows: that client's payments and sales count for the person named on it, whoever has the direction.
  * mode: undefined = ask when somebody else has it then; "move" = theirs ends the day before; "share" = both count.
- * -> { id } | { error: "unknown_channel" | "unknown_customer" | "already" | "bad_date" } | { taken: [{ staff_id, name, from_date, to_date }] }
+ * -> { id } | { error: "unknown_channel" | "unknown_customer" | "already" | "bad_date" } | { taken: [{ staff_id, name, from_date, to_date }], through? }
+ *    (through: nobody has the client by name, but these people have its direction and lose the client's money from that day)
  */
 export async function giveAssignment(db, { staff, channel, customer, from, mode, actor }) {
   if (!isDay(from)) return { error: "bad_date" };
@@ -54,8 +55,8 @@ export async function giveAssignment(db, { staff, channel, customer, from, mode,
   // the direction's (the client's) own row is locked first: two people giving the same one at once go one after the other, so the
   // second one sees the first one's row (locking only the rows found would miss a row that did not exist yet)
   const { rows: known } = kind === "client"
-    ? await db.query("SELECT erp_customer_id AS key, name FROM customers WHERE erp_customer_id = trim($1) FOR UPDATE", [String(customer)])
-    : await db.query("SELECT code AS key, name FROM sales_channels WHERE lower(code) = lower(trim($1)) FOR UPDATE", [String(channel ?? "")]);
+    ? await db.query("SELECT erp_customer_id AS key, name, sales_channel FROM customers WHERE erp_customer_id = trim($1) FOR NO KEY UPDATE", [String(customer)])
+    : await db.query("SELECT code AS key, name FROM sales_channels WHERE lower(code) = lower(trim($1)) FOR NO KEY UPDATE", [String(channel ?? "")]);
   if (!known[0]) return { error: kind === "client" ? "unknown_customer" : "unknown_channel" };
   const key = known[0].key;
   // its rows that still run on or after `from`
@@ -67,6 +68,30 @@ export async function giveAssignment(db, { staff, channel, customer, from, mode,
   if (live.some((a) => a.staff_id === staff.id)) return { error: "already" };
   if (live.length && mode !== "move" && mode !== "share") {
     return { taken: live.map((a) => ({ staff_id: a.staff_id, name: a.name, from_date: a.from_date, to_date: a.to_date })) };
+  }
+  // A client nobody has by name still counts for whoever has its direction: giving it takes it out of their pay from that day, so it
+  // is asked first (said by name), and written in their History too.
+  let through = [];
+  if (kind === "client" && !live.length && known[0].sales_channel) {
+    ({ rows: through } = await db.query(
+      `SELECT ${COLS}, s.name FROM staff_assignments a JOIN staff_members s ON s.id = a.staff_id
+        WHERE lower(trim(a.channel_code)) = lower(trim($1)) AND (a.to_date IS NULL OR a.to_date >= $2) AND a.staff_id <> $3
+          AND s.commission_all_channels IS NOT TRUE AND s.commission_basis <> 'none'
+        ORDER BY a.from_date, a.id`,
+      [known[0].sales_channel, from, staff.id]
+    ));
+    if (through.length && mode !== "move" && mode !== "share") {
+      return { taken: through.map((a) => ({ staff_id: a.staff_id, name: a.name, from_date: a.from_date, to_date: a.to_date })), through: true };
+    }
+    for (const a of through) {
+      const day = a.from_date > from ? a.from_date : from;
+      await logStaffChange(db, {
+        staffId: a.staff_id, staffName: a.name, action: "client_ended",
+        before: { client: key, client_name: known[0].name, from_date: a.from_date, to_date: a.to_date },
+        after: { client: key, client_name: known[0].name, from_date: a.from_date, to_date: dayBefore(day), moved_to: staff.name },
+        actor,
+      });
+    }
   }
   if (mode === "move") {
     for (const a of live) {

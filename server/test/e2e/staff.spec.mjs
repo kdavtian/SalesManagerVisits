@@ -244,8 +244,18 @@ test("the % counts from the start date only, and says so; a % cannot be saved wi
     // one client: typed, found, tapped -- the row names the client; a second tap on x removes it
     const client = await fixtures.createCustomer({ name: `E2E Given ${stamp}`, created_by: admin.id });
     await pool.query("UPDATE customers SET erp_customer_id = $2 WHERE id = $1", [client.id, `e2e-${stamp}`]);
+    // the client's direction is the rep's on that day: giving the client takes it out of the rep's pay, so it is asked first, by name
+    await pool.query("UPDATE customers SET sales_channel = $2 WHERE id = $1", [client.id, channel]);
+    await pool.query("UPDATE staff_members SET commission_basis = 'collected', commission_pct = 1 WHERE id = $1", [repId]);
+    await form.locator("#st-ch-from").fill(`${month}-10`);
     await form.locator("#st-cl-q").fill(`E2E Given ${stamp}`);
     await form.locator(".st-cl-hit", { hasText: `E2E Given ${stamp}` }).click();
+    await expect(form.locator("#st-ch-taken")).toContainText("E2E Rep Aram");
+    await expect(form.locator('[data-ch-mode="share"]')).toHaveCount(0);
+    await expect(item).toHaveCount(0);
+    if (process.env.STAFF_A_SHOTS) await form.locator("#st-ch-row").screenshot({ path: `${process.env.STAFF_A_SHOTS}/client-through-hy.png` });
+    await form.locator('[data-ch-mode="move"]').click();
+    await expect(form.locator("#st-ch-taken")).toBeHidden();
     await expect(item).toHaveCount(1);
     await expect(item).toContainText(`E2E Given ${stamp}`);
     await expect(item).toContainText("հաճախորդ");

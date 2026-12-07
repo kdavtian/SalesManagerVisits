@@ -505,8 +505,9 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         chErr.hidden = true;
         if (!what || !fromEl.value || giving) return;
         giving = true;
+        const cur = what; // what THIS request gives, whatever is tapped meanwhile
         try {
-          await api.giveStaffChannel(p.id, { ...what.key, from_date: fromEl.value, mode });
+          await api.giveStaffChannel(p.id, { ...cur.key, from_date: fromEl.value, mode });
           takenEl.hidden = true;
           codeEl.value = "";
           await paintRows();
@@ -516,18 +517,27 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
             return;
           }
           // somebody else has it then: move it (theirs ends the day before) or count it for both
-          takenEl.innerHTML = `<p class="st-small">${escapeHtml(fill("st_channel_taken", { who: err.body.taken.map((x) => x.name).join(", "), ch: what.label }))}</p>
-            <div class="st-ch-acts"><button type="button" class="btn btn-primary btn-sm" data-ch-mode="move">${escapeHtml(fill("st_channel_move", { a: day(fromEl.value) }))}</button>
-            <button type="button" class="btn btn-sm" data-ch-mode="share">${t("st_channel_share")}</button></div>`;
+          // (a client nobody has by name, counted for the people of its direction: said by name, one answer)
+          const who = [...new Set(err.body.taken.map((x) => x.name))].join(", ");
+          what = cur;
+          takenEl.innerHTML = `<p class="st-small">${escapeHtml(fill(err.body.through ? "st_client_through" : "st_channel_taken", { who, ch: cur.label, a: day(fromEl.value) }))}</p>
+            <div class="st-ch-acts"><button type="button" class="btn btn-primary btn-sm" data-ch-mode="move">${escapeHtml(fill(err.body.through ? "st_client_through_ok" : "st_channel_move", { a: day(fromEl.value) }))}</button>
+            ${err.body.through ? "" : `<button type="button" class="btn btn-sm" data-ch-mode="share">${t("st_channel_share")}</button>`}</div>`;
           takenEl.hidden = false;
         } finally {
           giving = false;
         }
       };
+      // a new thing to give: never while another one is on its way, and an earlier question is not about it
+      const start = (next) => {
+        if (giving) return;
+        what = next;
+        takenEl.hidden = true;
+        give();
+      };
       overlay.querySelector("#st-ch-give").addEventListener("click", () => {
         if (!codeEl.value) return;
-        what = { key: { channel_code: codeEl.value }, label: codeEl.value };
-        give();
+        start({ key: { channel_code: codeEl.value }, label: codeEl.value });
       });
       // one client: typed, found, tapped -- given from the same "from" day
       const qEl = overlay.querySelector("#st-cl-q");
@@ -538,6 +548,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         clearTimeout(timer);
         const text = qEl.value.trim();
         if (text.length < 2) {
+          asked++; // an answer still on its way is not wanted any more
           foundEl.hidden = true;
           return;
         }
@@ -558,10 +569,12 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
       foundEl.addEventListener("click", (e) => {
         const hit = e.target.closest("[data-cl]");
         if (!hit) return;
-        what = { key: { erp_customer_id: hit.dataset.cl }, label: hit.dataset.name };
+        if (giving) return;
+        asked++;
+        clearTimeout(timer);
         foundEl.hidden = true;
         qEl.value = "";
-        give();
+        start({ key: { erp_customer_id: hit.dataset.cl }, label: hit.dataset.name });
       });
       takenEl.addEventListener("click", (e) => e.target.dataset.chMode && give(e.target.dataset.chMode));
       const hideTaken = () => (takenEl.hidden = true); // another direction or day is another question
