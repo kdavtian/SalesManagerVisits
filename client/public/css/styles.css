@@ -10923,3 +10923,34 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
 
 /* a value shown, not edited: e.g. a channel owner set in Staff (Settings, Admin team) */
 .owner-readonly { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+
+/* Order detail buttons (owner, 2026-12-07): main actions take the whole row, the others share a row two by two, nothing is cut off at
+   320 px. The price-change / credit-limit decision is a card of its own above them (orderDetailSheet.js decisionCardsHtml). */
+.sheet-actions.od-actions { flex-wrap: wrap; gap: 8px; }
+.sheet-actions.od-actions > .btn { order: 0; flex: 1 1 calc(50% - 4px); min-height: 44px; font-size: inherit; }
+.sheet-actions.od-actions > .btn-primary { flex-basis: 100%; min-height: 48px; font-size: 1.02rem; }
+.od-confirm-wait { flex: 1 1 100%; margin: 0; padding: 10px 12px; border-radius: var(--radius); background: var(--bg-card-pressed); color: var(--text-dim); font-size: 0.92rem; }
+.od-decide {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--warning) 9%, var(--bg-card));
+}
+.od-decide-title { margin: 0 0 8px; font-size: 1rem; }
+.od-decide-row { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 0.95rem; }
+.od-decide-row > span:first-child { color: var(--text-dim); }
+.od-decide-total { border-top: 1px solid var(--border); margin-top: 3px; padding-top: 6px; }
+.od-decide-off, .od-decide-bad { color: var(--danger); }
+.od-decide-warn { margin: 6px 0 0; color: var(--danger); font-size: 0.9rem; }
+.od-decide-who { margin: 8px 0 0; font-size: 0.9rem; color: var(--text-dim); overflow-wrap: anywhere; }
+.od-decide-who strong { color: var(--text); font-weight: 600; }
+.od-decide-note { color: var(--text); font-style: italic; }
+.od-decide-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.order-detail-sheet .od-decide-acts > .btn { flex: 1 1 calc(50% - 4px); min-width: 0; min-height: 44px; padding: 9px 10px; line-height: 1.2; }
+.order-detail-sheet .od-decide-acts > .od-decide-both { flex-basis: 100%; order: -1; min-height: 48px; font-size: 1.02rem; }
+/* a long Armenian warning chip ("waiting for the price change to be approved") wraps inside the screen instead of running off a 320 px phone */
+.order-detail-head .badge { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+/* the timeline's who / when / note line wraps (a long Armenian note was cut at the side panel's edge on a computer) */
+.order-detail-sheet .order-timeline .order-line-meta { white-space: normal; text-align: left; overflow-wrap: anywhere; }

@@ -52,7 +52,7 @@ test.describe("Discount approval", () => {
     // confirm/reject-order actions in its place is what actually proves
     // the approval landed, not just that the click didn't error.
     await expect(directorPage.locator('[data-action="approve-discount"]')).toHaveCount(0);
-    await expect(directorPage.locator('[data-status="confirmed"]')).toBeVisible({ timeout: 10000 });
+    await expect(directorPage.locator('#order-detail-actions [data-status="confirmed"]')).toBeVisible({ timeout: 10000 });
     await directorContext.close();
   });
 });
