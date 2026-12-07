@@ -73,6 +73,10 @@ export const teamApi = {
   // whose direction it is, with dates (server/src/team/staffAssignments.js)
   getStaffAssignments: (id) => request(`/staff/people/${id}/assignments`, { fresh: true }),
   giveStaffChannel: (id, data) => json(`/staff/people/${id}/assignments`, "POST", data),
+  // whose a channel is: the Staff list leads once the one-time check is finished (server team/channelOwners.js)
+  getChannelLead: () => request("/staff/channel-lead", { fresh: true }),
+  getChannelCheck: () => request("/staff/channel-check", { fresh: true }),
+  finishChannelCheck: () => json("/staff/channel-check/finish", "POST", {}),
   endStaffAssignment: (assignmentId, toDate) => json(`/staff/assignments/${assignmentId}`, "PUT", { to_date: toDate }),
   removeStaffAssignment: (assignmentId) => request(`/staff/assignments/${assignmentId}`, { method: "DELETE" }),
   getStaffHistory: (id) => request(`/staff/people/${id}/history`, { fresh: true }),

@@ -3,6 +3,7 @@ import { notifyApproversOf, notifyDecisionOf } from "../../system/requests/notif
 import { pool } from "../../db/pool.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
 import { isPerfCeo, canEditChannelPlan, canReviewPlan, canReviseApprovedPlan, canReopenPlanAsDraft, seesAllPerformance, canCloseMonth, ownsSalesChannels } from "../../shared/roles.js";
+import { staffLeads, STAFF_LEADS } from "../../team/channelOwners.js";
 import { notifyUser } from "../../shared/notifications.js";
 import { PERF_APPROVER_ROLES } from "../../shared/notificationPreferences.js";
 import { workingDaysForMonth } from "../../shared/workingDays.js";
@@ -175,6 +176,7 @@ teamPerformanceRouter.patch("/channels/:id", requireAdmin, async (req, res) => {
     return res.status(400).json({ error: "manager_user_id must be an integer or null" });
   }
   if (!/^\d{1,9}$/.test(String(req.params.id))) return res.status(404).json({ error: "Not found" });
+  if (await staffLeads()) return res.status(409).json({ error: STAFF_LEADS, code: "staff_leads" });
   // only an active person who can own a direction (review 2026-11-12: a left rep or a missing id was accepted)
   if (manager_user_id != null) {
     const { rows: who } = await pool.query("SELECT role, status FROM users WHERE id = $1", [manager_user_id]);

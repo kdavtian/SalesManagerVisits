@@ -36,7 +36,7 @@ understands without explanation. One point or small group per PR; tick the box a
 
 ### B. One source of truth
 - [x] 4. One "Channels & clients" list per person: channel, from date, to date; picked from the channel list, never typed.
-- [ ] 5. The admin "Sales channel", the Staff "Sales channel", "Channels counted" and the channel "owner" all read from that list;
+- [x] 5. The admin "Sales channel", the Staff "Sales channel", "Channels counted" and the channel "owner" all read from that list;
       the old fields leave the forms.
 - [x] 6. Individual clients can be given to another rep from a date; a client rule beats the channel rule.
 - [x] 7. One channel or client belongs to one rep at a time: giving it to someone else closes the previous one on that date, with
@@ -97,3 +97,10 @@ understands without explanation. One point or small group per PR; tick the box a
 - 2026-12-07, point 3 made strict (owner: "no pay"), APP 1.636.0: a visit-based person without a login is not paid for a past day
   nobody marked, from 2026-12-01 (`NO_LOGIN_UNPAID_FROM`; months before keep the soft rule they were paid by). "Confirm not-checked
   days" leaves those days (reason `no_login`): stored as absences they would stay after the login is linked. The red note says so.
+- 2026-12-07, point 5 (owner: "the Staff list wins, after a one-time check"), APP 1.637.0: `server/src/team/channelOwners.js`.
+  A card on Staff > People opens the check: every channel whose Admin owner differs from the person the Staff list names today,
+  and every rep whose admin "Sales channel" is not one of their Staff channels. "X is right" gives the channel to X in Staff from
+  a chosen day; "Finish" (two taps) makes Staff lead: the channel owner and the rep's "Sales channel" are written from the Staff
+  list on every Staff save, on login status changes and hourly (job `channel-owners-sync`); the Admin, Sales channels and Team
+  performance pickers turn read-only and the server refuses a different owner (409 `staff_leads`). Highest role wins when two
+  people hold a channel. The dead "Sales channel" text field left the Staff person form.

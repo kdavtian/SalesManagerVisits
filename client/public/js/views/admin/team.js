@@ -214,8 +214,10 @@ export async function renderTeamSection(container) {
   const listEl = container.querySelector("#user-list");
   let users = [];
 
+  // once the Staff list leads (roadmap point 5), a rep's "Sales channel" is shown here read-only: it is set in Staff
+  let staffLeads = false;
   async function loadUsers() {
-    users = await api.listUsers();
+    [users, staffLeads] = await Promise.all([api.listUsers(), api.getChannelLead().then((r) => r.lead === true).catch(() => false)]);
     listEl.innerHTML = users
       .map((u) => {
         const roleBadge = ROLE_BADGE[shownRole(u)] ?? { key: "role_sales_manager", cls: "badge-neutral", tint: "neutral" };
@@ -481,11 +483,13 @@ export async function renderTeamSection(container) {
           <label>${t("email")}<input name="email" type="email" value="${escapeHtml(u.email)}" required /></label>
           <label>${t("phone")}<input name="phone" type="tel" value="${escapeHtml(formatPhoneDisplay(u.phone || ""))}" /></label>
           ${
-            isSalesManager
-              ? `<label>${t("sales_channel")}
+            isSalesManager && staffLeads
+              ? `<div class="owner-readonly"><span>${t("sales_channel")}</span><strong>${escapeHtml(u.position || "—")}</strong><small class="muted">${t("channel_from_staff")}</small></div>`
+              : isSalesManager
+                ? `<label>${t("sales_channel")}
             <select name="position">${salesChannelOptionsHtml(u.position)}</select>
           </label>`
-              : ""
+                : ""
           }
           ${
             ownsCustomers(u.role)
@@ -623,7 +627,8 @@ export async function renderTeamSection(container) {
           name_hy: data.get("name_hy") || null,
           email: data.get("email"),
           phone: data.get("phone") || null,
-          position: isSalesManager ? data.get("position") || null : u.position,
+          // once Staff leads, the rep's "Sales channel" follows it and is not sent
+          ...(isSalesManager && staffLeads ? {} : { position: isSalesManager ? data.get("position") || null : u.position }),
           ...(ownsCustomers(u.role) ? { map_color: pickedColor } : {}),
         });
         close();
@@ -672,7 +677,8 @@ export async function renderTeamSection(container) {
     const positionField = overlay.querySelector("#new-user-position-field");
 
     function togglePositionField() {
-      positionField.hidden = roleSelect.value !== "sales_manager";
+      // once Staff leads, a new rep's channels are given in Staff (the hint below says so)
+      positionField.hidden = roleSelect.value !== "sales_manager" || staffLeads;
       overlay.querySelector("#new-user-staff-hint").hidden = roleSelect.value !== "sales_manager";
     }
     roleSelect.addEventListener("change", togglePositionField);
@@ -691,7 +697,7 @@ export async function renderTeamSection(container) {
           email: data.get("email"),
           password: data.get("password"),
           role: data.get("role"),
-          position: data.get("role") === "sales_manager" ? data.get("position") || null : null,
+          position: data.get("role") === "sales_manager" && !staffLeads ? data.get("position") || null : null,
         });
         overlay.remove();
         loadUsers();

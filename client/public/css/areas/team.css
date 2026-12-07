@@ -340,3 +340,13 @@
 .st-ch-taken p { margin: 0 0 8px; }
 .st-cl-found { display: flex; flex-direction: column; gap: 4px; }
 .st-cl-hit { min-height: 44px; padding: 8px 10px; text-align: left; border: 1px solid var(--border); border-radius: 10px; background: transparent; color: inherit; font: inherit; overflow-wrap: anywhere; }
+
+/* roadmap point 5: the one-time "whose channel" check (the read-only owner fields are in styles.css: Settings uses them) */
+.st-chk-card { display: flex; flex-direction: column; gap: 2px; width: 100%; margin-bottom: 10px; padding: 10px 12px; text-align: left; border: 1px solid var(--warning, #d97706); border-radius: 12px; background: transparent; color: inherit; font: inherit; min-height: 44px; }
+.st-chk-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.st-chk-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; }
+.st-chk-sides { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.st-chk-acts { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.st-chk-acts label { display: flex; flex-direction: column; gap: 2px; }
+.st-chk-acts .btn { min-height: 44px; max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.st-chk-acts input[type="date"] { max-width: 100%; }

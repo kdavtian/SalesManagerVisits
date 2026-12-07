@@ -8,6 +8,7 @@ import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
 import { ownsSalesChannels } from "../../shared/roles.js";
+import { staffLeads, STAFF_LEADS } from "../channelOwners.js";
 import { refreshChannelRules, RULE_COLUMNS, VISIT_MODES, DEBT_MODES, COMMISSION_KINDS, VISIT_TYPE_KEYS, RESERVED_CODES } from "../../shared/salesChannelRules.js";
 
 export const salesChannelsRouter = Router();
@@ -61,7 +62,11 @@ async function readFields(body, { partial, currentManagerId = undefined }) {
     if (!["sales_director", "accountant"].includes(body.owner_role)) throw new Invalid("owner_role must be sales_director or accountant");
     out.owner_role = body.owner_role;
   }
-  if (has("manager_user_id")) {
+  // once the Staff list leads, the owner is set there (channelOwners.js): the same value sent back with another change is left out, a
+  // different one is refused; a new direction just gets none (an older app sends one)
+  const staffSetsOwner = has("manager_user_id") && (await staffLeads());
+  if (staffSetsOwner && currentManagerId !== undefined && (body.manager_user_id ?? null) !== (currentManagerId ?? null)) throw new Invalid(STAFF_LEADS, "staff_leads");
+  if (has("manager_user_id") && !staffSetsOwner) {
     if (body.manager_user_id === null) out.manager_user_id = null;
     // the manager the direction already has is kept as it is, even when that person was paused / left meanwhile (renaming or changing a rule
     // must not need a new manager first -- review 2026-11-12)
@@ -96,7 +101,7 @@ async function readFields(body, { partial, currentManagerId = undefined }) {
   return out;
 }
 
-const sendInvalid = (res, err) => res.status(400).json({ error: err.message, code: err.code });
+const sendInvalid = (res, err) => res.status(err.code === "staff_leads" ? 409 : 400).json({ error: err.message, code: err.code });
 
 salesChannelsRouter.post("/", requireAdmin, async (req, res) => {
   const body = req.body ?? {};
