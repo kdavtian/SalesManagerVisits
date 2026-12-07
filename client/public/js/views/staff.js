@@ -55,6 +55,9 @@ function historyEntry(e) {
   } else if (e.action === "day_marked") {
     const day = a.day ?? b.day;
     lines = [`${escapeHtml(day ? formatDayMonth(ymdDate(day), { weekday: true, year: true }) : "")}: ${escapeHtml(histMark(e.before))} → <strong>${escapeHtml(histMark(e.after))}</strong>`];
+  } else if (e.action === "channel_given" || e.action === "channel_ended") {
+    const dates = (x) => (x ? `${x.from_date ?? ""} – ${x.to_date ?? "…"}` : "—");
+    lines = [`<strong>${escapeHtml((a.channel ?? b.channel) || "")}</strong> · ${e.action === "channel_given" ? escapeHtml(dates(a)) : `${escapeHtml(dates(e.before))} → <strong>${escapeHtml(dates(e.after))}</strong>`}${a.moved_to ? ` · ${escapeHtml(a.moved_to)}` : ""}`];
   } else if (e.action === "person_created" || e.action === "person_deleted") {
     const p = e.action === "person_created" ? a : b;
     lines = [`${histField("fixed_salary_amd")}: <strong>${escapeHtml(histValue("fixed_salary_amd", p.fixed_salary_amd))}</strong>${p.commission_basis && p.commission_basis !== "none" ? ` · ${histField("commission_pct")}: ${escapeHtml(histValue("commission_pct", p.commission_pct))}` : ""}`];
@@ -411,8 +414,18 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         <label>${t("st_dayoffs")}<input name="paid_dayoffs_per_month" type="number" min="0" max="31" inputmode="numeric" value="${v.paid_dayoffs_per_month ?? 0}" /></label>
         <label>${t("st_commission_basis")}<select name="commission_basis">${["none", "collected", "sales"].map((k) => opt(k, t(`st_basis_${k}`), k === v.commission_basis)).join("")}</select></label>
         <label>${t("st_commission_pct")}<input name="commission_pct" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${v.commission_pct ?? 0}" /></label>
-        <label class="checkbox-row" id="st-all-ch-row"><input type="checkbox" name="commission_all_channels" ${v.commission_all_channels && !v.commission_channels?.length ? "checked" : ""} /> ${t("st_commission_all")}</label>
-        <label id="st-ch-row">${t("st_commission_channels")}<input name="commission_channels" value="${escapeHtml((v.commission_channels ?? []).join(", "))}" /></label>
+        <label class="checkbox-row" id="st-all-ch-row"><input type="checkbox" name="commission_all_channels" ${v.commission_all_channels ? "checked" : ""} /> ${t("st_commission_all")}</label>
+        <div id="st-ch-row" class="st-ch-block">
+          <strong class="st-small">${t("st_channels_title")}</strong>
+          ${p ? `<div id="st-ch-list"></div>
+          <div class="st-ch-add">
+            <select id="st-ch-code" aria-label="${escapeHtml(t("st_channel_pick"))}"><option value="">${t("st_channel_pick")}</option></select>
+            <label class="st-ch-from">${t("st_channel_from")}<input id="st-ch-from" type="date" value="${yerevanToday()}" /></label>
+            <button type="button" class="btn" id="st-ch-give">${t("st_channel_add")}</button>
+          </div>
+          <div id="st-ch-taken" class="st-ch-taken" hidden></div>
+          <p class="form-error" id="st-ch-error" hidden></p>` : `<p class="muted st-small">${t("st_channels_after_save")}</p>`}
+        </div>
         <label>${t("st_commission_excluded")}<input name="commission_excluded" value="${escapeHtml((v.commission_excluded ?? []).join(", "))}" /></label>
         <label>${t("st_birthday")}<span class="st-birthday"><input name="birth_day" type="number" min="1" max="31" inputmode="numeric" placeholder="${t("st_birth_day")}" value="${v.birth_day ?? ""}" /><select name="birth_month"><option value="">${t("st_birth_month")}</option>${Array.from({ length: 12 }, (_, i) => opt(i + 1, getLang() === "hy" ? HY_MONTHS[i] : new Intl.DateTimeFormat("en", { month: "long" }).format(new Date(2000, i, 1)), v.birth_month === i + 1)).join("")}</select></span></label>
         <p class="muted st-small">${t("st_birthday_hint")}</p>
@@ -457,6 +470,85 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
       overlay.querySelector("#st-ch-row").hidden = none || all;
       form.elements.commission_excluded.closest("label").hidden = none;
     };
+    // the person's directions: each with its dates, ended or removed in place; a new one is saved at once (not with the form)
+    if (p) {
+      const listEl = overlay.querySelector("#st-ch-list");
+      const chErr = overlay.querySelector("#st-ch-error");
+      const takenEl = overlay.querySelector("#st-ch-taken");
+      const codeEl = overlay.querySelector("#st-ch-code");
+      const fromEl = overlay.querySelector("#st-ch-from");
+      const day = (d) => formatDayMonth(ymdDate(d), { year: true });
+      const fail = (err) => ((chErr.textContent = err.body?.code && t(`st_ch_err_${err.body.code}`) !== `st_ch_err_${err.body.code}` ? t(`st_ch_err_${err.body.code}`) : err.message), (chErr.hidden = false));
+      const paintRows = async () => {
+        const rows = (await api.getStaffAssignments(p.id)).rows.filter((a) => a.channel_code);
+        listEl.innerHTML = rows.length
+          ? rows.map((a) => `<div class="st-ch-item" data-id="${a.id}">
+              <span><strong>${escapeHtml(a.channel_code)}</strong> <small class="muted">${escapeHtml(a.to_date ? fill("st_channel_dates", { a: day(a.from_date), b: day(a.to_date) }) : fill("st_channel_since", { a: day(a.from_date) }))}</small></span>
+              <span class="st-ch-acts">
+                ${a.to_date ? "" : `<button type="button" class="btn btn-sm" data-ch-end="${a.id}" data-from="${a.from_date}">${t("st_channel_end")}</button>`}
+                <button type="button" class="btn btn-sm st-ch-del" data-ch-del="${a.id}" aria-label="${escapeHtml(t("st_channel_remove"))}">×</button>
+              </span>
+            </div>`).join("")
+          : `<p class="st-row-unchecked st-small">${t("st_channels_none")}</p>`;
+      };
+      // loaded beside the form, never before it: the form's own buttons must work at once, and a failed load only says so here
+      paintRows().catch(fail);
+      api.listSalesChannels()
+        .then((channels) => codeEl.insertAdjacentHTML("beforeend", channels.filter((c) => c.active !== false).map((c) => opt(c.code, c.name && c.name !== c.code ? `${c.code} · ${c.name}` : c.code, false)).join("")))
+        .catch(fail);
+      let giving = false; // a second tap while the first is on its way
+      const give = async (mode) => {
+        chErr.hidden = true;
+        if (!codeEl.value || !fromEl.value || giving) return;
+        giving = true;
+        try {
+          await api.giveStaffChannel(p.id, { channel_code: codeEl.value, from_date: fromEl.value, mode });
+          takenEl.hidden = true;
+          codeEl.value = "";
+          await paintRows();
+        } catch (err) {
+          if (err.body?.code !== "taken") {
+            fail(err);
+            return;
+          }
+          // somebody else has it then: move it (theirs ends the day before) or count it for both
+          takenEl.innerHTML = `<p class="st-small">${escapeHtml(fill("st_channel_taken", { who: err.body.taken.map((x) => x.name).join(", "), ch: codeEl.value }))}</p>
+            <div class="st-ch-acts"><button type="button" class="btn btn-primary btn-sm" data-ch-mode="move">${escapeHtml(fill("st_channel_move", { a: day(fromEl.value) }))}</button>
+            <button type="button" class="btn btn-sm" data-ch-mode="share">${t("st_channel_share")}</button></div>`;
+          takenEl.hidden = false;
+        } finally {
+          giving = false;
+        }
+      };
+      overlay.querySelector("#st-ch-give").addEventListener("click", () => give());
+      takenEl.addEventListener("click", (e) => e.target.dataset.chMode && give(e.target.dataset.chMode));
+      const hideTaken = () => (takenEl.hidden = true); // another direction or day is another question
+      codeEl.addEventListener("change", hideTaken);
+      fromEl.addEventListener("change", hideTaken);
+      listEl.addEventListener("click", async (e) => {
+        const btn = e.target.closest("[data-ch-end], [data-ch-del], [data-ch-end-ok]");
+        if (!btn) return;
+        chErr.hidden = true;
+        try {
+          if (btn.dataset.chEnd) {
+            // the last day: asked in place, today by default
+            const today = yerevanToday();
+            btn.outerHTML = `<input type="date" class="st-ch-to" aria-label="${escapeHtml(t("st_channel_last_day"))}" value="${today < btn.dataset.from ? btn.dataset.from : today}" min="${btn.dataset.from}" /><button type="button" class="btn btn-primary btn-sm" data-ch-end-ok="${btn.dataset.chEnd}">${t("st_channel_end_ok")}</button>`;
+            return;
+          }
+          if (btn.dataset.chEndOk) await api.endStaffAssignment(btn.dataset.chEndOk, btn.previousElementSibling.value);
+          else if (!btn.dataset.armed) {
+            // removing is for a mistake (the days it covered stop counting): a second tap
+            btn.dataset.armed = "1";
+            btn.textContent = t("st_channel_remove_confirm");
+            return;
+          } else await api.removeStaffAssignment(btn.dataset.chDel);
+          await paintRows();
+        } catch (err) {
+          fail(err);
+        }
+      });
+    }
     form.elements.commission_basis.addEventListener("change", paintChannels);
     form.elements.commission_all_channels.addEventListener("change", paintChannels);
     paintChannels();
@@ -479,7 +571,6 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         commission_basis: f.get("commission_basis"),
         commission_pct: Number(f.get("commission_pct")) || 0,
         commission_all_channels: f.get("commission_all_channels") === "on",
-        commission_channels: f.get("commission_all_channels") === "on" ? "" : f.get("commission_channels"),
         commission_excluded: f.get("commission_excluded"),
         birth_day: num("birth_day"),
         birth_month: num("birth_month"),
@@ -494,12 +585,15 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
       const btn = e.target.querySelector('button[type="submit"]');
       btn.disabled = true;
       try {
+        let made = null;
         if (p) await api.updateStaffPerson(p.id, data);
-        else await api.createStaffPerson(data);
+        else made = (await api.createStaffPerson(data)).id;
         overlay.remove();
         showToast(t("st_saved"));
         await loadPeople();
         paint();
+        // a new person paid a % of chosen directions: the form opens again, where the directions are picked
+        if (made && data.commission_basis !== "none" && !data.commission_all_channels) openPersonSheet(people.find((x) => x.id === made));
       } catch (err) {
         showError(err.body?.code === "needs_channels" ? t("st_needs_channels") : err.message);
         btn.disabled = false;
@@ -569,6 +663,7 @@ async function renderPerson(root, navigate, id, month0, access) {
           ${p.commission_basis !== "none" ? line(`${t("st_commission")} <small class="muted">${fill("st_commission_line", { pct: d.commission.pct, base: nf(d.commission.base_amd) })}</small>`, nf(d.commission.amount)) : ""}
           ${p.commission_basis !== "none" && d.commission.from ? `<p class="muted st-small">${escapeHtml(fill("st_commission_window", { a: formatDayMonth(ymdDate(d.commission.from)), b: formatDayMonth(ymdDate(d.commission.to)) }))}</p>` : ""}
           ${p.commission_basis !== "none" && d.commission.outside ? `<p class="muted st-small">${t("st_commission_outside")}</p>` : ""}
+          ${p.commission_basis !== "none" && d.channels?.length ? `<p class="muted st-small">${escapeHtml(t("st_channels_title"))}: ${d.channels.map((c) => escapeHtml(`${c.code}${c.to_date ? ` (${fill("st_channel_dates", { a: formatDayMonth(ymdDate(c.from_date)), b: formatDayMonth(ymdDate(c.to_date)) })})` : c.from_date > `${d.month}-01` ? ` (${fill("st_channel_since", { a: formatDayMonth(ymdDate(c.from_date)) })})` : ""}`)).join(", ")}</p>` : ""}
           ${p.commission_basis !== "none" && d.commission.no_channels ? `<p class="st-row-unchecked st-small">${t("st_needs_channels")}</p>` : ""}
           ${p.commission_basis !== "none" && d.commission.parts?.length ? `${more("st-comm-parts", `${t(`st_basis_${p.commission_basis}`)} · ${t("st_by_channel")}`)}
           <div class="st-more-list" id="st-comm-parts" hidden>${d.commission.parts.map((c) => `<div class="st-line st-small"><span>${escapeHtml(c.channel || t("st_no_channel"))}</span><strong>${nf(c.amd)}</strong></div>`).join("")}</div>` : ""}

@@ -186,10 +186,9 @@ test("the % counts from the start date only, and says so; a % cannot be saved wi
         [`${month}-${day}`, amount, cat.id, desk.id, channel]
       );
     }
-    await pool.query(
-      "UPDATE staff_members SET commission_basis = 'collected', commission_pct = 2, commission_channels = $2, start_date = $3 WHERE id = $1",
-      [repId, [channel], `${month}-14`]
-    );
+    await pool.query("INSERT INTO sales_channels (code, name) VALUES ($1, $1)", [channel]);
+    await pool.query("UPDATE staff_members SET commission_basis = 'collected', commission_pct = 2, start_date = $2 WHERE id = $1", [repId, `${month}-14`]);
+    await pool.query("INSERT INTO staff_assignments (staff_id, channel_code, from_date) VALUES ($1, $2, '2000-01-01')", [repId, channel]);
     await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
     await loginViaUi(page, admin.email);
     for (const width of [320, 390]) {
@@ -205,30 +204,63 @@ test("the % counts from the start date only, and says so; a % cannot be saved wi
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
       if (process.env.STAFF_A_SHOTS) await page.screenshot({ path: `${process.env.STAFF_A_SHOTS}/window-hy-${width}.png`, fullPage: true });
     }
-    // the form: with a %, either directions or "all"; an empty list is refused next to the button, in the person's language
+    // the form (docs/staff-roadmap.md, step B): the person's directions with their dates, picked from the list, never typed
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/#/staff");
     await page.locator('[data-tab="people"]').click();
     await page.locator("[data-edit]", { hasText: "E2E Rep Aram" }).click();
     const form = page.locator("#st-form");
     await expect(form).toBeVisible();
-    await expect(form.locator('[name="commission_channels"]')).toBeVisible();
-    await form.locator('[name="commission_channels"]').fill("");
+    const item = form.locator(".st-ch-item");
+    await expect(item).toHaveCount(1);
+    await expect(item).toContainText(channel);
+    // the boss takes the same direction from the 20th: asked first, then moved -- the rep's row ends on the 19th
+    await page.locator("#st-cancel").click();
+    await page.locator(`[data-edit="${bossId}"]`).click();
+    await form.locator('[name="commission_basis"]').selectOption("collected");
+    await expect(form.locator("#st-ch-list")).toContainText("Ուղղություններ չկան");
+    await form.locator("#st-ch-code").selectOption(channel);
+    await form.locator("#st-ch-from").fill(`${month}-20`);
+    await form.locator("#st-ch-give").click();
+    await expect(form.locator("#st-ch-taken")).toContainText("E2E Rep Aram");
+    expect((await pool.query("SELECT 1 FROM staff_assignments WHERE staff_id = $1", [bossId])).rowCount).toBe(0);
+    if (process.env.STAFF_A_SHOTS) await form.locator("#st-ch-row").screenshot({ path: `${process.env.STAFF_A_SHOTS}/channels-taken-hy.png` });
+    await form.locator('[data-ch-mode="move"]').click();
+    await expect(item).toHaveCount(1);
+    await expect(form.locator("#st-ch-taken")).toBeHidden();
+    const { rows: now } = await pool.query("SELECT staff_id, from_date::text AS f, to_date::text AS t FROM staff_assignments WHERE channel_code = $1 ORDER BY from_date", [channel]);
+    expect(now).toEqual([{ staff_id: repId, f: "2000-01-01", t: `${month}-19` }, { staff_id: bossId, f: `${month}-20`, t: null }]);
+    // the last day is asked in place; removing needs a second tap
+    await item.locator("[data-ch-end]").click();
+    await item.locator(".st-ch-to").fill(`${month}-25`);
+    await item.locator("[data-ch-end-ok]").click();
+    await expect(item).toContainText("25");
+    await expect(item.locator("[data-ch-end]")).toHaveCount(0);
+    if (process.env.STAFF_A_SHOTS) await page.screenshot({ path: `${process.env.STAFF_A_SHOTS}/channels-form-hy-390.png` });
+    await item.locator("[data-ch-del]").click();
+    await expect(item).toHaveCount(1);
+    await item.locator("[data-ch-del]").click();
+    await expect(item).toHaveCount(0);
+    // a % with no direction cannot be saved; "all" is the explicit other choice, and it hides the list
     await form.locator('button[type="submit"]').click();
-    await expect(form).toContainText("Ընտրեք ուղղությունները");
-    if (process.env.STAFF_A_SHOTS) await page.screenshot({ path: `${process.env.STAFF_A_SHOTS}/form-refused-hy.png` });
+    await expect(form.locator("#st-form-error")).toContainText("Ավելացրեք ուղղությունները");
     await form.locator('[name="commission_all_channels"]').check();
-    await expect(form.locator('[name="commission_channels"]')).toBeHidden();
+    await expect(form.locator("#st-ch-row")).toBeHidden();
     await form.locator('button[type="submit"]').click();
     await expect(form).toBeHidden();
-    const { rows: [saved] } = await pool.query("SELECT commission_all_channels AS a, commission_channels AS c FROM staff_members WHERE id = $1", [repId]);
-    expect(saved).toEqual({ a: true, c: null });
-    // without a percentage the directions are not asked at all
-    await page.locator("[data-edit]", { hasText: "E2E Rep Aram" }).click();
-    await form.locator('[name="commission_basis"]').selectOption("none");
-    await expect(form.locator('[name="commission_all_channels"]')).toBeHidden();
-    await page.locator("#st-cancel").click();
+    expect((await pool.query("SELECT commission_all_channels AS a FROM staff_members WHERE id = $1", [bossId])).rows[0].a).toBe(true);
+    // the rep's page names the direction and its last day
+    await page.goto(`/#/staff/${repId}`);
+    await expect(page.locator(".st-card").first()).toContainText(channel);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+      if (process.env.STAFF_A_SHOTS) await page.screenshot({ path: `${process.env.STAFF_A_SHOTS}/channels-page-hy-${width}.png`, fullPage: true });
+    }
   } finally {
     await pool.query("DELETE FROM cash_entries WHERE account_id = $1", [desk.id]);
     await pool.query("DELETE FROM cash_accounts WHERE id = $1", [desk.id]);
+    await pool.query("DELETE FROM staff_assignments WHERE channel_code = $1", [channel]);
+    await pool.query("DELETE FROM sales_channels WHERE code = $1", [channel]);
   }
 });

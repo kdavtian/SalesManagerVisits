@@ -324,3 +324,17 @@
   #ts-print .ts-dh small { font-size: 5pt; }
   #ts-print .ts-legend { font-size: 7pt; margin-top: 3mm; }
 }
+
+/* Staff: a person's directions with their dates (docs/staff-roadmap.md, step B) */
+.st-ch-block { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 12px; }
+.st-ch-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-height: 44px; }
+.st-ch-item > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.st-ch-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.st-ch-acts .btn, .st-ch-add .btn { min-height: 44px; }
+.st-ch-del { min-width: 44px; }
+.st-ch-add { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.st-ch-add select { flex: 1 1 100%; min-width: 0; min-height: 44px; }
+.st-ch-add .st-ch-from { flex: 1 1 150px; }
+.st-ch-to { min-height: 44px; max-width: 150px; }
+.st-ch-taken { padding: 8px 10px; border-radius: 10px; background: var(--surface-2, rgba(0, 0, 0, 0.05)); }
+.st-ch-taken p { margin: 0 0 8px; }

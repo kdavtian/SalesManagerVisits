@@ -135,6 +135,8 @@ test("only admin / CEO / accountant manage people; the structure refuses loops",
   };
   ids.boss = await mk({ name: "ITest Director", position: "ITest Director", kind: "director", fixed_salary_amd: 300000, user_id: director.id });
   ids.rep = await mk({ name: "ITest Rep", position: "ITest SM", kind: "rep", reports_to: ids.boss, fixed_salary_amd: 200000, visit_based: true, user_id: repUser.id, channel: "SM YVN", commission_basis: "collected", commission_pct: 2, commission_channels: ["SM YVN"] });
+  // the rep's direction: a dated row (the old typed list is not read any more). "share": another test file may hold SM YVN too.
+  assert.equal((await api("admin", `/people/${ids.rep}/assignments`, "POST", { channel_code: "sm yvn", from_date: "2000-01-01", mode: "share" })).status, 201);
   ids.rep2 = await mk({ name: "ITest Rep Two", position: "ITest SM2", kind: "rep", reports_to: ids.boss, fixed_salary_amd: 200000, visit_based: true, user_id: repUser2.id });
   assert.equal((await api("rep", "/people", "POST", { name: "x", position: "y" })).status, 403);
   assert.equal((await api("admin", "/people", "POST", { name: "", position: "y" })).status, 400);
@@ -353,22 +355,90 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   assert.ok((await api("admin", "/payroll?month=2026-11")).data.rows.some((r) => r.id === ids.rep));
   await dates(was.s, was.e);
 
-  // Owner, 2026-12-06: an empty list is not "the whole company". Saving a % with nothing chosen is refused; "all" is said explicitly.
-  const blank = await api("admin", `/people/${ids.rep}`, "PUT", { commission_channels: [] });
-  assert.equal(blank.status, 400);
-  assert.equal(blank.data.code, "needs_channels");
-  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_channels: [], commission_all_channels: true })).status, 200);
-  assert.ok((await payOf()).commission.base_amd >= full + 300000 + 700000, "all directions, said explicitly");
-  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: false })).status, 400, "switching all off needs a list");
-  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: false, commission_channels: [" sm yvn "] })).status, 200);
-  assert.equal((await payOf()).commission.base_amd, full + 300000, "spaces and letter case around a direction do not matter");
-  // a row left without a choice (cannot be saved from the form any more) counts nothing and says so
-  await pool.query("UPDATE staff_members SET commission_channels = NULL WHERE id = $1", [ids.rep]);
+  // Owner, 2026-12-06: ONE dated list says whose a direction is (docs/staff-roadmap.md, step B).
+  const rowsOf = async (id) => (await api("admin", `/people/${id}/assignments`)).data.rows;
+  const give = (id, body) => api("admin", `/people/${id}/assignments`, "POST", body);
+  let mine = await rowsOf(ids.rep);
+  assert.deepEqual(mine.map((x) => [x.channel_code, x.from_date, x.to_date]), [["SM YVN", "2000-01-01", null]], "stored under the list's own spelling");
+  assert.equal((await give(ids.rep, { channel_code: "SM YVN", from_date: "2026-10-01", mode: "share" })).data.code, "already");
+  assert.equal((await give(ids.rep, { channel_code: "No Such Direction", from_date: "2026-10-01" })).data.code, "unknown_channel");
+  assert.equal((await give(ids.rep, { channel_code: "SM YVN", from_date: "2026-13-01" })).data.code, "bad_date");
+  assert.equal((await give(ids.rep, { channel_code: "SM Shirak", from_date: "2026-02-31" })).data.code, "bad_date", "not a calendar day");
+  assert.equal((await api("rep", `/people/${ids.rep}/assignments`, "POST", { channel_code: "SM Shirak", from_date: "2026-10-01" })).status, 403, "a rep gives nothing to himself");
+  assert.equal((await api("rep", `/people/${ids.rep}/assignments`)).status, 200, "but sees what his % is counted from");
+  assert.equal((await api("rep", `/people/${ids.boss}/assignments`)).status, 403);
+  // no direction at all: the % counts nothing and says so; saving the form is refused until one is added or "all" is ticked
+  assert.equal((await api("admin", `/assignments/${mine[0].id}`, "DELETE")).status, 200);
   const none = await payOf();
   assert.equal(none.commission.base_amd, 0);
   assert.equal(none.commission.no_channels, true);
   assert.deepEqual(none.commission.parts, []);
-  await pool.query("UPDATE staff_members SET commission_channels = '{SM YVN}' WHERE id = $1", [ids.rep]);
+  assert.deepEqual(none.channels, []);
+  // the person stays editable in that state (review: their only direction may have been moved to somebody else) ...
+  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_excluded: [] })).status, 200);
+  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: true })).status, 200);
+  assert.ok((await payOf()).commission.base_amd >= full + 300000 + 700000, "all directions, said explicitly");
+  // ... but a save that MAKES a % with nothing to count from is refused
+  const off = await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: false });
+  assert.equal(off.status, 400, "switching all off needs a direction");
+  assert.equal(off.data.code, "needs_channels");
+  // given from the 14th: the money of the 5th (300,000) is not theirs, the money of the 15th is
+  assert.equal((await give(ids.rep, { channel_code: "SM YVN", from_date: "2026-10-14", mode: "share" })).status, 201);
+  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: false })).status, 200);
+  let pay = await payOf();
+  assert.equal(pay.commission.base_amd, full);
+  assert.equal(pay.commission.no_channels, false);
+  assert.deepEqual(pay.channels.map((c) => [c.code, c.from_date, c.to_date]), [["SM YVN", "2026-10-14", null]]);
+  assert.equal(pay.commission.parts.reduce((sum, c) => sum + c.amd, 0), full, "the parts follow the same days");
+  // somebody else takes it from the 15th: asked first, then moved -- the rep's row ends on the 14th, so the 15th is not theirs any more
+  await api("admin", `/people/${ids.rep2}`, "PUT", { commission_basis: "collected", commission_pct: 1, commission_all_channels: true });
+  const taken = await give(ids.rep2, { channel_code: "SM YVN", from_date: "2026-10-15" });
+  assert.equal(taken.status, 409);
+  assert.equal(taken.data.code, "taken");
+  assert.ok(taken.data.taken.some((x) => x.staff_id === ids.rep && x.name === "ITest Rep"));
+  assert.equal((await rowsOf(ids.rep2)).length, 0, "nothing is written until the choice is made");
+  assert.equal((await give(ids.rep2, { channel_code: "SM YVN", from_date: "2026-10-15", mode: "move" })).status, 201);
+  mine = await rowsOf(ids.rep);
+  assert.deepEqual(mine.map((x) => [x.from_date, x.to_date]), [["2026-10-14", "2026-10-14"]]);
+  assert.equal((await payOf()).commission.base_amd, 0, "the 5th is before the row, the 15th after it");
+  await api("admin", `/people/${ids.rep2}`, "PUT", { commission_all_channels: false });
+  const two = (await api("admin", `/people/${ids.rep2}/pay?month=2026-10`)).data;
+  assert.equal(two.commission.base_amd, full, "and the new person is paid from the 15th on");
+  // review: the rep whose only direction was moved away stays editable (the red note says what is missing); making that state is refused
+  await pool.query("UPDATE staff_assignments SET from_date = '2026-10-16', to_date = NULL WHERE id = $1", [mine[0].id]);
+  assert.equal((await give(ids.rep2, { channel_code: "SM YVN", from_date: "2026-10-01", mode: "share" })).data.code, "already");
+  const { rows: [second] } = await pool.query("SELECT id FROM staff_assignments WHERE staff_id = $1", [ids.rep2]);
+  await pool.query("DELETE FROM staff_assignments WHERE id = $1", [second.id]);
+  assert.equal((await give(ids.rep2, { channel_code: "SM YVN", from_date: "2026-10-01", mode: "move" })).status, 201);
+  assert.deepEqual(await rowsOf(ids.rep), [], "a row that only starts after the day is removed whole");
+  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { note: "left" })).status, 200);
+  assert.equal((await payOf()).commission.no_channels, true);
+  // ... and taking it back: re-opening or lengthening a row that runs into somebody else's asks first too
+  assert.equal((await give(ids.rep, { channel_code: "SM YVN", from_date: "2026-10-14", mode: "move" })).status, 201);
+  mine = await rowsOf(ids.rep);
+  const back = (await rowsOf(ids.rep2))[0];
+  assert.equal(back.to_date, "2026-10-13");
+  const longer = await api("admin", `/assignments/${back.id}`, "PUT", { to_date: null });
+  assert.equal(longer.status, 409);
+  assert.equal(longer.data.code, "taken");
+  assert.equal((await api("admin", `/assignments/${back.id}`, "PUT", { to_date: "2026-10-12" })).status, 200, "a shorter row asks nothing");
+  await pool.query("DELETE FROM staff_assignments WHERE id = $1", [back.id]);
+  await pool.query("UPDATE staff_assignments SET to_date = '2026-10-14' WHERE id = $1", [mine[0].id]);
+  assert.equal((await give(ids.rep2, { channel_code: "SM YVN", from_date: "2026-10-15", mode: "share" })).status, 201);
+  // the last day can be changed (never before the first), a row added by mistake removed; both are in the person's History
+  const theirs = (await rowsOf(ids.rep2))[0];
+  assert.equal((await api("admin", `/assignments/${theirs.id}`, "PUT", { to_date: "2026-10-01" })).data.code, "bad_date");
+  assert.equal((await api("admin", `/assignments/${theirs.id}`, "PUT", { to_date: "2026-10-20" })).status, 200);
+  assert.equal((await rowsOf(ids.rep2))[0].to_date, "2026-10-20");
+  assert.equal((await api("rep", `/assignments/${theirs.id}`, "DELETE")).status, 403);
+  assert.equal((await api("admin", `/assignments/${theirs.id}`, "DELETE")).status, 200);
+  assert.equal((await api("admin", `/assignments/${mine[0].id}`, "PUT", { to_date: null })).status, 200, "still theirs again");
+  assert.equal((await payOf()).commission.base_amd, full);
+  const actions = (await api("admin", `/people/${ids.rep}/history`)).data.entries.map((h) => h.action);
+  assert.ok(actions.includes("channel_given") && actions.includes("channel_ended"));
+  // back to how the other tests expect the two reps
+  await api("admin", `/people/${ids.rep2}`, "PUT", { commission_basis: "none", commission_pct: 0 });
+  await pool.query("UPDATE staff_assignments SET from_date = '2000-01-01' WHERE id = $1", [mine[0].id]);
   // switching a person off without an end date stores the day (today), so the months they worked keep them
   assert.equal((await api("admin", `/people/${ids.rep2}`, "PUT", { active: false, end_date: null })).status, 200);
   const { rows: [left] } = await pool.query("SELECT end_date::text AS e FROM staff_members WHERE id = $1", [ids.rep2]);
@@ -377,15 +447,6 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   // ... and switching them on again clears that passed day (review: they stayed unpaid and left the next months' lists)
   assert.equal((await api("admin", `/people/${ids.rep2}`, "PUT", { active: true, end_date: left.e })).status, 200);
   assert.equal((await pool.query("SELECT end_date FROM staff_members WHERE id = $1", [ids.rep2])).rows[0].end_date, null);
-  // review: a list saved next to the "all" flag (an older app does not know the flag) switches the flag off; "all" clears the list
-  await pool.query("UPDATE staff_members SET commission_all_channels = true, commission_channels = NULL WHERE id = $1", [ids.rep]);
-  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_channels: ["SM YVN"] })).status, 200);
-  let scope = (await pool.query("SELECT commission_all_channels AS a, commission_channels AS c FROM staff_members WHERE id = $1", [ids.rep])).rows[0];
-  assert.deepEqual(scope, { a: false, c: ["SM YVN"] });
-  assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { commission_all_channels: true })).status, 200);
-  scope = (await pool.query("SELECT commission_all_channels AS a, commission_channels AS c FROM staff_members WHERE id = $1", [ids.rep])).rows[0];
-  assert.deepEqual(scope, { a: true, c: null });
-  await pool.query("UPDATE staff_members SET commission_all_channels = false, commission_channels = '{SM YVN}' WHERE id = $1", [ids.rep]);
   await pool.query("DELETE FROM cash_entries WHERE info = 'ITest Pos'");
   await pool.query("DELETE FROM cash_accounts WHERE name LIKE 'ITest Acc2%'");
 });
