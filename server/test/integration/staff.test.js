@@ -5,7 +5,7 @@ import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer
 import { pool } from "../../src/db/pool.js";
 import { computeMonthPay, commissionWindow, onPayrollOf, monthBounds, parseSalaryInfo, salaryKeyMatches, normalizeStaffSettings } from "../../src/money/payroll.js";
 
-const REP = { fixed_salary_amd: 200000, visit_based: true, min_visit_pct: null, paid_dayoffs_per_month: 0, commission_basis: "none", commission_pct: 0 };
+const REP = { fixed_salary_amd: 200000, visit_based: true, user_id: 1, min_visit_pct: null, paid_dayoffs_per_month: 0, commission_basis: "none", commission_pct: 0 };
 // October 2026: 31 days, 4 Sundays (4, 11, 18, 25) -> 27 working days (the owner's example: 200,000 / 27 = 7,407)
 const OCT = "2026-10";
 
@@ -93,6 +93,16 @@ test("people who are not visit-based are paid every working day; commission, pre
   // a visit-based person without a login: said out loud
   assert.equal(computeMonthPay({ ...REP, user_id: null }, OCT, { today: "2026-10-31" }).visits_unknown, true);
   assert.equal(computeMonthPay({ ...REP, user_id: 7 }, OCT, { today: "2026-10-31" }).visits_unknown, false);
+  // ... and its unmarked past days are not paid (owner, 2026-12-07: "no pay"); a marked day is paid, today is not over yet
+  // from December 2026 (NO_LOGIN_UNPAID_FROM); months before keep the rule they were paid by
+  const noLogin = computeMonthPay({ ...REP, visit_based: true, user_id: null }, "2026-12", { today: "2026-12-15", marks: new Map([["2026-12-01", "completed"]]) });
+  assert.equal(noLogin.days.find((x) => x.date === "2026-12-01").state, "paid");
+  assert.equal(noLogin.days.find((x) => x.date === "2026-12-02").state, "unpaid");
+  assert.equal(noLogin.days.find((x) => x.date === "2026-12-15").state, "future");
+  assert.equal(noLogin.paid_days, 1);
+  assert.equal(computeMonthPay({ ...REP, visit_based: true, user_id: null }, OCT, { today: "2026-10-15" }).days.find((x) => x.date === "2026-10-02").state, "paid", "October keeps its pay");
+  // the same person without the visit rule: every unmarked past day is paid
+  assert.equal(computeMonthPay({ ...REP, visit_based: false, user_id: null }, "2026-12", { today: "2026-12-15" }).days.find((x) => x.date === "2026-12-02").state, "paid");
 });
 
 // ---- through the API ---------------------------------------------------------------------------------------------------------------------

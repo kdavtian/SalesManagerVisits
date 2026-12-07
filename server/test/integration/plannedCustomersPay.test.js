@@ -32,7 +32,8 @@ const setRule = (dow, ids) =>
      ON CONFLICT (user_id, day_of_week) DO UPDATE SET customer_ids = EXCLUDED.customer_ids, active = true`,
     [rep.id, dow, ids]
   );
-const pay = async (extra = {}) => computeMonthPay(REP, MONTH, { today: TODAY, holidays: new Set(), defaultMinPct: 75, visits: await visitsOf(rep.id, MONTH, pool, TODAY, { payFrom: PAY_FROM }), ...extra });
+// the rep has a login (the visits read are that login's): without one the visit rule pays no unmarked day
+const pay = async (extra = {}) => computeMonthPay({ ...REP, user_id: rep.id }, MONTH, { today: TODAY, holidays: new Set(), defaultMinPct: 75, visits: await visitsOf(rep.id, MONTH, pool, TODAY, { payFrom: PAY_FROM }), ...extra });
 const dayOf = (p, d) => p.days.find((x) => x.date === d);
 
 test.before(async () => {

@@ -199,7 +199,8 @@ export async function renderTimesheetGrid(host, { month, navigate }) {
     const marks = [];
     for (const { row, d } of cells) {
       if (d.checked !== false) continue;
-      if (!row.can_mark) skipped++;
+      // the visit rule without a login: a person marks those days (the server leaves them too)
+      if (!row.can_mark || row.visits_unknown) skipped++;
       else {
         marks.push({ staff_id: row.id, day: d.date });
         if (d.state === "paid") worked++;
