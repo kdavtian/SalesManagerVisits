@@ -595,12 +595,24 @@
   font-size: 0.82rem;
   margin: 2px 0;
 }
+/* The debt block across the width, the three small tiles under it (owner, 2026-12-07, plan A + C). minmax(0, 1fr): a long value
+   wraps inside its tile instead of widening the column past a 320 px screen. */
 .detail-stat-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
   margin-bottom: 18px;
 }
+.detail-stat-grid .detail-stat-tile-debt { grid-column: 1 / -1; }
+.detail-stat-grid .detail-stat-tile:not(.detail-stat-tile-debt) { padding: 10px; }
+.detail-stat-grid .detail-stat-tile:not(.detail-stat-tile-debt) .detail-stat-value { font-size: 0.92rem; }
+@media (max-width: 359px) {
+  .detail-stat-grid .detail-stat-tile:not(.detail-stat-tile-debt) { padding: 9px 8px; }
+  .detail-stat-grid .detail-stat-tile:not(.detail-stat-tile-debt) .detail-stat-value { font-size: 0.82rem; }
+}
+.detail-stat-tile-debt .detail-stat-value { font-size: 1.3rem; }
+.detail-stat-debtline { font-size: 0.82rem; font-weight: 700; color: var(--text-dim); }
+.detail-stat-debtline.is-late { color: var(--danger); }
 .detail-stat-tile {
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -614,9 +626,7 @@
   font-size: 1.05rem;
   font-weight: 800;
   letter-spacing: -0.01em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .detail-stat-label {
   font-size: 0.76rem;
@@ -807,6 +817,14 @@
   gap: 6px;
   margin-top: 2px;
 }
+/* Plan D: the tier, the stage and the visit read as one line of text (dots between), not a stack of pills. */
+.customer-detail-header .cd-status-line { display: block; font-size: 0.82rem; line-height: 1.55; }
+.cd-status-line > * { display: inline; white-space: nowrap; }
+.cd-status-line > .cd-tier-slot > .badge { display: inline-flex; align-items: center; vertical-align: -2px; }
+.cd-status-line .cd-dot { margin: 0 6px; color: var(--text-dim); }
+.cd-status-line .badge { background: none; border: 0; padding: 0; font-size: inherit; font-weight: 600; }
+.cd-status-line .badge-danger { color: var(--danger); }
+.cd-status-line .detail-header-subtitle { white-space: normal; overflow-wrap: anywhere; }
 .checkin-photo-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
@@ -2205,13 +2223,6 @@
 }
 /* The due chip ("Ուշացած 172 օր") sits under the tile's text, not over its corner: a wide chip on a narrow tile used to cover the
    payments icon (owner, 2026-11-03, customer 10001 on a MacBook Pro 14). */
-.detail-stat-chip {
-  order: 9;
-  align-self: flex-start;
-  max-width: 100%;
-  margin-top: 4px;
-}
-.detail-stat-chip .due-chip { white-space: normal; }
 .readonly-field {
   display: flex;
   align-items: baseline;

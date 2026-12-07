@@ -1,6 +1,6 @@
 import { api } from "../api.js";
 import { layoutCustomerWide, wideCard } from "../customerWide.js";
-import { escapeHtml, formatDateTime, formatAmd, formatPhoneDisplay, openNavigation, tierBadgeHtml, categoryLabel, customerListIconHtml, regionLabelHy, subregionLabelHy, channelDisplayLabel, labelColon, showToast, openInfoPopup } from "../util.js";
+import { escapeHtml, formatDateTime, formatAmd, formatPhoneDisplay, openNavigation, tierBadgeHtml, categoryLabel, customerListIconHtml, placeText, channelDisplayLabel, labelColon, showToast, openInfoPopup } from "../util.js";
 import { currentChips, chipHtml, chipSections } from "../brandChips.js";
 import { nextVisitRowHtml } from "../visitSchedule.js";
 import { t } from "../i18n.js";
@@ -170,12 +170,15 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
                this row starts at the name's own left edge, immediately
                under it -- not under the avatar, and not the full header
                width. -->
-          <div class="detail-header-status-row">
-            ${idCategoryLine ? `<span class="muted detail-header-subtitle">${idCategoryLine}</span>` : ""}
-            <span id="cd-tier-slot" class="cd-tier-slot">${headerTierBadge(customer)}</span>
-            ${funnelChipHtml(customer)}
-            ${statusBadge ? `<span class="badge ${statusBadge.cls}">${t(statusBadge.labelKey)}</span>` : ""}
-          </div>
+          <!-- One line under the name (owner, 2026-12-07, plan D): tier · stage · visit, read as text, then the ID. -->
+          <div class="detail-header-status-row cd-status-line">${[
+            `<span id="cd-tier-slot" class="cd-tier-slot">${headerTierBadge(customer)}</span>`,
+            funnelChipHtml(customer),
+            statusBadge ? `<span class="badge ${statusBadge.cls}">${t(statusBadge.labelKey)}</span>` : "",
+            idCategoryLine ? `<span class="muted detail-header-subtitle">${idCategoryLine}</span>` : "",
+          ]
+            .filter(Boolean)
+            .join(`<span class="cd-dot" aria-hidden="true">·</span>`)}</div>
         </div>
       </div>
     </div>
@@ -205,14 +208,7 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
       </div>
       ${
         customer.region || customer.address
-          ? `<div class="detail-fact"><span class="detail-fact-icon">${icons.pin}</span><span>${[
-              customer.region ? regionLabelHy(customer.region) : null,
-              customer.subregion ? subregionLabelHy(customer.subregion) : null,
-              customer.address,
-            ]
-              .filter(Boolean)
-              .map(escapeHtml)
-              .join(" &middot; ")}${placeReviewChip(customer)}</span></div>`
+          ? `<div class="detail-fact"><span class="detail-fact-icon">${icons.pin}</span><span>${escapeHtml(placeText(customer))}${placeReviewChip(customer)}</span></div>`
           : ""
       }
       ${customer.phone ? `<div class="detail-fact"><span class="detail-fact-icon">${icons.phone}</span><a href="tel:${escapeHtml(customer.phone)}">${escapeHtml(formatPhoneDisplay(customer.phone))}</a></div>` : ""}
@@ -312,7 +308,6 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
     }
   }
   bindAttention(container, {
-    overdue: () => openPaymentsReceivedSheet(customer),
     unpaid: () => openOrdersSheet(customer),
     visit: () => container.querySelector("#checkin-btn")?.click(),
   });

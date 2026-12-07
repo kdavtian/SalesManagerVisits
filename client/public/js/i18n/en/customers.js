@@ -301,7 +301,7 @@ export const enCustomers = {
     payments_source_app: "App",
     payments_received_title: "Payments received",
     payments_received_empty: "No payments received from this customer yet.",
-  attn_overdue_debt: "Overdue debt",
+  cd_debt_overdue_line: "Overdue {amount} · oldest {n} days",
   attn_unpaid_orders: "{n} unpaid orders",
   attn_no_visit: "No visit for {n} days",
   chips_show_more: "Show {n} more",

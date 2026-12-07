@@ -1,15 +1,14 @@
-// The "needs attention" strip under the customer card's heading (owner, 2026-11-03): at most three short chips -- overdue debt, unpaid
-// orders, no visit for N days -- so what to act on is the first thing seen. Nothing is shown for a customer who needs nothing. Each chip
-// opens the screen where it is solved (data-attn: "overdue" and "unpaid" open the orders / payments sheets, "visit" the check-in).
+// The "needs attention" strip under the customer card's heading (owner, 2026-11-03): short chips -- unpaid orders, no visit for N days --
+// so what to act on is the first thing seen. The overdue debt is said once, in the debt block (owner, 2026-12-07, plan A). Nothing is shown for a customer who needs nothing. Each chip
+// opens the screen where it is solved (data-attn: "unpaid" opens the orders sheet, "visit" the check-in).
 import { t } from "./i18n.js";
-import { escapeHtml, formatAmd } from "./util.js";
+import { escapeHtml } from "./util.js";
 
 const DAY = 86400000;
 
 export function attentionItems(customer) {
   const items = [];
   const summary = customer.debt_summary;
-  if (summary && Number(summary.overdue_amd) > 0) items.push({ key: "overdue", text: `${t("attn_overdue_debt")}: ${formatAmd(Number(summary.overdue_amd))}`, level: "red" });
   if (summary && Number(summary.unpaid_orders) > 0) items.push({ key: "unpaid", text: t("attn_unpaid_orders").replace("{n}", summary.unpaid_orders), level: "amber" });
   // a customer who is never visited (the office, head-office channels) has no visit rhythm to miss
   const every = Number(customer.visit_frequency_days) || 0;
@@ -29,7 +28,7 @@ export function attentionStripHtml(customer) {
     .join("")}</div>`;
 }
 
-// handlers: { overdue(), unpaid(), visit() }
+// handlers: { unpaid(), visit() }
 export function bindAttention(container, handlers) {
   container.querySelectorAll("[data-attn]").forEach((b) => b.addEventListener("click", () => handlers[b.dataset.attn]?.()));
 }
