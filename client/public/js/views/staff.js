@@ -35,7 +35,7 @@ const HIST_FIELD_KEY = {
   fixed_salary_amd: "st_fixed_salary", commission_basis: "st_commission_basis", commission_pct: "st_commission_pct", commission_channels: "st_commission_channels", commission_all_channels: "st_commission_all",
   commission_excluded: "st_commission_excluded", visit_based: "st_visit_based", min_visit_pct: "st_min_visit", paid_dayoffs_per_month: "st_dayoffs",
   pay_keys: "st_pay_keys", start_date: "st_start", end_date: "st_end", active: "st_active", user_id: "st_login", position: "st_position",
-  effective_from: "st_effective_from",
+  effective_from: "st_effective_from", name: "st_name",
 };
 const histField = (k) => (HIST_FIELD_KEY[k] ? t(HIST_FIELD_KEY[k]) : k);
 // a day mark in the history: its kind and note, or "—" (not marked)

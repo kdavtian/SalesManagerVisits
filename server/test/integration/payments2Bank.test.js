@@ -56,6 +56,7 @@ test.after(async () => {
     const accounts = [bankId, ...desks, ...auto];
     await pool.query("DELETE FROM cash_entries WHERE account_id = ANY($1)", [accounts]);
     await pool.query("DELETE FROM cash_accounts WHERE id = ANY($1)", [accounts]);
+    await pool.query("DELETE FROM staff_members WHERE user_id = ANY($1)", [apiUsers]); // a rep's login makes its Staff record
     await pool.query("DELETE FROM users WHERE id = ANY($1)", [apiUsers]);
     await pool.query("UPDATE app_settings SET payments_cutover = $1 WHERE id = 1", [oldCutover]);
     await cleanupAll();

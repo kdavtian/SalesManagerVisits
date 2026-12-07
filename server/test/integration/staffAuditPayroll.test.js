@@ -46,7 +46,9 @@ const api = (who, path, method = "GET", body) => apiRequest(`/api/staff${path}`,
 const history = async (who = "admin") => (await api(who, `/people/${staffId}/history`)).data.entries;
 
 test("pure rules: only real pay changes are diffed; a claim equal to a manual bonus is a probable duplicate, one item covers one claim", () => {
-  assert.equal(payDiff({ fixed_salary_amd: 100000, name: "A" }, { fixed_salary_amd: 100000, name: "B" }), null, "a name change is not a pay change");
+  assert.equal(payDiff({ fixed_salary_amd: 100000, note: "A" }, { fixed_salary_amd: 100000, note: "B" }), null, "a note is not a pay change");
+  // the name is logged since 2026-12-07 (a salary row can be matched by it; roadmap point 20: History shows every change, name included)
+  assert.deepEqual(payDiff({ name: "A" }, { name: "B" }), { before: { name: "A" }, after: { name: "B" } });
   assert.deepEqual(payDiff({ fixed_salary_amd: 100000, commission_pct: 2 }, { fixed_salary_amd: 120000, commission_pct: 2 }), {
     before: { fixed_salary_amd: 100000 },
     after: { fixed_salary_amd: 120000 },
@@ -244,6 +246,7 @@ test("a login or position change is logged as a pay change (it decides which vis
   const id = created.data.id;
   assert.equal((await api("admin", `/people/${id}`, "PUT", { position: "ITestAudit P2", user_id: director.id })).status, 200);
   const e = (await api("admin", `/people/${id}/history`)).data.entries.find((x) => x.action === "pay_settings_changed");
-  assert.deepEqual(e.after, { user_id: director.id, position: "ITestAudit P2" });
+  // the linked login brings its name (typed once, in Admin), and the History says so
+  assert.deepEqual(e.after, { name: director.name, user_id: director.id, position: "ITestAudit P2" });
   await api("admin", `/people/${id}`, "DELETE");
 });

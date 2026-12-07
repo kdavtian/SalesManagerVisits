@@ -88,6 +88,9 @@ understands without explanation. One point or small group per PR; tick the box a
   The client row takes the money from the direction only while its person can earn it that day (works here, has a %, is not an
   "all channels" person); giving a client out of somebody's direction asks first, by name, and is written in their History.
 - 2026-12-07, point 8, APP 1.635.0: `server/src/team/staffLink.js`. A new sales rep login (or a login made a sales rep) gets its
-  Staff record (salary 0, no %, start today); pausing / offboarding the login sets the person's last working day, switching it
-  back on clears it; a linked person carries the login's name (read-only in Staff). Names that already differed are left as
-  they are until the login is renamed or relinked (the salary rows are matched by them).
+  Staff record (salary 0, no %, start today), or is linked to the one working person of the same name already in Staff. A login
+  that LEFT sets the person's last working day; switched back on in the same month the person works again (later: decided in
+  Staff, no past month is rewritten). A pause is leave: Staff is not touched. A linked person carries the login's name
+  (read-only in Staff); only a real rename is carried over, and name changes are in the History now. Names that already
+  differed are left as they are (the salary rows are matched by them). Known limit until point 11: pay set two or more months
+  after the login was made cannot be back-dated further than the month before.

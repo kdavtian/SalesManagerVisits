@@ -9,7 +9,7 @@ import { isTestUser, previewPurge, purgeUser } from "../userPurge.js";
 import { handOverTasks } from "../taskHandover.js";
 import { ensureRepDesk } from "../../money/payments2/desks.js";
 import { CASH_IN_HAND_SQL } from "../../money/cashCustody.js";
-import { staffForLogin, loginStatusToStaff, loginNameToStaff } from "../staffLink.js";
+import { staffForLogin, loginStatusToStaff, loginNameToStaff, dropEmptyStaffOf } from "../staffLink.js";
 import { inTransaction } from "../staffAudit.js";
 
 // Every sales rep has a cash desk of his own (owner, 2026-11-02): made when he is created or becomes a rep. A failure here must not undo
@@ -124,6 +124,8 @@ usersRouter.patch("/:id", async (req, res) => {
 
   params.push(req.params.id);
   try {
+    // the name before the save: only a real rename is carried over to the linked Staff person
+    const nameWas = req.body?.name === undefined ? undefined : (await pool.query("SELECT name FROM users WHERE id = $1", [req.params.id])).rows[0]?.name;
     const { rows } = await pool.query(
       `UPDATE users SET ${updates.join(", ")} WHERE id = $${params.length}
        RETURNING id, email, name, role, role_title, position, phone, name_hy, created_at,
@@ -131,8 +133,10 @@ usersRouter.patch("/:id", async (req, res) => {
       params
     );
     if (!rows[0]) return res.status(404).json({ error: "User not found" });
-    // the name is typed once: the linked Staff person carries it too
-    if (req.body?.name !== undefined) await loginNameToStaff(pool, rows[0].id, rows[0].name);
+    // the name is typed once: renamed here, the linked Staff person follows (a failure there must not undo the profile save)
+    if (nameWas !== undefined && nameWas !== rows[0].name) {
+      await inTransaction((db) => loginNameToStaff(db, rows[0].id, nameWas, rows[0].name, req.user)).catch((err) => console.error("[users] staff name", err.message));
+    }
     res.json(rows[0]);
   } catch (err) {
     if (err.code === "23505") {
@@ -279,8 +283,8 @@ usersRouter.post("/:id/status", async (req, res) => {
       [userId, status, status === "active" ? null : cleanNote, req.user.id]
     );
     if (status !== "active") await client.query("DELETE FROM push_subscriptions WHERE user_id = $1", [userId]);
-    // the linked Staff person stops on that day / works again (team/staffLink.js), saved together with the login's status
-    const staff = await loginStatusToStaff(client, userId, status, req.user);
+    // left: the linked Staff person's last working day; back after leaving: works again (team/staffLink.js). Saved with the status.
+    const staff = await loginStatusToStaff(client, userId, target[0].status, status, req.user);
     await client.query("COMMIT");
     res.json({ user: rows[0], moved_customers: movedCustomers, moved_tasks: movedTasks, staff });
   } catch (err) {
@@ -309,7 +313,7 @@ usersRouter.patch("/:id/role", async (req, res) => {
   const { rows } = await pool.query(
     `UPDATE users SET role = $1, role_title = $3 WHERE id = $2
      RETURNING id, email, name, role, role_title, position, phone, name_hy, created_at,
-               last_seen_at, last_seen_app_version, last_seen_user_agent`,
+               last_seen_at, last_seen_app_version, last_seen_user_agent, status`,
     [picked.role, req.params.id, picked.role_title]
   );
   if (!rows[0]) return res.status(404).json({ error: "User not found" });
@@ -524,6 +528,8 @@ usersRouter.delete("/:id", async (req, res) => {
     await client.query("BEGIN");
     // their tasks pass to the next manager instead of being deleted with them (taskHandover.js)
     await handOverTasks(client, userId);
+    // a Staff record that was only this login's empty shell goes with it; a person with any pay history stays (team/staffLink.js)
+    await dropEmptyStaffOf(client, userId);
     const { rowCount } = await client.query("DELETE FROM users WHERE id = $1", [userId]);
     if (!rowCount) {
       await client.query("ROLLBACK");

@@ -333,7 +333,7 @@ export async function renderTeamSection(container) {
           <button type="button" class="chip chip-active" data-mode="paused">${t("offboard_mode_pause")}</button>
           <button type="button" class="chip" data-mode="offboarded">${t("offboard_mode_left")}</button>
         </div>
-        <p class="muted">${t("offboard_staff_hint")}</p>
+        <p class="muted" id="offboard-staff-hint" hidden>${t("offboard_staff_hint")}</p>
         <div class="offboard-holds"><strong>${t("offboard_holds")}</strong><ul>${holds}</ul></div>
         ${
           info.customers_total > 0
@@ -369,6 +369,8 @@ export async function renderTeamSection(container) {
         mode = btn.dataset.mode;
         overlay.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("chip-active", b === btn));
         submitBtn.textContent = t(mode === "paused" ? "offboard_confirm_pause" : "offboard_confirm_left");
+        // a pause is leave: Staff is not touched; "left" sets the last working day there
+        overlay.querySelector("#offboard-staff-hint").hidden = mode === "paused";
       })
     );
     overlay.querySelector("#offboard-all")?.addEventListener("change", (e) => {
