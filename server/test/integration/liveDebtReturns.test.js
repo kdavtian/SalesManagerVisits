@@ -59,6 +59,11 @@ test("a fully returned app order adds nothing; a partly returned one adds the re
   c = await card();
   assert.equal(c.live_debt.orders_not_in_excel_amd, 30000);
 
+  // the Excel has booked the return (negative lines, recorded) but not matched the order yet: the Excel debt already has the credit
+  await pool.query("UPDATE order_returns SET recorded_at = now() WHERE order_id = $1", [part]);
+  assert.equal(await liveBalance(pool, customer.id), 597500, "a booked return is not taken off a second time");
+  await pool.query("UPDATE order_returns SET recorded_at = NULL WHERE order_id = $1", [part]);
+
   // once the Excel holds the order (matched), its return is a credit the Excel has not booked yet: shown on the card again
   await pool.query("UPDATE orders SET erp_matched_order_id = 'X-1' WHERE id = $1", [part]);
   assert.equal((await pendingCreditFor(customer.id)).amd, 20000);
