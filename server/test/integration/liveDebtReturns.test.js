@@ -67,9 +67,9 @@ test("a fully returned app order adds nothing; a partly returned one adds the re
   assert.equal(await liveBalance(pool, customer.id), 577500, "a recorded return of an unmatched order is still taken off");
   c = await card();
   assert.equal(c.live_debt.orders_not_in_excel_amd, 30000);
-  // the accountant marked a return booked by hand: the Excel debt has that credit, so it is not taken off again
-  await pool.query("UPDATE order_returns SET recorded_via = 'manual' WHERE order_id = $1", [part]);
-  assert.equal(await liveBalance(pool, customer.id), 597500, "a return booked by hand is in the Excel debt already");
+  // the accountant marked the returns booked by hand (owner, 2026-12-08 00:10: Excel 0, the order still added 780,500): still taken off
+  await pool.query("UPDATE order_returns SET recorded_via = 'manual' WHERE order_id = ANY($1)", [[full, part]]);
+  assert.equal(await liveBalance(pool, customer.id), 577500, "a return marked booked by hand still lowers its unmatched order");
   await pool.query("UPDATE order_returns SET recorded_at = NULL, recorded_via = NULL WHERE order_id = ANY($1)", [[full, part]]);
 
   // once the Excel holds the order (matched), its return is a credit the Excel has not booked yet: shown on the card again
