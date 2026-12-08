@@ -59,9 +59,14 @@ test("a fully returned app order adds nothing; a partly returned one adds the re
   c = await card();
   assert.equal(c.live_debt.orders_not_in_excel_amd, 30000);
 
-  // the Excel has booked the return (negative lines, recorded) but not matched the order yet: the Excel debt already has the credit
-  await pool.query("UPDATE order_returns SET recorded_at = now() WHERE order_id = $1", [part]);
-  assert.equal(await liveBalance(pool, customer.id), 597500, "a booked return is not taken off a second time");
+  // the Excel has booked the return (the sync found its negative lines) but the order never matched: the sale and its return sit under
+  // one Excel order (nets to 0 / to the rest, never the app total), so the Excel debt already holds both. The order adds nothing
+  // (owner, 2026-12-08 evening: after the sync recorded the return, the fully returned 780,500 order was back on the debt).
+  await pool.query("UPDATE order_returns SET recorded_at = now() WHERE order_id = ANY($1)", [[full, part]]);
+  assert.equal(await liveBalance(pool, customer.id), 547500, "a booked return: the Excel holds the order, the Excel figure alone");
+  c = await card();
+  assert.equal(c.live_debt.debt_amd, 547500);
+  assert.equal(c.live_debt.orders_not_in_excel_amd, 0);
   await pool.query("UPDATE order_returns SET recorded_at = NULL WHERE order_id = $1", [part]);
 
   // once the Excel holds the order (matched), its return is a credit the Excel has not booked yet: shown on the card again

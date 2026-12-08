@@ -14,14 +14,16 @@ const amd = (n) => `${Math.round(Number(n) || 0).toLocaleString("en-US")} դր`;
 export async function flagOrdersNotInExcel(db = pool) {
   // the sync found it, the accountant recorded it, or it is no longer a delivery: not a problem any more
   const cleared = await db.query(
-    `UPDATE orders SET not_in_excel_at = NULL
-     WHERE not_in_excel_at IS NOT NULL AND (erp_matched_order_id IS NOT NULL OR delivered_from_erp OR recorded OR status <> 'delivered' OR cancelled_at IS NOT NULL)`
+    `UPDATE orders o SET not_in_excel_at = NULL
+     WHERE o.not_in_excel_at IS NOT NULL AND (o.erp_matched_order_id IS NOT NULL OR o.delivered_from_erp OR o.recorded OR o.status <> 'delivered' OR o.cancelled_at IS NOT NULL
+       OR EXISTS (SELECT 1 FROM order_returns rb WHERE rb.order_id = o.id AND rb.kind = 'return' AND rb.status IN ('approved', 'done') AND rb.recorded_at IS NOT NULL))`
   );
   const flagged = await db.query(
     `UPDATE orders o SET not_in_excel_at = now()
      WHERE o.not_in_excel_at IS NULL AND o.status = 'delivered' AND o.cancelled_at IS NULL AND NOT o.recorded
        AND o.updated_at > now() - interval '${LOOK_BACK_DAYS} days' -- (a delivery is never later than the order's last change: a cheap pre-filter)
        AND o.erp_matched_order_id IS NULL AND NOT o.delivered_from_erp
+       AND NOT EXISTS (SELECT 1 FROM order_returns rb WHERE rb.order_id = o.id AND rb.kind = 'return' AND rb.status IN ('approved', 'done') AND rb.recorded_at IS NOT NULL) -- a return the Excel booked: the Excel holds the order (sale + return under one order id never match by total)
        AND ${DELIVERED_AT} <= ${EXCEL_NOW_SQL} - interval '${MATCH_WINDOW_DAYS} days'
        AND ${DELIVERED_AT} > now() - interval '${LOOK_BACK_DAYS} days'`
   );
