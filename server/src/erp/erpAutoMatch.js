@@ -161,7 +161,7 @@ export async function autoApprovePaymentsFromErp(client) {
 export async function markAppRowsInExcel(client) {
   const { rows: orders } = await client.query(
     `WITH erp AS (
-       SELECT erp_customer_id, order_id, MIN(order_date) AS d, ROUND(SUM(revenue_amd)) AS total
+       SELECT erp_customer_id, order_id, MIN(order_date) AS d, ROUND(SUM(revenue_amd)) AS total, BOOL_OR(revenue_amd < 0) AS has_return
        FROM erp_order_lines
        WHERE NOT EXISTS (SELECT 1 FROM orders x WHERE x.erp_matched_order_id = erp_order_lines.order_id)
        GROUP BY erp_customer_id, order_id
@@ -172,19 +172,26 @@ export async function markAppRowsInExcel(client) {
        FROM orders o JOIN customers c ON c.id = o.customer_id
        WHERE o.status IN ('delivered', 'recorded') AND o.erp_matched_order_id IS NULL AND c.erp_customer_id IS NOT NULL
      ), pairs AS (
-       SELECT cand.id AS order_id, erp.order_id AS erp_order_id
+       SELECT cand.id AS order_id, erp.order_id AS erp_order_id, ABS(erp.total - cand.total) > 1 AS by_net
        FROM cand JOIN erp ON erp.erp_customer_id = cand.erp_customer_id
-        -- the order's total, or (returned order) its total less the returns: the Excel books a sale and its return under one order id
-        -- (owner, 2026-12-08: a fully returned 780,500 order is a 0 order in the Excel and never matched by the full total)
-        AND (ABS(erp.total - cand.total) <= 1 OR (cand.net <> cand.total AND ABS(erp.total - cand.net) <= 1))
+        -- the order's total, or (returned order) its total less the returns in an Excel order that holds return (negative) lines: the Excel
+        -- books a sale and its return under one order id (owner, 2026-12-08: a fully returned 780,500 order is a 0 order in the Excel)
+        AND (ABS(erp.total - cand.total) <= 1 OR (cand.net <> cand.total AND erp.has_return AND ABS(erp.total - cand.net) <= 1))
         AND erp.d BETWEEN cand.created_d - 1 AND cand.delivered_d + 14
      )
-     SELECT p.order_id, p.erp_order_id FROM pairs p
+     SELECT p.order_id, p.erp_order_id, p.by_net FROM pairs p
      WHERE (SELECT COUNT(*) FROM pairs q WHERE q.order_id = p.order_id) = 1
        AND (SELECT COUNT(*) FROM pairs q WHERE q.erp_order_id = p.erp_order_id) = 1`
   );
   for (const m of orders) {
     const { rowCount } = await client.query("UPDATE orders SET erp_matched_order_id = $2 WHERE id = $1 AND erp_matched_order_id IS NULL", [m.order_id, m.erp_order_id]);
+    // matched by its net total: that Excel order holds the returns too, so they are booked (no second credit on the card, no stock back twice)
+    if (rowCount && m.by_net) {
+      await client.query(
+        "UPDATE order_returns SET recorded_at = now(), recorded_via = 'erp', updated_at = now() WHERE order_id = $1 AND kind = 'return' AND status IN ('approved', 'done') AND recorded_at IS NULL",
+        [m.order_id]
+      );
+    }
     // found in the Excel: a delivered order becomes Recorded by itself (one already recorded by the accountant stays as it is)
     if (rowCount) await recordOrder(client, m.order_id, { reason: `Recorded: found in the Excel (order ${m.erp_order_id})` });
   }
