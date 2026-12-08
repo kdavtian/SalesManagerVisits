@@ -20,17 +20,17 @@ const LIMITS_SQL = `lim AS (SELECT COALESCE((SELECT MAX(order_date) FROM erp_ord
 
 // The app's delivered orders the Excel does not hold yet, for the customers $1 (int[]): delivered / recorded, not matched to an Excel order,
 // delivered no earlier than two weeks before the Excel's latest order. `returned` is the credit of the order's decided returns the Excel
-// has not booked yet (approved / done, not recorded). An order with a return the Excel HAS booked is left out whole: the Excel holds that
-// document (owner, 2026-12-08, customer 10417: the sale and its full return sit under one Excel order that nets to 0, so the order never
-// matches by total, and counting it at full total once the return was booked put 780,500 back on the debt; a replacement too: like the Excel's negative lines, the goods sent instead are their own order and count once delivered). Columns
+// decided (approved / done), booked in the Excel or not: the order is not matched, so the Excel holds neither the sale nor (as far as we
+// can prove) its return -- a return marked recorded is matched by product only (orderReturns.js matchReturnsToErp), and keeping it out put a
+// fully returned 780,500 order back on the debt (owner, 2026-12-08, customer 10417). An Excel order holding the sale and its return under one
+// id is matched by its net total (erpAutoMatch.js markAppRowsInExcel) and leaves this list. Not a replacement: like the Excel's negative lines, the goods sent instead are their own order and count once delivered). Columns
 // customer_id, id, order_code, total, returned, date, delivered_day (alias o). Also used by orderReturns.js pendingCreditFor, so a return
 // already taken off here is not shown again as a separate credit.
 export const LIVE_APP_ORDERS_SQL = `WITH ${LIMITS_SQL},
       o AS (SELECT o.customer_id, o.id, o.order_code, o.total_amd,
                    ${day("COALESCE((SELECT MAX(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'), o.updated_at)")} AS delivered_day,
-                   (SELECT COALESCE(SUM(r.credit_amd), 0) FROM order_returns r WHERE r.order_id = o.id AND r.kind = 'return' AND r.status IN ('approved', 'done') AND r.recorded_at IS NULL) AS returned_amd
-            FROM orders o WHERE o.customer_id = ANY($1) AND o.status IN ('delivered', 'recorded') AND o.erp_matched_order_id IS NULL
-              AND NOT EXISTS (SELECT 1 FROM order_returns rb WHERE rb.order_id = o.id AND rb.kind = 'return' AND rb.status IN ('approved', 'done') AND rb.recorded_at IS NOT NULL))
+                   (SELECT COALESCE(SUM(r.credit_amd), 0) FROM order_returns r WHERE r.order_id = o.id AND r.kind = 'return' AND r.status IN ('approved', 'done')) AS returned_amd
+            FROM orders o WHERE o.customer_id = ANY($1) AND o.status IN ('delivered', 'recorded') AND o.erp_matched_order_id IS NULL)
   SELECT o.customer_id, o.id, o.order_code, o.total_amd::float8 AS total, o.returned_amd::float8 AS returned, to_char(o.delivered_day, 'YYYY-MM-DD') AS date
   FROM o, lim WHERE o.delivered_day >= COALESCE(lim.orders_from, DATE '1900-01-01')`;
 

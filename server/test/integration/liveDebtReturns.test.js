@@ -6,6 +6,7 @@ import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer
 import { pool } from "../../src/db/pool.js";
 import { liveBalance } from "../../src/money/liveDebt.js";
 import { pendingCreditFor } from "../../src/orders/orderReturns.js";
+import { markAppRowsInExcel } from "../../src/erp/erpAutoMatch.js";
 
 let rep, director, cookies = {}, customer, product, erpId;
 const orderIds = [];
@@ -22,6 +23,7 @@ test.before(async () => {
 });
 test.after(async () => {
   await pool.query("DELETE FROM group_posts WHERE ref_id = ANY($1)", [orderIds]);
+  await pool.query("DELETE FROM erp_order_lines WHERE erp_customer_id = $1", [erpId]);
   await pool.query("DELETE FROM erp_customer_data WHERE erp_customer_id = $1", [erpId]);
   await cleanupAll();
   await stopTestServer();
@@ -59,17 +61,31 @@ test("a fully returned app order adds nothing; a partly returned one adds the re
   c = await card();
   assert.equal(c.live_debt.orders_not_in_excel_amd, 30000);
 
-  // the Excel has booked the return (the sync found its negative lines) but the order never matched: the sale and its return sit under
-  // one Excel order (nets to 0 / to the rest, never the app total), so the Excel debt already holds both. The order adds nothing
-  // (owner, 2026-12-08 evening: after the sync recorded the return, the fully returned 780,500 order was back on the debt).
+  // the sync marked the returns recorded (it matches negative lines by product only, so this proves nothing about the sale) while the
+  // orders stay unmatched: still counted less their returns (owner, 2026-12-08 evening: the fully returned 780,500 order was back on the debt)
   await pool.query("UPDATE order_returns SET recorded_at = now() WHERE order_id = ANY($1)", [[full, part]]);
-  assert.equal(await liveBalance(pool, customer.id), 547500, "a booked return: the Excel holds the order, the Excel figure alone");
+  assert.equal(await liveBalance(pool, customer.id), 577500, "a recorded return of an unmatched order is still taken off");
   c = await card();
-  assert.equal(c.live_debt.debt_amd, 547500);
-  assert.equal(c.live_debt.orders_not_in_excel_amd, 0);
-  await pool.query("UPDATE order_returns SET recorded_at = NULL WHERE order_id = $1", [part]);
+  assert.equal(c.live_debt.orders_not_in_excel_amd, 30000);
+  await pool.query("UPDATE order_returns SET recorded_at = NULL WHERE order_id = ANY($1)", [[full, part]]);
 
   // once the Excel holds the order (matched), its return is a credit the Excel has not booked yet: shown on the card again
   await pool.query("UPDATE orders SET erp_matched_order_id = 'X-1' WHERE id = $1", [part]);
   assert.equal((await pendingCreditFor(customer.id)).amd, 20000);
+});
+
+test("an Excel order holding the sale and its full return (total 0) is matched to the returned app order by its net total", async () => {
+  await pool.query("UPDATE orders SET erp_matched_order_id = 'X-' || id WHERE id = ANY($1)", [orderIds]); // the first test's orders: out of the way
+  const id = await deliveredOrder(3); // 30,000
+  await returnAndApprove(id, 3);
+  const today = (await pool.query("SELECT (now() AT TIME ZONE 'Asia/Yerevan')::date::text AS d")).rows[0].d;
+  await pool.query(
+    "INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd) VALUES ($1, 'LDR-NET-1', $2, 30000), ($1, 'LDR-NET-1', $2, -30000)",
+    [erpId, today]
+  );
+  const client = await pool.connect();
+  try { await markAppRowsInExcel(client); } finally { client.release(); }
+  const { rows: [o] } = await pool.query("SELECT erp_matched_order_id FROM orders WHERE id = $1", [id]);
+  assert.equal(o.erp_matched_order_id, "LDR-NET-1");
+  assert.equal(await liveBalance(pool, customer.id), 547500);
 });

@@ -167,13 +167,16 @@ export async function markAppRowsInExcel(client) {
        GROUP BY erp_customer_id, order_id
      ), cand AS (
        SELECT o.id, c.erp_customer_id, ROUND(o.total_amd) AS total, ${YEREVAN_DAY.replace("%s", "o.created_at")} AS created_d,
+              ROUND(o.total_amd - (SELECT COALESCE(SUM(r.credit_amd), 0) FROM order_returns r WHERE r.order_id = o.id AND r.kind = 'return' AND r.status IN ('approved', 'done'))) AS net,
               ${YEREVAN_DAY.replace("%s", `COALESCE((SELECT MAX(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'), o.updated_at)`)} AS delivered_d
        FROM orders o JOIN customers c ON c.id = o.customer_id
        WHERE o.status IN ('delivered', 'recorded') AND o.erp_matched_order_id IS NULL AND c.erp_customer_id IS NOT NULL
      ), pairs AS (
        SELECT cand.id AS order_id, erp.order_id AS erp_order_id
        FROM cand JOIN erp ON erp.erp_customer_id = cand.erp_customer_id
-        AND ABS(erp.total - cand.total) <= 1
+        -- the order's total, or (returned order) its total less the returns: the Excel books a sale and its return under one order id
+        -- (owner, 2026-12-08: a fully returned 780,500 order is a 0 order in the Excel and never matched by the full total)
+        AND (ABS(erp.total - cand.total) <= 1 OR (cand.net <> cand.total AND ABS(erp.total - cand.net) <= 1))
         AND erp.d BETWEEN cand.created_d - 1 AND cand.delivered_d + 14
      )
      SELECT p.order_id, p.erp_order_id FROM pairs p
