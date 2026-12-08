@@ -15,6 +15,7 @@ import { pool } from "../db/pool.js";
 import { notifyApproversOf, notifyDecisionOf } from "../system/requests/notify.js";
 import { notifyUser } from "../shared/notifications.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { LIVE_APP_ORDERS_SQL } from "../money/liveDebt.js";
 import { takeBackOrderPointsIfNoLongerEarned } from "../bonus/bonusSourceIngest.js";
 import { createReplacementOrder, lineCredit, notifyReplacementOrder, replacementBlockedReason, resolutionOf, unitCredit } from "./returnReplacement.js";
 
@@ -436,11 +437,16 @@ export async function listReturns(user, { status, orderId, customerId, limit = 1
   return rows;
 }
 
-// The credit shown on a customer until Excel has the negative lines: approved / done returns not yet recorded.
+// The credit shown on a customer until Excel has the negative lines: approved / done returns not yet recorded. A return of an app order the
+// Excel does not hold yet is left out when the customer has a live debt (an Excel debt figure): it already counts that order less its
+// returns (liveDebt.js LIVE_APP_ORDERS_SQL).
 export async function pendingCreditFor(customerId, db = pool) {
   const { rows: [r] } = await db.query(
-    "SELECT COALESCE(SUM(credit_amd), 0)::float8 AS amd, COUNT(*)::int AS n FROM order_returns WHERE customer_id = $1 AND kind = 'return' AND status IN ('approved', 'done') AND recorded_at IS NULL",
-    [customerId]
+    `SELECT COALESCE(SUM(credit_amd), 0)::float8 AS amd, COUNT(*)::int AS n FROM order_returns
+     WHERE customer_id = $2 AND kind = 'return' AND status IN ('approved', 'done') AND recorded_at IS NULL
+       AND NOT (order_id IN (SELECT id FROM (${LIVE_APP_ORDERS_SQL}) live) AND EXISTS (
+         SELECT 1 FROM customers c JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id WHERE c.id = $2 AND erp.debt_amd IS NOT NULL))`,
+    [[Number(customerId)], Number(customerId)]
   );
   return { amd: r.amd, count: r.n };
 }
