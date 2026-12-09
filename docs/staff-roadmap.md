@@ -45,10 +45,10 @@ understands without explanation. One point or small group per PR; tick the box a
       deactivating sets the end date; the name is entered once.
 
 ### C. Pay rules
-- [ ] 9. One "Pay rule" card: salary, % of collected or of revenue, visit rule, paid days off.
+- [x] 9. One "Pay rule" card: salary, % of collected or of revenue, visit rule, paid days off.
 - [ ] 10. Defaults per role in Settings; a new person gets the role's rule; a person can have a "Custom" one, with "Back to role
       default".
-- [ ] 11. Every rule change has a "from date" (a day, not a month); past days never change.
+- [x] 11. Every rule change has a "from date" (a day, not a month); past days never change.
 - [ ] 12. Custom periods ("10/12-20/12: 3 % of revenue instead of the usual rule"), per person or per role.
 - [ ] 13. Premium rules, calculated automatically: sales steps (highest reached) and plan steps (plan passed, plan +15 %);
       default by role, adjustable per person; each rule counts revenue or collected.
@@ -104,3 +104,12 @@ understands without explanation. One point or small group per PR; tick the box a
   list on every Staff save, on login status changes and hourly (job `channel-owners-sync`); the Admin, Sales channels and Team
   performance pickers turn read-only and the server refuses a different owner (409 `staff_leads`). Highest role wins when two
   people hold a channel. The dead "Sales channel" text field left the Staff person form.
+- 2026-12-09, step C points 9 + 11 (owner's answers 2026-12-09: each day its own rule; a day off uses that day's allowance; any
+  from date, with a red warning before last month; the % rounded once on the month total), APP 1.643.0, migration 242:
+  `staff_pay_rules` + `server/src/money/payRules.js`. The rule of a day = the latest rule started on or before it (before the first:
+  the first). Pay sums the days at their own rule; the % is counted per span at its basis and %. A change starts on a day and is
+  compared with today's rule (what the form shows), so a save never rewrites another rule. `staff_members` keeps today's rule (hourly
+  job `staff-pay-rule-today` switches on a rule that started); `staff_salary_history` is still written for salary / % (rollback).
+  Backfill from the month history + the current settings: every past month's pay byte-identical (proof: 8 people x 5 months x 2 days
+  on seeded data, old vs new code; test `staffPayRules.test.js`). One Pay rule card in the person sheet; the person page lists the
+  month's rules and the rule history. Known limit: a value equal to today's cannot be set from another day in one save (point 18).

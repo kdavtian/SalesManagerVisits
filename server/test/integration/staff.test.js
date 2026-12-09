@@ -8,6 +8,7 @@ import { computeMonthPay, commissionWindow, onPayrollOf, monthBounds, parseSalar
 const REP = { fixed_salary_amd: 200000, visit_based: true, user_id: 1, min_visit_pct: null, paid_dayoffs_per_month: 0, commission_basis: "none", commission_pct: 0 };
 // October 2026: 31 days, 4 Sundays (4, 11, 18, 25) -> 27 working days (the owner's example: 200,000 / 27 = 7,407)
 const OCT = "2026-10";
+// a pay rule change starts on its from date (step C point 11): the tests that change a % and read October date it from the beginning
 
 test("month bounds, salary info parsing, settings clamp", () => {
   assert.equal(monthBounds(OCT).days.length, 31);
@@ -322,7 +323,7 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   // what the base is made of, direction by direction (owner, 2026-12-05): the parts add up to the base
   assert.deepEqual(rep.commission.parts.map((c) => c.channel), ["SM YVN"]);
   assert.equal(rep.commission.parts[0].amd, rep.commission.base_amd);
-  await api("admin", `/people/${ids.boss}`, "PUT", { commission_basis: "collected", commission_pct: 2, commission_channels: [], commission_all_channels: true, commission_excluded: ["KF", "CAS"] });
+  await api("admin", `/people/${ids.boss}`, "PUT", { commission_basis: "collected", commission_pct: 2, commission_channels: [], commission_all_channels: true, commission_excluded: ["KF", "CAS"], from_date: "2000-01-01" });
   const withKf = (await api("director", `/people/${ids.boss}/pay?month=2026-10`)).data;
   await pool.query("DELETE FROM cash_entries WHERE info = 'ITest Pos' AND sales_rep = 'KF'");
   const noKf = (await api("director", `/people/${ids.boss}/pay?month=2026-10`)).data;
@@ -401,7 +402,7 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   assert.deepEqual(pay.channels.map((c) => [c.code, c.from_date, c.to_date]), [["SM YVN", "2026-10-14", null]]);
   assert.equal(pay.commission.parts.reduce((sum, c) => sum + c.amd, 0), full, "the parts follow the same days");
   // somebody else takes it from the 15th: asked first, then moved -- the rep's row ends on the 14th, so the 15th is not theirs any more
-  await api("admin", `/people/${ids.rep2}`, "PUT", { commission_basis: "collected", commission_pct: 1, commission_all_channels: true });
+  await api("admin", `/people/${ids.rep2}`, "PUT", { commission_basis: "collected", commission_pct: 1, commission_all_channels: true, from_date: "2000-01-01" });
   const taken = await give(ids.rep2, { channel_code: "SM YVN", from_date: "2026-10-15" });
   assert.equal(taken.status, 409);
   assert.equal(taken.data.code, "taken");
@@ -456,7 +457,7 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   await pays("2026-10-16", 40000);
   await pays("2026-10-18", 60000);
   assert.equal((await payOf()).commission.base_amd, full + 100000, "both payments are the rep's while nobody else has the client");
-  await api("admin", `/people/${ids.rep2}`, "PUT", { commission_basis: "collected", commission_pct: 1 });
+  await api("admin", `/people/${ids.rep2}`, "PUT", { commission_basis: "collected", commission_pct: 1, from_date: "2000-01-01" });
   const payTwo = async () => (await api("admin", `/people/${ids.rep2}/pay?month=2026-10`)).data;
   assert.equal((await give(ids.rep2, { erp_customer_id: "no-such-client", from_date: "2026-10-17" })).data.code, "unknown_customer");
   // nobody has the client by name, but the rep has its direction and loses the money: asked first, by name, and written in the rep's History
@@ -476,11 +477,15 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   // the money never counts for nobody: a client's person who left before the day, has no percentage, or counts every direction anyway
   // does not take it away from the direction
   const setTwo = (sql) => pool.query(`UPDATE staff_members SET ${sql} WHERE id = $1`, [ids.rep2]);
+  // the % basis lives in the dated pay rule (step C point 11): a raw change sets the rule too
+  const basisTwo = (b) => pool.query("UPDATE staff_pay_rules SET commission_basis = $2 WHERE staff_id = $1", [ids.rep2, b]);
   await setTwo("end_date = '2026-10-17'");
   assert.equal((await payOf()).commission.base_amd, full + 100000, "rep two left on the 17th: the 18th is the rep's again");
   await setTwo("end_date = NULL, commission_basis = 'none'");
+  await basisTwo("none");
   assert.equal((await payOf()).commission.base_amd, full + 100000);
   await setTwo("commission_basis = 'collected', commission_all_channels = true");
+  await basisTwo("collected");
   assert.equal((await payOf()).commission.base_amd, full + 100000);
   await setTwo("commission_all_channels = false");
   assert.equal((await payOf()).commission.base_amd, full + 40000);
@@ -503,7 +508,7 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   await pool.query("DELETE FROM cash_entries WHERE erp_customer_id = $1", [cid]);
   await pool.query("DELETE FROM customers WHERE erp_customer_id = $1", [cid]);
   // back to how the other tests expect the two reps
-  await api("admin", `/people/${ids.rep2}`, "PUT", { commission_basis: "none", commission_pct: 0 });
+  await api("admin", `/people/${ids.rep2}`, "PUT", { commission_basis: "none", commission_pct: 0, from_date: "2000-01-01" });
   await pool.query("UPDATE staff_assignments SET from_date = '2000-01-01' WHERE id = $1", [mine[0].id]);
   // switching a person off without an end date stores the day (today), so the months they worked keep them
   assert.equal((await api("admin", `/people/${ids.rep2}`, "PUT", { active: false, end_date: null })).status, 200);

@@ -29,6 +29,7 @@ function histValue(k, v) {
   if (k === "commission_pct" || k === "min_visit_pct") return `${v}%`;
   if (k === "kind") return t(`st_item_${v}`);
   if (k === "commission_basis") return t(`st_basis_${v}`);
+  if (k === "effective_from" && /^\d{4}-\d{2}-\d{2}$/.test(String(v))) return formatDayMonth(ymdDate(v), { year: true }); // a day since step C
   return String(v);
 }
 const HIST_FIELD_KEY = {
@@ -494,13 +495,18 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         <label>${t("st_kind")}<select name="kind">${KINDS.map((k) => opt(k, t(`st_kind_${k}`), k === v.kind)).join("")}</select></label>
         <label>${t("st_login")}<select name="user_id">${opt("", t("st_login_none"), !v.user_id)}${loginOptions.map((u) => opt(u.id, u.name, u.id === v.user_id)).join("")}</select></label>
         <label>${t("st_reports_to")}<select name="reports_to">${opt("", t("st_reports_none"), !v.reports_to)}${bosses.map((b) => opt(b.id, `${b.name} · ${b.position}`, b.id === v.reports_to)).join("")}</select></label>
-        <label>${t("st_fixed_salary")}<input name="fixed_salary_amd" inputmode="numeric" value="${v.fixed_salary_amd ? nf(v.fixed_salary_amd) : ""}" /></label>
-        ${p ? `<label>${t("st_pay_effective")}<select name="effective_from">${opt(thisMonth(), fill("st_effective_this", { m: monthTitle(thisMonth()) }), true)}${opt(shiftMonth(thisMonth(), -1), fill("st_effective_last", { m: monthTitle(shiftMonth(thisMonth(), -1)) }), false)}</select></label>` : ""}
-        <label class="checkbox-row"><input type="checkbox" name="visit_based" ${v.visit_based ? "checked" : ""} /> ${t("st_visit_based")}</label>
-        <label>${t("st_min_visit")}<input name="min_visit_pct" type="number" min="1" max="100" inputmode="numeric" value="${v.min_visit_pct ?? ""}" /></label>
-        <label>${t("st_dayoffs")}<input name="paid_dayoffs_per_month" type="number" min="0" max="31" inputmode="numeric" value="${v.paid_dayoffs_per_month ?? 0}" /></label>
-        <label>${t("st_commission_basis")}<select name="commission_basis">${["none", "collected", "sales"].map((k) => opt(k, t(`st_basis_${k}`), k === v.commission_basis)).join("")}</select></label>
-        <label>${t("st_commission_pct")}<input name="commission_pct" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${v.commission_pct ?? 0}" /></label>
+        <fieldset class="st-rule-card">
+          <legend>${t("st_rule_title")}</legend>
+          <label>${t("st_fixed_salary")}<input name="fixed_salary_amd" inputmode="numeric" value="${v.fixed_salary_amd ? nf(v.fixed_salary_amd) : ""}" /></label>
+          <label>${t("st_commission_basis")}<select name="commission_basis">${["none", "collected", "sales"].map((k) => opt(k, t(`st_basis_${k}`), k === v.commission_basis)).join("")}</select></label>
+          <label>${t("st_commission_pct")}<input name="commission_pct" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${v.commission_pct ?? 0}" /></label>
+          <label class="checkbox-row"><input type="checkbox" name="visit_based" ${v.visit_based ? "checked" : ""} /> ${t("st_visit_based")}</label>
+          <label>${t("st_min_visit")}<input name="min_visit_pct" type="number" min="1" max="100" inputmode="numeric" value="${v.min_visit_pct ?? ""}" /></label>
+          <label>${t("st_dayoffs")}<input name="paid_dayoffs_per_month" type="number" min="0" max="31" inputmode="numeric" value="${v.paid_dayoffs_per_month ?? 0}" /></label>
+          ${p ? `<label>${t("st_rule_from")}<input name="from_date" type="date" required value="${thisMonth()}-01" /></label>
+          <p class="st-small st-row-unchecked" id="st-rule-past" hidden></p>
+          <p class="muted st-small" id="st-rule-later" hidden></p>` : ""}
+        </fieldset>
         <label class="checkbox-row" id="st-all-ch-row"><input type="checkbox" name="commission_all_channels" ${v.commission_all_channels ? "checked" : ""} /> ${t("st_commission_all")}</label>
         <div id="st-ch-row" class="st-ch-block">
           <strong class="st-small">${t("st_channels_title")}</strong>
@@ -701,6 +707,21 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
     form.elements.commission_basis.addEventListener("change", paintChannels);
     form.elements.commission_all_channels.addEventListener("change", paintChannels);
     paintChannels();
+    // owner, 2026-12-09: any from date; before the 1st of last month the months already paid change, so it says so first
+    const fromEl = form.elements.from_date;
+    const paintFrom = () => {
+      const d = fromEl?.value ?? "";
+      const past = overlay.querySelector("#st-rule-past");
+      const later = overlay.querySelector("#st-rule-later");
+      if (!past) return;
+      const early = !!d && d < `${shiftMonth(thisMonth(), -1)}-01`;
+      past.hidden = !early;
+      if (early) past.textContent = fill("st_rule_past_warn", { d: formatDayMonth(ymdDate(d), { year: true }) });
+      later.hidden = !(d && d > yerevanToday());
+      if (!later.hidden) later.textContent = fill("st_rule_later", { d: formatDayMonth(ymdDate(d)) });
+    };
+    fromEl?.addEventListener("input", paintFrom);
+    paintFrom();
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
@@ -728,8 +749,10 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         // why pay changed: kept in the person's History (plan 1.8); ignored when nothing pay-related changes
         reason: f.get("reason") || undefined,
       };
-      // a new salary / commission % applies from this month or the one before (the form's choice); sent only when one of them changed
-      if (p && (data.fixed_salary_amd !== Number(p.fixed_salary_amd) || data.commission_pct !== Number(p.commission_pct))) data.effective_from = f.get("effective_from");
+      // a change of the pay rule starts on the card's day (step C point 11); sent only when a rule field changed
+      const ruleChanged = p && (data.fixed_salary_amd !== Number(p.fixed_salary_amd) || data.commission_pct !== Number(p.commission_pct) || data.commission_basis !== p.commission_basis
+        || data.visit_based !== !!p.visit_based || data.min_visit_pct !== (p.min_visit_pct ?? null) || data.paid_dayoffs_per_month !== Number(p.paid_dayoffs_per_month || 0));
+      if (ruleChanged) data.from_date = f.get("from_date");
       const btn = e.target.querySelector('button[type="submit"]');
       btn.disabled = true;
       try {
@@ -793,6 +816,11 @@ async function renderPerson(root, navigate, id, month0, access) {
       return;
     }
     const p = d.person;
+    // the % of THIS month's rule (a month before a change keeps its own), not only today's
+    const cb = d.commission.basis ?? p.commission_basis;
+    const earns = cb !== "none" || d.commission.segments?.length > 0;
+    const span = (a, b) => `${formatDayMonth(ymdDate(a))}–${formatDayMonth(ymdDate(b))}`;
+    const ruleText = (r) => [nf(r.fixed_salary_amd), r.commission_basis !== "none" ? `${r.commission_pct}% · ${t(`st_basis_${r.commission_basis}`)}` : null, r.visit_based ? t("st_rule_visits") : null, r.paid_dayoffs_per_month ? fill("st_rule_dayoffs", { n: r.paid_dayoffs_per_month }) : null].filter(Boolean).join(" · ");
     // a small "show the lines" button under a number: what it is made of opens in place
     const more = (id, label) => `<button type="button" class="st-more" data-more="${id}" aria-expanded="false" aria-controls="${id}">${escapeHtml(label)}<span aria-hidden="true"> ▾</span></button>`;
     // how the money left: a cash desk, a bank account or a card; any other account is named by its own name only
@@ -807,15 +835,19 @@ async function renderPerson(root, navigate, id, month0, access) {
         ${monthBar(month)}
         <div class="st-card">
           ${line(t("st_day_pay"), nf(d.day_pay))}
-          <p class="muted st-small">${d.fixed_salary_amd ? `${escapeHtml(fill("st_day_formula", { fixed: nf(d.fixed_salary_amd), w: d.working_days, n: d.paid_days + d.extra_days }))}<br>` : ""}${fill("st_days_paid", { n: d.paid_days, w: d.working_days })} · ${t("st_daily")} ${nf(d.daily_rate)}${d.unpaid_days ? `<br>${escapeHtml(fill("st_unpaid_days_n", { n: d.unpaid_days }))}` : ""}${d.extra_days ? `<br>${fill("st_extra_days", { n: d.extra_days })}` : ""}${d.unchecked_days ? `<br><span class="st-row-unchecked">${escapeHtml(fill("st_unchecked_days", { n: d.unchecked_days }))}</span>` : ""}${d.visits_unknown ? `<br><span class="st-row-unchecked">${t("st_visits_unknown")}</span>` : ""}${d.day_pay_max !== d.day_pay ? `<br>${fill("st_day_pay_to_date", { a: nf(d.day_pay_to_date), b: nf(d.day_pay_max) })}` : ""}</p>
-          ${p.commission_basis !== "none" ? line(`${t("st_commission")} <small class="muted">${fill("st_commission_line", { pct: d.commission.pct, base: nf(d.commission.base_amd) })}</small>`, nf(d.commission.amount)) : ""}
-          ${p.commission_basis !== "none" && d.commission.from ? `<p class="muted st-small">${escapeHtml(fill("st_commission_window", { a: formatDayMonth(ymdDate(d.commission.from)), b: formatDayMonth(ymdDate(d.commission.to)) }))}</p>` : ""}
-          ${p.commission_basis !== "none" && d.commission.outside ? `<p class="muted st-small">${t("st_commission_outside")}</p>` : ""}
-          ${p.commission_basis !== "none" && d.channels?.length ? `<p class="muted st-small">${escapeHtml(t("st_channels_counted"))}: ${d.channels.map((c) => escapeHtml(`${c.code}${c.to_date ? ` (${fill("st_channel_dates", { a: formatDayMonth(ymdDate(c.from_date)), b: formatDayMonth(ymdDate(c.to_date)) })})` : c.from_date > `${d.month}-01` ? ` (${fill("st_channel_since", { a: formatDayMonth(ymdDate(c.from_date)) })})` : ""}`)).join(", ")}</p>` : ""}
-          ${p.commission_basis !== "none" && d.clients?.length ? `<p class="muted st-small">${escapeHtml(t("st_clients_title"))}: ${d.clients.map((c) => escapeHtml(`${c.name ?? c.erp_customer_id}${c.to_date ? ` (${fill("st_channel_dates", { a: formatDayMonth(ymdDate(c.from_date)), b: formatDayMonth(ymdDate(c.to_date)) })})` : c.from_date > `${d.month}-01` ? ` (${fill("st_channel_since", { a: formatDayMonth(ymdDate(c.from_date)) })})` : ""}`)).join(", ")}</p>` : ""}
-          ${p.commission_basis !== "none" && d.commission.no_channels ? `<p class="st-row-unchecked st-small">${t("st_needs_channels")}</p>` : ""}
-          ${p.commission_basis !== "none" && d.commission.parts?.length ? `${more("st-comm-parts", `${t(`st_basis_${p.commission_basis}`)} · ${t("st_by_channel")}`)}
-          <div class="st-more-list" id="st-comm-parts" hidden>${d.commission.parts.map((c) => `<div class="st-line st-small"><span>${escapeHtml(c.channel || t("st_no_channel"))}</span><strong>${nf(c.amd)}</strong></div>`).join("")}</div>` : ""}
+          <p class="muted st-small">${d.fixed_salary_amd && !(d.rule_spans?.length > 1) ? `${escapeHtml(fill("st_day_formula", { fixed: nf(d.fixed_salary_amd), w: d.working_days, n: d.paid_days + d.extra_days }))}<br>` : ""}${fill("st_days_paid", { n: d.paid_days, w: d.working_days })} · ${t("st_daily")} ${nf(d.daily_rate)}${d.unpaid_days ? `<br>${escapeHtml(fill("st_unpaid_days_n", { n: d.unpaid_days }))}` : ""}${d.extra_days ? `<br>${fill("st_extra_days", { n: d.extra_days })}` : ""}${d.unchecked_days ? `<br><span class="st-row-unchecked">${escapeHtml(fill("st_unchecked_days", { n: d.unchecked_days }))}</span>` : ""}${d.visits_unknown ? `<br><span class="st-row-unchecked">${t("st_visits_unknown")}</span>` : ""}${d.day_pay_max !== d.day_pay ? `<br>${fill("st_day_pay_to_date", { a: nf(d.day_pay_to_date), b: nf(d.day_pay_max) })}` : ""}</p>
+          ${d.rule_spans?.length > 1 ? `<p class="muted st-small">${t("st_rule_changed")}${d.rule_spans.map((r) => `<br>• ${escapeHtml(`${span(r.from, r.to)}: ${ruleText(r)}`)}`).join("")}</p>` : ""}
+          ${earns ? line(`${t("st_commission")} <small class="muted">${(d.commission.segments?.length ? t("st_commission_parts") : fill("st_commission_line", { pct: d.commission.pct, base: nf(d.commission.base_amd) }))}</small>`, nf(d.commission.amount)) : ""}
+          ${d.commission.segments?.length ? `<p class="muted st-small">${d.commission.segments.map((g) => escapeHtml(`• ${span(g.from, g.to)}: ${fill("st_commission_line", { pct: g.pct, base: nf(g.base_amd) })} · ${t(`st_basis_${g.basis}`)}`)).join("<br>")}</p>` : ""}
+          ${earns && d.commission.from ? `<p class="muted st-small">${escapeHtml(fill("st_commission_window", { a: formatDayMonth(ymdDate(d.commission.from)), b: formatDayMonth(ymdDate(d.commission.to)) }))}</p>` : ""}
+          ${earns && d.commission.outside ? `<p class="muted st-small">${t("st_commission_outside")}</p>` : ""}
+          ${earns && d.channels?.length ? `<p class="muted st-small">${escapeHtml(t("st_channels_counted"))}: ${d.channels.map((c) => escapeHtml(`${c.code}${c.to_date ? ` (${fill("st_channel_dates", { a: formatDayMonth(ymdDate(c.from_date)), b: formatDayMonth(ymdDate(c.to_date)) })})` : c.from_date > `${d.month}-01` ? ` (${fill("st_channel_since", { a: formatDayMonth(ymdDate(c.from_date)) })})` : ""}`)).join(", ")}</p>` : ""}
+          ${earns && d.clients?.length ? `<p class="muted st-small">${escapeHtml(t("st_clients_title"))}: ${d.clients.map((c) => escapeHtml(`${c.name ?? c.erp_customer_id}${c.to_date ? ` (${fill("st_channel_dates", { a: formatDayMonth(ymdDate(c.from_date)), b: formatDayMonth(ymdDate(c.to_date)) })})` : c.from_date > `${d.month}-01` ? ` (${fill("st_channel_since", { a: formatDayMonth(ymdDate(c.from_date)) })})` : ""}`)).join(", ")}</p>` : ""}
+          ${earns && d.commission.no_channels ? `<p class="st-row-unchecked st-small">${t("st_needs_channels")}</p>` : ""}
+          ${earns && d.commission.parts?.length ? `${more("st-comm-parts", `${t(`st_basis_${cb === "none" ? d.commission.parts[0].basis : cb}`)} · ${t("st_by_channel")}`)}
+          <div class="st-more-list" id="st-comm-parts" hidden>${d.commission.parts.map((c) => `<div class="st-line st-small"><span>${escapeHtml(c.channel || t("st_no_channel"))}${c.basis && c.basis !== cb ? ` <span class="muted">${escapeHtml(t(`st_basis_${c.basis}`))}</span>` : ""}</span><strong>${nf(c.amd)}</strong></div>`).join("")}</div>` : ""}
+          ${d.pay_rules?.length ? `${more("st-rule-hist", fill("st_rule_history_n", { n: d.pay_rules.length }))}
+          <div class="st-more-list" id="st-rule-hist" hidden>${d.pay_rules.map((r) => `<div class="st-line st-small"><span>${escapeHtml(fill("st_rule_since", { d: formatDayMonth(ymdDate(r.from_date), { year: true }) }))}</span><strong>${escapeHtml(ruleText(r))}</strong></div>`).join("")}</div>` : ""}
           ${d.premiums ? line(t("st_premiums"), nf(d.premiums)) : ""}
           ${d.bonuses ? line(t("st_bonuses"), nf(d.bonuses)) : ""}
           ${d.claim_bonuses ? line(t("st_claim_bonuses"), nf(d.claim_bonuses)) : ""}

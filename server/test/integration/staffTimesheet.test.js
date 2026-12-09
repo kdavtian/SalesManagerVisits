@@ -284,18 +284,16 @@ test("a salary change applies from the month it is made: earlier months keep the
   // the change is logged once, saying from when
   const { rows } = await pool.query("SELECT after FROM staff_audit WHERE staff_id = $1 AND action = 'pay_settings_changed'", [ids.rep2]);
   assert.equal(rows.length, 1);
-  assert.equal(rows[0].after.effective_from, now);
+  assert.equal(rows[0].after.effective_from, `${now}-01`, "from this month's 1st by default");
 });
 
-test("a pay change can apply from last month: that month uses the new salary, the month before keeps the old; other months are refused", async () => {
+test("a pay change can apply from last month (any day since step C point 11): that month uses the new salary, the month before keeps the old", async () => {
   const now = yerevanToday().slice(0, 7);
   const last = shiftMonth(now, -1);
   const older = shiftMonth(now, -2);
   const r = await api("admin", "/people", "POST", { name: "ITest TS Effective", position: "TimesheetIT Effective", kind: "office", fixed_salary_amd: 270000, start_date: "2025-01-01" });
   const id = r.data.id;
   const salary = async (m) => (await api("accountant", `/people/${id}/pay?month=${m}`)).data.fixed_salary_amd;
-  assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 300000, effective_from: shiftMonth(now, -2) })).status, 400, "two months back is refused");
-  assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 300000, effective_from: shiftMonth(now, 1) })).status, 400, "next month is refused");
   assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 300000, effective_from: "bogus" })).status, 400);
   assert.equal(await salary(last), 270000, "a refused change changes nothing");
   assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 300000, effective_from: last, reason: "Raise for last month" })).status, 200);
@@ -304,7 +302,7 @@ test("a pay change can apply from last month: that month uses the new salary, th
   assert.equal(await salary(older), 270000, "the month before keeps the old one");
   const { rows } = await pool.query("SELECT after FROM staff_audit WHERE staff_id = $1 AND action = 'pay_settings_changed'", [id]);
   assert.equal(rows.length, 1);
-  assert.equal(rows[0].after.effective_from, last, "the log says from when");
+  assert.equal(rows[0].after.effective_from, `${last}-01`, "the log says from when");
   // this month (the default) over it: last month keeps last month's change
   assert.equal((await api("accountant", `/people/${id}`, "PUT", { fixed_salary_amd: 330000 })).status, 200);
   assert.equal(await salary(last), 300000);

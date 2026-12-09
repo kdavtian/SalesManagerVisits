@@ -89,7 +89,7 @@ test("who may edit pay is unchanged; every pay change is logged with who, before
   assert.ok(change, "the salary change is logged");
   assert.deepEqual(change.before, { fixed_salary_amd: 200000, commission_basis: "none", commission_pct: 0, commission_all_channels: false });
   // a salary / commission % change applies from the month it was made (owner, 2026-12-02): the log says from when
-  assert.deepEqual(change.after, { fixed_salary_amd: 250000, commission_basis: "collected", commission_pct: 1.5, commission_all_channels: true, effective_from: yerevanToday().slice(0, 7) });
+  assert.deepEqual(change.after, { fixed_salary_amd: 250000, commission_basis: "collected", commission_pct: 1.5, commission_all_channels: true, effective_from: `${yerevanToday().slice(0, 7)}-01` });
   assert.equal(change.reason, "Raise from November");
   assert.equal(change.actor_name, "ITest Audit Accountant");
   assert.equal(entries.filter((e) => e.action === "pay_settings_changed").length, 1, "a note change is not logged as pay");

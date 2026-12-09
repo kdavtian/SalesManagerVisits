@@ -1204,6 +1204,7 @@ export const enCommon = {
     job_expense_watch: "Expense watch",
     job_overdue_visit_reminders: "Reminder: planned stops not visited",
     job_channel_owners_sync: "Staff channels: the channel owner and the rep's \"Sales channel\" follow the Staff list",
+    job_staff_pay_rule_today: "Staff pay rules: a rule that starts on a later day becomes the person's rule that day",
     job_weekly_plan_freeze: "Weekly route plan: freeze the finished day for pay",
     health_push: "Push notifications",
     health_telegram: "Telegram alerts",

@@ -8,6 +8,7 @@
 // Every function runs inside the caller's transaction (db) and writes the person's History like any other Staff change.
 import { logStaffChange, payFieldsOf } from "./staffAudit.js";
 import { recordPayTerms } from "../money/salaryHistory.js";
+import { recordPayRule } from "../money/payRules.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 
 const COLS = "id, user_id, name, position, active, start_date::text AS start_date, end_date::text AS end_date, fixed_salary_amd::float8 AS fixed_salary_amd, commission_basis, commission_pct::float8 AS commission_pct";
@@ -39,6 +40,8 @@ export async function staffForLogin(db, user, actor) {
     [user.id, user.name, String(user.position ?? "").trim() || user.role_title || "Sales rep", yerevanToday()]
   );
   await logStaffChange(db, { staffId: rows[0].id, staffName: rows[0].name, action: "person_created", after: payFieldsOf(rows[0]), actor });
+  // the rule (salary 0, no %) from the start month's 1st: the pay typed later in Staff can start on any day of it or after
+  await recordPayRule(db, rows[0].id, {}, { fromDate: `${rows[0].start_date.slice(0, 7)}-01`, actorId: actor?.id ?? null, previous: rows[0] });
   await recordPayTerms(db, rows[0].id, rows[0], { month: rows[0].start_date.slice(0, 7), actorId: actor?.id ?? null });
   return rows[0].id;
 }
@@ -97,6 +100,7 @@ export async function loginName(db, userId) {
 export async function dropEmptyStaffOf(db, userId) {
   await db.query(
     `DELETE FROM staff_members s WHERE s.user_id = $1 AND s.fixed_salary_amd = 0 AND s.commission_basis = 'none'
+       AND NOT EXISTS (SELECT 1 FROM staff_pay_rules r WHERE r.staff_id = s.id AND (r.fixed_salary_amd <> 0 OR r.commission_basis <> 'none'))
         AND NOT EXISTS (SELECT 1 FROM staff_days d WHERE d.staff_id = s.id)
         AND NOT EXISTS (SELECT 1 FROM staff_pay_items i WHERE i.staff_id = s.id)
         AND NOT EXISTS (SELECT 1 FROM staff_assignments a WHERE a.staff_id = s.id)`,

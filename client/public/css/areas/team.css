@@ -350,3 +350,7 @@
 .st-chk-acts label { display: flex; flex-direction: column; gap: 2px; }
 .st-chk-acts .btn { min-height: 44px; max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; }
 .st-chk-acts input[type="date"] { max-width: 100%; }
+/* the Pay rule card of the person sheet (staff roadmap step C, point 9): salary, %, visit rule, days off and the day they start */
+/* (.sheet fieldset drops every fieldset's frame: this one keeps it, like the channels box under it; the legend keeps the sheet's style) */
+.sheet .st-rule-card { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 12px; min-width: 0; }
+.sheet .st-rule-card legend { padding: 0 6px; margin-bottom: 0; }
