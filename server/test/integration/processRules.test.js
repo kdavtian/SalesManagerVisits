@@ -135,6 +135,28 @@ test("manual link: an unmatched confirmed order can be linked to a free Excel or
   assert.equal((await apiRequest(`/api/orders/${o2.id}/link-erp`, { method: "POST", cookie: cookies.accountant, body: { erp_order_id: excelId } })).status, 409);
 });
 
+test("manual link: a delivered order the Excel holds under a hand-corrected total is linked, recorded, and leaves the live debt", async () => {
+  const customer = await erpCustomer("link-delivered");
+  const product = await createProduct({ unit_price_amd: 1000 });
+  const o = await order(customer, product, 5); // 5000 in the app
+  await pool.query("UPDATE orders SET status = 'delivered' WHERE id = $1", [o.id]);
+  const excelId = `ITEST-EXCEL-DLV-${stamp}`;
+  // the rep corrected the printed blank by hand; the accountant entered the corrected total (owner, 2026-12-09: 780,500 -> 782,500)
+  await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd) VALUES ($1, $2, CURRENT_DATE, 5200)", [customer.erp_customer_id, excelId]);
+  const linked = await apiRequest(`/api/orders/${o.id}/link-erp`, { method: "POST", cookie: cookies.accountant, body: { erp_order_id: excelId } });
+  assert.equal(linked.status, 200, JSON.stringify(linked.data));
+  assert.equal(linked.data.status, "recorded");
+  assert.equal(linked.data.erp_matched_order_id, excelId);
+  const { rows: [h] } = await pool.query("SELECT reason FROM order_status_history WHERE order_id = $1 AND reason LIKE 'Linked by hand%'", [o.id]);
+  assert.ok(h, "the link is in the order's history");
+  // linked once: a second link is refused, and a cancelled delivered order cannot be linked
+  assert.equal((await apiRequest(`/api/orders/${o.id}/link-erp`, { method: "POST", cookie: cookies.accountant, body: { erp_order_id: excelId } })).status, 409);
+  const o2 = await order(customer, product, 5);
+  await pool.query("UPDATE orders SET status = 'delivered', cancelled_at = now() WHERE id = $1", [o2.id]);
+  await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd) VALUES ($1, $2, CURRENT_DATE, 5000)", [customer.erp_customer_id, `${excelId}-2`]);
+  assert.equal((await apiRequest(`/api/orders/${o2.id}/link-erp`, { method: "POST", cookie: cookies.accountant, body: { erp_order_id: `${excelId}-2` } })).status, 409);
+});
+
 test("products show stock still available after other orders' reservations", async () => {
   const customer = await erpCustomer("stock");
   const product = await createProduct({ unit_price_amd: 1000 });

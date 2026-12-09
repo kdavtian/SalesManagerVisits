@@ -1679,9 +1679,12 @@ ordersRouter.post("/:id/link-erp", async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Order not found" });
     }
-    if (order.status !== "confirmed" && order.status !== "packed_stock_out") {
+    // a delivered / recorded order the sync could not pair (owner, 2026-12-09: the rep corrected the printed blank by hand, 780,500 -> 782,500,
+    // so the Excel order never matched and the debt counted the sale twice): linked as it is, its status kept
+    const delivered = (order.status === "delivered" || order.status === "recorded") && !order.erp_matched_order_id && !order.cancelled_at;
+    if (order.status !== "confirmed" && order.status !== "packed_stock_out" && !delivered) {
       await client.query("ROLLBACK");
-      return res.status(409).json({ error: `Only a confirmed or packed order can be linked (this one is "${order.status}")` });
+      return res.status(409).json({ error: `Only a confirmed, packed or delivered order not yet in the Excel can be linked (this one is "${order.status}")` });
     }
     const { rows: erpRows } = await client.query(
       `SELECT 1 FROM erp_order_lines l WHERE l.order_id = $1 AND l.erp_customer_id = $2
@@ -1691,6 +1694,18 @@ ordersRouter.post("/:id/link-erp", async (req, res) => {
     if (!erpRows[0]) {
       await client.query("ROLLBACK");
       return res.status(409).json({ error: "That Excel order is not available for this customer (wrong customer or already linked)" });
+    }
+    if (delivered) {
+      await client.query("UPDATE orders SET erp_matched_order_id = $2, not_in_excel_at = NULL, updated_at = now() WHERE id = $1", [order.id, erpOrderId]);
+      await client.query(
+        `INSERT INTO order_status_history (order_id, old_status, new_status, reason, changed_by) VALUES ($1, $2, $2, $3, $4)`,
+        [order.id, order.status, `Linked by hand to Excel order ${erpOrderId}`, req.user.id]
+      );
+      // a delivered one becomes Recorded (the Excel proves it); one already recorded stays as it is
+      const recordedRow = await recordOrder(client, order.id, { reason: `Recorded: Excel order ${erpOrderId}` });
+      const { rows: [fresh] } = await client.query("SELECT * FROM orders WHERE id = $1", [order.id]);
+      await client.query("COMMIT");
+      return res.json(recordedRow ?? fresh);
     }
     await client.query("UPDATE route_stops SET completed_at = now() WHERE order_id = $1 AND completed_at IS NULL", [order.id]);
     const { rows: updatedRows } = await client.query(
