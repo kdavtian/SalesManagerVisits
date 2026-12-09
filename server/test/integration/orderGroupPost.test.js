@@ -182,9 +182,15 @@ test("a stock issue and a deleted order take the details back; the bot's failed 
   assert.deepEqual((await apiRequest("/api/erp-sync/group-posts/pending", { headers: SYNC })).data.posts, [], "taken: a second bot does not get it at the same time");
   assert.equal((await apiRequest(`/api/erp-sync/group-posts/${post.id}/posted`, { method: "POST", headers: SYNC, body: { ok: false, error: "telegram down" } })).status, 200);
   assert.ok((await apiRequest("/api/erp-sync/group-posts/pending", { headers: SYNC })).data.posts.some((p) => p.id === post.id), "offered again");
-  // taken and never reported: offered again after the claim time
-  await pool.query("UPDATE group_posts SET claimed_at = now() - interval '11 minutes' WHERE id = $1", [post.id]);
-  assert.ok((await apiRequest("/api/erp-sync/group-posts/pending", { headers: SYNC })).data.posts.some((p) => p.id === post.id), "offered again after the claim time");
+  // taken and never reported (the bot posted it but the report was lost): NEVER offered again -- it flooded the group (2026-12-09)
+  await apiRequest("/api/erp-sync/group-posts/pending", { headers: SYNC });
+  await pool.query("UPDATE group_posts SET claimed_at = now() - interval '2 hours' WHERE id = $1", [post.id]);
+  assert.ok(!(await apiRequest("/api/erp-sync/group-posts/pending", { headers: SYNC })).data.posts.some((p) => p.id === post.id), "a taken, unreported post is not offered again");
+  // ... and the order is not announced again either, even days later (the taken message counts as seen)
+  await pool.query("UPDATE group_posts SET created_at = now() - interval '5 days' WHERE id = $1", [post.id]);
+  assert.equal(await syncOrderPost(id), null, "nothing new written for an order whose message the bot took");
+  assert.equal((await postsOf(id)).length, 1);
+  await pool.query("UPDATE group_posts SET created_at = now() WHERE id = $1", [post.id]);
   await pool.query("UPDATE group_posts SET post_attempts = 10, claimed_at = NULL WHERE id = $1", [post.id]);
   assert.deepEqual((await apiRequest("/api/erp-sync/group-posts/pending", { headers: SYNC })).data.posts, [], "given up");
   await pool.query("UPDATE group_posts SET posted_at = now() WHERE id = $1", [post.id]);
