@@ -24,6 +24,7 @@ import { renderErpCard } from "./customer/erpCard.js";
 import { paintCustomerSignDocs } from "./customer/signDocs.js";
 import { openPaymentsReceivedSheet, openOrdersSheet, openOrderDetailSheet, renderPendingRequest } from "./customer/sheets.js";
 import { attentionStripHtml, bindAttention } from "../customerAttention.js";
+import { todayLineHtml, bindTodayLine } from "./customer/todayLine.js";
 export { openOrderDetailSheet } from "./customer/sheets.js";
 
 // A potential customer shows how likely the sale is (Likely, Very likely, ...); every other tier shows its own name.
@@ -184,6 +185,7 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
     </div>
 
     ${closedBannerHtml(customer)}
+    ${todayLineHtml(customer, visitSchedule)}
     ${attentionStripHtml(customer)}
 
     <!-- Two wrapper columns: invisible on a phone (display: contents), side by side on a desktop window (desktop.css). -->
@@ -310,6 +312,13 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
   bindAttention(container, {
     unpaid: () => openOrdersSheet(customer),
     visit: () => container.querySelector("#checkin-btn")?.click(),
+  });
+  // the "Today" line starts its action: the payment is taken at the check-in (or asked by phone in a "call" direction), an order on the order screen
+  bindTodayLine(container, {
+    collect: () => navigate(`#/checkin/${customerId}`),
+    call: () => (customer.phone ? (location.href = `tel:${customer.phone}`) : openPaymentsReceivedSheet(customer)),
+    visit: () => navigate(`#/checkin/${customerId}`),
+    order: () => navigate(`#/orders/new/${customerId}`),
   });
   container.querySelector("#chips-info-btn").addEventListener("click", () => openInfoPopup(`<p>${escapeHtml(t("brand_chips_hint"))}</p>`));
   container.querySelector("#checkin-btn").addEventListener("click", () => {
