@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, createProduct, apiRequest, loginAs, trackOrder } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
-import { matchReturnsToErp } from "../../src/orders/orderReturns.js";
+import { closeStaleCancels, matchReturnsToErp } from "../../src/orders/orderReturns.js";
 
 let rep, rep2, director, accountant, warehouse, cookies = {}, customer, product, product2;
 test.before(async () => {
@@ -209,4 +209,38 @@ test("a decider's own cancel or return is approved at once; a rep's still waits"
   const w = await call("rep", "/", "POST", { order_id: repOrder, reason: "changed_mind" });
   assert.equal(w.data.status, "requested");
   assert.equal((await pool.query("SELECT cancelled_at FROM orders WHERE id = $1", [repOrder])).rows[0].cancelled_at, null);
+});
+
+test("an approved cancel whose order was delivered since is closed: by the warehouse tap and by the job, with its put-back task", async () => {
+  const statusOf = async (id) => (await pool.query("SELECT status, decision_note FROM order_returns WHERE id = $1", [id])).rows[0];
+  const taskOf = async () => (await pool.query("SELECT status FROM tasks WHERE auto_kind = 'cancel_putback' AND customer_id = $1 ORDER BY id DESC LIMIT 1", [customer.id])).rows[0];
+  // the earlier tests' packed orders with a waiting cancel are delivered now: the job closes those cancels (and so the put-back task)
+  await pool.query("UPDATE orders SET status = 'delivered' WHERE customer_id = $1 AND status = 'packed_stock_out'", [customer.id]);
+  await closeStaleCancels();
+  // the warehouse taps "goods are back" on a cancel whose order was delivered the next day (owner, 2026-12-09): closed, not an error
+  const a = await newOrder("packed_stock_out");
+  const ca = await call("rep", "/", "POST", { order_id: a, reason: "changed_mind" });
+  assert.equal((await call("director", `/${ca.data.id}/approve`, "POST", {})).status, 200);
+  await waitFor(async () => (await taskOf())?.status === "open");
+  await pool.query("UPDATE orders SET status = 'delivered' WHERE id = $1", [a]);
+  const tap = await call("warehouse", `/${ca.data.id}/receive`, "POST", {});
+  assert.equal(tap.status, 200, JSON.stringify(tap.data));
+  assert.equal(tap.data.status, "closed");
+  assert.equal((await statusOf(ca.data.id)).status, "rejected");
+  const o = (await pool.query("SELECT status, cancelled_at FROM orders WHERE id = $1", [a])).rows[0];
+  assert.deepEqual([o.status, o.cancelled_at], ["delivered", null], "the delivered order is left as it is");
+  await waitFor(async () => (await taskOf())?.status === "done");
+
+  // the job closes one nobody tapped; a cancel still waiting on a packed order stays
+  const b = await newOrder("packed_stock_out");
+  const cb = await call("rep", "/", "POST", { order_id: b, reason: "changed_mind" });
+  assert.equal((await call("director", `/${cb.data.id}/approve`, "POST", {})).status, 200);
+  const c = await newOrder("packed_stock_out");
+  const cc = await call("rep", "/", "POST", { order_id: c, reason: "changed_mind" });
+  assert.equal((await call("director", `/${cc.data.id}/approve`, "POST", {})).status, 200);
+  await pool.query("UPDATE orders SET status = 'delivered' WHERE id = $1", [b]);
+  assert.ok((await closeStaleCancels()) >= 1);
+  assert.equal((await statusOf(cb.data.id)).status, "rejected");
+  assert.equal((await statusOf(cc.data.id)).status, "approved", "still packed: still waiting for the goods");
+  assert.equal((await taskOf())?.status, "open", "the other packed cancel keeps the put-back task");
 });

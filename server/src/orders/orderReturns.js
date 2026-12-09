@@ -253,7 +253,7 @@ async function putBackTask(order, returnId) {
   }
 }
 
-async function closePutBackTask(customerId) {
+async function closePutBackTask(customerId, note = "Ապրանքը պահեստում է") {
   // still another cancelled packed order of this customer waiting: its task stays
   // (one whose order moved on, e.g. delivered, can never be received: it does not keep the task open)
   const { rowCount } = await pool.query(
@@ -262,9 +262,9 @@ async function closePutBackTask(customerId) {
   );
   if (rowCount) return;
   const { rows } = await pool.query(
-    `UPDATE tasks SET status = 'done', completed_at = now(), completion_note = 'Ապրանքը պահեստում է', updated_at = now()
+    `UPDATE tasks SET status = 'done', completed_at = now(), completion_note = $2, updated_at = now()
      WHERE auto_kind = 'cancel_putback' AND customer_id = $1 AND status = 'open' RETURNING id`,
-    [customerId]
+    [customerId, note]
   );
   for (const r of rows) await pool.query("UPDATE task_items SET done = true, done_at = COALESCE(done_at, now()) WHERE task_id = $1", [r.id]);
 }
@@ -344,6 +344,21 @@ export async function decideReturn(user, id, { approve, note, expectStatus = nul
   }
 }
 
+// An approved cancel waits for the packed goods to come back. Once the order is delivered or cancelled another way it never will: closed
+// as rejected with this note (the order itself is left as it is).
+const STALE_CANCEL_TASK_NOTE = "Պատվերը առաքվել կամ չեղարկվել է. վերադարձնելու բան չկա";
+const STALE_CANCEL_SET = "status = 'rejected', decision_note = 'Փակվել է. պատվերը առաքվել կամ չեղարկվել է մինչ ապրանքի վերադարձը', updated_at = now()";
+export async function closeStaleCancels(db = pool) {
+  const { rows } = await db.query(
+    `UPDATE order_returns r SET ${STALE_CANCEL_SET}
+     FROM orders o WHERE o.id = r.order_id AND r.kind = 'cancel' AND r.status = 'approved' AND (o.cancelled_at IS NOT NULL OR o.status <> 'packed_stock_out')
+     RETURNING r.customer_id`
+  );
+  // their "put the goods back" tasks too (kept while another packed cancel of the customer still waits)
+  for (const customerId of new Set(rows.map((r) => r.customer_id))) await closePutBackTask(customerId, STALE_CANCEL_TASK_NOTE);
+  return rows.length;
+}
+
 // The warehouse manager: the goods are back. Each returned line is good (back to stock) or damaged (written off).
 export async function receiveReturn(user, id, body = {}) {
   const client = await pool.connect();
@@ -351,13 +366,18 @@ export async function receiveReturn(user, id, body = {}) {
     await client.query("BEGIN");
     const { ret, order } = await loadForUpdate(client, id);
     if (ret.status !== "approved") throw new ReturnError("This return is not waiting for the warehouse", 409);
+    // a cancel whose order moved on after the approval (delivered, or cancelled another way): nothing comes back to the warehouse, so the
+    // request is closed instead of staying in the warehouse's list for ever (owner, 2026-12-09: order 26112311 delivered the next day)
+    if (ret.kind === "cancel" && (order.cancelled_at || order.status !== "packed_stock_out")) {
+      await client.query(`UPDATE order_returns SET ${STALE_CANCEL_SET} WHERE id = $1`, [id]);
+      await client.query("COMMIT");
+      await closePutBackTask(ret.customer_id, STALE_CANCEL_TASK_NOTE).catch((err) => console.error("Closing the put-back task failed:", err.message));
+      return { status: "closed", reason: "order_moved_on" };
+    }
     const { rows: items } = await client.query("SELECT id FROM order_return_items WHERE return_id = $1", [id]);
     const conditions = new Map((Array.isArray(body.items) ? body.items : []).map((i) => [Number(i.id), i.condition === "damaged" ? "damaged" : "good"]));
     for (const it of items) await client.query("UPDATE order_return_items SET condition = $2 WHERE id = $1", [it.id, conditions.get(it.id) ?? "good"]);
-    if (ret.kind === "cancel") {
-      if (order.cancelled_at || order.status !== "packed_stock_out") throw new ReturnError("The order has changed since the approval", 409);
-      await applyCancel(client, order, ret, user.id);
-    }
+    if (ret.kind === "cancel") await applyCancel(client, order, ret, user.id);
     await client.query("UPDATE order_returns SET status = 'done', received_by = $2, received_at = now(), updated_at = now() WHERE id = $1", [id, user.id]);
     await client.query("COMMIT");
     takeBackOrderPointsIfNoLongerEarned(order.id, { reason: `Order ${ret.kind} #${id}`, actorId: user.id }); // not awaited (connection held); never throws

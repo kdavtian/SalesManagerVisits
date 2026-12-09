@@ -6,6 +6,7 @@ import { excelStatus, dataScorecard } from "./opsReports.js";
 import { createOpsTask, closeOpsTasks, usersWithRole } from "../team/opsTasks.js";
 import { isWorkingDay, minuteOfDay } from "../team/vaghinak/engine.js";
 import { flagOrdersNotInExcel } from "../orders/notInExcel.js";
+import { closeStaleCancels } from "../orders/orderReturns.js";
 import { checkRecentDocuments } from "../customers/aiBlankCheck.js";
 import { retryTranscriptions } from "../field/voiceNotes.js";
 
@@ -33,6 +34,8 @@ export async function runOpsJobs(now = new Date(), db = pool) {
   const excel = await excelStatus(db, now);
   if (excel.today_synced) await closeOpsTasks("excel_upload", "Ֆայլը ստացվել է", db);
 
+  // approved cancels whose order was delivered (or cancelled) since: closed, so they leave the warehouse's "To receive" list (orders/orderReturns.js)
+  await closeStaleCancels(db).catch((err) => console.error("Closing stale cancels failed:", err.message));
   const workday = dow >= 1 && dow <= 5 && (await isWorkingDay(db, day));
   if (!workday) return result;
   // delivered orders the Excel still does not show after the match window: flag + the accountant's list (orders/notInExcel.js)
