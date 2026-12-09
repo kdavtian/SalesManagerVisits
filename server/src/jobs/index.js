@@ -8,6 +8,7 @@ import { runReconciliationSweep } from "../bonus/bonusReconciliation.js";
 import { runChallengeEngineTick } from "../bonus/bonusChallengeWorker.js";
 import { checkOverdueReminders } from "../field/overdueReminders.js";
 import { freezeFinishedDays } from "../field/plannedCustomers.js";
+import { syncTodayRule } from "../money/payRules.js";
 import { runOpsJobs } from "../reports/opsJobs.js";
 import { runCashSheetJobs } from "../money/cashSheets.js";
 import { checkDailySummary } from "../reports/dailySummary.js";
@@ -88,6 +89,8 @@ export const JOBS = [
   // a Staff channel row that starts or ends today changes the channel's owner without anybody saving (team/channelOwners.js)
   { name: "channel-owners-sync", everyMs: HOUR, run: () => syncChannelOwnersJob() },
   { name: "weekly-plan-freeze", everyMs: 15 * MINUTE, run: (now) => freezeFinishedDays(now) },
+  // a pay rule that starts on a later day becomes the person's rule of today without anybody saving (money/payRules.js)
+  { name: "staff-pay-rule-today", everyMs: HOUR, run: () => syncTodayRule() },
 ];
 
 let scheduler = null;

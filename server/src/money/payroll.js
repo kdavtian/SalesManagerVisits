@@ -11,6 +11,9 @@
 //       the weekly route rule counts too, not only one-off day plans;  a day marked unpaid, or a day off over the allowance, is not paid.
 //       Today stays open until the % of an existing plan is reached.
 //   commission = pct x (money collected | sales) of the person's channels, minus the excluded channels.
+//   the rule of each DAY (payRules.js, owner 2026-12-09): salary, % basis and %, the visit rule and days off are read from the person's rule in
+//     force on that day; a paid day pays (that day's salary / the month's working days); a payment or sale counts at that day's basis and %;
+//     a day off uses that day's allowance minus the days off already paid this month. The % is rounded once, on the month total.
 //   bonus claims (plan 1.8, owner 2026-11-29): a bonus-challenge reward claim that was approved or paid counts in the month it was approved
 //     (Yerevan), read-only from the claim; a paid claim also counts as paid. A claim whose person + amount equal a manual "bonus" item of
 //     that month or the month before (the challenge month, typed before the claim was approved) is a probable duplicate: shown flagged and
@@ -19,7 +22,7 @@ import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { assignmentsOf, coveringRows } from "../team/staffAssignments.js";
 import { plannedDaysOf, weeklyPlanPayFrom } from "../field/plannedCustomers.js";
-import { withTermsOf } from "./salaryHistory.js";
+import { rulesOf, ruleOn, ruleSpans, ruleFieldsOf, basisOnSql } from "./payRules.js";
 
 export const STAFF_DEFAULTS = Object.freeze({ min_visit_pct: 75 });
 export const MONTHS_EN = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
@@ -171,23 +174,32 @@ const UNPAID_UNITS = { unpaid: 1, sick: 1, dayoff_unpaid: 1, half: 0.5 };
 // the first day the visit rule without a login stops paying unmarked days (owner's answer, 2026-12-07)
 export const NO_LOGIN_UNPAID_FROM = "2026-12-01";
 
+// ctx.rules: the person's pay rules (payRules.js); without them the staff row is the rule of every day (unit tests, old callers).
+// ctx.commissionSegments: [{ from, to, basis, pct, base }] (commissionSegmentsOf); without them one segment from the staff row + commissionBase.
 export function computeMonthPay(staff, month, ctx) {
   const b = monthBounds(month);
-  const fixed = Number(staff.fixed_salary_amd) || 0;
   const holidays = ctx.holidays ?? new Set();
   const workingSet = b.days.filter((d) => !isSunday(d) && !holidays.has(d));
   const W = workingSet.length;
-  const dailyRate = W ? fixed / W : 0;
-  const minPct = staff.min_visit_pct ?? ctx.defaultMinPct ?? STAFF_DEFAULTS.min_visit_pct;
-  let dayoffsLeft = Number(staff.paid_dayoffs_per_month) || 0;
+  const rules = ctx.rules?.length ? ctx.rules : null;
+  const ruleOfDay = (d) => (rules ? ruleOn(rules, d) : staff);
+  const shown = ruleFieldsOf(rules ? ruleOn(rules, shownDay(month, ctx.today)) : staff);
+  // per rule: the paid units (a half day = 0.5), extra days, and days still to come; each pays (that rule's salary / W) a unit
+  const perRule = new Map();
+  const tally = (r) => {
+    if (!perRule.has(r)) perRule.set(r, { fixed: Number(r.fixed_salary_amd) || 0, units: 0, unitsToDate: 0, extra: 0, extraToDate: 0, future: 0 });
+    return perRule.get(r);
+  };
+  let dayoffsUsed = 0;
   const days = [];
   let paidDays = 0; // working days paid (a half day counts 0.5)
-  let paidDaysToDate = 0;
   let extraDays = 0; // a Sunday / holiday marked "extra" (worked on a day off): one more daily rate each
-  let extraDaysToDate = 0;
   let uncheckedDays = 0; // past working days nobody marked: paid (or not) by the automatic rule, not confirmed by a person
   let unpaidDays = 0; // working days not paid: absent, sick, a day off over the allowance (1 each), a half day (0.5); days to come are not
   for (const d of b.days) {
+    const r = ruleOfDay(d);
+    const t = tally(r);
+    const minPct = r.min_visit_pct ?? ctx.defaultMinPct ?? STAFF_DEFAULTS.min_visit_pct;
     const working = !isSunday(d) && !holidays.has(d);
     const m = ctx.marks?.get(d) ?? null;
     const mark = typeof m === "string" ? m : (m?.status ?? null);
@@ -206,12 +218,12 @@ export function computeMonthPay(staff, month, ctx) {
     else if (mark === "half_day") state = "half"; // half the daily rate
     else if (mark === "birthday_off") state = "dayoff_paid"; // the birthday gift (owner, 2026-11-03): paid, and it does not use the paid-day-off allowance
     else if (mark === "dayoff") {
-      if (dayoffsLeft > 0) {
-        dayoffsLeft--;
+      if (dayoffsUsed < (Number(r.paid_dayoffs_per_month) || 0)) {
+        dayoffsUsed++;
         state = "dayoff_paid";
       } else state = "dayoff_unpaid";
     } else if (d > ctx.today) state = "future";
-    else if (!staff.visit_based) state = "paid";
+    else if (!r.visit_based) state = "paid";
     // the visit rule with no login: the visits cannot be read, so a day nobody marked is not paid (owner, 2026-12-07: "no pay"); the
     // accountant marks the days worked, or links the login. From December 2026 on: months before keep what they were paid by.
     else if (!staff.user_id && d >= NO_LOGIN_UNPAID_FROM) state = d === ctx.today ? "future" : "unpaid";
@@ -221,12 +233,15 @@ export function computeMonthPay(staff, month, ctx) {
     else state = d === ctx.today ? "future" : "unpaid"; // the day is not over yet
     const units = state === "paid" || state === "dayoff_paid" || state === "vacation" ? 1 : state === "half" ? 0.5 : 0;
     paidDays += units;
-    if (d <= ctx.today) paidDaysToDate += units;
+    t.units += units;
+    if (d <= ctx.today) t.unitsToDate += units;
     unpaidDays += UNPAID_UNITS[state] ?? 0;
     if (state === "extra") {
       extraDays++;
-      if (d <= ctx.today) extraDaysToDate++;
+      t.extra++;
+      if (d <= ctx.today) t.extraToDate++;
     }
+    if (state === "future") t.future++;
     // not checked (owner, 2026-12-02): a PAST working day still paid by the automatic rule that nobody confirmed; the accountant sees how many
     // are left. Today and later days are never "not checked" (the day is not over).
     const checked = !working || outside || !!mark || d >= ctx.today;
@@ -240,10 +255,16 @@ export function computeMonthPay(staff, month, ctx) {
   }
   const futureDays = days.filter((x) => x.state === "future").length;
   const round = (n) => Math.round(n);
-  const dayPay = round(dailyRate * (paidDays + extraDays));
-  const commissionBase = Number(ctx.commissionBase) || 0;
+  // each rule's days at its own daily rate, rounded once (one rule = exactly the old salary / W x days)
+  const ratePay = (pick) => [...perRule.values()].reduce((s, x) => s + (W ? x.fixed / W : 0) * pick(x), 0);
+  const dayPay = round(ratePay((x) => x.units + x.extra));
   const window = commissionWindow(staff, month);
-  const commission = staff.commission_basis !== "none" ? round((commissionBase * (Number(staff.commission_pct) || 0)) / 100) : 0;
+  const segments = (ctx.commissionSegments ?? [{ from: window?.from ?? b.start, to: window?.to ?? b.end, basis: staff.commission_basis, pct: Number(staff.commission_pct) || 0, base: Number(ctx.commissionBase) || 0 }])
+    .map((g) => ({ ...g, base: Number(g.base) || 0, pct: Number(g.pct) || 0 }));
+  const earning = segments.filter((g) => g.basis && g.basis !== "none");
+  const commissionBase = earning.reduce((s, g) => s + g.base, 0);
+  // the parts of the month at their own basis and %, added exactly and rounded once (owner, 2026-12-09)
+  const commission = round(earning.reduce((s, g) => s + (g.base * g.pct) / 100, 0));
   const sum = (kind) => (ctx.items ?? []).filter((i) => i.kind === kind).reduce((s, i) => s + Number(i.amount_amd), 0);
   const premiums = sum("premium");
   const bonuses = sum("bonus");
@@ -259,7 +280,7 @@ export function computeMonthPay(staff, month, ctx) {
   return {
     month,
     working_days: W,
-    daily_rate: round(dailyRate),
+    daily_rate: round(W ? shown.fixed_salary_amd / W : 0),
     paid_days: paidDays,
     extra_days: extraDays,
     unchecked_days: uncheckedDays,
@@ -267,17 +288,22 @@ export function computeMonthPay(staff, month, ctx) {
     future_days: futureDays,
     day_pay: dayPay,
     // what is already earned today, and what the month can still reach if every remaining day is paid
-    day_pay_to_date: round(dailyRate * (paidDaysToDate + extraDaysToDate)),
-    day_pay_max: round(dailyRate * (paidDays + extraDays + futureDays)),
+    day_pay_to_date: round(ratePay((x) => x.unitsToDate + x.extraToDate)),
+    day_pay_max: round(ratePay((x) => x.units + x.extra + x.future)),
     // from / to: the days counted, when the person started or left inside the month (null = the whole month); outside: no day counts;
     // no_channels: nothing is chosen to count, so the base is 0 until somebody picks the directions or "all"
     commission: {
-      basis: staff.commission_basis, pct: Number(staff.commission_pct) || 0, base_amd: round(commissionBase), amount: commission,
+      basis: shown.commission_basis, pct: shown.commission_pct, base_amd: round(commissionBase), amount: commission,
       from: window && !window.whole ? window.from : null, to: window && !window.whole ? window.to : null, outside: !window,
-      no_channels: staff.commission_basis !== "none" && staff.commission_all_channels !== true && !!window && ctx.hasChannels === false,
+      no_channels: earning.length > 0 && staff.commission_all_channels !== true && !!window && ctx.hasChannels === false,
+      // the month's parts when the rule changed inside it (each: its days, basis, %, base); one part = no list
+      segments: earning.length > 1 ? earning.map((g) => ({ from: g.from, to: g.to, basis: g.basis, pct: g.pct, base_amd: round(g.base), amount: round((g.base * g.pct) / 100) })) : [],
     },
+    // the rule shown for the month (in force today, or on the month's last day for a past month) and each rule's days when it changed
+    rule: shown,
+    rule_spans: rules ? ruleSpans(rules, b.start, b.end).map((x) => ({ from: x.from, to: x.to, ...ruleFieldsOf(x.rule) })) : [],
     // the visit rule is on but no login is linked: the visits cannot be read, so an unmarked past day is not paid until a person marks it
-    visits_unknown: !!staff.visit_based && !staff.user_id,
+    visits_unknown: !staff.user_id && (rules ? ruleSpans(rules, b.start, b.end).some((x) => x.rule.visit_based) : !!staff.visit_based),
     premiums,
     bonuses,
     deductions,
@@ -359,6 +385,12 @@ export async function visitsOf(userId, month, db = pool, today = yerevanToday(),
 
 // The days of `month` a person's percentage is counted for: only while they work here (owner, 2026-12-06: a rep who started on the 14th
 // was paid the % of the money collected from the 1st). null = no day of the month is inside the start / end dates.
+// The day whose rule a month shows: today inside the month, else the month's last day (a past month) or first day (a month ahead).
+export function shownDay(month, today = yerevanToday()) {
+  const b = monthBounds(month);
+  return today < b.start ? b.start : today > b.end ? b.end : today;
+}
+
 export function commissionWindow(staff, month) {
   const b = monthBounds(month);
   const day = (v) => (v ? String(v).slice(0, 10) : null);
@@ -386,33 +418,81 @@ const mineSql = (staff, col, day, cust) =>
             AND NOT (lower(trim(COALESCE(${col}, ''))) = ANY($4))
             AND NOT EXISTS (SELECT 1 FROM staff_assignments a JOIN staff_members h ON h.id = a.staff_id
                              WHERE a.erp_customer_id IS NOT NULL AND a.erp_customer_id = ${cust} AND ${covers(day)}
-                               AND h.commission_all_channels IS NOT TRUE AND h.commission_basis <> 'none'
+                               AND h.commission_all_channels IS NOT TRUE AND ${basisOnSql("h", day)} <> 'none'
                                AND (h.start_date IS NULL OR h.start_date <= ${day}) AND (h.end_date IS NULL OR h.end_date >= ${day}))))`}`;
 const excludedOf = (staff) => (staff.commission_excluded ?? []).map((c) => String(c).trim().toLowerCase());
 
-// The commission base of one person for a month: money collected ("Oil order" cash in the ledger) or sales (order lines), by channel,
-// on the days of the month the person works here (commissionWindow).
-export async function commissionBaseOf(staff, month, db = pool) {
-  if (staff.commission_basis === "none") return 0;
-  const b = commissionWindow(staff, month);
-  if (!b) return 0;
-  const params = [b.from, b.to, staff.id ?? null, excludedOf(staff)];
-  if (staff.commission_basis === "collected") {
-    const { rows } = await db.query(
-      `SELECT COALESCE(SUM(e.amount_amd), 0)::float8 AS base
-       FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id
-       WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2 AND ${mineSql(staff, "e.sales_rep", "e.entry_date", "e.erp_customer_id")}`,
-      params
-    );
+// The person's rule spans inside the days their % is counted (commissionWindow), joined when basis and % stay the same:
+// [{ from, to, basis, pct }] (basis "none" spans included). Without rules: one span from the staff row.
+export function commissionSpans(staff, month, rules = null) {
+  const w = commissionWindow(staff, month);
+  if (!w) return [];
+  if (!rules?.length) return [{ from: w.from, to: w.to, basis: staff.commission_basis, pct: Number(staff.commission_pct) || 0 }];
+  const out = [];
+  for (const x of ruleSpans(rules, w.from, w.to)) {
+    const basis = x.rule.commission_basis;
+    const pct = Number(x.rule.commission_pct) || 0;
+    const last = out[out.length - 1];
+    if (last && last.basis === basis && last.pct === pct) last.to = x.to;
+    else out.push({ from: x.from, to: x.to, basis, pct });
+  }
+  return out;
+}
+
+// The money one basis counts for the person between two days: money collected ("Oil order" cash in the ledger) or sales (order lines), by
+// channel. byChannel: split by the Sales Rep of each row, biggest first.
+async function baseBetween(staff, basis, from, to, db, byChannel = false) {
+  const params = [from, to, staff.id ?? null, excludedOf(staff)];
+  const [amount, rep, dayCol, cust, src] = basis === "collected"
+    ? ["e.amount_amd", "e.sales_rep", "e.entry_date", "e.erp_customer_id", "cash_entries e JOIN cash_categories c ON c.id = e.category_id WHERE lower(c.name) = 'oil order' AND"]
+    : ["l.revenue_amd", "l.sales_rep", "l.order_date", "l.erp_customer_id", "erp_order_lines l WHERE l.erp_customer_id <> '10000' AND"];
+  const where = `${src} ${dayCol} BETWEEN $1 AND $2 AND ${mineSql(staff, rep, dayCol, cust)}`;
+  if (!byChannel) {
+    const { rows } = await db.query(`SELECT COALESCE(SUM(${amount}), 0)::float8 AS base FROM ${where}`, params);
     return rows[0].base;
   }
   const { rows } = await db.query(
-    `SELECT COALESCE(SUM(l.revenue_amd), 0)::float8 AS base
-     FROM erp_order_lines l
-     WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000' AND ${mineSql(staff, "l.sales_rep", "l.order_date", "l.erp_customer_id")}`,
+    `SELECT max(trim(COALESCE(${rep}, ''))) AS channel, SUM(${amount})::float8 AS amd FROM ${where}
+      GROUP BY lower(trim(COALESCE(${rep}, ''))) HAVING SUM(${amount}) <> 0 ORDER BY 2 DESC, 1`,
     params
   );
-  return rows[0].base;
+  return rows;
+}
+
+// The commission of a month in parts: one per span of the same basis and % (commissionSpans), each with its base. The month's % is
+// computed from them (computeMonthPay). rules: the person's pay rules (null = the staff row).
+export async function commissionSegmentsOf(staff, month, rules = null, db = pool) {
+  const spans = commissionSpans(staff, month, rules);
+  return Promise.all(spans.map(async (g) => ({ ...g, base: g.basis === "none" ? 0 : await baseBetween(staff, g.basis, g.from, g.to, db) })));
+}
+
+// The commission base of one person for a month by the staff row's basis (kept for callers without rules).
+export async function commissionBaseOf(staff, month, db = pool) {
+  const segs = await commissionSegmentsOf(staff, month, null, db);
+  return segs.reduce((s, g) => s + g.base, 0);
+}
+
+// The commission base split by direction (the Sales Rep of each row), biggest first: what the person's "% of ..." line is made of. The
+// same rows, filters and days as the month's parts, so the parts add up to its number. A month whose rule changed basis inside it gives
+// each line its basis.
+export async function commissionPartsOf(staff, month, db = pool, rules = undefined) {
+  const r = rules === undefined ? ((await rulesOf([staff.id], db)).get(staff.id) ?? null) : rules;
+  const spans = commissionSpans(staff, month, r).filter((g) => g.basis !== "none");
+  if (!spans.length) return [];
+  const merged = new Map();
+  for (const g of spans) {
+    for (const row of await baseBetween(staff, g.basis, g.from, g.to, db, true)) {
+      const key = `${g.basis}|${String(row.channel).toLowerCase()}`;
+      const cur = merged.get(key) ?? { channel: row.channel, basis: g.basis, amd: 0 };
+      cur.amd += row.amd;
+      merged.set(key, cur);
+    }
+  }
+  const all = [...merged.values()].filter((x) => x.amd !== 0).sort((a, b) => b.amd - a.amd || String(a.channel).localeCompare(String(b.channel)));
+  const parts = all.map((x) => ({ channel: x.channel, basis: x.basis, amd: Math.round(x.amd) }));
+  // each part is rounded to a dram; the leftover dram or two goes to the biggest one, so the list adds up to the base shown above it
+  if (parts.length) parts[0].amd += Math.round(all.reduce((sum, x) => sum + x.amd, 0)) - parts.reduce((sum, c) => sum + c.amd, 0);
+  return parts;
 }
 
 // What Cashflow already paid this person for the month: Salary rows whose Info names the person (see parseSalaryInfo / salaryKeyMatches).
@@ -429,30 +509,6 @@ export async function paidOf(staff, month, db = pool, lines = null) {
   }
   mine.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
   return { paid, count: mine.length, lines: mine };
-}
-
-// The commission base split by direction (the Sales Rep of each row), biggest first: what the person's "% of ..." line is made of. The
-// same rows, filters and month as commissionBaseOf, so the parts add up to its number.
-export async function commissionPartsOf(staff, month, db = pool) {
-  if (staff.commission_basis === "none") return [];
-  const b = commissionWindow(staff, month);
-  if (!b) return [];
-  const { rows } = await db.query(
-    staff.commission_basis === "collected"
-      ? `SELECT max(trim(COALESCE(e.sales_rep, ''))) AS channel, SUM(e.amount_amd)::float8 AS amd
-           FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id
-          WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2 AND ${mineSql(staff, "e.sales_rep", "e.entry_date", "e.erp_customer_id")}
-          GROUP BY lower(trim(COALESCE(e.sales_rep, ''))) HAVING SUM(e.amount_amd) <> 0 ORDER BY 2 DESC, 1`
-      : `SELECT max(trim(COALESCE(l.sales_rep, ''))) AS channel, SUM(l.revenue_amd)::float8 AS amd
-           FROM erp_order_lines l
-          WHERE l.order_date BETWEEN $1 AND $2 AND l.erp_customer_id <> '10000' AND ${mineSql(staff, "l.sales_rep", "l.order_date", "l.erp_customer_id")}
-          GROUP BY lower(trim(COALESCE(l.sales_rep, ''))) HAVING SUM(l.revenue_amd) <> 0 ORDER BY 2 DESC, 1`,
-    [b.from, b.to, staff.id ?? null, excludedOf(staff)]
-  );
-  const parts = rows.map((r) => ({ channel: r.channel, amd: Math.round(r.amd) }));
-  // each part is rounded to a dram; the leftover dram or two goes to the biggest one, so the list adds up to the base shown above it
-  if (parts.length) parts[0].amd += Math.round(rows.reduce((sum, r) => sum + r.amd, 0)) - parts.reduce((sum, c) => sum + c.amd, 0);
-  return parts;
 }
 
 // day -> { status, note, marked_by, marked_by_name, marked_at }: who marked the day, when, and the note they left (shown in the day sheet).
@@ -528,19 +584,23 @@ export async function claimsOf(staff, month, db = pool) {
   return rows;
 }
 
-// history: a Map(staff id -> salary history rows) loaded once for a whole list (payHistoryOf); without it the person's rows are read here.
+// rules: a Map(staff id -> pay rules) loaded once for a whole list (payRules.js rulesOf); without it the person's rules are read here.
 // assignments: every person's direction rows loaded once for a whole list (assignmentsOf()); without it the person's rows are read here.
-export async function payForStaff(staff0, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null, history = null, assignments = null } = {}) {
-  // the fixed salary and commission % in force in THAT month (owner, 2026-12-02): a later change does not rewrite it
-  const staff = await withTermsOf(staff0, month, db, history ? (history.get(staff0.id) ?? []) : null);
+export async function payForStaff(staff0, month, { settings, holidays, today = yerevanToday(), db = pool, lines = null, rules = null, assignments = null } = {}) {
+  // the rule of each day (payRules.js): a later change never rewrites the days before it. The person row shows the month's rule.
+  const own = (rules ?? (await rulesOf([staff0.id], db))).get(staff0.id) ?? [];
+  const staff = own.length ? { ...staff0, ...ruleFieldsOf(ruleOn(own, shownDay(month, today))) } : staff0;
+  const b = monthBounds(month);
+  const spans = own.length ? ruleSpans(own, b.start, b.end).map((x) => x.rule) : [staff];
   // the person's directions that cover a day of the month the % is counted for (shown on their page; none = the % counts nothing)
   const window = commissionWindow(staff, month);
+  const earns = commissionSpans(staff, month, own.length ? own : null).some((g) => g.basis !== "none");
   const mine = (assignments ?? (await assignmentsOf([staff.id], db))).filter((a) => a.staff_id === staff.id);
-  const channels = window && staff.commission_all_channels !== true && staff.commission_basis !== "none" ? coveringRows(mine, window.from, window.to) : [];
-  const [marks, visits, commissionBase, items, paid, claims, prevItems, prevClaims] = await Promise.all([
+  const channels = window && staff.commission_all_channels !== true && earns ? coveringRows(mine, window.from, window.to) : [];
+  const [marks, visits, commissionSegments, items, paid, claims, prevItems, prevClaims] = await Promise.all([
     marksOf(staff.id, month, db),
-    staff.visit_based ? visitsOf(staff.user_id, month, db, today) : new Map(),
-    commissionBaseOf(staff, month, db),
+    spans.some((r) => r.visit_based) ? visitsOf(staff.user_id, month, db, today) : new Map(),
+    commissionSegmentsOf(staff, month, own.length ? own : null, db),
     itemsOf(staff.id, month, db),
     paidOf(staff, month, db, lines),
     claimsOf(staff, month, db),
@@ -556,7 +616,8 @@ export async function payForStaff(staff0, month, { settings, holidays, today = y
     defaultMinPct: (settings ?? (await getStaffSettings(db))).min_visit_pct,
     marks,
     visits,
-    commissionBase,
+    rules: own,
+    commissionSegments,
     hasChannels: channels.length > 0 || staff.commission_all_channels === true,
     items,
     claims,

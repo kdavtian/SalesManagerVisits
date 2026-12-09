@@ -6,7 +6,8 @@ import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { seesAllStaff, canManageStaff, canSetStaffRules, seesCompanyStructure, seesStaffHistory, marksClaimNotDuplicate, canMarkStaffDays, exportsStaffTimesheet } from "../../shared/roles.js";
-import { recordPayTerms, payHistoryOf, allowedEffectiveMonth, withTermsOf } from "../../money/salaryHistory.js";
+import { recordPayTerms } from "../../money/salaryHistory.js";
+import { RULE_FIELDS, rulesOf, ruleOn, ruleFieldsOf, recordPayRule, syncTodayRule, cleanFromDate, rulesForPage } from "../../money/payRules.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { isRealBirthday } from "../birthdays.js";
 import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines, onPayrollOf, commissionPartsOf } from "../../money/payroll.js";
@@ -205,8 +206,10 @@ staffRouter.post("/people", async (req, res) => {
         keys.map((k) => v[k])
       );
       await logStaffChange(db, { staffId: rows[0].id, staffName: rows[0].name, action: "person_created", after: payFieldsOf(rows[0]), reason: req.body?.reason, actor: req.user });
-      // the starting terms, in force from the start month (or this month); a month before them reads the same terms
-      await recordPayTerms(db, rows[0].id, rows[0], { month: rows[0].start_date ? rows[0].start_date.slice(0, 7) : undefined, actorId: req.user.id });
+      // the starting rule, in force from the start month (or this month); a day before it reads the same rule
+      const from = `${(rows[0].start_date ?? yerevanToday()).slice(0, 7)}-01`;
+      await recordPayRule(db, rows[0].id, {}, { fromDate: from, actorId: req.user.id, previous: rows[0] });
+      await recordPayTerms(db, rows[0].id, rows[0], { month: from.slice(0, 7), actorId: req.user.id });
       return rows[0].id;
     });
     res.status(201).json({ id });
@@ -225,11 +228,13 @@ staffRouter.put("/people/:id", async (req, res) => {
   const v = c.value;
   if (v.reports_to !== undefined && (await wouldCycle(id, v.reports_to))) return res.status(400).json({ error: "A person cannot report to themselves or to someone below them" });
   if (!Object.keys(v).length) return res.status(400).json({ error: "Nothing to change" });
-  // from which month a new salary / commission % applies: this month (default) or the one before (owner review, 2026-12-02)
-  let effectiveFrom;
-  if (req.body?.effective_from !== undefined && req.body?.effective_from !== null && req.body?.effective_from !== "") {
-    effectiveFrom = allowedEffectiveMonth(String(req.body.effective_from));
-    if (!effectiveFrom) return res.status(400).json({ error: "A pay change can apply from this month or the month before only" });
+  // from which DAY a pay rule change applies (point 11; owner 2026-12-09: any day, the screen warns before reaching into last month or
+  // earlier). from_date = "YYYY-MM-DD"; the previous app version sends effective_from = "YYYY-MM" (its 1st). Default: this month's 1st.
+  const rawFrom = req.body?.from_date ?? req.body?.effective_from;
+  let fromDate = `${yerevanToday().slice(0, 7)}-01`;
+  if (rawFrom !== undefined && rawFrom !== null && rawFrom !== "") {
+    fromDate = cleanFromDate(rawFrom);
+    if (!fromDate) return res.status(400).json({ error: "Unknown date the pay change applies from" });
   }
   let synced = null;
   try {
@@ -250,17 +255,38 @@ staffRouter.put("/people/:id", async (req, res) => {
       if (merged.active === false && !merged.end_date) v.end_date = leftOn(merged);
       // working again: an end date that has passed and was not changed in this save would keep them unpaid and off the next months' lists
       if (rows[0].active === false && merged.active === true && merged.end_date && merged.end_date === rows[0].end_date && merged.end_date <= yerevanToday()) v.end_date = null;
-      const keys = Object.keys(v);
-      if (!keys.length) return true;
-      await db.query(`UPDATE staff_members SET ${keys.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now() WHERE id = $${keys.length + 1}`, [...keys.map((k) => v[k]), id]);
-      const diff = payDiff(rows[0], v);
-      // a new salary / commission % applies from this month (or the chosen month before) on; earlier months keep theirs (owner, 2026-12-02).
-      // The log says from when. A person without history rows gets their old terms written first, so past months keep them.
-      if (diff && ("fixed_salary_amd" in diff.after || "commission_pct" in diff.after)) {
-        const next = { ...rows[0], ...v };
-        diff.after.effective_from = await recordPayTerms(db, id, next, { month: effectiveFrom, actorId: req.user.id, previous: rows[0], fields: Object.keys(diff.after) });
+      // the pay rule (salary, %, visit rule, days off) is never written straight into the person row: it is a dated rule (payRules.js),
+      // compared with the rule in force on its from date; the person row then takes the rule of today
+      const ruleIn = Object.fromEntries(RULE_FIELDS.filter((k) => k in v).map((k) => [k, v[k]]));
+      const rest = Object.fromEntries(Object.entries(v).filter(([k]) => !RULE_FIELDS.includes(k)));
+      const keys = Object.keys(rest);
+      if (keys.length) await db.query(`UPDATE staff_members SET ${keys.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now() WHERE id = $${keys.length + 1}`, [...keys.map((k) => rest[k]), id]);
+      const diff = payDiff(rows[0], rest);
+      let ruleDiff = null;
+      if (Object.keys(ruleIn).length) {
+        const own = (await rulesOf([id], db)).get(id) ?? [];
+        const at = ruleFieldsOf(ruleOn(own, fromDate) ?? rows[0]);
+        const changed = {};
+        for (const k of Object.keys(ruleIn)) if (ruleFieldsOf({ ...at, [k]: ruleIn[k] })[k] !== at[k]) changed[k] = ruleIn[k];
+        const names = Object.keys(changed);
+        if (names.length) {
+          await recordPayRule(db, id, changed, { fromDate, actorId: req.user.id, previous: rows[0] });
+          // the month table of the previous version (salary and %), so a rollback still pays the change from its month
+          if ("fixed_salary_amd" in changed || "commission_pct" in changed) {
+            await recordPayTerms(db, id, { ...rows[0], ...changed }, { month: fromDate.slice(0, 7), actorId: req.user.id, previous: rows[0], fields: names });
+          }
+          await syncTodayRule(db, [id]);
+          const now = ruleFieldsOf({ ...at, ...changed });
+          ruleDiff = { before: Object.fromEntries(names.map((k) => [k, at[k]])), after: { ...Object.fromEntries(names.map((k) => [k, now[k]])), effective_from: fromDate } };
+        }
       }
-      if (diff) await logStaffChange(db, { staffId: id, staffName: v.name ?? rows[0].name, action: "pay_settings_changed", ...diff, reason: req.body?.reason, actor: req.user });
+      if (!keys.length && !ruleDiff) return true;
+      if (diff && ruleDiff) {
+        Object.assign(diff.before, ruleDiff.before);
+        Object.assign(diff.after, ruleDiff.after);
+      }
+      const logged = diff ?? ruleDiff;
+      if (logged) await logStaffChange(db, { staffId: id, staffName: v.name ?? rows[0].name, action: "pay_settings_changed", ...logged, reason: req.body?.reason, actor: req.user });
       // working or not, the dates and the login decide who has a channel today (channelOwners.js)
       if (diff && ["active", "start_date", "end_date", "user_id"].some((k) => k in diff.after)) synced = await syncChannelOwners(db);
       return true;
@@ -382,10 +408,10 @@ staffRouter.get("/payroll", async (req, res) => {
   const today = yerevanToday();
   const people = payrollPeople(scope, month);
   // everybody's pay terms and directions in one query each
-  const [history, assignments] = await Promise.all([payHistoryOf(people.map((p) => p.id)), assignmentsOf(people.map((p) => p.id))]);
+  const [rules, assignments] = await Promise.all([rulesOf(people.map((p) => p.id)), assignmentsOf(people.map((p) => p.id))]);
   const rows = [];
   for (const p of people) {
-    const pay = await payForStaff(p, month, { settings, holidays, today, lines, history, assignments });
+    const pay = await payForStaff(p, month, { settings, holidays, today, lines, rules, assignments });
     const { days, items, payment_lines, channels, clients, ...rest } = pay; // the list shows the sums; one person's screen has the lines
     rows.push({ id: p.id, name: p.name, position: p.position, kind: p.kind, reports_to: p.reports_to, active: p.active, end_date: p.end_date, ...rest });
   }
@@ -428,9 +454,12 @@ staffRouter.get("/people/:id/pay", async (req, res) => {
   if (!scope.ids.has(id)) return res.status(403).json({ error: "Not allowed" });
   const person = scope.rows.find((r) => r.id === id);
   const month = monthOf(String(req.query.month ?? ""));
-  const pay = await payForStaff(person, month);
-  // what the commission line is made of, direction by direction, with the terms in force that month
-  pay.commission.parts = await commissionPartsOf(await withTermsOf(person, month), month);
+  const rules = await rulesOf([id]);
+  const pay = await payForStaff(person, month, { rules });
+  // what the commission line is made of, direction by direction, with the rule of each day
+  pay.commission.parts = await commissionPartsOf(person, month, pool, rules.get(id) ?? null);
+  // the rule history for the people who change it (the Pay rule card)
+  if (canManageStaff(req.user.role)) pay.pay_rules = await rulesForPage(id);
   const canMark = canMarkFor(req.user, scope, id);
   // the day notes and who marked are for the people who mark this person; the person himself (or anyone else who only views) sees the kinds
   if (!canMark) pay.days = pay.days.map(({ note, marked_by_name, marked_at, ...day }) => day);
