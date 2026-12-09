@@ -90,7 +90,7 @@ export const JOBS = [
   { name: "channel-owners-sync", everyMs: HOUR, run: () => syncChannelOwnersJob() },
   { name: "weekly-plan-freeze", everyMs: 15 * MINUTE, run: (now) => freezeFinishedDays(now) },
   // a pay rule that starts on a later day becomes the person's rule of today without anybody saving (money/payRules.js)
-  { name: "staff-pay-rule-today", everyMs: HOUR, run: () => syncTodayRule() },
+  { name: "staff-pay-rule-today", everyMs: HOUR, run: () => syncTodayRule(undefined, null, undefined, { recentDays: 3 }) },
 ];
 
 let scheduler = null;

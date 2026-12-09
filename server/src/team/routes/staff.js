@@ -97,7 +97,7 @@ function cleanPerson(b, { partial = false } = {}) {
   }
   if (has("paid_dayoffs_per_month")) { v.paid_dayoffs_per_month = Math.round(Number(b.paid_dayoffs_per_month)); if (!(v.paid_dayoffs_per_month >= 0 && v.paid_dayoffs_per_month <= 31)) return err("Bad day-off allowance"); }
   if (has("commission_basis")) { if (!BASES.includes(b.commission_basis)) return err("Unknown commission basis"); v.commission_basis = b.commission_basis; }
-  if (has("commission_pct")) { v.commission_pct = Number(b.commission_pct); if (!(v.commission_pct >= 0 && v.commission_pct <= 100)) return err("Commission % must be 0-100"); }
+  if (has("commission_pct")) { v.commission_pct = Math.round(Number(b.commission_pct) * 100) / 100; if (!(v.commission_pct >= 0 && v.commission_pct <= 100)) return err("Commission % must be 0-100"); }
   // commission_channels is not read any more: a person's directions are staff_assignments rows (an older app still sends the old list)
   if (has("commission_excluded")) {
     const list = (Array.isArray(b.commission_excluded) ? b.commission_excluded : String(b.commission_excluded ?? "").split(",")).map((x) => String(x).trim()).filter(Boolean).slice(0, 30);
@@ -266,8 +266,12 @@ staffRouter.put("/people/:id", async (req, res) => {
       if (Object.keys(ruleIn).length) {
         const own = (await rulesOf([id], db)).get(id) ?? [];
         const at = ruleFieldsOf(ruleOn(own, fromDate) ?? rows[0]);
+        // what the person CHANGED in the form: it was filled with today's rule (the person row), and every field is sent, so a field equal to
+        // today's value is not a change -- even when the rule on the from date differs (a name-only save must not copy today's salary into
+        // the start of the month; a days-off change from January must not overwrite a raise already typed for January)
+        const today = ruleFieldsOf(rows[0]);
         const changed = {};
-        for (const k of Object.keys(ruleIn)) if (ruleFieldsOf({ ...at, [k]: ruleIn[k] })[k] !== at[k]) changed[k] = ruleIn[k];
+        for (const k of Object.keys(ruleIn)) if (ruleFieldsOf({ ...today, [k]: ruleIn[k] })[k] !== today[k]) changed[k] = ruleIn[k];
         const names = Object.keys(changed);
         if (names.length) {
           await recordPayRule(db, id, changed, { fromDate, actorId: req.user.id, previous: rows[0] });

@@ -6,6 +6,7 @@
 // previous person's row ends the day before) or count it for both (a manager above a rep).
 import { pool } from "../db/pool.js";
 import { logStaffChange } from "./staffAudit.js";
+import { basisOnSql } from "../money/payRules.js";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const COLS = "a.id, a.staff_id, a.channel_code, a.erp_customer_id, a.from_date::text AS from_date, a.to_date::text AS to_date";
@@ -77,7 +78,7 @@ export async function giveAssignment(db, { staff, channel, customer, from, mode,
     ({ rows: through } = await db.query(
       `SELECT ${COLS}, s.name FROM staff_assignments a JOIN staff_members s ON s.id = a.staff_id
         WHERE lower(trim(a.channel_code)) = lower(trim($1)) AND (a.to_date IS NULL OR a.to_date >= $2) AND a.staff_id <> $3
-          AND s.commission_all_channels IS NOT TRUE AND s.commission_basis <> 'none'
+          AND s.commission_all_channels IS NOT TRUE AND ${basisOnSql("s", "GREATEST(a.from_date, $2::date)")} <> 'none'
         ORDER BY a.from_date, a.id`,
       [known[0].sales_channel, from, staff.id]
     ));

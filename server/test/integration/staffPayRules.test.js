@@ -169,3 +169,39 @@ test("migration 242: the old month history becomes rules and every month's pay s
   await pool.query("DELETE FROM staff_members WHERE id = $1", [p.id]);
   await pool.query("DELETE FROM users WHERE id = $1", [u.id]);
 });
+
+test("review: a save compares with TODAY's rule -- a name-only save keeps earlier rules; a days-off change from later keeps a raise typed for later", async () => {
+  const now = yerevanToday();
+  const month = now.slice(0, 7);
+  const r = await api("/people", "POST", { name: "ITest PayRule B", position: "PayRuleIT B", kind: "office", fixed_salary_amd: 400000, start_date: "2025-01-01" });
+  const id = r.data.id;
+  const rows = async () => (await pool.query("SELECT from_date::text AS d, fixed_salary_amd::float8 AS s, paid_dayoffs_per_month AS o FROM staff_pay_rules WHERE staff_id = $1 ORDER BY from_date", [id])).rows;
+  // a raise from yesterday-or-today inside this month, then a save of the whole form with only the position changed (no from date: the 1st)
+  const day = now.slice(8) === "01" ? now : `${month}-02`;
+  assert.equal((await api(`/people/${id}`, "PUT", { fixed_salary_amd: 500000, from_date: day })).status, 200);
+  const form = { name: "ITest PayRule B", position: "PayRuleIT B2", fixed_salary_amd: 500000, commission_basis: "none", commission_pct: 0, visit_based: false, min_visit_pct: null, paid_dayoffs_per_month: 0 };
+  const before = await rows();
+  assert.equal((await api(`/people/${id}`, "PUT", form)).status, 200);
+  assert.deepEqual(await rows(), before, "nothing in the form's rule changed: no rule is written");
+  // a raise for a later month, then days off changed from that month with the form showing today's salary
+  const ahead = `${Number(now.slice(0, 4)) + 1}-01-01`;
+  assert.equal((await api(`/people/${id}`, "PUT", { fixed_salary_amd: 600000, from_date: ahead })).status, 200);
+  assert.equal((await api(`/people/${id}`, "PUT", { ...form, paid_dayoffs_per_month: 2, from_date: ahead })).status, 200);
+  const last = (await rows()).at(-1);
+  assert.deepEqual(last, { d: ahead, s: 600000, o: 2 }, "the January raise stays");
+  // the old app (a month, all fields): only the salary it changed goes back to that month
+  assert.equal((await api(`/people/${id}`, "PUT", { ...form, fixed_salary_amd: 450000, effective_from: month })).status, 200);
+  assert.equal((await rows()).find((x) => x.d === `${month}-01`).o, 0, "today's days off are not copied into the month's 1st");
+});
+
+test("review: one earning part names its basis; a first rule inside the month is not a change", () => {
+  const rules = [rule("2026-01-01", { commission_basis: "collected", commission_pct: 3 }), rule("2026-11-16", { commission_basis: "none" })];
+  const pay = computeMonthPay(base, NOV, {
+    today: "2026-12-09", rules,
+    commissionSegments: [{ from: "2026-11-01", to: "2026-11-15", basis: "collected", pct: 3, base: 1000000 }, { from: "2026-11-16", to: "2026-11-30", basis: "none", pct: 0, base: 0 }],
+  });
+  assert.equal(pay.commission.basis, "collected");
+  assert.equal(pay.commission.pct, 3);
+  assert.equal(pay.commission.amount, 30000);
+  assert.deepEqual(ruleSpans([rule("2026-11-10", { fixed_salary_amd: 1 })], "2026-11-01", "2026-11-30").map((x) => [x.from, x.to]), [["2026-11-01", "2026-11-30"]]);
+});

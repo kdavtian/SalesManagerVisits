@@ -293,7 +293,8 @@ export function computeMonthPay(staff, month, ctx) {
     // from / to: the days counted, when the person started or left inside the month (null = the whole month); outside: no day counts;
     // no_channels: nothing is chosen to count, so the base is 0 until somebody picks the directions or "all"
     commission: {
-      basis: shown.commission_basis, pct: shown.commission_pct, base_amd: round(commissionBase), amount: commission,
+      basis: earning.length === 1 ? earning[0].basis : shown.commission_basis, pct: earning.length === 1 ? earning[0].pct : shown.commission_pct,
+      base_amd: round(commissionBase), amount: commission,
       from: window && !window.whole ? window.from : null, to: window && !window.whole ? window.to : null, outside: !window,
       no_channels: earning.length > 0 && staff.commission_all_channels !== true && !!window && ctx.hasChannels === false,
       // the month's parts when the rule changed inside it (each: its days, basis, %, base); one part = no list

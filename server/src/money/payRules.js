@@ -45,7 +45,7 @@ export function ruleSpans(rules, start, end) {
   let rule = ruleOn(sorted, start);
   for (const r of sorted) {
     const d = String(r.from_date).slice(0, 10);
-    if (d <= start || d > end) continue;
+    if (d <= start || d > end || r === rule) continue;
     out.push({ from, to: dayBefore(d), rule });
     from = d;
     rule = r;
@@ -115,15 +115,17 @@ export async function recordPayRule(db, staffId, changed, { fromDate, actorId = 
   return fromDate;
 }
 
-/** staff_members gets the rule in force today (Yerevan) for these people (all when ids is null). Returns how many rows changed. */
-export async function syncTodayRule(db = pool, ids = null, today = yerevanToday()) {
+/** staff_members gets the rule in force today (Yerevan) for these people (all when ids is null); recentDays: only people whose rule started
+ *  in the last N days (the hourly job). Returns how many rows changed. */
+export async function syncTodayRule(db = pool, ids = null, today = yerevanToday(), { recentDays = null } = {}) {
   const { rowCount } = await db.query(
     `UPDATE staff_members s SET ${RULE_FIELDS.map((f) => `${f} = r.${f}`).join(", ")}, updated_at = now()
        FROM (SELECT DISTINCT ON (staff_id) staff_id, ${RULE_FIELDS.join(", ")} FROM staff_pay_rules
               WHERE to_date IS NULL AND ($2::int[] IS NULL OR staff_id = ANY($2::int[]))
+                AND ($3::int IS NULL OR staff_id IN (SELECT staff_id FROM staff_pay_rules WHERE to_date IS NULL AND from_date BETWEEN $1::date - $3::int AND $1::date))
               ORDER BY staff_id, (from_date <= $1::date) DESC, CASE WHEN from_date <= $1::date THEN from_date END DESC NULLS LAST, from_date) r
       WHERE s.id = r.staff_id AND (${RULE_FIELDS.map((f) => `s.${f} IS DISTINCT FROM r.${f}`).join(" OR ")})`,
-    [today, ids]
+    [today, ids, recentDays]
   );
   return rowCount;
 }

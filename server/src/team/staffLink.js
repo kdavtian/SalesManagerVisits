@@ -100,6 +100,7 @@ export async function loginName(db, userId) {
 export async function dropEmptyStaffOf(db, userId) {
   await db.query(
     `DELETE FROM staff_members s WHERE s.user_id = $1 AND s.fixed_salary_amd = 0 AND s.commission_basis = 'none'
+       AND NOT EXISTS (SELECT 1 FROM staff_pay_rules r WHERE r.staff_id = s.id AND (r.fixed_salary_amd <> 0 OR r.commission_basis <> 'none'))
         AND NOT EXISTS (SELECT 1 FROM staff_days d WHERE d.staff_id = s.id)
         AND NOT EXISTS (SELECT 1 FROM staff_pay_items i WHERE i.staff_id = s.id)
         AND NOT EXISTS (SELECT 1 FROM staff_assignments a WHERE a.staff_id = s.id)`,
