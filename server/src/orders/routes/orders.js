@@ -1686,6 +1686,11 @@ ordersRouter.post("/:id/link-erp", async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(409).json({ error: `Only a confirmed, packed or delivered order not yet in the Excel can be linked (this one is "${order.status}")` });
     }
+    // linking a delivered sale takes it out of the counted debt and records it: the roles that record orders only
+    if (delivered && !canRecordOrders(req.user.role)) {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "Not allowed" });
+    }
     const { rows: erpRows } = await client.query(
       `SELECT 1 FROM erp_order_lines l WHERE l.order_id = $1 AND l.erp_customer_id = $2
          AND NOT EXISTS (SELECT 1 FROM orders x WHERE x.erp_matched_order_id = l.order_id) LIMIT 1`,
@@ -1697,6 +1702,15 @@ ordersRouter.post("/:id/link-erp", async (req, res) => {
     }
     if (delivered) {
       await client.query("UPDATE orders SET erp_matched_order_id = $2, not_in_excel_at = NULL, updated_at = now() WHERE id = $1", [order.id, erpOrderId]);
+      // an Excel order holding return (negative) lines holds this order's returns too: booked, as the sync does (erpAutoMatch.js), so the
+      // credit is not taken off the debt again and the pieces are not added back to stock twice
+      const { rows: [neg] } = await client.query("SELECT BOOL_OR(revenue_amd < 0) AS has_return FROM erp_order_lines WHERE order_id = $1 AND erp_customer_id = $2", [erpOrderId, order.erp_customer_id]);
+      if (neg?.has_return) {
+        await client.query(
+          "UPDATE order_returns SET recorded_at = now(), recorded_via = 'erp', updated_at = now() WHERE order_id = $1 AND kind = 'return' AND status IN ('approved', 'done') AND recorded_at IS NULL",
+          [order.id]
+        );
+      }
       await client.query(
         `INSERT INTO order_status_history (order_id, old_status, new_status, reason, changed_by) VALUES ($1, $2, $2, $3, $4)`,
         [order.id, order.status, `Linked by hand to Excel order ${erpOrderId}`, req.user.id]

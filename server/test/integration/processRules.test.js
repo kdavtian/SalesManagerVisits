@@ -143,6 +143,7 @@ test("manual link: a delivered order the Excel holds under a hand-corrected tota
   const excelId = `ITEST-EXCEL-DLV-${stamp}`;
   // the rep corrected the printed blank by hand; the accountant entered the corrected total (owner, 2026-12-09: 780,500 -> 782,500)
   await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd) VALUES ($1, $2, CURRENT_DATE, 5200)", [customer.erp_customer_id, excelId]);
+  assert.equal((await apiRequest(`/api/orders/${o.id}/link-erp`, { method: "POST", cookie: cookies.sales_director, body: { erp_order_id: excelId } })).status, 403, "linking a delivered sale: the roles that record orders only");
   const linked = await apiRequest(`/api/orders/${o.id}/link-erp`, { method: "POST", cookie: cookies.accountant, body: { erp_order_id: excelId } });
   assert.equal(linked.status, 200, JSON.stringify(linked.data));
   assert.equal(linked.data.status, "recorded");
@@ -155,6 +156,17 @@ test("manual link: a delivered order the Excel holds under a hand-corrected tota
   await pool.query("UPDATE orders SET status = 'delivered', cancelled_at = now() WHERE id = $1", [o2.id]);
   await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd) VALUES ($1, $2, CURRENT_DATE, 5000)", [customer.erp_customer_id, `${excelId}-2`]);
   assert.equal((await apiRequest(`/api/orders/${o2.id}/link-erp`, { method: "POST", cookie: cookies.accountant, body: { erp_order_id: `${excelId}-2` } })).status, 409);
+  // an Excel order holding return lines holds the order's return too: the return is booked, so its credit is not taken off twice
+  const o3 = await order(customer, product, 5);
+  await pool.query("UPDATE orders SET status = 'delivered' WHERE id = $1", [o3.id]);
+  const { rows: [ret] } = await pool.query(
+    "INSERT INTO order_returns (order_id, customer_id, kind, reason, order_status_at_request, credit_amd, status) VALUES ($1, $2, 'return', 'damaged', 'delivered', 1000, 'done') RETURNING id",
+    [o3.id, customer.id]
+  );
+  await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd) VALUES ($1, $2, CURRENT_DATE, 5200), ($1, $2, CURRENT_DATE, -1000)", [customer.erp_customer_id, `${excelId}-3`]);
+  assert.equal((await apiRequest(`/api/orders/${o3.id}/link-erp`, { method: "POST", cookie: cookies.accountant, body: { erp_order_id: `${excelId}-3` } })).status, 200);
+  assert.equal((await pool.query("SELECT recorded_via FROM order_returns WHERE id = $1", [ret.id])).rows[0].recorded_via, "erp");
+  await pool.query("DELETE FROM order_returns WHERE id = $1", [ret.id]);
 });
 
 test("products show stock still available after other orders' reservations", async () => {

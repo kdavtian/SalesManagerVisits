@@ -470,7 +470,7 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
       buttons.push({ label: t("acc_mark_signed"), action: "accounting-signed", cls: "btn" });
     }
     // also a delivered one the Excel holds under another total (a blank corrected by hand): linking it stops the sale counting twice
-    const linkable = order.status === "confirmed" || order.status === "packed_stock_out" || ((order.status === "delivered" || order.status === "recorded") && !order.erp_matched_order_id && !order.cancelled_at);
+    const linkable = order.status === "confirmed" || order.status === "packed_stock_out" || ((order.status === "delivered" || order.status === "recorded") && !order.erp_matched_order_id && !order.cancelled_at && canRecordOrders(state.user.role));
     if (linkable && order.erp_customer_id && canMarkDeliveredWithoutRoute(state.user.role)) {
       buttons.push({ label: t("erp_link_btn"), action: "link-erp", cls: "btn" });
     }
