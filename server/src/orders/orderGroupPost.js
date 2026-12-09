@@ -31,7 +31,9 @@ import { effectiveDiscountPct } from "./discountPolicy.js";
 
 // the statuses in which the order's document is (or was) to be issued from these details
 const DOCUMENT_STATUSES = ["confirmed", "packed_stock_out", "delivered", "recorded"];
-const CLAIM_MINUTES = 10; // a message the bot took and did not report is offered again after this (a batch takes well under it)
+// A message the bot took is never offered again unless the bot reports it FAILED: a post the bot sent but could not report (one chat of
+// several failed, the report was lost) was re-offered every 10 minutes and the group got the same order again and again (2026-12-09).
+// Missing one message is cheaper than flooding the accountants.
 const OFFER_DAYS = 3; // a message nobody could post for this long is not posted late (an outage does not end in a flood)
 
 const amd = (v) => `${Math.round(Number(v) || 0).toLocaleString("en-US")} դր`;
@@ -207,7 +209,7 @@ export async function syncOrderPost(orderId, { byId = null, reason = null } = {}
 // again, so it counts too), as long as they can still be offered. A message nobody could post (10 failed tries, older than OFFER_DAYS)
 // was never seen and counts for nothing. Messages nobody has taken yet are this function's to rewrite: they are locked here (the bot's
 // claim skips locked rows) and replaced by what the order needs now, so a quick change never leaves a contradiction behind.
-const SEEN_SQL = `(posted_at IS NOT NULL OR (claimed_at IS NOT NULL AND post_attempts < 10 AND created_at > now() - make_interval(days => ${OFFER_DAYS})))`;
+const SEEN_SQL = `(posted_at IS NOT NULL OR (claimed_at IS NOT NULL AND post_attempts < 10))`;
 
 // the messages that carry an order's details: the confirmation and the document request
 const DETAIL_KINDS = new Set(["order_confirmed", "document_request"]);
@@ -325,16 +327,15 @@ export async function runOrderGroupPosts(db = pool) {
 }
 
 // ---- the bot's side (erpSync routes) ----
-/** What waits, oldest first. Taking a message marks it claimed, so it is no longer corrected in place; unreported, it is offered again. */
+/** What waits, oldest first. Taking a message marks it claimed: never corrected in place, never offered again unless reported failed. */
 export async function claimGroupPosts(db = pool) {
   const { rows } = await db.query(
     `UPDATE group_posts SET claimed_at = now()
      WHERE id IN (SELECT id FROM group_posts
-                  WHERE posted_at IS NULL AND post_attempts < 10 AND created_at > now() - make_interval(days => $2)
-                    AND (claimed_at IS NULL OR claimed_at < now() - make_interval(mins => $1))
+                  WHERE posted_at IS NULL AND claimed_at IS NULL AND post_attempts < 10 AND created_at > now() - make_interval(days => $1)
                   ORDER BY id LIMIT 10 FOR UPDATE SKIP LOCKED)
      RETURNING id, kind, text`,
-    [CLAIM_MINUTES, OFFER_DAYS]
+    [OFFER_DAYS]
   );
   return rows.sort((a, b) => a.id - b.id);
 }
