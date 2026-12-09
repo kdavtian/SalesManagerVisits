@@ -1,4 +1,4 @@
-import { noVisitSql, isNoVisitChannel, RESERVED_CODES } from "../../shared/salesChannelRules.js";
+import { noVisitSql, isNoVisitChannel, rulesOf, RESERVED_CODES } from "../../shared/salesChannelRules.js";
 import { CASH_PLACE_SELECT, CASH_PLACE_JOINS } from "../../money/cashPlaceSql.js";
 import { cashPlace } from "../../shared/cashPlace.js";
 import { VOICE_NOTES_JSON_SQL } from "../../field/voiceNotes.js";
@@ -834,16 +834,28 @@ customersRouter.get("/:id", async (req, res) => {
           SELECT e.entry_date::text AS d, SUM(e.amount_amd)::float8 AS amt
           FROM cash_entries e JOIN cash_categories cc ON cc.id = e.category_id
           WHERE e.erp_customer_id = c.erp_customer_id AND lower(cc.name) = 'oil order' AND e.amount > 0
-          GROUP BY e.entry_date ORDER BY e.entry_date DESC LIMIT 1) x) AS last_payment
+          GROUP BY e.entry_date ORDER BY e.entry_date DESC LIMIT 1) x) AS last_payment,
+       -- the card's "Today" line (owner, 2026-12-07, plan G): the usual gap between orders and the days since the last one
+       -- (customer_order_rhythm, rebuilt by every ERP sync), and the usual size of an order day over the last year (4+ order days = the
+       -- rhythm's 3 gaps; never the company's own stock account 10000, which the rhythm skips too)
+       ${REORDER_COLUMNS},
+       (SELECT CASE WHEN count(*) >= 4 AND c.erp_customer_id <> '10000' THEN round(percentile_cont(0.5) WITHIN GROUP (ORDER BY d.amd))::float8 END FROM (
+          SELECT sum(eol.revenue_amd) AS amd FROM erp_order_lines eol
+          WHERE eol.erp_customer_id = c.erp_customer_id AND eol.order_date >= (now() AT TIME ZONE 'Asia/Yerevan')::date - 365
+          GROUP BY eol.order_date HAVING sum(eol.revenue_amd) > 0) d) AS usual_order_amd
      FROM customers c
      ${VISIT_STATUS_JOIN}
      LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
      LEFT JOIN users am ON am.id = c.assigned_manager_id
+     ${REORDER_JOIN}
      WHERE c.id = $1`,
     [req.params.id]
   );
   const customer = rows[0];
   if (!customer) return res.status(404).json({ error: "Customer not found" });
+  withReorderState(customer);
+  // how this direction's debt is collected (sales_channels.debt_mode): "visit", "call" (OEM, CVO, PCO, SM B2B) or "none" (KF, CAS: never chased)
+  customer.debt_mode = rulesOf(customer.sales_channel).debt_mode;
 
   // Estimated, not authoritative: the real debt figure only ever comes from
   // the next ERP sync. This just reflects payments the app already knows
@@ -888,6 +900,10 @@ customersRouter.get("/:id", async (req, res) => {
     customer.last_payment = null;
     customer.collected_since_sync_amd = 0;
     customer.estimated_debt_amd = null;
+    customer.reorder_state = null;
+    customer.reorder_gap_days = null;
+    customer.reorder_days_since = null;
+    customer.usual_order_amd = null;
   }
 
   // Credit from approved returns that Excel does not show yet (see orderReturns.js): provisional, like estimated_debt_amd.

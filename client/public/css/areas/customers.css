@@ -3405,6 +3405,15 @@
 a.detail-review-chip { position: relative; }
 a.detail-review-chip::after { content: ""; position: absolute; inset: -10px -4px; }
 
+/* Customer card: the "Today" line (owner, 2026-12-07, plan G): one next action, its facts as bullets that wrap on a narrow phone */
+.cd-today { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; row-gap: 2px; width: 100%; min-height: 44px; margin: 0 0 12px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 7%, var(--bg-card)); color: var(--text); font: inherit; font-size: 0.9rem; text-align: left; cursor: pointer; box-sizing: border-box; }
+.cd-today-collect { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); background: color-mix(in srgb, var(--danger) 6%, var(--bg-card)); }
+.cd-today-label { flex: none; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; color: var(--accent); }
+.cd-today-collect .cd-today-label, .cd-today-collect .cd-today-action { color: var(--danger); }
+.cd-today-body { display: contents; } /* label, action and facts wrap as one flow: a second line starts at the left edge */
+.cd-today-action { font-weight: 700; }
+.cd-today-fact { color: var(--text-dim); font-size: 0.84rem; }
+.cd-today-fact::before { content: "• "; }
 /* Customer card: "needs attention" strip under the heading, and the phone's collapsed product chips (owner, 2026-11-03) */
 .cd-attention { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
 .cd-attn { min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-card); font: inherit; font-size: 0.86rem; font-weight: 600; color: var(--text); cursor: pointer; text-align: left; }

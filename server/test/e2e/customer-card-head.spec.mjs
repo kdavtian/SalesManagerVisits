@@ -13,8 +13,8 @@ test("customer card head: one debt block, tiles fit 320 px, one status line, the
   await pool.query("UPDATE customers SET region = 'Yerevan', subregion = 'Erebuni', address = 'Երևան, Էրեբունի, Խաղաղ Դոնի 5', customer_tier = 'silver', credit_term_days = 30, visit_frequency_days = 14, phone = '+37499123456' WHERE id = $1", [customer.id]);
   await pool.query("INSERT INTO customer_funnel_stage (customer_id, stage, since) VALUES ($1, 2, now() - interval '75 days')", [customer.id]);
   // unpaid invoices: one 539 days old (overdue), one from today (not due yet) -- a 7-digit month on the small Sales tile
-  const old = new Date(Date.now() - 539 * 86400000).toISOString().slice(0, 10);
-  const today = await pool.query("SELECT (now() AT TIME ZONE 'Asia/Yerevan')::date::text AS d").then((r) => r.rows[0].d);
+  // both dates in Yerevan days (a UTC date was one day short every evening after 20:00 Yerevan)
+  const { old, today } = await pool.query("SELECT ((now() AT TIME ZONE 'Asia/Yerevan')::date - 539)::text AS old, (now() AT TIME ZONE 'Asia/Yerevan')::date::text AS today").then((r) => r.rows[0]);
   await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, brand, product_name, size_l, qty, unit_price_amd, revenue_amd) VALUES ($1,$2,$3,'Castrol','GTX','4',10,107610,1076100), ($1,$4,$5,'Castrol','EDGE','4',1,9999999,9999999)", [erpId, `${erpId}A`, old, `${erpId}B`, today]);
   await pool.query("INSERT INTO erp_customer_data (erp_customer_id, debt_amd, synced_at) VALUES ($1, 11076099, now()) ON CONFLICT DO NOTHING", [erpId]);
   const shot = async (name) => SHOTS && page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: false });
