@@ -17,18 +17,12 @@ import { normalizeUnitLabel, compareProducts } from "../productSort.js";
 import { purchaseLine, fitToBudget, truckLoad, fillTruck } from "../shared/purchaseSuggestion.js";
 import { state } from "../state.js";
 import { createLiveDraft } from "./purchases/liveDraft.js";
+import { nameWithoutSize, groupFamilies, familyKey } from "../shared/purchaseFamily.js";
+import { familyCardHtml, familyTotalHtml, sizeMoneyHtml } from "./purchases/productCards.js";
 
 // dollars as the owner writes them: 4,500$ (whole) and 12.7$ (a piece's price, up to 2 decimals)
 const usd = (n) => `${Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}$`;
 const usdPiece = (n) => `${Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })}$`;
-// the size is on its chip: it is taken out of the name ("Edge 0W-30 1L" + chip "1 L" -> "Edge 0W-30" + chip; owner 2026-11-26: no duplication)
-function nameWithoutSize(name, unit) {
-  const m = String(unit ?? "").replace(",", ".").match(/(\d+(?:\.\d+)?)\s*l/i);
-  if (!m) return name;
-  const n = m[1].replace(".", "[.,]");
-  const cut = String(name).replace(new RegExp(`(^|\\s)${n}\\s*(l|լ|ltr|litre|liter)(?=\\s|$)`, "i"), " ").replace(/\s+/g, " ").trim();
-  return cut || name;
-}
 const whole = (n) => Math.round(Number(n || 0)).toLocaleString("en-US");
 const num = (n) => Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 1 });
 const addDays = (day, n) => {
@@ -61,6 +55,12 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       <div class="ps-drafts-panel" id="ps-drafts-panel" hidden></div>
       <div class="segmented ps-sort" id="ps-sort" role="group" aria-label="${t("ps_sort")}">
         ${["products", "urgency", "price"].map((k) => `<button type="button" class="chip" data-sort="${k}">${t(`ps_sort_${k}`)}</button>`).join("")}
+      </div>
+      <div class="segmented ps-view-mode" id="ps-view" role="group" aria-label="${t("pc_view_label")}">
+        ${["list", "cards"].map((k) => `<button type="button" class="chip" data-view="${k}">${t(`pc_view_${k}`)}</button>`).join("")}
+      </div>
+      <div class="segmented ps-per" id="ps-per" role="group" aria-label="${t("pc_per_label")}" hidden>
+        ${["day", "month", "year"].map((k) => `<button type="button" class="chip" data-per="${k}">${t(`pc_per_${k}`)}</button>`).join("")}
       </div>
       <div id="ps-body"><p class="loading-state" role="status">${t("loading")}</p></div>
     </div>`;
@@ -233,12 +233,12 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     const note = l.rounding === "down_covers" ? t("ps_why_down_covers") : l.rounding === "down_trend" ? t("ps_why_down_trend") : "";
     return `<p class="muted ps-why"><strong>${t("ps_why")}:</strong> ${parts.join(" ")} = ${whole(shownNeed)} ${pcs} → ${whole(steps)} × ${whole(l.step_pieces)} = ${whole(l.suggested)} ${pcs}${note ? `. ${escapeHtml(note)}` : ""}</p>`;
   }
-  function lineHtml(l) {
-    const size = l.unit ? normalizeUnitLabel(l.unit) : "";
+  // the badges of a line (the list's row and the product card's size row show the same ones)
+  function flagsHtml(l) {
     const out = l.stock_now <= 0;
     // changed by somebody else in the shared draft: "Anna: 60 → 120"
     const byOther = l.stamp && l.stamp.by !== meId && l.stamp.prev != null && liveOf(l.group);
-    const flags = [
+    return [
       byOther ? `<span class="badge badge-info ps-by">${escapeHtml(t("ps_by_change").replace("{who}", () => l.stamp.by_name || "—").replace("{old}", whole(l.stamp.prev)).replace("{new}", whole(l.order)))}</span>` : "",
       // an empty shelf already says "Out of stock" on the row; the badge is for a shelf that empties before the goods come
       out && l.daily_demand > 0 ? `<span class="badge badge-danger">${t("ps_out")}</span>` : l.runs_out_before_arrival ? `<span class="badge badge-danger">${t("ps_runs_out")}</span>` : "",
@@ -250,6 +250,11 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       l.pack_size_guessed ? `<span class="badge badge-neutral">${t("ps_pack_guessed")}</span>` : "",
       l.trend === "up" ? `<span class="badge badge-info">${t("ps_trend_up")}</span>` : l.trend === "down" ? `<span class="badge badge-neutral">${t("ps_trend_down")}</span>` : "",
     ].join("");
+  }
+  function lineHtml(l) {
+    const size = l.unit ? normalizeUnitLabel(l.unit) : "";
+    const out = l.stock_now <= 0;
+    const flags = flagsHtml(l);
     const until = l.days_after_receiving != null ? shortDate(addDays(data.arrival_date, l.days_after_receiving)) : "";
     // row 2 (owner 2026-11-26): "Առկա 4 հատ • 23 օր → 43 հատ • 143 օր" -- after receiving = what is left on the arrival day (the free stock
     // minus the sales of the delivery days) + the order, and how long that lasts from the arrival day
@@ -345,17 +350,113 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   const kgPart = (tot) => (!truckOn && tot.kg > 0 ? ` · ${weight(tot.kg)}` : "");
   const totalsHtml = (tot) =>
     `${tot.products} ${t("warehouse_reorder_products")} · ${whole(tot.pieces)} ${pcs} · ${whole(tot.liters)} L${kgPart(tot)} · <strong>${usd(tot.usd)}</strong>${tot.unpriced ? ` · ${tot.unpriced} ${t("ps_unpriced")}` : ""}`;
+  // ---- the two views (owner 2026-12-10): the list, or product by product -- large cards, a product's sizes together (purchases/productCards.js).
+  // Remembered on this phone, as the sort is; "sales per day / month / year" is the cards' own setting.
+  const VIEW_KEY = "fieldvisits_ps_view";
+  const PER_KEY = "fieldvisits_ps_per";
+  const remembered = (key, allowed, fallback) => {
+    try {
+      const v = localStorage.getItem(key);
+      return allowed.includes(v) ? v : fallback;
+    } catch {
+      return fallback; // private mode: the default
+    }
+  };
+  let viewMode = remembered(VIEW_KEY, ["list", "cards"], "list");
+  let per = remembered(PER_KEY, ["day", "month", "year"], "month");
+  const viewBar = root.querySelector("#ps-view");
+  const perBar = root.querySelector("#ps-per");
+  const paintView = () => {
+    for (const [bar, attr, value] of [[viewBar, "view", viewMode], [perBar, "per", per]]) {
+      bar.querySelectorAll(`[data-${attr}]`).forEach((b) => {
+        b.classList.toggle("chip-active", b.dataset[attr] === value);
+        b.setAttribute("aria-pressed", String(b.dataset[attr] === value));
+      });
+    }
+    perBar.hidden = viewMode !== "cards";
+    body.classList.toggle("ps-body-cards", viewMode === "cards");
+  };
+  const choose = (key, value) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // not remembered: fine
+    }
+  };
+  viewBar.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-view]");
+    if (!b || b.dataset.view === viewMode) return;
+    viewMode = b.dataset.view;
+    choose(VIEW_KEY, viewMode);
+    paintView();
+    render();
+  });
+  perBar.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-per]");
+    if (!b || b.dataset.per === per) return;
+    per = b.dataset.per;
+    choose(PER_KEY, per);
+    paintView();
+    render();
+  });
+  paintView();
+  const cardCtx = () => ({ months: data.months ?? [], landing: data.landing ?? null, per, builder, flagsOf: flagsHtml });
+  // a supplier card's products: rows, or one card per product with its sizes
+  function linesHtml(list) {
+    if (viewMode !== "cards") return [...list].filter((l) => !urgentOnly || isUrgent(l)).sort(SORTS[sortBy]).map(lineHtml).join("");
+    // a card is the WHOLE product: "urgent only" shows the products with an urgent size, each with all its sizes (review 2026-12-10)
+    const ctx = cardCtx();
+    return familiesOf(list).map((fam) => familyCardHtml(fam, ctx)).join("");
+  }
+  const familiesOf = (list) => groupFamilies([...list].sort(SORTS[sortBy])).filter((fam) => !urgentOnly || fam.lines.some(isUrgent));
   // − / + redraws only that line and its card's totals (the whole list was rebuilt on every tap)
   function redrawLine(l) {
-    const el = body.querySelector(`[data-line="${l.product_id}"]`);
-    if (el) el.outerHTML = lineHtml(l);
-    const card = [...body.querySelectorAll(".ps-supplier")].find((c) => c.dataset.group === l.group);
+    if (viewMode === "cards") {
+      // the product's card as a whole: its totals, months and after-receiving figures all hang on the size that changed
+      const key = familyKey(l);
+      const el = [...body.querySelectorAll("[data-family]")].find((x) => x.dataset.family === key);
+      const fam = groupFamilies(lines.filter((x) => x.group === l.group)).find((x) => x.key === key);
+      if (el && fam) {
+        // a price being typed in this card (the other person's change of another size just came in) keeps its text and the cursor
+        const typing = el.contains(document.activeElement) && document.activeElement.matches("[data-price]") ? document.activeElement : null;
+        const kept = typing && Number(typing.dataset.price) !== l.product_id ? { id: typing.dataset.price, value: typing.value } : null;
+        el.outerHTML = familyCardHtml(fam, cardCtx());
+        if (kept) {
+          const again = body.querySelector(`[data-price="${kept.id}"]`);
+          if (again) {
+            again.value = kept.value;
+            again.focus();
+          }
+        }
+      }
+    } else {
+      const el = body.querySelector(`[data-line="${l.product_id}"]`);
+      if (el) el.outerHTML = lineHtml(l);
+    }
+    redrawSupplierTotals(l.group);
+  }
+  function redrawSupplierTotals(group) {
+    const card = [...body.querySelectorAll(".ps-supplier")].find((c) => c.dataset.group === group);
     if (!card) return;
-    const tot = totals(lines.filter((x) => x.group === l.group));
+    const tot = totals(lines.filter((x) => x.group === group));
     card.querySelector(".ps-totals").innerHTML = totalsHtml(tot);
-    paintTruck(card, l.group, tot);
+    paintTruck(card, group, tot);
     card.querySelector(".ps-create").disabled = !tot.products;
     paintBudget();
+  }
+  // a price typed on a product card: only the numbers that hang on it are rewritten -- the card itself stays, so the field tapped next
+  // (the next size's price, − / +) is still there when the tap lands (review 2026-12-10)
+  function redrawPrice(l) {
+    const key = familyKey(l);
+    const el = [...body.querySelectorAll("[data-family]")].find((x) => x.dataset.family === key);
+    const fam = groupFamilies(lines.filter((x) => x.group === l.group)).find((x) => x.key === key);
+    if (el && fam) {
+      const ctx = cardCtx();
+      const money = el.querySelector(`[data-line="${l.product_id}"] .pc-size-money`);
+      if (money) money.innerHTML = sizeMoneyHtml(l, ctx);
+      el.querySelector(".pc-total").innerHTML = familyTotalHtml(fam, ctx);
+    }
+    redrawSupplierTotals(l.group);
   }
   // the truck line, the "!" note and the room row of one card, written only when they change (rule 41: the rows stay, nothing else moves)
   function paintTruck(card, g, tot) {
@@ -500,7 +601,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
             <p class="ps-card-msg muted" role="status" hidden></p>
           </div>
           <div class="ps-truck-room"${roomHtml(g, tot) ? "" : " hidden"}>${roomHtml(g, tot)}</div>
-          ${[...list].filter((l) => !urgentOnly || isUrgent(l)).sort(SORTS[sortBy]).map(lineHtml).join("")}
+          ${linesHtml(list)}
         </section>`
       )
       .join("") + (builder ? "" : candidatesHtml());
@@ -567,8 +668,9 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           l.next_order = false;
           recompute(l);
           redrawLine(l);
-          body.querySelector(`[data-line="${l.product_id}"]`)?.classList.add("ps-line-remote");
         }
+        // marked once every changed line is drawn (two sizes of one product redraw the same card)
+        for (const dl of changed) body.querySelector(`[data-line="${Number(dl.product_id)}"]`)?.classList.add("ps-line-remote");
         paintLive(group);
       },
     });
@@ -625,7 +727,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       touch(l);
       redrawLine(l);
       // focus stays on the button pressed; − at 0 is disabled, so focus goes to + (review 2026-11-26)
-      body.querySelector(`[data-line="${l.product_id}"] ${plus || (minus && !l.order) ? "[data-plus]" : reset ? "[data-toggle]" : "[data-minus]"}`)?.focus();
+      body.querySelector(`[data-line="${l.product_id}"] ${plus || (minus && !l.order) ? "[data-plus]" : reset ? "[data-toggle], [data-plus]" : "[data-minus]"}`)?.focus();
       return;
     }
     if (create) {
@@ -634,6 +736,9 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       // every product ordered comes via one transporter: the invoice is written under it, as the Excel writes it (so the two match)
       const via = viaOf(list);
       const invoiceSupplier = via.length === 1 && list.every((l) => l.via) ? via[0] : supplier;
+      // what waits to be sent goes first; the draft's version now is the one the purchase is made from
+      await liveOf(supplier)?.sync.flush();
+      const formVersion = liveOf(supplier)?.sync.draft.version ?? null;
       const { openPurchaseForm } = await import("./purchases/form.js");
       openPurchaseForm(
         {
@@ -649,14 +754,22 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           onSaved: async () => {
             // the order is made: its shared draft is done with, so the other person does not go on editing (and ordering) it
             // (review 2026-12-10); their screen says the draft was made into a purchase
+            // ... but only the draft this purchase was made from: when the other person changed it while the form was open, their lines
+            // are in no purchase, so the draft stays and is shown again (Codex review 2026-12-10)
             const lv = liveOf(supplier);
+            let kept = null;
             if (lv) {
               lv.sync.stop();
               live.delete(keyOf(supplier));
-              await api.deleteSuggestionDraft(lv.sync.draft.id).catch(() => {});
+              try {
+                await api.deleteSuggestionDraft(lv.sync.draft.id, formVersion);
+              } catch (err) {
+                if (err?.status === 409) kept = lv.sync.draft.id;
+              }
             }
-            if (builder) navigate("#/purchases");
-            else renderPurchaseSuggestions(root, navigate, { ...what, draft: undefined });
+            if (kept) renderPurchaseSuggestions(root, navigate, { ...what, draft: kept, draftKept: true });
+            else if (builder) navigate("#/purchases");
+            else renderPurchaseSuggestions(root, navigate, { ...what, draft: undefined, draftKept: undefined });
           },
         }
       );
@@ -786,6 +899,26 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       btn.disabled = false;
     }
   }
+  // the price of a piece typed on a product card (owner 2026-12-10: "can write purchase price directly there"): it is the price of this
+  // order from then on -- the card's money, the budget, the shared draft and the purchase made from it
+  body.addEventListener("change", (e) => {
+    const input = e.target.closest("[data-price]");
+    if (!input) return;
+    const l = find(input.dataset.price);
+    if (!l) return;
+    const v = Number(String(input.value).replace(",", "."));
+    if (!(v > 0) || v > 1000000) {
+      // an empty or impossible price is not a price: the one before stays
+      input.value = l.cost_usd != null ? Number(l.cost_usd) : "";
+      return;
+    }
+    const price = Math.round(v * 10000) / 10000;
+    // the same price again is no change: nothing is sent and the line keeps who changed it last
+    if (l.cost_usd != null && Math.round(Number(l.cost_usd) * 10000) / 10000 === price) return;
+    l.cost_usd = price;
+    touch(l);
+    redrawPrice(l);
+  });
   body.addEventListener("click", (e) => {
     const ai = e.target.closest("[data-ai-fill]");
     if (ai) {
@@ -901,7 +1034,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     draftsChip.setAttribute("aria-expanded", String(!draftsPanel.hidden));
   });
   /** Puts a draft's quantities on its supplier's card and keeps the card in step with it from then on (shared, live). */
-  async function openDraft(id) {
+  async function openDraft(id, { kept = false } = {}) {
       const cached = drafts.find((x) => x.id === Number(id));
       // a change of this draft still waiting to be sent goes first, or the reopened draft would show the value before it
       for (const lv of live.values()) if (lv.sync.draft.id === Number(id)) await lv.sync.flush();
@@ -958,7 +1091,8 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       const supplier = own[0]?.group ?? d.supplier;
       startLive(supplier, d);
       render();
-      cardMessage(supplier, `${t("ps_draft_opened").replace("{date}", shortDate(String(d.updated_at).slice(0, 10)))}${missing ? ` ${t("ps_draft_missing").replace("{n}", missing)}` : ""}`);
+      if (kept) cardMessage(supplier, t("ps_draft_kept"), true);
+      else cardMessage(supplier, `${t("ps_draft_opened").replace("{date}", shortDate(String(d.updated_at).slice(0, 10)))}${missing ? ` ${t("ps_draft_missing").replace("{n}", missing)}` : ""}`);
       cardOf(supplier)?.scrollIntoView({ block: "start" });
   }
   // "Continue" on a supplier's card, and "Changes" of an open draft
@@ -998,5 +1132,5 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     }
   });
   // opened from the Purchases page's Drafts list: that draft at once
-  if (what.draft) await openDraft(what.draft);
+  if (what.draft) await openDraft(what.draft, { kept: Boolean(what.draftKept) });
 }

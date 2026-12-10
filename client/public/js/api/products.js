@@ -40,7 +40,8 @@ export const productsApi = {
   getSuggestionDraft: (id, since = null) => request(`/purchases/suggestion-drafts/${id}${since != null ? `?since=${since}` : ""}`, { fresh: true }),
   changeSuggestionDraftLines: (id, data) => json(`/purchases/suggestion-drafts/${id}/lines`, "PATCH", data),
   listSuggestionDraftChanges: (id) => request(`/purchases/suggestion-drafts/${id}/changes`, { fresh: true }),
-  deleteSuggestionDraft: (id) => request(`/purchases/suggestion-drafts/${id}`, { method: "DELETE" }),
+  // version: only that version (after a purchase was made from it); 409 when the other person changed it meanwhile
+  deleteSuggestionDraft: (id, version = null) => request(`/purchases/suggestion-drafts/${id}${version != null ? `?version=${version}` : ""}`, { method: "DELETE" }),
   getPurchasesStatus: () => request("/purchases/status", { fresh: true }),
   getPurchaseHistory: (ids, exclude = {}) => request(`/purchases/product-history?${new URLSearchParams({ ids: ids.join(","), ...(exclude.no && exclude.date ? { exclude_no: exclude.no, exclude_date: exclude.date } : {}) }).toString()}`, { fresh: true }),
   // the paper of an invoice (photos / a PDF) and the export of the period (owner plan P3, 2026-11-20)

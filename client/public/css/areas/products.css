@@ -664,3 +664,47 @@
 .ps-change-who { display: flex; justify-content: space-between; gap: 8px; }
 .ps-change-what { overflow-wrap: anywhere; }
 .ps-change-other { border-left: 3px solid var(--info, #3182ce); padding-left: 8px; }
+
+/* Purchases > What to order, product by product (owner 2026-12-10): large cards, a product's sizes together */
+.ps-view-mode, .ps-per { margin-top: 8px; }
+/* a large card needs the screen: the supplier's head scrolls away with its cards instead of staying pinned over them */
+.ps-body-cards .ps-supplier-head { position: static; }
+.pc-card { border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin: 12px 0; background: var(--bg-card); display: grid; gap: 12px; }
+.pc-card.pc-urgent { border-color: var(--danger); }
+.pc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.pc-title { min-width: 0; }
+.pc-title h3 { margin: 0; font-size: 1.15rem; line-height: 1.25; overflow-wrap: anywhere; }
+.pc-brand { display: block; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-dim); }
+.pc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin: 0; }
+.pc-cell { min-width: 0; }
+.pc-cell dt { font-size: 0.75rem; color: var(--text-dim); }
+.pc-cell dd { margin: 2px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; font-size: 0.95rem; }
+.pc-cell dd strong { font-size: 1.05rem; }
+.pc-days { font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--bg-card-pressed); font-size: 0.8rem; }
+.pc-days.pc-low { background: rgba(197, 48, 48, 0.12); color: var(--danger); }
+.pc-months-title { margin: 0 0 6px; font-size: 0.75rem; }
+.pc-months { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; align-items: end; }
+.pc-month { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; }
+.pc-month-val { font-size: 0.72rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pc-bar { width: 100%; max-width: 34px; border-radius: 4px 4px 0 0; background: var(--accent); opacity: 0.8; }
+.pc-month-name { font-size: 0.7rem; color: var(--text-dim); white-space: nowrap; }
+.pc-sizes { display: grid; gap: 10px; }
+.pc-size { border-top: 1px solid var(--border); padding-top: 10px; display: grid; gap: 6px; }
+.pc-size.pc-size-off { opacity: 0.75; }
+.pc-size-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.pc-size-stock { font-weight: 600; font-size: 0.95rem; }
+.pc-size-facts, .pc-size-months, .pc-size-last { margin: 0; font-size: 0.82rem; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.pc-size-order { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 10px; }
+.pc-price { display: grid; gap: 2px; font-size: 0.75rem; flex: 1 1 104px; max-width: 150px; min-width: 96px; }
+.pc-price > span { white-space: nowrap; }
+.pc-price input { width: 100%; min-height: 44px; font-size: 1rem; padding: 6px 10px; border: 1px solid var(--control-border, var(--border)); border-radius: 10px; background: var(--bg-card); color: inherit; }
+.pc-stepper { flex: 0 0 auto; }
+.pc-size-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
+.pc-size-money { font-weight: 600; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.pc-total { border-top: 2px solid var(--border); padding-top: 10px; display: grid; gap: 8px; }
+.pc-total > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; }
+.pc-total strong { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.pc-total > div > .muted:last-child:not(:first-child) { flex-basis: 100%; text-align: right; font-size: 0.75rem; }
+/* room under the last product: the "install the app" banner and the nav bar sit over the bottom of the screen, and the last row's − / +
+   must scroll clear of them (iPhone, 2026-12-10) */
+.ps-view { padding-bottom: 96px; }

@@ -30,7 +30,8 @@ export function createLiveDraft({ api, draft, onRemote, onState, total = () => n
   const differs = (a, b) => Number(a?.qty ?? 0) !== Number(b?.qty ?? 0) || (a?.cost_usd ?? null) !== (b?.cost_usd ?? null) || (a?.at ?? null) !== (b?.at ?? null);
 
   // the server's draft: what changed against what this phone knew goes to the screen, except the lines it is changing itself
-  function take(next) {
+  // sent = the lines this answer is the reply to (my own change just saved)
+  function take(next, sent = null) {
     if (!next || next.unchanged) return;
     // an answer older than what this phone already holds (a check that was on its way while a change was saved) would bring the old
     // quantities back (review 2026-12-10)
@@ -40,7 +41,15 @@ export function createLiveDraft({ api, draft, onRemote, onState, total = () => n
     for (const l of next.lines ?? []) {
       const id = Number(l.product_id);
       seen.add(id);
-      if (pending.has(id) || sending?.has(id)) continue;
+      if (pending.has(id)) continue;
+      const mine = sent?.get(id) ?? sending?.get(id);
+      if (mine) {
+        // my change of this line: nothing new -- unless the answer holds another value than I sent (the other person changed the same
+        // line a moment later; theirs is the later one and must reach this screen too: Codex review 2026-12-10)
+        const lost = (mine.qty !== undefined && Number(l.qty ?? 0) !== Number(mine.qty)) || (mine.cost_usd != null && l.cost_usd != null && Number(l.cost_usd) !== Number(mine.cost_usd));
+        if (sent && lost) changed.push(l);
+        continue;
+      }
       if (differs(known.get(id), l)) changed.push(l);
     }
     // a line that is not in the draft any more (an older app saved the whole draft without it) is a line at 0
@@ -92,7 +101,7 @@ export function createLiveDraft({ api, draft, onRemote, onState, total = () => n
       return;
     }
     // the answer holds my own lines as saved (not "the other person's"): they are still marked as being sent while it is read
-    take(next);
+    take(next, sending);
     sending = null;
     onState("saved", current);
     if (pending.size && !stopped) sendTimer = timers.setTimeout(send, sendAfterMs);
