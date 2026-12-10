@@ -141,6 +141,13 @@ export function canReceivePurchases(role) {
   return canManagePurchases(role) || role === "warehouse_manager";
 }
 
+// Supplier price-change alert (owner, 2026-12-10): who is told when a new purchase invoice brings a different USD price per piece than the
+// last one paid (products/purchasePriceAlerts.js): the admin, the CEO and the accountant. Applying the suggested Silver price stays
+// canManageProducts.
+export function getsPurchasePriceAlerts(role) {
+  return role === "admin" || role === "ceo" || role === "accountant";
+}
+
 // Delete a purchase typed by mistake: the admin and the CEO.
 export function canDeletePurchases(role) {
   return role === "admin" || role === "ceo";

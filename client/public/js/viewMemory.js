@@ -9,7 +9,8 @@ import { state } from "./state.js";
 const KEY = "fv_last_view";
 const MAX_AGE_MS = 12 * 60 * 60 * 1000;
 // Screens that are in the middle of doing something (a new order, a check-in, adding a place on the map): never reopened by themselves.
-const NOT_RESTORED = /^#\/(?:login|checkin\/|orders\/new\/|payments\/new|map\?(?:.*&)?(?:add|relocate|plan)=|route-plan-sets\/)/;
+// purchases?prices= = a notification's link that opens a sheet once (purchase price changes, 2026-12-10)
+const NOT_RESTORED = /^#\/(?:login|checkin\/|orders\/new\/|payments\/new|map\?(?:.*&)?(?:add|relocate|plan)=|route-plan-sets\/|purchases\?(?:.*&)?prices=)/;
 const SCROLL_WAIT_MS = 4000;
 const SAME_SCREEN_MS = 10 * 60 * 1000; // a reload onto the screen that was just left (an update)
 
