@@ -135,3 +135,19 @@ test("a refused change is not sent again: the screen is told and gets the draft 
   assert.deepEqual(remote, [{ product_id: 1, qty: 60 }]);
   sync.stop();
 });
+
+// Codex review 2026-12-10: the answer to my change can already hold the other person's later value of the same line.
+test("my change answered with another value (the other person was later): that value reaches the screen", async () => {
+  const timers = fakeTimers();
+  const remote = [];
+  const api = {
+    changeSuggestionDraftLines: async () => draftOf(3, [{ product_id: 1, qty: 180, by: 9, at: "t3" }, { product_id: 2, qty: 24, by: 5, at: "t2" }]),
+    getSuggestionDraft: async () => ({ id: 7, version: 3, unchanged: true }),
+  };
+  const sync = createLiveDraft({ api, draft: draftOf(1, [{ product_id: 1, qty: 60 }, { product_id: 2, qty: 12 }]), onRemote: (l) => remote.push(...l), onState: () => {}, timers });
+  sync.change(1, { qty: 120 });
+  sync.change(2, { qty: 24 });
+  await timers.run(800);
+  assert.deepEqual(remote.map((l) => [l.product_id, l.qty]), [[1, 180]]);
+  sync.stop();
+});

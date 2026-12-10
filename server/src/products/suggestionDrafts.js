@@ -139,10 +139,13 @@ function mergeLines(oldLines, asked, { replace, user, at }) {
 function totalsOf(lines, totalUsd) {
   const ordered = lines.filter((l) => Number(l.qty) > 0);
   const priced = ordered.filter((l) => l.cost_usd != null);
+  const sumUsd = round2(priced.reduce((a, l) => a + Number(l.qty) * Number(l.cost_usd), 0));
   return {
     products: ordered.length,
     pieces: ordered.reduce((a, l) => a + Number(l.qty), 0),
-    totalUsd: totalUsd ?? (priced.length ? round2(priced.reduce((a, l) => a + Number(l.qty) * Number(l.cost_usd), 0)) : null),
+    // from the merged lines whenever every ordered line has its price: the total one editor's screen sends was counted before the other
+    // person's lines were merged in (Codex review 2026-12-10). The screen's own total only fills in for lines without a price.
+    totalUsd: (priced.length && priced.length === ordered.length ? sumUsd : null) ?? totalUsd ?? (priced.length ? sumUsd : null),
   };
 }
 
@@ -258,7 +261,15 @@ export async function listChanges(id, { limit = 200 } = {}, db = pool) {
   return rows;
 }
 
-export async function deleteDraft(id, db = pool) {
-  const { rowCount } = await db.query("DELETE FROM purchase_suggestion_drafts WHERE id = $1", [id]);
-  return rowCount > 0;
+// version: delete only that version of the draft (the purchase made from it holds exactly those lines); "changed" when somebody changed
+// it since -- their lines are in no purchase yet, so the draft stays (Codex review 2026-12-10).
+export async function deleteDraft(id, db = pool, { version = null } = {}) {
+  if (version == null) {
+    const { rowCount } = await db.query("DELETE FROM purchase_suggestion_drafts WHERE id = $1", [id]);
+    return rowCount > 0;
+  }
+  const { rowCount } = await db.query("DELETE FROM purchase_suggestion_drafts WHERE id = $1 AND version = $2", [id, version]);
+  if (rowCount > 0) return true;
+  const { rowCount: there } = await db.query("SELECT 1 FROM purchase_suggestion_drafts WHERE id = $1", [id]);
+  return there > 0 ? "changed" : false;
 }

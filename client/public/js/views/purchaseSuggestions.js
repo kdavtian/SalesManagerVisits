@@ -717,6 +717,9 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       // every product ordered comes via one transporter: the invoice is written under it, as the Excel writes it (so the two match)
       const via = viaOf(list);
       const invoiceSupplier = via.length === 1 && list.every((l) => l.via) ? via[0] : supplier;
+      // what waits to be sent goes first; the draft's version now is the one the purchase is made from
+      await liveOf(supplier)?.sync.flush();
+      const formVersion = liveOf(supplier)?.sync.draft.version ?? null;
       const { openPurchaseForm } = await import("./purchases/form.js");
       openPurchaseForm(
         {
@@ -732,14 +735,22 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           onSaved: async () => {
             // the order is made: its shared draft is done with, so the other person does not go on editing (and ordering) it
             // (review 2026-12-10); their screen says the draft was made into a purchase
+            // ... but only the draft this purchase was made from: when the other person changed it while the form was open, their lines
+            // are in no purchase, so the draft stays and is shown again (Codex review 2026-12-10)
             const lv = liveOf(supplier);
+            let kept = null;
             if (lv) {
               lv.sync.stop();
               live.delete(keyOf(supplier));
-              await api.deleteSuggestionDraft(lv.sync.draft.id).catch(() => {});
+              try {
+                await api.deleteSuggestionDraft(lv.sync.draft.id, formVersion);
+              } catch (err) {
+                if (err?.status === 409) kept = lv.sync.draft.id;
+              }
             }
-            if (builder) navigate("#/purchases");
-            else renderPurchaseSuggestions(root, navigate, { ...what, draft: undefined });
+            if (kept) renderPurchaseSuggestions(root, navigate, { ...what, draft: kept, draftKept: true });
+            else if (builder) navigate("#/purchases");
+            else renderPurchaseSuggestions(root, navigate, { ...what, draft: undefined, draftKept: undefined });
           },
         }
       );
@@ -1001,7 +1012,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     draftsChip.setAttribute("aria-expanded", String(!draftsPanel.hidden));
   });
   /** Puts a draft's quantities on its supplier's card and keeps the card in step with it from then on (shared, live). */
-  async function openDraft(id) {
+  async function openDraft(id, { kept = false } = {}) {
       const cached = drafts.find((x) => x.id === Number(id));
       // a change of this draft still waiting to be sent goes first, or the reopened draft would show the value before it
       for (const lv of live.values()) if (lv.sync.draft.id === Number(id)) await lv.sync.flush();
@@ -1058,7 +1069,8 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       const supplier = own[0]?.group ?? d.supplier;
       startLive(supplier, d);
       render();
-      cardMessage(supplier, `${t("ps_draft_opened").replace("{date}", shortDate(String(d.updated_at).slice(0, 10)))}${missing ? ` ${t("ps_draft_missing").replace("{n}", missing)}` : ""}`);
+      if (kept) cardMessage(supplier, t("ps_draft_kept"), true);
+      else cardMessage(supplier, `${t("ps_draft_opened").replace("{date}", shortDate(String(d.updated_at).slice(0, 10)))}${missing ? ` ${t("ps_draft_missing").replace("{n}", missing)}` : ""}`);
       cardOf(supplier)?.scrollIntoView({ block: "start" });
   }
   // "Continue" on a supplier's card, and "Changes" of an open draft
@@ -1098,5 +1110,5 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     }
   });
   // opened from the Purchases page's Drafts list: that draft at once
-  if (what.draft) await openDraft(what.draft);
+  if (what.draft) await openDraft(what.draft, { kept: Boolean(what.draftKept) });
 }

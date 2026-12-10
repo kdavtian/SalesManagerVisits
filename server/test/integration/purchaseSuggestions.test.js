@@ -389,7 +389,15 @@ test("shared drafts: a whole save over a draft the screen did not hold is refuse
   assert.equal(ghost.status, 200);
   assert.equal(ghost.data.lines.length, 1);
   assert.equal(ghost.data.version, old.data.version);
-  await apiRequest(`${url}/${made.data.id}`, { method: "DELETE", cookie: cookies.admin });
+  // the total is counted from the merged lines, not from what one editor's screen summed (Codex review 2026-12-10)
+  const priced = await apiRequest(`${url}/${made.data.id}/lines`, { method: "PATCH", cookie: cookies.ceo, body: { changes: [{ product_id: a.id, qty: 10, cost_usd: 2 }], total_usd: 999 } });
+  assert.equal(priced.data.total_usd, 20);
+  // deleting "the version my purchase was made from": refused once somebody changed the draft, done for the current version
+  const stale = await apiRequest(`${url}/${made.data.id}?version=${old.data.version}`, { method: "DELETE", cookie: cookies.ceo });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.data.code, "draft_changed");
+  assert.equal((await apiRequest(`${url}/${made.data.id}?version=${priced.data.version}`, { method: "DELETE", cookie: cookies.ceo })).status, 204);
+  assert.equal((await apiRequest(`${url}/${made.data.id}?version=${priced.data.version}`, { method: "DELETE", cookie: cookies.ceo })).status, 404);
 });
 
 test("shared drafts: many changes at the same moment all land (no lost update)", async () => {

@@ -276,7 +276,12 @@ purchasesRouter.get("/suggestion-drafts/:id/changes", async (req, res) => {
 purchasesRouter.delete("/suggestion-drafts/:id", async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0 || id > 2147483647) return res.status(400).json({ error: "Bad id" });
-  res.status((await deleteDraft(id)) ? 204 : 404).end();
+  // ?version=N: only when the draft is still that version (the screen that made a purchase from it; 409 when somebody changed it since)
+  const version = req.query.version === undefined ? null : Number(req.query.version);
+  if (version != null && (!Number.isInteger(version) || version < 0)) return res.status(400).json({ error: "Bad version" });
+  const done = await deleteDraft(id, undefined, { version });
+  if (done === "changed") return res.status(409).json({ error: "The draft was changed", code: "draft_changed" });
+  res.status(done ? 204 : 404).end();
 });
 
 // What the Excel copy holds and when it arrived (the screen says so, and offers the file import while it is empty).
