@@ -14,7 +14,7 @@ import { t } from "../i18n.js";
 import { escapeHtml, saveBlob } from "../util.js";
 import { icons } from "../icons.js";
 import { normalizeUnitLabel, compareProducts } from "../productSort.js";
-import { purchaseLine, fitToBudget } from "../shared/purchaseSuggestion.js";
+import { purchaseLine, fitToBudget, truckLoad, fillTruck } from "../shared/purchaseSuggestion.js";
 
 // dollars as the owner writes them: 4,500$ (whole) and 12.7$ (a piece's price, up to 2 decimals)
 const usd = (n) => `${Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}$`;
@@ -35,6 +35,8 @@ const addDays = (day, n) => {
   return d.toISOString().slice(0, 10);
 };
 // one date format on the whole screen: 10.01.27
+// a weight as the owner reads it: 640 kg under a tonne, 6.2 t above
+const weight = (kg) => (Number(kg) < 1000 ? `${whole(kg)} ${t("ps_kg")}` : `${(Math.round(Number(kg) / 100) / 10).toLocaleString("en-US")} ${t("ps_t")}`);
 const shortDate = (day) => (day ? `${day.slice(8, 10)}.${day.slice(5, 7)}.${day.slice(2, 4)}` : "");
 
 export async function renderPurchaseSuggestions(root, navigate, what = {}) {
@@ -282,10 +284,40 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       liters: on.reduce((a, l) => a + (l.liters_per_piece || 0) * l.order, 0),
       usd: on.reduce((a, l) => a + (l.cost_usd ?? 0) * l.order, 0),
       unpriced: on.filter((l) => l.cost_usd == null).length,
+      // the weight (owner 2026-12-10, idea 3): Excel Pack Netto kg / Items per Pack, else litres x 0.9 (counted in kgEstimated)
+      kg: on.reduce((a, l) => a + (l.kg_per_piece || 0) * l.order, 0),
+      kgEstimated: on.filter((l) => l.kg_estimated).length,
     };
   }
+  // ---- Fill the truck (owner 2026-12-10, idea 3): how full a truck each supplier's order makes, so each order fills the transport and its
+  // cost per litre goes down. On/Off, truck and pallet kg and the threshold are App-configuration settings (data.truck).
+  const truck = data.truck ?? { enabled: false };
+  const truckOn = Boolean(truck.enabled && truck.capacity_kg > 0);
+  const loadOf = (tot) => truckLoad(tot.kg, { capacityKg: truck.capacity_kg, palletKg: truck.pallet_kg, hintBelowPct: truck.hint_below_pct });
+  // the head line: "6.2 t · 31% of a truck · 8 pallets" and a thin bar; "!" when some weights are estimated (owner taste: hints behind "!")
+  function truckHtml(tot, noteOpen) {
+    if (!truckOn || !(tot.kg > 0)) return "";
+    const load = loadOf(tot);
+    const pct = load.trucks > 1 ? t("ps_trucks").replace("{n}", load.trucks).replace("{pct}", load.pct) : t("ps_truck_pct").replace("{pct}", load.pct);
+    const parts = [weight(load.kg), pct, load.pallets ? t("ps_pallets").replace("{n}", whole(load.pallets)) : ""].filter(Boolean);
+    const bang = tot.kgEstimated
+      ? `<button type="button" class="settings-hint-icon ps-truck-bang" data-truck-note aria-label="${escapeHtml(t("more_info"))}" aria-expanded="${noteOpen}">!</button>`
+      : "";
+    return `<span class="ps-truck-bar" aria-hidden="true"><i style="width:${Math.min(100, load.pct)}%"></i></span><span class="ps-truck-text">${parts.map((x) => escapeHtml(x).replace(/ /g, "\u00a0")).join(" · ")}</span>${bang}`;
+  }
+  // under the head (not pinned): "Room for 13.8 t more" and "Fill the truck" while the last truck is under the threshold
+  function roomHtml(g, tot) {
+    if (!truckOn) return "";
+    const load = loadOf(tot);
+    if (!load.hint) return "";
+    return `<span class="muted">${escapeHtml(t("ps_truck_room").replace("{kg}", weight(load.roomKg ?? truck.capacity_kg)))}</span>
+      <button type="button" class="btn ps-truck-fill" data-truck-fill="${escapeHtml(g)}">${escapeHtml(t("ps_truck_fill"))}</button>`;
+  }
+  const noteText = (tot) => t("ps_truck_estimated").replace("{n}", tot.kgEstimated);
+  // the weight with the other totals when the truck line is off
+  const kgPart = (tot) => (!truckOn && tot.kg > 0 ? ` · ${weight(tot.kg)}` : "");
   const totalsHtml = (tot) =>
-    `${tot.products} ${t("warehouse_reorder_products")} · ${whole(tot.pieces)} ${pcs} · ${whole(tot.liters)} L · <strong>${usd(tot.usd)}</strong>${tot.unpriced ? ` · ${tot.unpriced} ${t("ps_unpriced")}` : ""}`;
+    `${tot.products} ${t("warehouse_reorder_products")} · ${whole(tot.pieces)} ${pcs} · ${whole(tot.liters)} L${kgPart(tot)} · <strong>${usd(tot.usd)}</strong>${tot.unpriced ? ` · ${tot.unpriced} ${t("ps_unpriced")}` : ""}`;
   // − / + redraws only that line and its card's totals (the whole list was rebuilt on every tap)
   function redrawLine(l) {
     const el = body.querySelector(`[data-line="${l.product_id}"]`);
@@ -294,8 +326,32 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     if (!card) return;
     const tot = totals(lines.filter((x) => x.group === l.group));
     card.querySelector(".ps-totals").innerHTML = totalsHtml(tot);
+    paintTruck(card, l.group, tot);
     card.querySelector(".ps-create").disabled = !tot.products;
     paintBudget();
+  }
+  // the truck line, the "!" note and the room row of one card, written only when they change (rule 41: the rows stay, nothing else moves)
+  function paintTruck(card, g, tot) {
+    const note = card.querySelector(".ps-truck-note");
+    const noteOpen = Boolean(note && !note.hidden && tot.kgEstimated);
+    const line = card.querySelector(".ps-truck");
+    const html = truckHtml(tot, noteOpen);
+    if (line.dataset.sig !== html) {
+      line.innerHTML = html;
+      line.dataset.sig = html;
+      line.hidden = !html;
+    }
+    if (note) {
+      if (!tot.kgEstimated) note.hidden = true;
+      if (note.textContent !== noteText(tot)) note.textContent = noteText(tot);
+    }
+    const room = card.querySelector(".ps-truck-room");
+    const roomMarkup = roomHtml(g, tot);
+    if (room.dataset.sig !== roomMarkup) {
+      room.innerHTML = roomMarkup;
+      room.dataset.sig = roomMarkup;
+      room.hidden = !roomMarkup;
+    }
   }
   // ---- budget (owner 2026-11-26 audit, step 4): the orders filled by priority until the money runs out (shared fitToBudget); what does not
   // fit is marked "next order". For this screen only; "Clear" gives the suggestions back. A − / + afterwards is the owner's own choice.
@@ -405,12 +461,15 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
               <button type="button" class="btn ${k === 0 ? "btn-primary" : ""} btn-has-icon ps-create" data-create="${escapeHtml(g)}" aria-label="${escapeHtml(`${t("ps_create")}: ${g || t("ps_no_supplier")}`)}" ${tot.products ? "" : "disabled"}>${icons.plus}<span>${escapeHtml(t("ps_create_short"))}</span></button>
               <button type="button" class="icon-btn ps-share-btn" data-share-menu="${escapeHtml(g)}" aria-label="${escapeHtml(`${t("ps_share")}: ${g || t("ps_no_supplier")}`)}" aria-expanded="false">${icons.share}</button>
             </div>
+            <p class="ps-truck"${truckHtml(tot, false) ? "" : " hidden"}>${truckHtml(tot, false)}</p>
             <div class="ps-share-menu" hidden>
               <button type="button" class="btn" data-share-excel="${escapeHtml(g)}">${escapeHtml(t("ps_share_excel"))}</button>
               <button type="button" class="btn" data-save-draft="${escapeHtml(g)}">${escapeHtml(t("ps_save_draft"))}</button>
             </div>
+            <p class="ps-truck-note muted" hidden>${escapeHtml(noteText(tot))}</p>
             <p class="ps-card-msg muted" role="status" hidden></p>
           </div>
+          <div class="ps-truck-room"${roomHtml(g, tot) ? "" : " hidden"}>${roomHtml(g, tot)}</div>
           ${[...list].filter((l) => !urgentOnly || isUrgent(l)).sort(SORTS[sortBy]).map(lineHtml).join("")}
         </section>`
       )
@@ -527,6 +586,9 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     // unrounded piece price, rounded once
     const unitPrice = (l) => (l.cost_usd == null ? null : Math.round(l.cost_usd * perUnit(l) * 100) / 100);
     const total = (l) => (l.cost_usd == null ? null : Math.round(l.cost_usd * l.order * 100) / 100);
+    // the weight from the Excel (Pack Netto kg / Items per Pack) only: an estimate (litres x 0.9) never goes to the supplier as a fact,
+    // like a guessed box size (owner 2026-12-10, idea 3)
+    const kg = (l) => (l.kg_per_piece && !l.kg_estimated ? Math.round(l.kg_per_piece * l.order * 10) / 10 : null);
     const columns = [
       { header: t("ps_x_sku"), width: 14 },
       { header: t("ps_x_product"), width: 40 },
@@ -534,18 +596,20 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       { header: t("ps_x_pack_size"), type: "number", decimals: 0, width: 12 },
       { header: t("ps_x_qty"), type: "number", decimals: 0, width: 10 },
       { header: t("ps_x_unit"), width: 9 },
+      { header: t("ps_x_weight"), type: "number", decimals: 1, width: 12 },
       { header: t("ps_x_price_usd"), type: "number", decimals: 2, width: 14 },
       { header: t("ps_x_total_usd"), type: "number", decimals: 2, width: 14 },
     ];
     const rows = list.map((l) => [
       l.sku ?? "", l.name, l.unit ? normalizeUnitLabel(l.unit) : "",
       l.pack_size_guessed ? null : l.kind === "pack" ? l.pack_size : null,
-      qty(l), perUnit(l) > 1 ? t("ps_x_unit_box") : t("ps_x_unit_pc"), unitPrice(l), total(l),
+      qty(l), perUnit(l) > 1 ? t("ps_x_unit_box") : t("ps_x_unit_pc"), kg(l), unitPrice(l), total(l),
     ]);
     // a total line under the products; it says how many products have no price (their total is not in the sum)
     const sum = Math.round(list.reduce((a, l) => a + (total(l) ?? 0), 0) * 100) / 100;
     const unpriced = list.filter((l) => total(l) == null).length;
-    rows.push(["", unpriced ? `${t("ps_x_total")} (${t("ps_x_unpriced").replace("{n}", unpriced)})` : t("ps_x_total"), "", null, null, "", null, sum]);
+    const kgSum = list.some((l) => kg(l) != null) ? Math.round(list.reduce((a, l) => a + (kg(l) ?? 0), 0) * 10) / 10 : null;
+    rows.push(["", unpriced ? `${t("ps_x_total")} (${t("ps_x_unpriced").replace("{n}", unpriced)})` : t("ps_x_total"), "", null, null, "", kgSum, null, sum]);
     const safe = String(supplier || "order").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 40) || "order";
     const filename = `purchase-${safe}-${data.today}`;
     try {
@@ -593,6 +657,40 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
         filled.length
           ? t("pn_ai_done").replace("{n}", filled.length).replace("{usd}", usd(filled.reduce((a, l) => a + (l.cost_usd ?? 0) * l.order, 0)))
           : t("pn_ai_nothing")
+      );
+      return;
+    }
+    const bang = e.target.closest("[data-truck-note]");
+    if (bang) {
+      const note = bang.closest(".ps-supplier-head").querySelector(".ps-truck-note");
+      note.hidden = !note.hidden;
+      bang.setAttribute("aria-expanded", String(!note.hidden));
+      return;
+    }
+    const fillBtn = e.target.closest("[data-truck-fill]");
+    if (fillBtn) {
+      // Fill the truck (owner 2026-12-10, idea 3): whole steps to the products that run out first after receiving until the truck(s) the
+      // order needs are full (shared fillTruck; never "too much" for a product). Only the changed rows and the card's totals are redrawn.
+      const supplier = fillBtn.dataset.truckFill;
+      const own = lines.filter((l) => l.group === supplier);
+      const before = totals(own).kg;
+      const { orders, added } = fillTruck(
+        own.map((l) => ({ id: l.product_id, order: l.order, step: l.step_pieces, kg: l.kg_per_piece, daily: l.daily_raw ?? l.daily_demand, afterPieces: (l.stock_at_arrival || 0) + l.order - (l.backlog || 0) - (l.wished || 0) })),
+        { capacityKg: truck.capacity_kg, coverDays: cover }
+      );
+      for (const l of own) {
+        if (!added.has(l.product_id)) continue;
+        l.order = orders.get(l.product_id);
+        l.next_order = Boolean(l.next_order) && l.order < l.suggested;
+        recompute(l);
+        redrawLine(l);
+      }
+      const tot = totals(own);
+      cardMessage(
+        supplier,
+        added.size
+          ? t("ps_truck_filled").replace("{n}", added.size).replace("{kg}", weight(tot.kg - before)).replace("{pct}", loadOf(tot).pct)
+          : t("ps_truck_nothing")
       );
       return;
     }
