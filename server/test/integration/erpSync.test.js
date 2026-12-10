@@ -578,6 +578,95 @@ test("POST /api/erp-sync: Retail price from Excel is stored, listed as a differe
   }
 });
 
+test("POST /api/erp-sync: Tier prices from Excel -- on = Excel writes them (also hand-edited), off = the app keeps its prices, Excel's are stored and listed", async () => {
+  const stamp = Date.now();
+  const erpId = `ITEST-TIER-${stamp}`;
+  const edited = `ITEST-TIER-ED-${stamp}`;
+  const fresh = `ITEST-TIER-NEW-${stamp}`;
+  const saved = (await pool.query("SELECT tier_prices_from_excel FROM app_settings WHERE id = 1")).rows[0];
+  const admin = await createUser("admin");
+  const cookie = await loginAs(admin.email);
+  const product = (id, base, extra = {}) => ({ erp_product_id: id, name: `Tier Oil ${id}`, brand: "Castrol", unit: "4L", unit_price_amd: base, bronze_price_amd: base, silver_price_amd: base - 500, gold_price_amd: base - 900, stock_qty: 10, net_cost_amd: 4000, ...extra });
+  const send = (products) => syncRequest({ customers: [], products }, { "X-Sync-Key": SYNC_KEY, ...BYPASS });
+  const row = async (id) =>
+    (await pool.query("SELECT id, name, unit_price_amd, bronze_price_amd, silver_price_amd, gold_price_amd, erp_unit_price_amd, erp_bronze_price_amd, erp_silver_price_amd, erp_gold_price_amd, stock_qty, net_cost_amd FROM products WHERE erp_product_id = $1", [id])).rows[0];
+  const prices = (p) => [p.unit_price_amd, p.bronze_price_amd, p.silver_price_amd, p.gold_price_amd].map(Number);
+  try {
+    // default ON (migration 247): today's behaviour, Excel writes the prices, also of a product edited by hand
+    assert.equal((await apiRequest("/api/settings", { cookie })).data.tier_prices_from_excel, saved.tier_prices_from_excel);
+    await apiRequest("/api/settings", { method: "PATCH", cookie, body: { tier_prices_from_excel: true } });
+    await send([product(erpId, 10000), product(edited, 20000)]);
+    await pool.query("UPDATE products SET manually_edited_at = now(), name = 'Edited By Hand' WHERE erp_product_id = $1", [edited]);
+    await send([product(erpId, 10200), product(edited, 20200)]);
+    assert.deepEqual(prices(await row(erpId)), [10200, 10200, 9700, 9300]);
+    assert.deepEqual(prices(await row(edited)), [20200, 20200, 19700, 19300], "a hand edit does not freeze Excel's prices while on");
+
+    // OFF: shown differences first (none yet), then the app is the source
+    let diff = await apiRequest("/api/settings/tier-price-differences", { cookie });
+    assert.equal(diff.status, 200);
+    const plainId = (await row(erpId)).id;
+    assert.ok(!diff.data.products.some((d) => d.id === plainId), "app = Excel while on: nothing listed");
+    const off = await apiRequest("/api/settings", { method: "PATCH", cookie, body: { tier_prices_from_excel: false } });
+    assert.equal(off.data.tier_prices_from_excel, false);
+    assert.equal((await apiRequest("/api/settings", { cookie })).data.tier_prices_from_excel, false);
+    // the app changes a price by hand; Excel uploads new ones, new stock, a new net cost and a new name
+    await pool.query("UPDATE products SET bronze_price_amd = 10500 WHERE id = $1", [plainId]);
+    const historyBefore = Number((await pool.query("SELECT count(*) FROM product_price_history WHERE product_id IN (SELECT id FROM products WHERE erp_product_id = ANY($1))", [[erpId, edited]])).rows[0].count);
+    await send([product(erpId, 11000, { stock_qty: 7, net_cost_amd: 4100, name: "Tier Oil Renamed" }), product(edited, 21000, { stock_qty: 3, net_cost_amd: 4200 }), product(fresh, 30000)]);
+    let p = await row(erpId);
+    assert.deepEqual(prices(p), [10200, 10500, 9700, 9300], "an upload no longer changes an existing product's prices");
+    assert.deepEqual([p.erp_unit_price_amd, p.erp_bronze_price_amd, p.erp_silver_price_amd, p.erp_gold_price_amd].map(Number), [11000, 11000, 10500, 10100], "Excel's values are stored");
+    assert.deepEqual([p.stock_qty, Number(p.net_cost_amd), p.name], [7, 4100, "Tier Oil Renamed"], "stock, net cost and name follow their own rules");
+    const e = await row(edited);
+    assert.deepEqual(prices(e), [20200, 20200, 19700, 19300], "a hand-edited product keeps the app's prices too");
+    assert.deepEqual([e.stock_qty, Number(e.net_cost_amd), e.name], [3, 4200, "Edited By Hand"]);
+    assert.deepEqual(prices(await row(fresh)), [30000, 30000, 29500, 29100], "a NEW product still starts with Excel's prices");
+    const historyAfter = Number((await pool.query("SELECT count(*) FROM product_price_history WHERE product_id IN (SELECT id FROM products WHERE erp_product_id = ANY($1))", [[erpId, edited]])).rows[0].count);
+    assert.equal(historyAfter, historyBefore, "no tier price change is logged (so no price_changed notification) while off");
+
+    // the differences list: app next to Excel per price
+    diff = await apiRequest("/api/settings/tier-price-differences", { cookie });
+    const mine = diff.data.products.find((d) => d.id === p.id);
+    assert.deepEqual([mine.app_unit, mine.excel_unit, mine.app_bronze, mine.excel_bronze, mine.app_gold, mine.excel_gold], [10200, 11000, 10500, 11000, 9300, 10100]);
+    const freshId = (await row(fresh)).id;
+    assert.ok(!diff.data.products.some((d) => d.id === freshId), "a product equal to Excel is not listed");
+    // a blank Silver / Gold cell is stored blank (the copy never keeps a price Excel no longer has) and is not a difference
+    await send([product(edited, 21000, { silver_price_amd: null, gold_price_amd: null })]);
+    const blank = await row(edited);
+    assert.deepEqual([blank.erp_silver_price_amd, blank.erp_gold_price_amd], [null, null]);
+    assert.deepEqual(prices(blank), [20200, 20200, 19700, 19300], "the app keeps its prices while off");
+    // an inactive product keeps its prices when the switch goes on (its Excel copy may be old; the list never showed it)
+    await pool.query("UPDATE products SET active = false WHERE erp_product_id = $1", [fresh]);
+    await pool.query("UPDATE products SET erp_bronze_price_amd = 99999 WHERE erp_product_id = $1", [fresh]);
+
+    // ON again: Excel's stored prices apply at once, tier changes go to the price history
+    const on = await apiRequest("/api/settings", { method: "PATCH", cookie, body: { tier_prices_from_excel: true } });
+    assert.equal(on.data.tier_prices_from_excel, true);
+    assert.ok(on.data.tier_prices_changed >= 2);
+    assert.deepEqual(prices(await row(erpId)), [11000, 11000, 10500, 10100]);
+    assert.deepEqual(prices(await row(edited)), [21000, 21000, 19700, 19300], "a price Excel leaves blank keeps the app's");
+    assert.equal(Number((await row(fresh)).bronze_price_amd), 30000, "an inactive product is not changed");
+    const h = (await pool.query("SELECT old_value, new_value, changed_by, note FROM product_price_history WHERE product_id = $1 AND price_type = 'bronze' ORDER BY id DESC LIMIT 1", [p.id])).rows[0];
+    assert.deepEqual([Number(h.old_value), Number(h.new_value), h.changed_by, h.note], [10500, 11000, admin.id, "Tier prices from Excel: on"]);
+    // already on: saving "on" again applies nothing
+    await pool.query("UPDATE products SET bronze_price_amd = 10800 WHERE id = $1", [p.id]);
+    const again = await apiRequest("/api/settings", { method: "PATCH", cookie, body: { tier_prices_from_excel: true } });
+    assert.equal(again.data.tier_prices_changed, 0);
+    assert.equal(Number((await row(erpId)).bronze_price_amd), 10800);
+
+    // RBAC and validation: only who may change app settings
+    const rep = await loginAs((await createUser("sales_manager")).email);
+    assert.equal((await apiRequest("/api/settings/tier-price-differences", { cookie: rep })).status, 403);
+    assert.equal((await apiRequest("/api/settings", { method: "PATCH", cookie: rep, body: { tier_prices_from_excel: false } })).status, 403);
+    assert.equal((await apiRequest("/api/settings", { method: "PATCH", cookie, body: { tier_prices_from_excel: "no" } })).status, 400);
+    assert.equal((await pool.query("SELECT tier_prices_from_excel FROM app_settings WHERE id = 1")).rows[0].tier_prices_from_excel, true);
+  } finally {
+    await pool.query("DELETE FROM product_price_history WHERE product_id IN (SELECT id FROM products WHERE erp_product_id = ANY($1))", [[erpId, edited, fresh]]);
+    await pool.query("DELETE FROM products WHERE erp_product_id = ANY($1)", [[erpId, edited, fresh]]);
+    await pool.query("UPDATE app_settings SET tier_prices_from_excel = $1 WHERE id = 1", [saved.tier_prices_from_excel]);
+  }
+});
+
 // 2026-10-24: the returns step threw on a database without migration 143 and the whole sync rolled back, so nothing was updated. An optional
 // step now runs in a SAVEPOINT: its failure is reported, the rest of the transaction (the sync) goes on.
 test("optionalSyncStep: a failing derived step is skipped, the transaction stays usable and the failure is reported", async () => {
