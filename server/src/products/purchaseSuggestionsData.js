@@ -14,6 +14,8 @@ import { loadDemandInputs } from "./demandInputs.js";
 import { incomingLotsByProduct, productHistory } from "./purchases.js";
 import { orderStep, purchaseLine, sizeLiters, pieceKg } from "./purchaseSuggestion.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { loadSalesByMonth } from "./salesByMonth.js";
+import { getLandingSettings, displayRates } from "./landingCalc.js";
 
 const round2 = (n) => Math.round(n * 100) / 100;
 const addDays = (day, n) => {
@@ -40,7 +42,7 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
   // customers' wishes of the last 180 days (owner 2026-11-26, plan step 10; orders/productWishes.js): a catalog product they still wait for
   // (not back in stock yet) is bought on top; a product we do not carry at all is a "new product" candidate on the screen
   const WISH_DAYS = 180;
-  const [demand, settings, truck, incoming, { rows: transporters }, { rows: wishRows }, { rows: candidateRows }] = await Promise.all([
+  const [demand, settings, truck, incoming, { rows: transporters }, { rows: wishRows }, { rows: candidateRows }, sales, landing] = await Promise.all([
     loadDemandInputs(db, today), getDemandSettings(db), getTruckSettings(db), incomingLotsByProduct(db),
     db.query("SELECT name, goods_from FROM suppliers WHERE goods_from IS NOT NULL AND trim(goods_from) <> ''"),
     db.query(
@@ -57,6 +59,10 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
         ORDER BY COUNT(DISTINCT customer_id) DESC, SUM(quantity) DESC, min(trim(custom_name)) LIMIT 50`,
       [today, WISH_DAYS]
     ),
+    // the product-by-product cards (owner 2026-12-10): each product's sales of the last closed months and of the last 12 months, and the
+    // landing-cost rates, so the phone shows what an order costs with customs, freight and taxes as the price is typed
+    loadSalesByMonth(db, today),
+    getLandingSettings(db),
   ]);
   // a transporter's invoices are the real supplier's goods (owner, 2026-11-26: Sole Trans brings Castrol): grouped under the real supplier
   const goodsFrom = new Map(transporters.map((r) => [String(r.name).replace(/\s+/g, " ").trim().toLowerCase(), String(r.goods_from).replace(/\s+/g, " ").trim()]));
@@ -105,6 +111,7 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
       // the exact inputs: the phone recomputes a line after − / + from these, so it agrees with this suggestion to the piece (review 2026-11-25)
       // wish_qty: the wish as asked (line.wished is what is left of it after the goods on the way; Codex review 2026-11-27)
       free_raw: free, coming_lots: lots, daily_raw: daily, wish_qty: wished?.qty ?? 0,
+      months_qty: sales.byProduct.get(row.erp_product_id)?.months ?? sales.months.map(() => 0), sold_12m: sales.byProduct.get(row.erp_product_id)?.sold12m ?? 0,
       safety_stock: forecast.safetyStock ?? 0, trend: forecast.trend, status: forecast.status, wished_customers: wished?.customers ?? 0,
       // weeks left out of the sales history as out of stock (the "why" says so); stockout_guessed of them are estimated, not recorded
       stockout_weeks: forecast.stockoutWeeks ?? 0, stockout_guessed: forecast.stockoutGuessed ?? 0,
@@ -140,6 +147,8 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
     // Pack Cost USD per piece (synced by the bot; owner 2026-12-10)
     l.cost_usd = last?.cost_usd ?? l.excel_piece_usd ?? null;
     l.last_bought = last?.day ?? null;
+    // bought in the last 12 months, pieces (app and Excel purchases, an invoice in both once: purchases.js productHistory)
+    l.bought_12m = history[l.product_id]?.packs_12m ?? 0;
     if (!bySupplier.has(l.supplier)) bySupplier.set(l.supplier, []);
     bySupplier.get(l.supplier).push(l);
   }
@@ -156,6 +165,9 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
   return {
     today, lead_time_days: lead, cover_days: cover, settings_lead_days: settings.leadTimeDays, settings_cover_days: settings.coverDays,
     arrival_date: addDays(today, lead), suppliers,
+    // the closed months the lines' months_qty stand for, oldest first; the landing-cost model's numbers (client costModel.js landingCost)
+    months: sales.months,
+    landing: { rate: landing.rate, rates: displayRates(landing.rates) },
     // Fill the truck (App configuration; demandSettings.js getTruckSettings): the cards show how full a truck each order makes
     truck: { enabled: truck.enabled, capacity_kg: truck.capacityKg, pallet_kg: truck.palletKg, hint_below_pct: truck.hintBelowPct },
     // products we do not carry that customers asked for (not orderable here; for the assortment decision)

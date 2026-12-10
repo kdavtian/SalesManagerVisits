@@ -75,7 +75,7 @@ test("shared purchase draft: Drafts button, two people on one draft, the other's
     await sheet.locator(".sheet-close-x").click();
 
     // Armenian at 320 px: the shared-draft line and the Purchases page's two buttons fit (rule 65)
-    await page.evaluate(() => localStorage.setItem("fieldvisits_lang", "hy"));
+    await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy")); // after the fixture's own "en"
     await page.setViewportSize({ width: 320, height: 700 });
     await page.goto("/#/purchases");
     await page.reload();

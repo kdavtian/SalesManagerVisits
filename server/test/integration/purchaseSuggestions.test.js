@@ -343,6 +343,29 @@ test("shared drafts: two people change lines without undoing each other; version
   assert.equal(rows[0].n, 0, "the history goes with the draft");
 });
 
+// The product-by-product cards (owner 2026-12-10): each line carries its sales of the last 6 closed months and of 12 months, what was
+// bought in 12 months, and the answer the months' names and the landing-cost rates.
+test("suggestions: closed months, sold and bought in 12 months, landing rates for the product cards", async () => {
+  const supplier = `ITEST-PS Months ${stamp}`;
+  const p = await selling("ITEST-PS Months 1L", "1L", 7, { itemsPerPack: 12, stock: 0 });
+  await boughtFrom(p, supplier, 3);
+  const res = await apiRequest("/api/purchases/suggestions", { cookie: cookies.ceo });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.months.length, 6);
+  assert.ok(res.data.months.every((m) => /^\d{4}-\d{2}$/.test(m)));
+  assert.ok(res.data.months[5] < res.data.today.slice(0, 7), "the running month is not a closed month");
+  assert.ok(res.data.landing.rate > 0);
+  assert.ok(Number.isFinite(res.data.landing.rates.customs));
+  const line = res.data.suppliers.flatMap((g) => g.lines).find((l) => l.product_id === p.id);
+  assert.equal(line.months_qty.length, 6);
+  // 7 pieces every week for 26 weeks: the newest closed months hold 4 or 5 weeks each; 12 months hold them all
+  assert.ok(line.months_qty.slice(2).every((q) => q >= 21 && q <= 35), JSON.stringify(line.months_qty));
+  assert.equal(line.sold_12m, 26 * 7);
+  assert.ok(line.bought_12m > 0);
+  // a rep reads none of it
+  assert.equal((await apiRequest("/api/purchases/suggestions", { cookie: cookies.sales_manager })).status, 403);
+});
+
 // Review 2026-12-10: "Save draft" from a screen that does not hold the shared draft must not replace it; a made-up product id is not kept.
 test("shared drafts: a whole save over a draft the screen did not hold is refused; unknown products are not stored", async () => {
   const supplier = `ITEST-PS Conflict ${stamp}`;
