@@ -513,7 +513,7 @@
 .ps-qty .muted { font-size: 0.7rem; white-space: nowrap; }
 .ps-details { grid-column: 1 / -1; margin-top: 6px; padding: 8px 10px; border-radius: 10px; background: var(--bg); }
 .ps-rate { margin: 6px 0 0; font-size: 0.78rem; }
-.ps-why { margin: 4px 0 0; font-size: 0.78rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ps-why, .ps-stockout { margin: 4px 0 0; font-size: 0.78rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .ps-lost { margin: 4px 0 0; font-size: 0.8rem; color: var(--danger); font-weight: 600; font-variant-numeric: tabular-nums; }
 .ps-candidates { margin: 0 0 14px; padding: 12px; }
 .ps-candidates h2 { margin: 0; font-size: 1rem; }
@@ -655,6 +655,7 @@
 .ps-live-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--success, #2f855a); flex: 0 0 auto; }
 .ps-live-dot.ps-live-saving { background: var(--warning, #b7791f); }
 .ps-live-dot.ps-live-offline { background: var(--danger, #c53030); }
+.ps-live-dot.ps-live-refused { background: var(--danger, #c53030); }
 .ps-line-remote { animation: ps-remote 2.4s ease-out 1; }
 @keyframes ps-remote { from { background: rgba(49, 130, 206, 0.22); } to { background: transparent; } }
 @media (prefers-reduced-motion: reduce) { .ps-line-remote { animation: none; } }

@@ -1,7 +1,7 @@
 // Drafts of Smart purchase suggestions (owner, 2026-11-27, migration 227): the quantities chosen for one supplier, saved to open later.
 // One draft per supplier (case and spaces ignored). Purchasing roles only (the purchases router checks).
 //
-// SHARED, LIVE (owner, 2026-12-10, migration 246): several people work on the same draft. A change is saved line by line (changeLines):
+// SHARED, LIVE (owner, 2026-12-10, migration 248): several people work on the same draft. A change is saved line by line (changeLines):
 // two people changing different products never undo each other; on the same product the later change stays and both are in the history.
 // Every change of a quantity or a price is written to purchase_draft_changes (who, when, old -> new), the line keeps who changed it last
 // (by, by_name, at, prev), and `version` goes up by one so an open screen can ask "anything new since version N?" (getDraft { since }).
@@ -9,6 +9,8 @@
 import { pool } from "../db/pool.js";
 
 export class DraftError extends Error {}
+/** The save was made against another state of the draft than the server holds (somebody else saved meanwhile): nothing is written. */
+export class DraftConflict extends Error {}
 
 const MAX_LINES = 500;
 const supplierOf = (v) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
@@ -64,6 +66,8 @@ export function cleanDraft(body) {
     leadDays: days(body?.lead_days),
     coverDays: days(body?.cover_days),
     totalUsd: totalOf(body?.total_usd),
+    // the version the screen saved over (0 = "this supplier has no draft"); absent from an older app, which saves as before
+    baseVersion: Number.isInteger(body?.base_version) && body.base_version >= 0 ? body.base_version : null,
   };
 }
 
@@ -177,15 +181,22 @@ export async function saveDraft(draft, userId, db = pool) {
     const user = await userOf(client, userId);
     const at = new Date().toISOString();
     // the supplier's draft, locked; created empty first so two first saves at once do not both insert
-    await client.query(
-      `INSERT INTO purchase_suggestion_drafts (supplier, lines, created_by, updated_by, version) VALUES ($1, '[]'::jsonb, $2, $2, 0)
-       ON CONFLICT (lower(btrim(supplier))) DO NOTHING`,
-      [draft.supplier, userId]
-    );
-    const { rows } = await client.query("SELECT id, lines, version FROM purchase_suggestion_drafts WHERE lower(btrim(supplier)) = lower(btrim($1)) FOR UPDATE", [draft.supplier]);
-    const row = rows[0];
+    // (a draft deleted between the two statements is simply made again: review 2026-12-10)
+    let row;
+    for (let tries = 0; !row && tries < 3; tries += 1) {
+      await client.query(
+        `INSERT INTO purchase_suggestion_drafts (supplier, lines, created_by, updated_by, version) VALUES ($1, '[]'::jsonb, $2, $2, 0)
+         ON CONFLICT (lower(btrim(supplier))) DO NOTHING`,
+        [draft.supplier, userId]
+      );
+      ({ rows: [row] } = await client.query("SELECT id, lines, version FROM purchase_suggestion_drafts WHERE lower(btrim(supplier)) = lower(btrim($1)) FOR UPDATE", [draft.supplier]));
+    }
+    if (!row) throw new DraftError("The draft could not be saved, try again");
     const isNew = row.version === 0;
-    const { lines, log } = mergeLines(isNew ? [] : row.lines, draft.lines, { replace: true, user, at });
+    // a whole save replaces every line: refused when the screen it comes from did not hold this version (the other person's lines would
+    // be undone without anybody choosing to; review 2026-12-10). The transaction rolls back, so an empty row made above is not kept.
+    if (draft.baseVersion != null && draft.baseVersion !== row.version) throw new DraftConflict("This supplier already has a shared draft");
+    const { lines, log } = mergeLines(isNew ? [] : row.lines, await knownLines(client, draft.lines), { replace: true, user, at });
     const tot = totalsOf(lines, draft.totalUsd);
     // a new draft: one "created" line in the history, not one per product
     await writeLog(client, row.id, isNew ? [{ product_id: null, field: "created", old: null, new: tot.products }] : log, user);
@@ -203,13 +214,21 @@ export async function saveDraft(draft, userId, db = pool) {
   return getDraft(id, {}, db);
 }
 
+// Only products that exist are kept (a deleted product, or a made-up id, would sit in the draft and its counts with no history line).
+async function knownLines(client, list) {
+  if (!list.length) return list;
+  const { rows } = await client.query("SELECT id FROM products WHERE id = ANY($1::int[])", [list.map((l) => l.product_id)]);
+  const ids = new Set(rows.map((r) => r.id));
+  return list.filter((l) => ids.has(l.product_id));
+}
+
 /** Changes some lines of a draft (the live, shared way). Returns the draft, or null when it is gone (deleted, or turned into a purchase). */
 export async function changeLines(id, { changes, totalUsd }, userId, db = pool) {
   const found = await inTransaction(db, async (client) => {
     const { rows } = await client.query("SELECT id, lines FROM purchase_suggestion_drafts WHERE id = $1 FOR UPDATE", [id]);
     if (!rows[0]) return false;
     const user = await userOf(client, userId);
-    const { lines, log } = mergeLines(rows[0].lines, changes, { replace: false, user, at: new Date().toISOString() });
+    const { lines, log } = mergeLines(rows[0].lines, await knownLines(client, changes), { replace: false, user, at: new Date().toISOString() });
     if (lines.length > MAX_LINES) throw new DraftError("Too many products");
     const tot = totalsOf(lines, totalUsd);
     await writeLog(client, id, log, user);

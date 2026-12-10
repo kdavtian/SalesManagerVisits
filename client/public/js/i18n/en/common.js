@@ -1653,6 +1653,7 @@ export const enCommon = {
     job_payments_v2: "Payments: copy and match with Excel (every 10 min)",
     job_stock_count_close: "Stock count: close the day (20:00)",
     job_purchase_late: "Purchases: a task when an ordered purchase is late",
+    job_stock_history: "Stock history: today's stock of every product (for the days-left estimate)",
     job_market_monthly_report: "Market: the monthly summary for admin and CEO (1st of the month)",
     job_market_price_drop: "Market: monthly alert when a competitor's price falls > 5%",
   desk_cols_hint: "Tick to show. Drag a row, or use the arrows, to change the order.",
@@ -1671,6 +1672,7 @@ export const enCommon = {
   meth_stock_5: "Safety stock. How much sales vary from week to week sets a safety stock for a {level}% service level over the lead time of {lead} days (both are set by the administrator in Settings). Reorder point = daily demand x {lead} days + safety stock.",
   meth_stock_6: "Free stock. Days left = (stock - pieces already promised to open orders) / daily demand. Stock promised to a customer is not stock the next customer can have.",
   meth_stock_7: "Trend. The last 4 weeks are compared with the 8 weeks before: 15% higher or lower marks the demand as rising or falling.",
+  meth_stock_8: "Out-of-stock weeks are not counted. A week when the product could not be sold says nothing about how much customers wanted, so it is left out of the history instead of counting as a week without sales. The app records the stock of every product every day; a week is out of stock when the free stock was zero on 4 or more of its days. A week that was out of stock but still sold at least a usual week stays in. Where the stock was not recorded (the time before the record began) it only estimates one case: a product that is out of stock now, had been selling, and has had no sale since, where the last weeks without a sale (at most 8) are taken as out of stock. If fewer than 4 weeks would remain, nothing is left out.",
   meth_stock_status: "Status: Order now = free stock is at or under the reorder point. Low = it will reach the reorder point within 45 days. OK = further away. Slow = sold in the last 180 days but too little to estimate. Dead = nothing sold for 180 days. New = added in the last 60 days with no sales yet.",
   meth_stock_source: "Sales come from the Excel order lines (the trusted record). Orders placed in the app and not yet in Excel are counted as reserved. The numbers are an estimate to support a decision, not a promise.",
   // navigation (2026-11-04): one search for everything, the More sheet, pinned screens, slowest screens

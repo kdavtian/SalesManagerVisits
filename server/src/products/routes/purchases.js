@@ -17,7 +17,7 @@ import { parsePurchaseWorkbook } from "../purchaseExcel.js";
 import { listPriceAlerts, resolvePriceAlert, invoiceKey, PriceAlertError } from "../purchasePriceAlerts.js";
 import { buildPurchaseSuggestions } from "../purchaseSuggestionsData.js";
 import { buildSupplierScorecard } from "../supplierScorecard.js";
-import { cleanDraft, cleanChanges, listDrafts, getDraft, saveDraft, changeLines, listChanges, deleteDraft, DraftError } from "../suggestionDrafts.js";
+import { cleanDraft, cleanChanges, listDrafts, getDraft, saveDraft, changeLines, listChanges, deleteDraft, DraftError, DraftConflict } from "../suggestionDrafts.js";
 
 export const purchasesRouter = Router();
 purchasesRouter.use(requireAuth);
@@ -235,6 +235,7 @@ purchasesRouter.post("/suggestion-drafts", async (req, res) => {
   try {
     res.json(await saveDraft(cleanDraft(req.body), req.user.id));
   } catch (err) {
+    if (err instanceof DraftConflict) return res.status(409).json({ error: err.message, code: "draft_exists" });
     if (err instanceof DraftError) return res.status(400).json({ error: err.message });
     throw err;
   }

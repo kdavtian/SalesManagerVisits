@@ -343,6 +343,32 @@ test("shared drafts: two people change lines without undoing each other; version
   assert.equal(rows[0].n, 0, "the history goes with the draft");
 });
 
+// Review 2026-12-10: "Save draft" from a screen that does not hold the shared draft must not replace it; a made-up product id is not kept.
+test("shared drafts: a whole save over a draft the screen did not hold is refused; unknown products are not stored", async () => {
+  const supplier = `ITEST-PS Conflict ${stamp}`;
+  const a = await createProduct({ name: `ITEST-PS Conflict A ${stamp}` });
+  const url = "/api/purchases/suggestion-drafts";
+  const made = await apiRequest(url, { method: "POST", cookie: cookies.ceo, body: { supplier, base_version: 0, lines: [{ product_id: a.id, qty: 60 }, { product_id: 2147483000, qty: 5 }] } });
+  assert.equal(made.status, 200, JSON.stringify(made.data));
+  assert.deepEqual(made.data.lines.map((l) => l.product_id), [a.id]);
+  // the sales director's screen knows of no draft for this supplier: nothing is replaced
+  const over = await apiRequest(url, { method: "POST", cookie: cookies.sales_director, body: { supplier: supplier.toUpperCase(), base_version: 0, lines: [{ product_id: a.id, qty: 0 }] } });
+  assert.equal(over.status, 409);
+  assert.equal(over.data.code, "draft_exists");
+  const still = await apiRequest(`${url}/${made.data.id}`, { cookie: cookies.ceo });
+  assert.equal(still.data.lines[0].qty, 60);
+  assert.equal(still.data.version, 1);
+  // an older app (no base_version) saves as before
+  const old = await apiRequest(url, { method: "POST", cookie: cookies.sales_director, body: { supplier, lines: [{ product_id: a.id, qty: 72 }] } });
+  assert.equal(old.status, 200);
+  assert.equal(old.data.lines[0].qty, 72);
+  const ghost = await apiRequest(`${url}/${made.data.id}/lines`, { method: "PATCH", cookie: cookies.ceo, body: { changes: [{ product_id: 2147483000, qty: 9 }] } });
+  assert.equal(ghost.status, 200);
+  assert.equal(ghost.data.lines.length, 1);
+  assert.equal(ghost.data.version, old.data.version);
+  await apiRequest(`${url}/${made.data.id}`, { method: "DELETE", cookie: cookies.admin });
+});
+
 test("shared drafts: many changes at the same moment all land (no lost update)", async () => {
   const supplier = `ITEST-PS Race ${stamp}`;
   const products = [];

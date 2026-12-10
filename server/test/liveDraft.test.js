@@ -97,3 +97,41 @@ test("no signal keeps the change and tries again; a deleted draft ends the shari
   await timers.run(10000);
   assert.equal(sent.length, 1);
 });
+
+// Review 2026-12-10: an answer older than what the phone holds, a refused change and a line dropped from the draft.
+test("an older answer never brings old quantities back; a line gone from the draft reads as 0", async () => {
+  const timers = fakeTimers();
+  const remote = [];
+  let answer = draftOf(1, [{ product_id: 1, qty: 60 }, { product_id: 2, qty: 10 }]); // stale: the phone already holds version 3
+  const api = { changeSuggestionDraftLines: async () => assert.fail("nothing to send"), getSuggestionDraft: async () => answer };
+  const sync = createLiveDraft({ api, draft: draftOf(3, [{ product_id: 1, qty: 120 }, { product_id: 2, qty: 10 }]), onRemote: (l) => remote.push(...l), onState: () => {}, timers });
+  await timers.run(15000);
+  assert.deepEqual(remote, []);
+  assert.equal(sync.draft.version, 3);
+  answer = draftOf(4, [{ product_id: 1, qty: 120 }]); // product 2 was dropped by a whole save
+  await timers.run(15000);
+  assert.deepEqual(remote, [{ product_id: 2, qty: 0 }]);
+  sync.stop();
+});
+
+test("a refused change is not sent again: the screen is told and gets the draft as the server has it", async () => {
+  const timers = fakeTimers();
+  const states = [];
+  const remote = [];
+  let sends = 0;
+  const api = {
+    changeSuggestionDraftLines: async () => {
+      sends += 1;
+      throw Object.assign(new Error("Not allowed"), { status: 403 });
+    },
+    getSuggestionDraft: async (_id, since) => (assert.equal(since, null), draftOf(1, [{ product_id: 1, qty: 60 }])),
+  };
+  const sync = createLiveDraft({ api, draft: draftOf(1, [{ product_id: 1, qty: 60 }]), onRemote: (l) => remote.push(...l), onState: (s) => states.push(s), timers });
+  sync.change(1, { qty: 999 });
+  await timers.run(800);
+  await timers.run(12000);
+  assert.equal(sends, 1);
+  assert.deepEqual(states, ["saving", "refused"]);
+  assert.deepEqual(remote, [{ product_id: 1, qty: 60 }]);
+  sync.stop();
+});

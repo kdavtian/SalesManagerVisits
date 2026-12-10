@@ -14,7 +14,7 @@ export const SEND_AFTER_MS = 700;
  * @param {object} o.api            { changeSuggestionDraftLines, getSuggestionDraft }
  * @param {object} o.draft          the draft as the server gave it ({ id, version, lines, ... })
  * @param {(lines: object[], draft: object) => void} o.onRemote   the draft's lines that differ from what this phone last knew
- * @param {(state: 'saving'|'saved'|'offline'|'gone', draft: object) => void} o.onState
+ * @param {(state: 'saving'|'saved'|'offline'|'refused'|'gone', draft: object) => void} o.onState
  * @param {() => number|null} [o.total]  the order's dollars as the screen counts them (sent with each change for the Drafts list)
  * @param {() => boolean} [o.alive]      false once the screen is gone (the polling stops by itself)
  */
@@ -32,11 +32,21 @@ export function createLiveDraft({ api, draft, onRemote, onState, total = () => n
   // the server's draft: what changed against what this phone knew goes to the screen, except the lines it is changing itself
   function take(next) {
     if (!next || next.unchanged) return;
+    // an answer older than what this phone already holds (a check that was on its way while a change was saved) would bring the old
+    // quantities back (review 2026-12-10)
+    if (Number(next.version) < Number(current.version)) return;
     const changed = [];
+    const seen = new Set();
     for (const l of next.lines ?? []) {
       const id = Number(l.product_id);
+      seen.add(id);
       if (pending.has(id) || sending?.has(id)) continue;
       if (differs(known.get(id), l)) changed.push(l);
+    }
+    // a line that is not in the draft any more (an older app saved the whole draft without it) is a line at 0
+    for (const [id, l] of known) {
+      if (seen.has(id) || pending.has(id) || sending?.has(id) || !(Number(l.qty) > 0)) continue;
+      changed.push({ product_id: id, qty: 0 });
     }
     current = next;
     known = new Map((next.lines ?? []).map((l) => [Number(l.product_id), l]));
@@ -64,6 +74,17 @@ export function createLiveDraft({ api, draft, onRemote, onState, total = () => n
       const failed = sending;
       sending = null;
       if (err?.status === 404) return gone();
+      if (!alive()) return stop();
+      // refused (a wrong value, the role changed, signed out): sending it again would be refused again. The change is dropped, the
+      // screen says so and takes the draft as the server has it (review 2026-12-10)
+      const status = Number(err?.status);
+      if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        onState("refused", current);
+        known = new Map();
+        if (pollTimer) timers.clearTimeout(pollTimer);
+        poll(true);
+        return;
+      }
       // not sent (no signal, the server busy): kept and tried again; a newer change of the same line stays the newer one
       for (const [id, c] of failed) pending.set(id, { ...c, ...(pending.get(id) ?? {}) });
       onState("offline", current);
@@ -77,20 +98,27 @@ export function createLiveDraft({ api, draft, onRemote, onState, total = () => n
     if (pending.size && !stopped) sendTimer = timers.setTimeout(send, sendAfterMs);
   }
 
-  async function poll() {
+  let polling = false;
+  // whole = the full draft whatever the version (after a refused change)
+  async function poll(whole = false) {
     pollTimer = null;
-    if (stopped) return;
+    if (stopped || polling) return;
     if (!alive()) return stop();
     // a hidden tab asks nothing; it catches up when it is looked at again
     if (globalThis.document?.hidden !== true && !sending) {
+      polling = true;
       try {
-        take(await api.getSuggestionDraft(current.id, current.version));
+        take(await api.getSuggestionDraft(current.id, whole ? null : current.version));
       } catch (err) {
-        if (err?.status === 404) return gone();
+        if (err?.status === 404) {
+          polling = false;
+          return gone();
+        }
         // no signal: the next round tries again
       }
+      polling = false;
     }
-    if (!stopped) pollTimer = timers.setTimeout(poll, pollMs);
+    if (!stopped && !pollTimer) pollTimer = timers.setTimeout(poll, pollMs);
   }
   pollTimer = timers.setTimeout(poll, pollMs);
 
@@ -119,6 +147,7 @@ export function createLiveDraft({ api, draft, onRemote, onState, total = () => n
     },
     /** Ask the server now (the screen came back to the front). */
     refresh() {
+      if (polling) return undefined;
       if (pollTimer) timers.clearTimeout(pollTimer);
       return poll();
     },

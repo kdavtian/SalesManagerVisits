@@ -102,7 +102,10 @@ export async function renderWarehouse(root, navigate) {
         ${rows
           .map((r) => {
             const [cls, key] = badge[r.urgency];
-            const days = r.days_of_stock != null ? ` · ${Math.round(r.days_of_stock)} ${t("warehouse_reorder_days")}` : "";
+            // beside the free stock: the days IT lasts; the days with the goods on the way go on the "on the way" line (owner 2026-12-10)
+            const daysNow = r.days_now !== undefined ? r.days_now : r.days_of_stock;
+            const days = daysNow != null ? ` · ${Math.round(daysNow)} ${t("warehouse_reorder_days")}` : "";
+            const withComing = r.days_with_coming != null ? ` · ${t("warehouse_reorder_with_coming").replace("{days}", Math.round(r.days_with_coming))}` : "";
             return `
           <div class="card product-open-card" data-open-product="${r.id}" role="button" tabindex="0">
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
@@ -112,7 +115,7 @@ export async function renderWarehouse(root, navigate) {
             <p class="muted" style="margin:6px 0 0">${t("warehouse_free_stock")}${labelColon()}${Math.max(0, r.free_qty ?? r.stock_qty ?? 0)}${r.submitted_qty ? ` (${t("warehouse_reorder_submitted")}${labelColon()}${r.submitted_qty})` : ""}${days}</p>
             <p style="margin:4px 0 0"><strong>${t("warehouse_reorder_buy")}${labelColon()}${r.suggested_qty} ${t("warehouse_pcs_suffix")}</strong>${
               r.pack_kind === "bottle" && r.pack_size > 1 ? ` <span class="muted">(${r.packs} × ${r.pack_size})</span>` : ""
-            }</p>${r.incoming_qty > 0 ? `<p class="muted reorder-incoming" style="margin:4px 0 0">+${r.incoming_qty} ${t("warehouse_pcs_suffix")} ${t("pu_on_the_way")}</p>` : ""}
+            }</p>${r.incoming_qty > 0 ? `<p class="muted reorder-incoming" style="margin:4px 0 0">+${r.incoming_qty} ${t("warehouse_pcs_suffix")} ${t("pu_on_the_way")}${withComing}</p>` : ""}
           </div>`;
           })
           .join("")}

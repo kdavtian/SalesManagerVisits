@@ -36,6 +36,7 @@ import { deleteOldUsage } from "../system/usageAnalytics.js";
 import { deleteOldNavTimings } from "../system/navTimings.js";
 import { remindOverdueDocuments } from "../orders/partnerDocuments.js";
 import { checkLatePurchases } from "../products/purchaseFollowUp.js";
+import { recordStockDay } from "../products/stockHistory.js";
 import { checkPriceDrops } from "../reports/market/priceAlerts.js";
 import { checkMonthlyMarketReport } from "../reports/market/monthlyReport.js";
 import { syncChannelOwnersJob } from "../team/channelOwners.js";
@@ -60,6 +61,8 @@ export const JOBS = [
   { name: "stock-count-close", everyMs: 15 * MINUTE, run: (now) => closeOpenDays(now) },
   // an Ordered / On the way purchase past its expected date: a task to ask the supplier (products/purchaseFollowUp.js)
   { name: "purchase-late", everyMs: HOUR, run: (now) => checkLatePurchases(now) },
+  // today's stock of every product into the stock history, also on a day without an Excel upload (products/stockHistory.js)
+  { name: "stock-history", everyMs: 6 * HOUR, run: () => recordStockDay() },
   // the redesigned payments: copy what the old module recorded since the cutover, then match with the Excel (money/payments2)
   { name: "payments-v2", everyMs: 10 * MINUTE, run: () => withBooksLock(async (client) => ({ bridge: await runBridge(client), bank: await recordBankLines(), books: await runBooks(client) })) },
   { name: "daily-summary", everyMs: 5 * MINUTE, run: () => checkDailySummary(), ...needsPush },

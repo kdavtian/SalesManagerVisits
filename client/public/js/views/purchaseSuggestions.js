@@ -254,7 +254,9 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     // row 2 (owner 2026-11-26): "Առկա 4 հատ • 23 օր → 43 հատ • 143 օր" -- after receiving = what is left on the arrival day (the free stock
     // minus the sales of the delivery days) + the order, and how long that lasts from the arrival day
     const days = (n) => (n != null ? ` • ${whole(n)} ${d}` : "");
-    const now = `<span class="${out ? "ps-out" : ""}">${t("ps_have")} ${whole(l.stock_now)} ${pcs}${days(l.days_now)}</span>`;
+    // with the goods already ordered / on the way (owner 2026-12-10; shared rule days_with_coming, display only)
+    const withComing = l.days_with_coming != null ? ` ${t("ps_with_coming").replace("{days}", `${whole(l.days_with_coming)} ${d}`)}` : "";
+    const now = `<span class="${out ? "ps-out" : ""}">${t("ps_have")} ${whole(l.stock_now)} ${pcs}${days(l.days_now)}${withComing}</span>`;
     const after = l.order ? ` <span aria-hidden="true">→</span><span class="visually-hidden">${t("ps_after")}</span> ${whole(l.after_receiving)} ${pcs}${days(l.days_after_receiving)}` : "";
     // row 3: the order in pieces x the last price of a piece
     const price = `${whole(l.order)} ${pcs}${l.cost_usd != null ? ` x ${usdPiece(l.cost_usd)}` : ""}`;
@@ -279,6 +281,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           until ? `${t("ps_lasts_until")} ${until}` : "",
         ].filter(Boolean).join(" · ")}</p>
         ${whyHtml(l)}
+        ${l.stockout_weeks > 0 ? `<p class="muted ps-stockout">${escapeHtml(t(l.stockout_guessed > 0 ? "ps_why_stockout_est" : "ps_why_stockout").replace("{n}", whole(l.stockout_weeks)))}</p>` : ""}
         ${l.lost_before_arrival > 0 ? `<p class="ps-lost">${escapeHtml(t("ps_lost").replace("{pcs}", whole(l.lost_before_arrival)).replace("{days}", whole(l.lost_days)))}${l.price_amd ? ` ≈ ${whole(l.lost_before_arrival * l.price_amd)} ֏` : ""}</p>` : ""}
         <div class="ps-detail-actions">
           ${l.order !== l.suggested ? `<button type="button" class="ps-reset" data-reset="${l.product_id}">${t("ps_suggested")}: ${l.suggested} ${pcs}</button>` : ""}
@@ -642,7 +645,20 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           draft_tag: `suggest:${supplier.toLowerCase()}:${data.today}${trying ? `:w${lead}-${cover}` : ""}`,
           lines: list.map((l) => ({ product_id: l.product_id, product_name: l.name, brand: l.brand, size_l: l.liters_per_piece, qty: l.order, cost_usd: l.cost_usd })),
         },
-        { onSaved: () => (builder ? navigate("#/purchases") : renderPurchaseSuggestions(root, navigate, what)) }
+        {
+          onSaved: async () => {
+            // the order is made: its shared draft is done with, so the other person does not go on editing (and ordering) it
+            // (review 2026-12-10); their screen says the draft was made into a purchase
+            const lv = liveOf(supplier);
+            if (lv) {
+              lv.sync.stop();
+              live.delete(keyOf(supplier));
+              await api.deleteSuggestionDraft(lv.sync.draft.id).catch(() => {});
+            }
+            if (builder) navigate("#/purchases");
+            else renderPurchaseSuggestions(root, navigate, { ...what, draft: undefined });
+          },
+        }
       );
     }
   });
@@ -730,10 +746,24 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   }
   async function saveSupplierDraft(supplier, btn) {
     const list = lines.filter((l) => l.group === supplier);
+    // already the shared draft: every change saves by itself, a whole save would only undo the other person's newest lines
+    const lv = liveOf(supplier);
+    if (lv) {
+      await lv.sync.flush();
+      cardMessage(supplier, t("ps_draft_saved"));
+      return;
+    }
+    // the supplier has a shared draft that is not open here: saving this screen over it would replace the other person's work
+    // (review 2026-12-10). Continue opens it; the changes then go into it one by one.
+    if (drafts.some((x) => keyOf(x.supplier) === keyOf(supplier))) {
+      cardMessage(supplier, t("ps_draft_use_existing"), true);
+      return;
+    }
     btn.disabled = true;
     try {
       const saved = await api.saveSuggestionDraft({
         supplier,
+        base_version: 0, // "I know of no draft for this supplier": refused when somebody made one meanwhile
         lines: list.map((l) => ({ product_id: l.product_id, qty: l.order, ...(l.cost_usd != null ? { cost_usd: l.cost_usd } : {}) })),
         lead_days: lead,
         cover_days: cover,
@@ -745,7 +775,13 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       startLive(supplier, saved);
       cardMessage(supplier, t("ps_draft_saved"));
     } catch (err) {
-      cardMessage(supplier, err.message, true);
+      if (err?.status === 409) {
+        // somebody saved a draft for this supplier a moment ago: show it instead of replacing it
+        drafts = await api.listSuggestionDrafts().then((r) => r.drafts ?? []).catch(() => drafts);
+        paintDrafts();
+        paintLive(supplier);
+        cardMessage(supplier, t("ps_draft_use_existing"), true);
+      } else cardMessage(supplier, err.message, true);
     } finally {
       btn.disabled = false;
     }
@@ -867,6 +903,8 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   /** Puts a draft's quantities on its supplier's card and keeps the card in step with it from then on (shared, live). */
   async function openDraft(id) {
       const cached = drafts.find((x) => x.id === Number(id));
+      // a change of this draft still waiting to be sent goes first, or the reopened draft would show the value before it
+      for (const lv of live.values()) if (lv.sync.draft.id === Number(id)) await lv.sync.flush();
       // the newest version: the other person may have changed it since this screen was opened
       let d;
       try {
@@ -890,7 +928,8 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       // follows: back on the card it came from it is the transporter's again, elsewhere not; Codex review 2026-11-27)
       const target = lines.find((l) => keyOf(l.group) === keyOf(d.supplier))?.group ?? lines.find((l) => keyOf(l.group_original) === keyOf(d.supplier))?.group_original ?? d.supplier;
       for (const l of lines) {
-        if (!qty.has(l.product_id) || l.group === target) continue;
+        // only what the draft really orders: a line left at 0 (a product moved away from this card) pulls nothing back (review 2026-12-10)
+        if (!(qty.get(l.product_id) > 0) || l.group === target) continue;
         if (l.via_original === undefined) l.via_original = l.via ?? null;
         l.group = target;
         l.via = l.group === l.group_original ? l.via_original : null;
@@ -909,6 +948,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       if (!own.length) {
         // the supplier needs nothing today: its card is not on the screen, say so here (review 2026-11-27)
         draftsPanel.insertAdjacentHTML("afterbegin", `<p class="form-error">${escapeHtml(t("ps_draft_no_card"))}</p>`);
+        draftsPanel.hidden = false; // also when the draft was opened from the Purchases page (the panel starts closed)
         render();
         return;
       }
