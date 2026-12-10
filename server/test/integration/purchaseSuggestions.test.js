@@ -13,7 +13,7 @@ let cookies;
 test.before(async () => {
   await startTestServer();
   cookies = {};
-  for (const role of ["admin", "sales_manager"]) cookies[role] = await loginAs((await createUser(role)).email);
+  for (const role of ["admin", "sales_manager", "sales_director", "ceo"]) cookies[role] = await loginAs((await createUser(role)).email);
   await pool.query("UPDATE app_settings SET demand_lead_time_days = 45, demand_cover_days = 45 WHERE id = 1");
 });
 test.after(async () => {
@@ -196,7 +196,9 @@ test("suggestion drafts: save, replace for the same supplier, list, delete; purc
   assert.equal(again.data.id, first.data.id);
   const list = (await apiRequest("/api/purchases/suggestion-drafts", { cookie: cookies.admin })).data.drafts.filter((d) => d.id === first.data.id);
   assert.equal(list.length, 1);
-  assert.deepEqual(list[0].lines, [{ product_id: p.id, qty: 120 }]);
+  // the line keeps who changed it last and the quantity before (shared drafts, owner 2026-12-10)
+  assert.deepEqual(list[0].lines.map((l) => ({ product_id: l.product_id, qty: l.qty, prev: l.prev })), [{ product_id: p.id, qty: 120, prev: 60 }]);
+  assert.ok(list[0].lines[0].by_name);
   assert.ok(list[0].saved_by);
   assert.equal((await apiRequest(`/api/purchases/suggestion-drafts/${first.data.id}`, { method: "DELETE", cookie: cookies.admin })).status, 204);
   assert.equal((await apiRequest(`/api/purchases/suggestion-drafts/${first.data.id}`, { method: "DELETE", cookie: cookies.admin })).status, 404);
@@ -265,4 +267,92 @@ test("suggestions: weight per piece and per supplier; the truck settings", async
   } finally {
     await pool.query("UPDATE app_settings SET truck_fill_enabled = true, truck_capacity_kg = 20000, truck_pallet_kg = 800, truck_hint_below_pct = 80 WHERE id = 1");
   }
+});
+
+// Shared, live drafts (owner, 2026-12-10: "ceo or admin and sales director work on purchases orders together ... both can work on the same
+// draft and track changes from other user"): line-by-line changes that never undo the other person's, a version to ask "anything new?",
+// and the history of who changed what.
+test("shared drafts: two people change lines without undoing each other; version, history, sales director allowed, rep refused", async () => {
+  const supplier = `ITEST-PS Shared ${stamp}`;
+  const a = await createProduct({ name: `ITEST-PS Shared A ${stamp}` });
+  const b = await createProduct({ name: `ITEST-PS Shared B ${stamp}` });
+  const url = "/api/purchases/suggestion-drafts";
+  // the CEO starts the draft; the sales director opens the same one (full Purchases since 2026-12-10)
+  const made = await apiRequest(url, { method: "POST", cookie: cookies.ceo, body: { supplier, lines: [{ product_id: a.id, qty: 60, cost_usd: 3.5 }, { product_id: b.id, qty: 20, cost_usd: 10 }] } });
+  assert.equal(made.status, 200, JSON.stringify(made.data));
+  const id = made.data.id;
+  assert.equal(made.data.version, 1);
+  assert.equal(made.data.total_usd, 410);
+  assert.equal(made.data.lines[0].by, undefined, "a first save has no 'changed by'");
+  assert.equal((await apiRequest(`${url}/${id}`, { cookie: cookies.sales_manager })).status, 403);
+  assert.equal((await apiRequest(`${url}/${id}/lines`, { method: "PATCH", cookie: cookies.sales_manager, body: { changes: [{ product_id: a.id, qty: 1 }] } })).status, 403);
+  assert.equal((await apiRequest(`${url}/${id}/changes`, { cookie: cookies.sales_manager })).status, 403);
+  const seen = await apiRequest(`${url}/${id}`, { cookie: cookies.sales_director });
+  assert.equal(seen.status, 200);
+  assert.equal((await apiRequest(`${url}/${id}?since=1`, { cookie: cookies.sales_director })).data.unchanged, true);
+
+  // each changes a different product, from the same version: both changes stay
+  const one = await apiRequest(`${url}/${id}/lines`, { method: "PATCH", cookie: cookies.sales_director, body: { changes: [{ product_id: a.id, qty: 120 }] } });
+  const two = await apiRequest(`${url}/${id}/lines`, { method: "PATCH", cookie: cookies.ceo, body: { changes: [{ product_id: b.id, qty: 40 }] } });
+  assert.equal(one.status, 200, JSON.stringify(one.data));
+  assert.equal(two.data.version, 3);
+  const qty = Object.fromEntries(two.data.lines.map((l) => [l.product_id, l.qty]));
+  assert.deepEqual(qty, { [a.id]: 120, [b.id]: 40 });
+  const lineA = two.data.lines.find((l) => l.product_id === a.id);
+  assert.equal(lineA.prev, 60);
+  assert.ok(lineA.by_name && lineA.at);
+  assert.equal(two.data.pieces, 160);
+  assert.equal(two.data.total_usd, 820, "the dollars follow the prices the lines carry");
+  assert.equal(two.data.editors, 2);
+  // the other screen asks "anything new since version 1?" and gets the whole draft
+  const news = await apiRequest(`${url}/${id}?since=1`, { cookie: cookies.sales_director });
+  assert.equal(news.data.version, 3);
+  assert.equal(news.data.unchanged, undefined);
+
+  // the same quantity again is not a change: no new version, nothing in the history
+  const same = await apiRequest(`${url}/${id}/lines`, { method: "PATCH", cookie: cookies.ceo, body: { changes: [{ product_id: b.id, qty: 40 }] } });
+  assert.equal(same.data.version, 3);
+  // a price changed for this order, and a product added to the draft
+  const c = await createProduct({ name: `ITEST-PS Shared C ${stamp}` });
+  const priced = await apiRequest(`${url}/${id}/lines`, { method: "PATCH", cookie: cookies.sales_director, body: { changes: [{ product_id: a.id, cost_usd: 4 }, { product_id: c.id, qty: 5 }] } });
+  assert.equal(priced.data.version, 4);
+  assert.equal(priced.data.lines.find((l) => l.product_id === a.id).cost_usd, 4);
+  assert.equal(priced.data.products, 3);
+
+  const history = (await apiRequest(`${url}/${id}/changes`, { cookie: cookies.ceo })).data.changes;
+  const told = history.map((h) => [h.field, h.product_id, h.old_value, h.new_value]);
+  assert.deepEqual(told, [
+    ["qty", c.id, 0, 5],
+    ["price", a.id, 3.5, 4],
+    ["qty", b.id, 20, 40],
+    ["qty", a.id, 60, 120],
+    ["created", null, null, 2],
+  ]);
+  assert.ok(history.every((h) => h.user_name));
+  assert.equal(history[3].product_name, `ITEST-PS Shared A ${stamp}`);
+  assert.notEqual(history[2].user_id, history[3].user_id, "two different people");
+
+  // bad input; a draft that is gone answers 404 with its own code (the screen stops sharing and says so)
+  assert.equal((await apiRequest(`${url}/${id}/lines`, { method: "PATCH", cookie: cookies.ceo, body: { changes: [] } })).status, 400);
+  assert.equal((await apiRequest(`${url}/${id}/lines`, { method: "PATCH", cookie: cookies.ceo, body: { changes: [{ product_id: a.id, qty: -1 }] } })).status, 400);
+  assert.equal((await apiRequest(`${url}/${id}`, { method: "DELETE", cookie: cookies.sales_director })).status, 204);
+  const gone = await apiRequest(`${url}/${id}/lines`, { method: "PATCH", cookie: cookies.ceo, body: { changes: [{ product_id: a.id, qty: 1 }] } });
+  assert.equal(gone.status, 404);
+  assert.equal(gone.data.code, "draft_gone");
+  const { rows } = await pool.query("SELECT count(*)::int AS n FROM purchase_draft_changes WHERE draft_id = $1", [id]);
+  assert.equal(rows[0].n, 0, "the history goes with the draft");
+});
+
+test("shared drafts: many changes at the same moment all land (no lost update)", async () => {
+  const supplier = `ITEST-PS Race ${stamp}`;
+  const products = [];
+  for (let i = 0; i < 6; i += 1) products.push(await createProduct({ name: `ITEST-PS Race ${i} ${stamp}` }));
+  const url = "/api/purchases/suggestion-drafts";
+  const made = await apiRequest(url, { method: "POST", cookie: cookies.admin, body: { supplier, lines: products.map((p) => ({ product_id: p.id, qty: 0 })) } });
+  const id = made.data.id;
+  await Promise.all(products.map((p, i) => apiRequest(`${url}/${id}/lines`, { method: "PATCH", cookie: i % 2 ? cookies.ceo : cookies.sales_director, body: { changes: [{ product_id: p.id, qty: (i + 1) * 10 }] } })));
+  const after = (await apiRequest(`${url}/${id}`, { cookie: cookies.admin })).data;
+  assert.deepEqual(after.lines.map((l) => l.qty).sort((x, y) => x - y), [10, 20, 30, 40, 50, 60]);
+  assert.equal(after.version, 7);
+  await apiRequest(`${url}/${id}`, { method: "DELETE", cookie: cookies.admin });
 });

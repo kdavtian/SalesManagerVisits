@@ -123,9 +123,17 @@ test("@iphone purchase suggestions: a step up recomputes the line, Create purcha
     // save as draft, change the quantity, open the screen again: the draft brings the saved quantity back (owner 2026-11-27)
     await supCard.locator("[data-share-menu]").click();
     await supCard.locator("[data-save-draft]").click();
-    await expect(supCard.locator(".ps-card-msg")).toContainText("Saved as draft");
+    await expect(supCard.locator(".ps-card-msg")).toContainText("Saved as a shared draft");
+    // shared drafts (owner 2026-12-10): from the save on, every change of the card saves by itself; taken back before leaving, the draft
+    // keeps the quantity
     await line.locator("[data-plus]").click();
     await expect(qty).toHaveText(`${boxes + 10} boxes`);
+    await line.locator("[data-minus]").click();
+    await expect(qty).toHaveText(`${boxes + 5} boxes`);
+    await expect
+      .poll(async () => (await pool.query("SELECT version FROM purchase_suggestion_drafts WHERE lower(btrim(supplier)) = lower($1)", [supplier])).rows[0]?.version, { timeout: 10000 })
+      .toBeGreaterThanOrEqual(1);
+    await page.waitForTimeout(1200); // the last change is sent a moment after the tap
     await page.reload();
     const draftsChip = page.locator("#ps-drafts-chip");
     await expect(draftsChip).toContainText("Drafts (");
@@ -145,6 +153,7 @@ test("@iphone purchase suggestions: a step up recomputes the line, Create purcha
     await expect(form.locator('input[data-f="qty"]').first()).toHaveValue(String((boxes + 5) * 12));
     await expect(form.locator('input[data-f="cost_usd"]').first()).toHaveValue("3.5");
   } finally {
+    await pool.query("DELETE FROM purchase_suggestion_drafts WHERE lower(btrim(supplier)) = lower($1)", [supplier]);
     await pool.query("DELETE FROM erp_order_lines WHERE erp_customer_id = $1", [tag]);
     await pool.query("DELETE FROM purchase_invoices WHERE supplier_id = $1", [s.id]);
     await pool.query("DELETE FROM suppliers WHERE id = $1", [s.id]);

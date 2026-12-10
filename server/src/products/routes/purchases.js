@@ -1,5 +1,5 @@
 // /api/purchases -- the Purchases module (products/purchases.js): supplier invoices typed in the app and compared with the Excel
-// Purchase_IN rows. Costs are in it: admin, CEO, operations director and the accountant (canManagePurchases).
+// Purchase_IN rows. Costs are in it: admin, CEO, operations and sales directors and the accountant (canManagePurchases).
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -17,7 +17,7 @@ import { parsePurchaseWorkbook } from "../purchaseExcel.js";
 import { listPriceAlerts, resolvePriceAlert, invoiceKey, PriceAlertError } from "../purchasePriceAlerts.js";
 import { buildPurchaseSuggestions } from "../purchaseSuggestionsData.js";
 import { buildSupplierScorecard } from "../supplierScorecard.js";
-import { cleanDraft, listDrafts, saveDraft, deleteDraft, DraftError } from "../suggestionDrafts.js";
+import { cleanDraft, cleanChanges, listDrafts, getDraft, saveDraft, changeLines, listChanges, deleteDraft, DraftError } from "../suggestionDrafts.js";
 
 export const purchasesRouter = Router();
 purchasesRouter.use(requireAuth);
@@ -238,6 +238,39 @@ purchasesRouter.post("/suggestion-drafts", async (req, res) => {
     if (err instanceof DraftError) return res.status(400).json({ error: err.message });
     throw err;
   }
+});
+// A shared draft (owner 2026-12-10): read it (?since=<version>: { unchanged: true } while nobody changed it), change some of its lines
+// (two people on different products never undo each other), and its history (who changed what, old -> new).
+const draftId = (req, res) => {
+  const id = Number(req.params.id);
+  if (Number.isInteger(id) && id > 0 && id <= 2147483647) return id;
+  res.status(400).json({ error: "Bad id" });
+  return null;
+};
+purchasesRouter.get("/suggestion-drafts/:id", async (req, res) => {
+  const id = draftId(req, res);
+  if (id == null) return;
+  const since = /^\d{1,9}$/.test(String(req.query.since ?? "")) ? Number(req.query.since) : null;
+  const draft = await getDraft(id, { since });
+  if (!draft) return res.status(404).json({ error: "This draft is gone", code: "draft_gone" });
+  res.json(draft);
+});
+purchasesRouter.patch("/suggestion-drafts/:id/lines", async (req, res) => {
+  const id = draftId(req, res);
+  if (id == null) return;
+  try {
+    const draft = await changeLines(id, cleanChanges(req.body), req.user.id);
+    if (!draft) return res.status(404).json({ error: "This draft is gone", code: "draft_gone" });
+    res.json(draft);
+  } catch (err) {
+    if (err instanceof DraftError) return res.status(400).json({ error: err.message });
+    throw err;
+  }
+});
+purchasesRouter.get("/suggestion-drafts/:id/changes", async (req, res) => {
+  const id = draftId(req, res);
+  if (id == null) return;
+  res.json({ changes: await listChanges(id) });
 });
 purchasesRouter.delete("/suggestion-drafts/:id", async (req, res) => {
   const id = Number(req.params.id);

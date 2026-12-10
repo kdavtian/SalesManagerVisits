@@ -48,7 +48,7 @@ for what that implies.
 | Action | Function | Behavior |
 |---|---|---|
 | Create/edit products, set prices, manage promos, edit company profile | `canManageProducts` | `admin`, `ceo`, `operations_director`, `accountant`. Sales roles can browse/generate a pricelist but not touch master pricing. "New product" (1.526.0): brand, name, size L, family, Bronze / Silver / Retail, HC code; the same brand + name + size is refused unless confirmed; the Excel sync links to it later. |
-| See and type purchases (supplier invoices beside the Excel Purchase_IN) | `canManagePurchases` | `admin`, `ceo`, `operations_director`, `accountant` (1.526.0). Delete a purchase: `canDeletePurchases` = `admin`, `ceo`. |
+| See and type purchases (supplier invoices beside the Excel Purchase_IN) | `canManagePurchases` | `admin`, `ceo`, `operations_director`, `sales_director` (1.648.0: works on purchase drafts together with the CEO), `accountant` (1.526.0). Delete a purchase: `canDeletePurchases` = `admin`, `ceo`. |
 | Pause / resume the Excel sync | `canPauseErpSync` | `admin`, `ceo` (System health > Excel sync, 1.526.0). While paused the bot's syncs are refused (423) and change nothing. |
 
 ## Orders

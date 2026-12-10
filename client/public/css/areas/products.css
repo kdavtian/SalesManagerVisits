@@ -633,3 +633,33 @@
 .ps-truck-room { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 8px 0; font-size: 0.82rem; }
 .ps-truck-fill { flex: none; min-height: 44px; padding: 6px 12px; }
 .ps-truck-room + .ps-line { border-top: 1px solid var(--border); }
+
+/* ---- Purchases: Drafts + What to order under New purchase, the on-the-way strip (owner 2026-12-10) ---- */
+.pu-plan-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px 16px 0; }
+.pu-plan-btn { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 0; }
+.pu-plan-btn > span:not(.pu-count) { overflow-wrap: anywhere; text-align: left; }
+.pu-plan-btn svg { width: 18px; height: 18px; flex: 0 0 auto; }
+.pu-coming-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: calc(100% - 32px); margin: 10px 16px 0; padding: 10px 12px; min-height: 44px; border: 1px solid var(--border); border-radius: 12px; background: var(--card-bg, var(--surface)); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+/* the drafts list (sheet) */
+.pu-draft { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.pu-draft-text { display: flex; flex-direction: column; gap: 2px; flex: 1 1 180px; min-width: 0; font-size: 0.85rem; }
+.pu-draft-text strong { font-size: 0.95rem; overflow-wrap: anywhere; }
+.pu-draft-actions { display: flex; align-items: center; gap: 6px; }
+.pu-draft-actions .btn, .pu-draft-actions .icon-btn { min-height: 44px; }
+.pu-draft-armed { outline: 2px solid var(--danger, #c53030); }
+/* ---- a shared, live draft on a supplier's card (owner 2026-12-10) ---- */
+.ps-live { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: 0.8rem; }
+.ps-live[hidden] { display: none; }
+.ps-live-text { flex: 1 1 140px; min-width: 0; }
+.ps-live .btn { min-height: 40px; }
+.ps-live-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--success, #2f855a); flex: 0 0 auto; }
+.ps-live-dot.ps-live-saving { background: var(--warning, #b7791f); }
+.ps-live-dot.ps-live-offline { background: var(--danger, #c53030); }
+.ps-line-remote { animation: ps-remote 2.4s ease-out 1; }
+@keyframes ps-remote { from { background: rgba(49, 130, 206, 0.22); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .ps-line-remote { animation: none; } }
+/* the history of a draft */
+.ps-change { display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 0.88rem; }
+.ps-change-who { display: flex; justify-content: space-between; gap: 8px; }
+.ps-change-what { overflow-wrap: anywhere; }
+.ps-change-other { border-left: 3px solid var(--info, #3182ce); padding-left: 8px; }
