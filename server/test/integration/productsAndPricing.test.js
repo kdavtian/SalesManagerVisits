@@ -138,6 +138,20 @@ test("PATCH /api/products/:id: a hand edit of Silver and of Gold writes one 'sil
   assert.ok(trail.data.every((h) => h.changed_by_name === editor.name));
 });
 
+test("PATCH /api/products/:id: a save that only rounds a fractional workbook tier price to whole AMD logs no price change", async () => {
+  const product = await createProduct({ unit_price_amd: 1000 });
+  await pool.query("UPDATE products SET silver_price_amd = 6363.6364, gold_price_amd = 6100.4, bronze_price_amd = 6999.5 WHERE id = $1", [product.id]);
+  // what the product card's edit sheet sends when only the name changed: the tier prices as shown, rounded
+  const res = await apiRequest(`/api/products/${product.id}`, {
+    method: "PATCH",
+    cookie: cookies.admin,
+    body: { name: `Itest Renamed ${Date.now()}`, silver_price_amd: 6364, gold_price_amd: 6100, bronze_price_amd: 7000 },
+  });
+  assert.equal(res.status, 200);
+  const { rows } = await pool.query("SELECT price_type FROM product_price_history WHERE product_id = $1", [product.id]);
+  assert.deepEqual(rows, []);
+});
+
 test("POST /api/products/bulk-price-update: Silver and Gold are not bulk-editable (400), so no unlogged bulk path exists for them", async () => {
   const product = await createProduct({ unit_price_amd: 1000 });
   for (const price_field of ["silver_price_amd", "gold_price_amd"]) {

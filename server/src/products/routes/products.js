@@ -562,7 +562,10 @@ async function logPriceChanges(before, after, userId, note = null) {
   for (const [field, priceType] of Object.entries(PRICE_HISTORY_FIELD)) {
     const oldValue = before[field] === null ? null : Number(before[field]);
     const newValue = after[field] === null ? null : Number(after[field]);
-    if (oldValue !== newValue) {
+    // AMD prices are whole numbers on screen: the edit sheet sends a workbook price such as 6363.6364 back rounded (6364) on any
+    // save, so a change that is only that rounding is not a hand price edit and would show as "6,364 -> 6,364" in the trail.
+    const sameWhole = oldValue !== null && newValue !== null && Math.round(oldValue) === Math.round(newValue);
+    if (oldValue !== newValue && !sameWhole) {
       entries.push([after.id, priceType, oldValue, newValue, userId, note]);
     }
   }
