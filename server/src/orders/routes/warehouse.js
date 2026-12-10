@@ -324,7 +324,7 @@ warehouseRouter.get("/reorder-suggestions", async (req, res) => {
     // free stock (appStock.js: Excel − held + back on the shelf) + what is ordered / on the way; submitted orders wanted on top (planning)
     const free = (Number(row.stock_qty) || 0) - row.held_qty + row.back_on_shelf_qty;
     const stockWithComing = free + coming;
-    const forecast = computeDemandForecast({ leadTimeDays: demandSettings.leadTimeDays, serviceZ: demandSettings.serviceZ, reviewDays: demandSettings.coverDays, weeklyQty: demand.weekly.get(row.erp_product_id) ?? [], stockQty: stockWithComing, reservedQty: row.submitted_qty, lastSaleDate: row.last_sale_date, createdAt: row.created_at, today, stockoutWeeks: demand.stockout.get(row.erp_product_id) ?? null, outNow: free <= 0 });
+    const forecast = computeDemandForecast({ leadTimeDays: demandSettings.leadTimeDays, serviceZ: demandSettings.serviceZ, reviewDays: demandSettings.coverDays, weeklyQty: demand.weekly.get(row.erp_product_id) ?? [], stockQty: stockWithComing, reservedQty: row.submitted_qty, lastSaleDate: row.last_sale_date, createdAt: row.created_at, today, stockoutWeeks: demand.stockout.get(row.erp_product_id) ?? null, outNow: row.stock_qty != null && free <= 0 });
     // out / critical / low only; how much: the purchase suggestions' own calculation (shared/purchaseSuggestion.js purchaseLine: what must
     // last the cover days after the arrival, the goods on the way joining the shelf on their expected day, empty days lost)
     if (!["out", "critical", "low"].includes(forecast.status)) continue;

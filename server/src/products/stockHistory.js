@@ -21,6 +21,7 @@ export async function recordStockDay(db = pool, day = yerevanToday()) {
      SELECT p.id, $1::date, p.stock_qty, (p.stock_qty - COALESCE(st_held.held, 0) + COALESCE(st_back.qty, 0))::int
        FROM products p ${STOCK_FIGURE_JOINS}
       WHERE p.active AND p.stock_qty IS NOT NULL
+      ORDER BY p.id
      ON CONFLICT (product_id, day) DO UPDATE SET stock_qty = EXCLUDED.stock_qty, free_qty = EXCLUDED.free_qty, recorded_at = now()`,
     [day]
   );

@@ -37,7 +37,7 @@ test("purchase suggestions: days with goods on the way beside days now, and the 
         // 20 on the shelf at 2 a day = 10 days; with the 40 on the way 30 days
         await expect(line.locator(".ps-row-sub")).toContainText("In stock 20 pcs • 10 d (30 d with goods on the way)");
         await line.locator("[data-toggle]").click();
-        await expect(line.locator(".ps-stockout")).toHaveText("Sales a day: 6 weeks out of stock not counted");
+        await expect(line.locator(".ps-stockout")).toHaveText("Out-of-stock weeks not counted in the sales a day: 6");
         await expect(line.locator(".ps-rate")).toContainText("2 pcs");
         // − / + recomputes the line on the phone with the shared rule: the days with the goods on the way stay
         await line.locator("[data-plus]").click();
@@ -46,7 +46,7 @@ test("purchase suggestions: days with goods on the way beside days now, and the 
       } else {
         await expect(line.locator(".ps-row-sub")).toContainText("ճանապարհինի հետ՝ 30");
         if (!(await line.locator(".ps-details").isVisible())) await line.locator("[data-toggle]").click();
-        await expect(line.locator(".ps-stockout")).toContainText("առանց պաշարի 6 շաբաթը չի հաշվվել");
+        await expect(line.locator(".ps-stockout")).toContainText("առանց պաշարի շաբաթներ՝ 6");
         // nothing sticks out of the phone's width
         const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         expect(over).toBeLessThanOrEqual(0);

@@ -28,6 +28,9 @@
 //          unbroken run of weeks without a sale that ends today is taken as out of stock -- at most MODEL.stockoutGuessMaxWeeks (8) weeks,
 //          and only when it sold in at least 2 of the 4 weeks just before the run (a product that was selling and then stopped the moment
 //          the shelf emptied). Nothing else is ever guessed.
+//     A recorded out-of-stock week that still SOLD (the shelf emptied mid-week, or every piece was promised to orders) is cut-off demand:
+//     customers wanted at least that much. It is left out only when it sold less than the middle (median) week of the in-stock weeks;
+//     a strong week stays, so leaving weeks out can never lower a best seller's demand (review 2026-12-10).
 //     Never too little data: when fewer than MODEL.minUsableWeeks (4) weeks would remain, or none of them has a sale, nothing is left out
 //     (the model behaves as before). Dead / slow / new are decided before this step and do not change.
 
@@ -133,6 +136,10 @@ export function stockoutMask(raw, known, outNow) {
       }
     }
   }
+  // a recorded out week that sold at least the median in-stock week stays in (cut-off demand must not LOWER the estimate)
+  const kept = raw.filter((_, i) => !mask[i]);
+  const mid = median(kept);
+  for (let i = 0; i < raw.length; i++) if (mask[i] && raw[i] > 0 && kept.length && raw[i] >= mid) mask[i] = false;
   return { mask, guessed };
 }
 
@@ -197,10 +204,15 @@ export function computeDemandForecast({ weeklyQty = [], stockQty, reservedQty = 
   const daysToReorder = (freeStock - reorderPoint) / dailyDemand;
 
   // trend: the last 4 weeks against the 8 weeks before them (weights not needed: both are short, recent windows)
-  const recent = clean.slice(0, 4).reduce((a, b) => a + b, 0) / 4;
-  const before = clean.slice(4, 12).reduce((a, b) => a + b, 0) / 8;
+  // (with out-of-stock weeks left out the series can be shorter than 12 weeks: the averages use the weeks there are, and with fewer than 4
+  // weeks to compare with there is no trend to tell)
+  const avg = (list) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : 0);
+  const recent = avg(clean.slice(0, 4));
+  const earlier = clean.slice(4, 12);
+  const before = avg(earlier);
   let trend = "flat";
-  if (before > 0) {
+  if (earlier.length < 4) trend = "flat";
+  else if (before > 0) {
     if (recent >= before * MODEL.trendUp) trend = "up";
     else if (recent <= before * MODEL.trendDown) trend = "down";
   } else if (recent > 0) trend = "up";

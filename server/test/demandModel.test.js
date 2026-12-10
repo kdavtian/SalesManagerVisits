@@ -200,7 +200,7 @@ test("stock-outs: never too little data -- fewer than 4 usable weeks, or none wi
   const f = computeDemandForecast({ ...base, weeklyQty: weekly, stockQty: 100, stockoutWeeks: known });
   assert.equal(f.stockoutWeeks, 0);
   assert.ok(Math.abs(f.dailyDemand * 7 - 10) < 1e-9);
-  // a week that sold but was out of stock on most days is left out too (its sales are cut-off demand)
+  // a week that sold little because it was out of stock on most days is left out too (its sales are cut-off demand)
   const cut = steady(10);
   cut[1] = 2;
   const k2 = Array(MODEL.weeks).fill(false);
@@ -219,4 +219,28 @@ test("stock-outs: the recorded history says out of stock from 4 empty days of a 
     { product_id: "P", wk: 26, days: 7, out_days: 7 },
   ]).get("P");
   assert.deepEqual(m.slice(0, 5), [true, false, null, true, null]);
+});
+
+test("stock-outs: a best seller that empties the shelf in its strong weeks is never forecast LOWER (review 2026-12-10)", () => {
+  const weekly = Array.from({ length: MODEL.weeks }, (_, i) => (i % 2 ? 30 : 5));
+  const known = weekly.map((x) => x === 30); // out of stock (sold out) exactly in the strong weeks
+  const plain = computeDemandForecast({ ...base, weeklyQty: weekly, stockQty: 100 });
+  const f = computeDemandForecast({ ...base, weeklyQty: weekly, stockQty: 100, stockoutWeeks: known });
+  assert.equal(f.stockoutWeeks, 0, "the strong weeks stay: customers wanted at least that much");
+  assert.ok(Math.abs(f.dailyDemand - plain.dailyDemand) < 1e-12);
+});
+
+test("stock-outs: the trend uses the weeks that remain; under 4 weeks to compare with it stays flat", () => {
+  const weekly = steady(10);
+  const known = Array(MODEL.weeks).fill(false);
+  for (let w = 1; w <= 20; w++) { weekly[w] = 0; known[w] = true; } // 6 usable weeks, all 10
+  const f = computeDemandForecast({ ...base, weeklyQty: weekly, stockQty: 100, stockoutWeeks: known });
+  assert.equal(f.stockoutWeeks, 20);
+  assert.equal(f.trend, "flat", "2 earlier weeks are not a trend (it read 'up': the 8-week average was divided by 8)");
+  // 9 usable weeks: 4 recent at 10 against 5 earlier at 20 = falling
+  const fall = steady(20);
+  const k2 = Array(MODEL.weeks).fill(false);
+  for (let w = 0; w < 4; w++) fall[w] = 10;
+  for (let w = 9; w < MODEL.weeks; w++) { fall[w] = 0; k2[w] = true; }
+  assert.equal(computeDemandForecast({ ...base, weeklyQty: fall, stockQty: 100, stockoutWeeks: k2 }).trend, "down");
 });
