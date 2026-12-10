@@ -328,6 +328,7 @@ export async function renderProductsSection(container) {
                 </label>`
               : ""
           }
+          ${product ? `<button type="button" class="btn-link" id="open-full-card">${t("pa_edit_title")}</button>` : ""}
           <p class="form-error" id="product-form-error" hidden></p>
           <div class="sheet-actions">
             <button type="button" class="btn" id="cancel-product">${t("cancel")}</button>
@@ -340,6 +341,11 @@ export async function renderProductsSection(container) {
     activateDialog(overlay);
     overlay.querySelector("#cancel-product").addEventListener("click", () => overlay.remove());
     overlay.addEventListener("click", (e) => e.target === overlay && overlay.remove());
+    // the full product card (supplier, pieces per box, weight, purchase price, landing, monthly volume): owner 2026-12-10
+    overlay.querySelector("#open-full-card")?.addEventListener("click", async () => {
+      overlay.remove();
+      (await import("../../productAddSheet.js")).openEditProductSheet(product.id, { onSaved: () => loadProducts() });
+    });
 
     if (product) {
       const imageInput = overlay.querySelector("#product-image-input");
