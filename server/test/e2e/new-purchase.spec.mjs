@@ -49,7 +49,7 @@ test("@smoke new purchase: choose the supplier, all its products at 0, AI fills,
     // save as draft works here too
     await card.locator("[data-share-menu]").click();
     await card.locator("[data-save-draft]").click();
-    await expect(card.locator(".ps-card-msg")).toContainText("Saved as draft");
+    await expect(card.locator(".ps-card-msg")).toContainText("Saved as a shared draft");
     // Create: the purchase form with both products
     await card.locator(".ps-create").click();
     const form = page.locator(".pu-form-sheet");

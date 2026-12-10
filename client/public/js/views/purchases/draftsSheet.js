@@ -44,7 +44,7 @@ export function openDraftsSheet({ drafts, meId = null, onOpen, onChanged }) {
             (d) => `<div class="pu-draft">
               <div class="pu-draft-text">
                 <strong>${escapeHtml(d.supplier || t("ps_no_supplier"))}</strong>
-                <span class="muted">${escapeHtml(`${whole(d.products)} ${t("warehouse_reorder_products")} · ${whole(d.pieces)} ${t("warehouse_pcs_suffix")}${d.total_usd != null ? ` · ${usd(d.total_usd)}` : ""}`)}</span>
+                <span class="muted">${escapeHtml(`${whole(d.products)} ${t("pu_draft_products")} · ${whole(d.pieces)} ${t("warehouse_pcs_suffix")}${d.total_usd != null ? ` · ${usd(d.total_usd)}` : ""}`)}</span>
                 <span class="muted">${escapeHtml(t("pu_draft_last").replace("{who}", () => d.updated_by_name || d.saved_by || "—").replace("{when}", when(d.updated_at)))}${d.editors > 1 ? ` · ${escapeHtml(t("pu_draft_people").replace("{n}", d.editors))}` : ""}</span>
               </div>
               <div class="pu-draft-actions">

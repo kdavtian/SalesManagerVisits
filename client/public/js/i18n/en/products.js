@@ -354,6 +354,7 @@ export const enProducts = {
     pu_drafts: "Drafts",
     pu_drafts_hint: "One draft per supplier, shared: everyone who works on purchases sees the same one and every change saves by itself.",
     pu_drafts_none: "No drafts yet. Open “What to order”, set the quantities and save as a draft.",
+    pu_draft_products: "products",
     pu_draft_last: "Last change: {who}, {when}",
     pu_draft_people: "{n} people",
     pu_draft_delete_confirm: "Tap once more to delete this draft for everybody.",
