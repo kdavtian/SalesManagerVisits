@@ -40,4 +40,16 @@ test("POST /api/table-export/xlsx returns a workbook with typed columns; rejects
   assert.equal(ws.getRow(3).getCell(1).value, "2026-10-02");
   // Text stays text (no formula evaluation of "=1+1" in a number column -> null).
   assert.equal(ws.getRow(3).getCell(2).value, null);
+  assert.equal(ws.getColumn(2).numFmt, "#,##0.##");
+});
+
+test("a number column can fix its decimals: 0 for pieces, 2 for money", async () => {
+  const payload = { filename: "order", sheet: "Order", columns: [{ header: "Pcs", type: "number", decimals: 0 }, { header: "USD", type: "number", decimals: 2 }, { header: "Odd", type: "number", decimals: 5 }], rows: [[4, 12.5, 1]] };
+  const res = await fetch(`${baseUrl}/api/table-export/xlsx`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: cookie, "X-CSRF-Token": cookie.match(/csrf_token=([^;]+)/)[1] }, body: JSON.stringify(payload) });
+  assert.equal(res.status, 200);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(await res.arrayBuffer()));
+  const ws = wb.getWorksheet("Order");
+  assert.deepEqual([ws.getColumn(1).numFmt, ws.getColumn(2).numFmt, ws.getColumn(3).numFmt], ["#,##0", "#,##0.00", "#,##0.##"]);
+  assert.equal(ws.getRow(2).getCell(2).value, 12.5);
 });

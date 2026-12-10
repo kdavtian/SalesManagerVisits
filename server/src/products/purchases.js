@@ -316,7 +316,7 @@ export async function exportPurchaseRows({ from = null, to = null } = {}, db = p
   const appIds = invoices.filter((r) => r.id).map((r) => r.id);
   const { rows: appLines } = appIds.length
     ? await db.query(
-        "SELECT invoice_id, product_name, brand, size_l::float8 AS size_l, qty::float8 AS qty, cost_usd::float8 AS cost_usd FROM purchase_lines WHERE invoice_id = ANY($1) ORDER BY invoice_id, id",
+        "SELECT invoice_id, product_id, product_name, brand, size_l::float8 AS size_l, qty::float8 AS qty, cost_usd::float8 AS cost_usd FROM purchase_lines WHERE invoice_id = ANY($1) ORDER BY invoice_id, id",
         [appIds]
       )
     : { rows: [] };
@@ -326,10 +326,20 @@ export async function exportPurchaseRows({ from = null, to = null } = {}, db = p
     byInvoice.get(l.invoice_id).push(l);
   }
   const out = [];
-  for (const r of invoices) {
-    const lines = r.id ? byInvoice.get(r.id) ?? [] : await getExcelInvoice(r.invoice_no, r.invoice_date, db, r.supplier);
+  const lineSets = [];
+  for (const r of invoices) lineSets.push([r, r.id ? byInvoice.get(r.id) ?? [] : await getExcelInvoice(r.invoice_no, r.invoice_date, db, r.supplier)]);
+  // the catalogue's SKU and pack size (Excel Products sheet "SKU" and "Items per Pack", synced by the bot; owner 2026-12-10)
+  const productIds = [...new Set(lineSets.flatMap(([, ls]) => ls.map((l) => l.product_id)).filter((id) => id != null))];
+  const { rows: catalogue } = productIds.length
+    ? await db.query("SELECT id, sku, items_per_pack::float8 AS items_per_pack FROM products WHERE id = ANY($1)", [productIds])
+    : { rows: [] };
+  const productOf = new Map(catalogue.map((p) => [p.id, p]));
+  for (const [r, lines] of lineSets) {
     for (const l of lines) {
+      const p = productOf.get(l.product_id);
       out.push({
+        sku: p?.sku ?? "",
+        pack_size: p?.items_per_pack ?? null,
         date: r.invoice_date,
         invoice_no: r.invoice_no,
         supplier: r.supplier ?? "",

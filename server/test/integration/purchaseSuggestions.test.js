@@ -72,6 +72,7 @@ test("suggestions: per supplier, whole steps, stock and days after receiving", a
   assert.equal(o.after_receiving, o.order);
   assert.equal(o.days_after_receiving, Math.round((o.order / 2) * 10) / 10);
   assert.equal(o.cost_usd, 3.5);
+  assert.equal(o.excel_piece_usd, null, "no Pack Cost USD in the catalogue yet");
   const c = group.lines.find((l) => l.product_id === can.id);
   assert.equal(c.kind, "canister");
   assert.equal(c.step_pieces, 5);
@@ -84,6 +85,11 @@ test("suggestions: per supplier, whole steps, stock and days after receiving", a
   const longer = (await apiRequest("/api/purchases/suggestions", { cookie: cookies.admin })).data.suppliers.find((g) => g.supplier === supplier).lines.find((l) => l.product_id === oil.id);
   assert.ok(longer.order > o.order, `135 days of cover buys more: ${longer.order} > ${o.order}`);
   await pool.query("UPDATE app_settings SET demand_cover_days = 45 WHERE id = 1");
+  // the Excel Products sheet's Pack Cost USD / Items per Pack (synced by the bot) is the supplier Excel's price per piece (owner 2026-12-10)
+  await pool.query("UPDATE products SET pack_cost_usd = 48 WHERE id = $1", [oil.id]);
+  const priced = (await apiRequest("/api/purchases/suggestions", { cookie: cookies.admin })).data.suppliers.find((g) => g.supplier === supplier).lines.find((l) => l.product_id === oil.id);
+  assert.equal(priced.excel_piece_usd, 4, "48 USD a box of 12");
+  await pool.query("UPDATE products SET pack_cost_usd = NULL WHERE id = $1", [oil.id]);
 });
 
 test("enough stock or already on the way: no suggestion", async () => {

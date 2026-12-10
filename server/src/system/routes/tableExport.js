@@ -24,6 +24,8 @@ tableExportRouter.post("/xlsx", async (req, res) => {
     key: `c${i}`,
     width: Math.min(60, Math.max(8, Number(c?.width) || 16)),
     type: c?.type === "number" ? "number" : "text",
+    // a number column may fix its decimals: 0 (pieces, packs) or 2 (money); none = as many as the value has (up to 2)
+    decimals: c?.decimals === 0 || c?.decimals === 2 ? c.decimals : null,
   }));
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "KAD Motors";
@@ -34,7 +36,7 @@ tableExportRouter.post("/xlsx", async (req, res) => {
   ws.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEFF1F5" } };
   ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } };
   cols.forEach((c, i) => {
-    if (c.type === "number") ws.getColumn(i + 1).numFmt = "#,##0.##";
+    if (c.type === "number") ws.getColumn(i + 1).numFmt = c.decimals === 0 ? "#,##0" : c.decimals === 2 ? "#,##0.00" : "#,##0.##";
   });
   for (const r of rows) {
     if (!Array.isArray(r)) continue;
