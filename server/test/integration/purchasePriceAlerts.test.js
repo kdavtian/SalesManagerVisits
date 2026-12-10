@@ -151,6 +151,9 @@ test("the Excel copy: the first copy is history; a new invoice in the next copy 
 test("apply the suggested Silver price (logged, a hand edit), keep a price, refuse a stale suggestion; who may", async () => {
   const open = (await apiRequest("/api/purchases/price-alerts", { cookie: accCookie })).data;
   assert.ok(open.length >= 3);
+  // the Home Purchases tile counts the open ones (one badge request); a rep gets 0
+  assert.equal((await apiRequest("/api/badges", { cookie: accCookie })).data.purchasePrices, open.length);
+  assert.equal((await apiRequest("/api/badges", { cookie: repCookie })).data.purchasePrices, 0);
   const down = open.find((a) => a.product_id === pB.id && a.source === "app");
   assert.equal((await apiRequest(`/api/purchases/price-alerts/${down.id}/apply`, { method: "POST", cookie: repCookie, body: {} })).status, 403);
   const r = await apiRequest(`/api/purchases/price-alerts/${down.id}/apply`, { method: "POST", cookie: accCookie, body: {} });
@@ -177,6 +180,7 @@ test("apply the suggested Silver price (logged, a hand edit), keep a price, refu
   assert.equal((await apiRequest(`/api/purchases/price-alerts/${xl.id}/apply`, { method: "POST", cookie: accCookie, body: {} })).status, 409);
   const still = (await apiRequest("/api/purchases/price-alerts", { cookie: accCookie })).data;
   assert.ok(!still.some((a) => a.id === down.id || a.id === xl.id));
+  assert.equal((await apiRequest("/api/badges", { cookie: accCookie })).data.purchasePrices, open.length - 2);
   assert.equal((await apiRequest("/api/purchases/price-alerts", { cookie: repCookie })).status, 403);
 });
 

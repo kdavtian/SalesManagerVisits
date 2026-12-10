@@ -3,7 +3,7 @@
 import { icons } from "../icons.js";
 import { getLang, t } from "../i18n.js";
 import { state } from "../state.js";
-import { applyDeliveryBadge, applyNotificationBadge, applyOrderBadge, applyPlanApprovalBadge, applyWarehouseBadge } from "../badges.js";
+import { applyDeliveryBadge, applyNotificationBadge, applyOrderBadge, applyPlanApprovalBadge, applyPurchasePriceBadge, applyWarehouseBadge } from "../badges.js";
 import { opsShellFor } from "../opsShell.js";
 import { QUICK_ACTIONS, QUICK_ACTION_ROUTE, visibleQuickActionIds } from "../quickActions.js";
 import { escapeHtml } from "../util.js";
@@ -123,6 +123,7 @@ export function renderNav(ctx) {
   applyOrderBadge();
   applyNotificationBadge();
   applyPlanApprovalBadge();
+  applyPurchasePriceBadge();
   if (opsShellFor(state.user.role)) {
     applyWarehouseBadge();
     applyDeliveryBadge();
@@ -200,6 +201,7 @@ export function rebuildSidebarMarkup(ctx, hash) {
           ${item.icon}
           ${item.badgeId ? `<span class="nav-badge count-badge" id="${item.badgeId}" hidden></span>` : ""}
           ${item.badge ? `<span class="nav-badge count-badge" data-shell-badge="${item.badge}" hidden></span>` : ""}
+          ${item.id === "qa_purchases" ? `<span class="nav-badge count-badge" data-badge="purchase-prices" hidden></span>` : ""}
         </span>
         <span>${item.label}</span>
       </button>
