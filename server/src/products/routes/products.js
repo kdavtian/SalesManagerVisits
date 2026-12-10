@@ -6,7 +6,8 @@ import ExcelJS from "exceljs";
 import multer from "multer";
 import { pool, runLongWork } from "../../db/pool.js";
 import { requireAuth, requireProductManager } from "../../middleware/auth.js";
-import { seesProductCosts } from "../../shared/roles.js";
+import { seesProductCosts, canAddProducts } from "../../shared/roles.js";
+import { applyLandingCosts, landingPreview } from "../landingCalc.js";
 import { displayNetCost } from "../../orders/discountPolicy.js";
 import { getEffectiveProductPricing } from "../pricingService.js";
 import { photoUpload, uploadDirPath } from "../../shared/upload.js";
@@ -41,7 +42,8 @@ export const PRODUCT_FIELDS_FOR_ALL = [
   // computed by fetchPricedProducts' query
   "reserved_qty", "submitted_qty", "back_on_shelf_qty", "promo_id", "promo_price_amd", "promo_starts_on", "promo_ends_on",
 ];
-export const PRODUCT_COST_FIELDS = ["gold_price_amd", "landing_cost_amd", "net_cost_amd", "pack_cost_usd", "landing_workbook_amd", "landing_source"];
+// supplier_id (migration 243): who the product is bought from sits with the purchase price, so with the costs
+export const PRODUCT_COST_FIELDS = ["gold_price_amd", "landing_cost_amd", "net_cost_amd", "pack_cost_usd", "landing_workbook_amd", "landing_source", "supplier_id"];
 const ALLOWED_FOR_ALL = new Set(PRODUCT_FIELDS_FOR_ALL);
 
 function redactProduct(row, role) {
@@ -231,6 +233,93 @@ productsRouter.get("/:id/holding-orders", async (req, res) => {
   res.json(rows.map(({ mine, ...r }) => (all || mine ? r : { ...r, order_code: null, customer_name: null })));
 });
 
+// ---- the product card form (owner 2026-12-10): add a product -- also from the New order page -- with the purchase side ----------------
+// The product managers and the sales director (canAddProducts); these routes sit before the managers-only gate below.
+const requireProductAdder = (req, res, next) => (canAddProducts(req.user?.role) ? next() : res.status(403).json({ error: "Not allowed" }));
+// The purchase side (suppliers, purchase price, landing cost) only for an adder who also sees costs: the sales director adds a product
+// with its sale prices only, and never learns a cost from the preview.
+const requireCostAdder = (req, res, next) =>
+  canAddProducts(req.user?.role) && seesProductCosts(req.user.role) ? next() : res.status(403).json({ error: "Not allowed" });
+
+// The suppliers to pick on the card (names only; the Purchases module keeps the rest)
+productsRouter.get("/card-suppliers", requireCostAdder, async (_req, res) => {
+  const { rows } = await pool.query("SELECT id, name FROM suppliers WHERE active ORDER BY lower(name)");
+  res.json(rows);
+});
+
+// The card's live figures while it is typed: the landing cost from the purchase price (and whether it is an estimate)
+productsRouter.post("/card-preview", requireCostAdder, async (req, res) => {
+  const b = req.body ?? {};
+  const num = (v) => (v === undefined || v === null || v === "" || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Number(v));
+  res.json(await landingPreview({ brand: b.brand ? String(b.brand).slice(0, 60) : null, size_l: num(b.size_l), items_per_pack: num(b.items_per_pack), pack_netto_kg: num(b.pack_netto_kg), pack_cost_usd: num(b.pack_cost_usd) }));
+});
+
+productsRouter.post("/", requireProductAdder, async (req, res) => {
+  const costs = seesProductCosts(req.user.role);
+  // a role that does not see costs cannot set them either (net cost, Gold, purchase price, supplier): they are dropped
+  const body = costs ? (req.body ?? {}) : { ...(req.body ?? {}), net_cost_amd: undefined, gold_price_amd: undefined, pack_cost_usd: undefined, supplier_id: undefined };
+  const { name, sku, brand, unit, unit_price_amd, retail_price_amd, net_cost_amd, silver_price_amd, family, hc_code, size_l, allow_duplicate } = body;
+  // the product card's purchase side (owner 2026-12-10): all optional; the landing cost is calculated from them below
+  const extra = {};
+  for (const key of ["gold_price_amd", "pack_cost_usd", "items_per_pack", "pack_netto_kg"]) {
+    const v = body[key];
+    if (v === undefined || v === null || v === "") continue;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > 1e9) return res.status(400).json({ error: `${key} must be a non-negative number` });
+    extra[key] = n > 0 ? n : null;
+  }
+  if (body.supplier_id !== undefined && body.supplier_id !== null && body.supplier_id !== "") {
+    const supplierId = Number(body.supplier_id);
+    if (!Number.isInteger(supplierId) || supplierId <= 0 || supplierId > 2147483647) return res.status(400).json({ error: "Unknown supplier" });
+    const { rows: sup } = await pool.query("SELECT id FROM suppliers WHERE id = $1", [supplierId]);
+    if (!sup[0]) return res.status(400).json({ error: "Unknown supplier" });
+    extra.supplier_id = supplierId;
+  }
+  const price = Number(unit_price_amd);
+  if (!name || !Number.isFinite(price) || price < 0) {
+    return res.status(400).json({ error: "name and a non-negative unit_price_amd are required" });
+  }
+  const retail = retail_price_amd !== undefined && retail_price_amd !== null ? Number(retail_price_amd) : price;
+  if (!Number.isFinite(retail) || retail < 0) {
+    return res.status(400).json({ error: "retail_price_amd must be a non-negative number" });
+  }
+  let netCost = null;
+  if (net_cost_amd !== undefined && net_cost_amd !== null && net_cost_amd !== "") {
+    netCost = Number(net_cost_amd);
+    if (!Number.isFinite(netCost) || netCost < 0) {
+      return res.status(400).json({ error: "net_cost_amd must be a non-negative number" });
+    }
+  }
+  const silver = silver_price_amd !== undefined && silver_price_amd !== null && silver_price_amd !== "" ? Number(silver_price_amd) : null;
+  if (silver !== null && (!Number.isFinite(silver) || silver < 0)) return res.status(400).json({ error: "silver_price_amd must be a non-negative number" });
+  const sizeL = size_l !== undefined && size_l !== null && size_l !== "" ? Number(size_l) : null;
+  if (sizeL !== null && (!Number.isFinite(sizeL) || sizeL <= 0)) return res.status(400).json({ error: "size_l must be a positive number" });
+  // The same brand + name + size already in the catalog (owner, 2026-11-07: one product, not two): said back with the existing one, saved
+  // only when the person confirms it is a different product (allow_duplicate). Same comparison as the Excel sync's claim step.
+  if (allow_duplicate !== true) {
+    const { rows: same } = await pool.query(
+      `SELECT id, name, brand, unit FROM products
+        WHERE lower(regexp_replace(trim(name), '\\s+', ' ', 'g')) = lower(regexp_replace(trim($1), '\\s+', ' ', 'g'))
+          AND lower(regexp_replace(trim(coalesce(brand, '')), '\\s+', ' ', 'g')) = lower(regexp_replace(trim(coalesce($2, '')), '\\s+', ' ', 'g'))
+          AND lower(regexp_replace(trim(coalesce(unit, '')), '\\s+', '', 'g')) = lower(regexp_replace(trim(coalesce($3, '')), '\\s+', '', 'g'))
+        LIMIT 1`,
+      [String(name), brand || null, unit || null]
+    );
+    if (same[0]) return res.status(409).json({ error: "This product is already in the catalog", code: "duplicate", existing: same[0] });
+  }
+  const { rows } = await pool.query(
+    `INSERT INTO products (name, sku, brand, unit, unit_price_amd, bronze_price_amd, retail_price_amd, net_cost_amd, silver_price_amd, family, hc_code, size_l,
+                           gold_price_amd, pack_cost_usd, items_per_pack, pack_netto_kg, supplier_id)
+     VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING *`,
+    [String(name).trim(), sku || null, brand ? String(brand).trim() : null, unit || null, price, retail, netCost, silver, family ? String(family).trim() : null, hc_code ? String(hc_code).trim() : null, sizeL,
+     extra.gold_price_amd ?? null, extra.pack_cost_usd ?? null, extra.items_per_pack ?? null, extra.pack_netto_kg ?? null, extra.supplier_id ?? null]
+  );
+  // the landing cost from the purchase price (exact with the pack figures, else an estimate), as the Excel sync does for its products
+  if (rows[0].pack_cost_usd) await applyLandingCosts(pool, null, { productIds: [rows[0].id] });
+  const { rows: saved } = await pool.query("SELECT * FROM products WHERE id = $1", [rows[0].id]);
+  res.status(201).json(redactProduct(saved[0], req.user.role));
+});
+
 productsRouter.use(requireProductManager);
 
 // Product managers also see inactive (discontinued) products, for the
@@ -334,48 +423,6 @@ productsRouter.get("/duplicates", async (req, res) => {
   res.json([...groups.values()]);
 });
 
-productsRouter.post("/", async (req, res) => {
-  const { name, sku, brand, unit, unit_price_amd, retail_price_amd, net_cost_amd, silver_price_amd, family, hc_code, size_l, allow_duplicate } = req.body ?? {};
-  const price = Number(unit_price_amd);
-  if (!name || !Number.isFinite(price) || price < 0) {
-    return res.status(400).json({ error: "name and a non-negative unit_price_amd are required" });
-  }
-  const retail = retail_price_amd !== undefined && retail_price_amd !== null ? Number(retail_price_amd) : price;
-  if (!Number.isFinite(retail) || retail < 0) {
-    return res.status(400).json({ error: "retail_price_amd must be a non-negative number" });
-  }
-  let netCost = null;
-  if (net_cost_amd !== undefined && net_cost_amd !== null && net_cost_amd !== "") {
-    netCost = Number(net_cost_amd);
-    if (!Number.isFinite(netCost) || netCost < 0) {
-      return res.status(400).json({ error: "net_cost_amd must be a non-negative number" });
-    }
-  }
-  const silver = silver_price_amd !== undefined && silver_price_amd !== null && silver_price_amd !== "" ? Number(silver_price_amd) : null;
-  if (silver !== null && (!Number.isFinite(silver) || silver < 0)) return res.status(400).json({ error: "silver_price_amd must be a non-negative number" });
-  const sizeL = size_l !== undefined && size_l !== null && size_l !== "" ? Number(size_l) : null;
-  if (sizeL !== null && (!Number.isFinite(sizeL) || sizeL <= 0)) return res.status(400).json({ error: "size_l must be a positive number" });
-  // The same brand + name + size already in the catalog (owner, 2026-11-07: one product, not two): said back with the existing one, saved
-  // only when the person confirms it is a different product (allow_duplicate). Same comparison as the Excel sync's claim step.
-  if (allow_duplicate !== true) {
-    const { rows: same } = await pool.query(
-      `SELECT id, name, brand, unit FROM products
-        WHERE lower(regexp_replace(trim(name), '\\s+', ' ', 'g')) = lower(regexp_replace(trim($1), '\\s+', ' ', 'g'))
-          AND lower(regexp_replace(trim(coalesce(brand, '')), '\\s+', ' ', 'g')) = lower(regexp_replace(trim(coalesce($2, '')), '\\s+', ' ', 'g'))
-          AND lower(regexp_replace(trim(coalesce(unit, '')), '\\s+', '', 'g')) = lower(regexp_replace(trim(coalesce($3, '')), '\\s+', '', 'g'))
-        LIMIT 1`,
-      [String(name), brand || null, unit || null]
-    );
-    if (same[0]) return res.status(409).json({ error: "This product is already in the catalog", code: "duplicate", existing: same[0] });
-  }
-  const { rows } = await pool.query(
-    `INSERT INTO products (name, sku, brand, unit, unit_price_amd, bronze_price_amd, retail_price_amd, net_cost_amd, silver_price_amd, family, hc_code, size_l)
-     VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
-    [String(name).trim(), sku || null, brand ? String(brand).trim() : null, unit || null, price, retail, netCost, silver, family ? String(family).trim() : null, hc_code ? String(hc_code).trim() : null, sizeL]
-  );
-  res.status(201).json(rows[0]);
-});
-
 const EDITABLE_FIELDS = [
   "name",
   "sku",
@@ -401,6 +448,12 @@ const EDITABLE_FIELDS = [
   "is_commercial",
   // "5W-30" (migration 216): typed = kept as typed; empty = filled from the name again by the database
   "viscosity",
+  // the product card's purchase side (owner 2026-12-10); a product in the Excel gets them back from the next sync
+  "size_l",
+  "pack_cost_usd",
+  "items_per_pack",
+  "pack_netto_kg",
+  "supplier_id",
 ];
 const DETAIL_FIELDS = new Set(["hc_code", "description", "approvals", "specs", "is_commercial", "viscosity"]);
 const NUMERIC_FIELDS = new Set([
@@ -411,7 +464,13 @@ const NUMERIC_FIELDS = new Set([
   "retail_price_amd",
   "net_cost_amd",
   "stock_qty",
+  "size_l",
+  "pack_cost_usd",
+  "items_per_pack",
+  "pack_netto_kg",
+  "supplier_id",
 ]);
+const LANDING_INPUTS = new Set(["brand", "size_l", "pack_cost_usd", "items_per_pack", "pack_netto_kg"]);
 // Which editable fields count as a "price" for history-logging purposes --
 // bronze is the standard/trade price (see pricingService.getEffectiveProductPricing).
 const PRICE_HISTORY_FIELD = { bronze_price_amd: "standard", retail_price_amd: "retail" };
@@ -430,6 +489,14 @@ productsRouter.patch("/:id", async (req, res) => {
   // approvals: short list of strings; specs: [{label, value}] -- both capped
   // and trimmed so a malformed client cannot store junk.
   for (const [key, value] of updates) {
+    if (["size_l", "pack_cost_usd", "items_per_pack", "pack_netto_kg"].includes(key) && value !== null && !(Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) < 1e9)) {
+      return res.status(400).json({ error: `${key} must be a positive number or empty` });
+    }
+    if (key === "supplier_id" && value !== null) {
+      const supplierId = Number(value);
+      const ok = Number.isInteger(supplierId) && supplierId > 0 && supplierId <= 2147483647 && (await pool.query("SELECT 1 FROM suppliers WHERE id = $1", [supplierId])).rowCount;
+      if (!ok) return res.status(400).json({ error: "Unknown supplier" });
+    }
     if (key === "approvals" && !(Array.isArray(value) && value.length <= 40 && value.every((a) => typeof a === "string" && a.length <= 120))) {
       return res.status(400).json({ error: "approvals must be a list of short strings" });
     }
@@ -458,9 +525,14 @@ productsRouter.patch("/:id", async (req, res) => {
     `UPDATE products SET ${setClauses.join(", ")}, updated_at = now()${updates.some(([key]) => key === "stock_qty") ? ", stock_changed_at = now()" : ""}${updates.every(([key]) => DETAIL_FIELDS.has(key)) ? "" : ", manually_edited_at = now()"} WHERE id = $${values.length} RETURNING *`,
     values
   );
-  const after = rows[0];
+  let after = rows[0];
 
   await logPriceChanges(before, after, req.user.id);
+  // a changed purchase price or pack figure: the landing cost follows (exact, or an estimate when a pack figure is missing)
+  if (updates.some(([key]) => LANDING_INPUTS.has(key))) {
+    await applyLandingCosts(pool, null, { productIds: [after.id] });
+    after = (await pool.query("SELECT * FROM products WHERE id = $1", [after.id])).rows[0];
+  }
 
   res.json(after);
 });

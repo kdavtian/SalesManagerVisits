@@ -52,6 +52,8 @@ export function isAdmin() {
 // every request.
 const role = () => state.user?.role;
 export const canManageProducts = () => R.canManageProducts(role());
+// add a product (the product card form; also from New order): the product managers and the sales director
+export const canAddProducts = () => R.canAddProducts(role());
 // gold price, landing and net cost (the API strips them for everyone else)
 export const seesProductCosts = () => R.seesProductCosts(role());
 // landing / net cost printed into a pricelist PDF

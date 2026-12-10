@@ -11,6 +11,7 @@ import { icons } from "../icons.js";
 import { openCostCalculator } from "../costCalculator.js";
 import { parseLiters, normalizeUnitLabel } from "../productSort.js";
 import { productMarketSection } from "./market/productCard.js";
+import { openEditProductSheet, volumeText } from "../productAddSheet.js";
 
 const KIND_LABEL = { front: "photo_front", back: "photo_back", other: "photo_other" };
 
@@ -95,7 +96,7 @@ export async function renderProductDetail(root, navigate, productId) {
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
         </button>
         <div class="detail-header-title"><h1>${t("product_details_title")}</h1></div>
-        ${manage ? `<div class="detail-header-actions"><button type="button" class="icon-btn" id="edit-details-btn" aria-label="${t("edit_details")}" title="${t("edit_details")}">${icons.pencil}</button></div>` : ""}
+        ${manage ? `<div class="detail-header-actions"><button type="button" class="btn btn-sm" id="edit-card-btn">${t("pa_edit_title")}</button><button type="button" class="icon-btn" id="edit-details-btn" aria-label="${t("edit_details")}" title="${t("edit_details")}">${icons.pencil}</button></div>` : ""}
       </div>
 
       <div class="pd-gallery">
@@ -147,12 +148,18 @@ export async function renderProductDetail(root, navigate, productId) {
         ${priceRow(t("price_retail"), p.effective_retail_amd, { strong: !seesTierPrices(state.user?.role) })}
       </div>
 
+      ${p.monthly_qty != null ? `<div class="card pd-card"><div class="pd-row"><span class="muted">${t("pa_monthly_volume")}</span><span class="pd-amount">${escapeHtml(volumeText(p))}</span></div></div>` : ""}
+
       <div id="pd-market">${market.html()}</div>
 
       ${
         costs
           ? `<div class="card pd-card">
               <h3 class="pd-card-title">${t("product_costs")}</h3>
+              ${p.supplier_name ? `<div class="pd-row"><span class="muted">${t("pa_supplier")}</span><span class="pd-amount">${escapeHtml(p.supplier_name)}</span></div>` : ""}
+              ${p.items_per_pack ? `<div class="pd-row"><span class="muted">${t("pa_items_per_pack")}</span><span class="pd-amount">${Number(p.items_per_pack)}</span></div>` : ""}
+              ${p.pack_netto_kg ? `<div class="pd-row"><span class="muted">${t("pa_pack_kg")}</span><span class="pd-amount">${Number(p.pack_netto_kg)}</span></div>` : ""}
+              ${p.pack_cost_usd ? `<div class="pd-row"><span class="muted">${t("pa_pack_cost_usd")}</span><span class="pd-amount">$${Number(p.pack_cost_usd).toFixed(2)}</span></div>` : ""}
               ${priceRow(t("landing_cost"), p.landing_cost_amd)}
               ${priceRow(t("net_cost"), p.net_cost_amd)}
               ${margin != null ? `<div class="pd-row"><span class="muted">${t("col_silver")} / ${t("net_cost")}</span><span class="pd-amount">${margin}%</span></div>` : ""}
@@ -207,6 +214,14 @@ export async function renderProductDetail(root, navigate, productId) {
     container.querySelector("#pd-calc-btn")?.addEventListener("click", () => openCostCalculator({ product: p }));
     if (manage) {
       container.querySelector("#edit-details-btn")?.addEventListener("click", openEditSheet);
+      container.querySelector("#edit-card-btn")?.addEventListener("click", () =>
+        openEditProductSheet(p.id, {
+          onSaved: async () => {
+            product = await api.getProduct(productId);
+            render();
+          },
+        })
+      );
       container.querySelector("#pd-add-photo")?.addEventListener("click", openPhotoSheet);
       container.querySelector("#pd-make-main")?.addEventListener("click", async () => {
         const res = await api.updateProductPhoto(p.id, active.id, { is_main: true });

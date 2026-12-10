@@ -6,7 +6,7 @@ import { enqueueOrder } from "../offlineQueue.js";
 import { openSyncQueueSheet } from "../syncQueueSheet.js";
 import { openPrintBlankSheet } from "../orderBlankPrint.js";
 import { icons } from "../icons.js";
-import { canAssignErpCustomerId, state } from "../state.js";
+import { canAssignErpCustomerId, canAddProducts, state } from "../state.js";
 import { canConfirmOrders } from "../shared/roles.js";
 import { compareProducts, sortedBrands } from "../productSort.js";
 import { getProductCatalog } from "../productCatalog.js";
@@ -580,7 +580,7 @@ export async function renderOrderCreate(root, navigate, customerId, checkinId, o
   function renderListHead(shown) {
     const searching = Boolean(searchQuery.trim());
     let left = "";
-    if (searching) left = `<span class="oc-head-note muted">${t("oc_search_all").replace("{n}", String(shown.length))}</span>${newWishButton()}`;
+    if (searching) left = `<span class="oc-head-note muted">${t("oc_search_all").replace("{n}", String(shown.length))}</span>${newWishButton()}${newProductButton()}`;
     else if (view.chip === "frequent") {
       const addable = usualRows().filter((x) => isAvailable(x.product) && !cart.has(x.product.id));
       const note = reorderRhythmText(usualProfile?.cadence);
@@ -592,6 +592,7 @@ export async function renderOrderCreate(root, navigate, customerId, checkinId, o
     }
     listHead.innerHTML = left ? `<div class="oc-list-head-row"><div class="oc-list-head-left">${left}</div></div>` : "";
     wireNewWish(listHead);
+    wireNewProduct(listHead);
     listHead.querySelector("#order-usual-add-all")?.addEventListener("click", () => {
       for (const { item, product } of usualRows()) if (isAvailable(product) && !cart.has(product.id)) addToCart(product, item.quantity);
       render();
@@ -608,6 +609,31 @@ export async function renderOrderCreate(root, navigate, customerId, checkinId, o
   }
   function wireNewWish(scope) {
     scope.querySelector("[data-wish-new]")?.addEventListener("click", () => openWishSheet({ customerId, name: searchInput.value.trim() }));
+  }
+
+  // "New product": a product missing from the catalog, filled in as a full product card and put on this order at once
+  // (sales director, accountant, CEO and above: canAddProducts; owner 2026-12-10). It starts with what was searched for.
+  function newProductButton() {
+    return canAddProducts() ? `<button type="button" class="btn btn-sm oc-product-new" data-product-new>${icons.plus}${t("oc_new_product")}</button>` : "";
+  }
+  function wireNewProduct(scope) {
+    scope.querySelector("[data-product-new]")?.addEventListener("click", async () => {
+      const { openAddProductSheet } = await import("../productAddSheet.js");
+      openAddProductSheet({
+        prefill: { name: searchInput.value.trim() },
+        onSaved: (saved) => {
+          if (!saved?.id) return;
+          if (!catalogById.has(saved.id)) {
+            products = [...products, saved];
+            catalogById.set(saved.id, saved);
+          }
+          addToCart(catalogById.get(saved.id), 1);
+          getProductCatalog().catch(() => {}); // the cached catalog learns the new product for the next order
+          render();
+          updateCartBar();
+        },
+      });
+    });
   }
 
   function emptyText() {

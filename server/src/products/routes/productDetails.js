@@ -17,6 +17,7 @@ import { buildPricelistPdf, PDF_COLUMN_ORDER, PDF_INTERNAL_COLUMNS, OFFICE_PHONE
 import { parsePricelistWorkbook, matchGroupsToProducts } from "../pricelistImport.js";
 import { applyMatchedGroups } from "../pricelistApply.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
+import { litersOfUnit } from "../../../../client/public/js/costModel.js";
 
 export const productDetailsRouter = Router();
 productDetailsRouter.use(requireAuth);
@@ -50,7 +51,22 @@ productDetailsRouter.get("/:id", async (req, res, next) => {
   if (!product) return res.status(404).json({ error: "Product not found" });
   // Inactive products are only for product managers (same as the catalog list).
   if (!product.active && !canManageProducts(req.user.role)) return res.status(404).json({ error: "Product not found" });
-  res.json({ ...product, images: await loadImages(product.id) });
+  // the product card's monthly sales volume (owner 2026-12-10): the Excel's sales of the last 90 days / 3, in pieces and litres
+  const { rows: [sales] } = await pool.query(
+    `SELECT COALESCE(SUM(l.qty), 0)::float8 AS qty_90d
+       FROM erp_order_lines l JOIN products p ON p.erp_product_id = l.product_id
+      WHERE p.id = $1 AND l.order_date > (now() AT TIME ZONE 'Asia/Yerevan')::date - 90`,
+    [product.id]
+  );
+  const monthlyQty = Math.round((sales.qty_90d / 3) * 10) / 10;
+  const liters = Number(product.size_l) > 0 ? Number(product.size_l) : litersOfUnit(product.unit);
+  const extra = { monthly_qty: monthlyQty, monthly_liters: liters > 0 ? Math.round(monthlyQty * liters * 10) / 10 : null };
+  // the supplier's name goes with the costs (supplier_id is a cost field)
+  if (seesProductCosts(req.user.role) && product.supplier_id) {
+    const { rows: [sup] } = await pool.query("SELECT name FROM suppliers WHERE id = $1", [product.supplier_id]);
+    extra.supplier_name = sup?.name ?? null;
+  }
+  res.json({ ...product, ...extra, images: await loadImages(product.id) });
 });
 
 productDetailsRouter.get("/:id/images/:imageId", async (req, res, next) => {

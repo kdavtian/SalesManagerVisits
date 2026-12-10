@@ -102,14 +102,36 @@ export function calculatedLandingAmd(row, rate, rates = null) {
   return Number.isFinite(amd) && amd > 0 ? Math.round(amd * 100) / 100 : null;
 }
 
-// Decides landing_cost_amd + landing_source for products (all, or only the given ERP ids) and writes them.
-// `db` is a pool or a transaction client. Returns { calculated, workbook }.
-export async function applyLandingCosts(db = pool, erpIds = null) {
+// Oil weighs about 0.9 kg a litre: the weight of a pack when the product card leaves it empty (owner 2026-12-10: weight optional)
+export const KG_PER_LITER_ESTIMATE = 0.9;
+
+// The landing cost of a product whose card has the purchase price but not every pack figure (a product added in the app, not in the
+// Excel): one item per pack and ~0.9 kg a litre stand in for the missing ones. null without a price or a size.
+export function estimatedLandingAmd(row, rate, rates = null) {
+  const size = positive(row.size_l);
+  if (!positive(row.pack_cost_usd) || !size) return null;
+  const items = positive(row.items_per_pack) ?? 1;
+  const packKg = positive(row.pack_netto_kg) ?? Math.round(size * items * KG_PER_LITER_ESTIMATE * 1000) / 1000;
+  return calculatedLandingAmd({ ...row, items_per_pack: items, pack_netto_kg: packKg }, rate, rates);
+}
+
+/** The product card's live figures (form preview): the landing cost AMD from the purchase price, and whether it is an estimate. */
+export async function landingPreview(row, db = pool) {
+  const settings = await getLandingSettings(db);
+  const exact = calculatedLandingAmd(row, settings.rate, settings.rates);
+  const amd = exact ?? estimatedLandingAmd(row, settings.rate, settings.rates);
+  return { landing_cost_amd: amd, estimated: amd != null && exact == null, usd_rate: settings.rate };
+}
+
+// Decides landing_cost_amd + landing_source for products (all, the given ERP ids, or the given product ids) and writes them.
+// A product with no workbook figure (added in the app) gets an estimate from its purchase price when a pack figure is missing
+// (landing_source 'estimated'). `db` is a pool or a transaction client. Returns { calculated, workbook }.
+export async function applyLandingCosts(db = pool, erpIds = null, { productIds = null } = {}) {
   const settings = await getLandingSettings(db);
   const { rows } = await db.query(
     `SELECT id, brand, pack_cost_usd, items_per_pack, pack_netto_kg, size_l, landing_workbook_amd
-       FROM products WHERE ($1::text[] IS NULL OR erp_product_id = ANY($1))`,
-    [erpIds]
+       FROM products WHERE ($1::text[] IS NULL OR erp_product_id = ANY($1)) AND ($2::int[] IS NULL OR id = ANY($2))`,
+    [erpIds, productIds]
   );
   const ids = [];
   const amounts = [];
@@ -124,6 +146,9 @@ export async function applyLandingCosts(db = pool, erpIds = null) {
     if (calc && !outlier) {
       amounts.push(calc);
       sources.push("calculated");
+    } else if (!workbook && settings.enabled && estimatedLandingAmd(row, settings.rate, settings.rates)) {
+      amounts.push(estimatedLandingAmd(row, settings.rate, settings.rates));
+      sources.push("estimated");
     } else {
       amounts.push(workbook);
       sources.push(workbook ? "workbook" : null);
