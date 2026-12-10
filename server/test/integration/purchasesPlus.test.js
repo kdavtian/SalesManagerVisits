@@ -243,6 +243,7 @@ test("an invoice's photo / PDF, its history (who changed what), the export of th
 const rawGet = (path, cookie) => fetch(`${testBaseUrl()}${path}`, { headers: { Cookie: cookie } });
 
 test("the export is a real workbook with the invoice's lines", async () => {
+  await pool.query("UPDATE products SET sku = 'CS-P3-1', items_per_pack = 4 WHERE id = $1", [p1.id]);
   await apiRequest("/api/purchases", { method: "POST", cookie: accCookie, body: { invoice_no: "P3/2", invoice_date: "2026-10-21", supplier_name: "P3 Supplier", usd_rate: 385, lines: [{ product_id: p1.id, qty: 3, cost_usd: 7.5 }, { product_id: p2.id, qty: 2, cost_usd: 1 }] } });
   const res = await rawGet("/api/purchases/export.xlsx?from=2026-10-21&to=2026-10-21", accCookie);
   assert.equal(res.status, 200);
@@ -251,9 +252,12 @@ test("the export is a real workbook with the invoice's lines", async () => {
   await wb.xlsx.load(Buffer.from(await res.arrayBuffer()));
   const ws = wb.worksheets[0];
   assert.equal(ws.getRow(1).getCell(1).value, "Date");
+  // SKU and pack size come from the catalogue (the Excel Products sheet, synced by the bot; owner 2026-12-10)
+  assert.equal(ws.getRow(1).getCell(5).value, "SKU");
+  assert.equal(ws.getRow(1).getCell(9).value, "Pcs per box");
   const rows = [];
-  ws.eachRow((r, n) => n > 1 && rows.push([r.getCell(2).value, r.getCell(8).value, r.getCell(10).value]));
-  assert.deepEqual(rows, [["P3/2", 3, 22.5], ["P3/2", 2, 2]]);
+  ws.eachRow((r, n) => n > 1 && rows.push([r.getCell(2).value, r.getCell(5).value, r.getCell(9).value, r.getCell(10).value, r.getCell(12).value]));
+  assert.deepEqual(rows, [["P3/2", "CS-P3-1", 4, 3, 22.5], ["P3/2", "", null, 2, 2]]);
 });
 
 // Purchases P5 (owner, 2026-11-20): Ordered -> On the way -> Arrived; the warehouse counts without prices; a difference -> accountant's task;

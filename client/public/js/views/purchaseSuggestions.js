@@ -519,18 +519,33 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     const shown = new Map([...body.querySelectorAll("[data-line]")].map((el, i) => [Number(el.dataset.line), i]));
     const list = lines.filter((l) => l.group === supplier && l.order > 0).sort((a, b) => (shown.get(a.product_id) ?? 1e9) - (shown.get(b.product_id) ?? 1e9));
     if (!list.length) return cardMessage(supplier, t("ps_share_none"));
-    const packs = (l) => (l.kind === "pack" && l.pack_size > 1 ? l.order / l.pack_size : l.order);
-    const nameOf = (l) => {
-      const size = l.unit ? normalizeUnitLabel(l.unit) : "";
-      // the size goes with the name when the name does not say it ("Edge 0W-30" + "1 L")
-      return size && !String(l.name).replace(/\s+/g, "").toLowerCase().includes(size.replace(/\s+/g, "").toLowerCase()) ? `${l.name} ${size}` : l.name;
-    };
+    // what is ordered: whole boxes for a product bought by the box when its box size is known (the Excel "Items per Pack"), pieces
+    // otherwise -- a guessed box size never goes to the supplier as a fact (review 2026-12-10)
+    const perUnit = (l) => (l.kind === "pack" && l.pack_size > 1 && !l.pack_size_guessed ? l.pack_size : 1);
+    const qty = (l) => l.order / perUnit(l);
+    // the same price the card, the budget and the draft use (the last price paid, else the Excel's Pack Cost USD); the total from the
+    // unrounded piece price, rounded once
+    const unitPrice = (l) => (l.cost_usd == null ? null : Math.round(l.cost_usd * perUnit(l) * 100) / 100);
+    const total = (l) => (l.cost_usd == null ? null : Math.round(l.cost_usd * l.order * 100) / 100);
     const columns = [
-      { header: t("ps_x_sku"), width: 16 },
+      { header: t("ps_x_sku"), width: 14 },
       { header: t("ps_x_product"), width: 40 },
-      { header: t("ps_x_packs"), type: "number", width: 12 },
+      { header: t("ps_x_size"), width: 10 },
+      { header: t("ps_x_pack_size"), type: "number", decimals: 0, width: 12 },
+      { header: t("ps_x_qty"), type: "number", decimals: 0, width: 10 },
+      { header: t("ps_x_unit"), width: 9 },
+      { header: t("ps_x_price_usd"), type: "number", decimals: 2, width: 14 },
+      { header: t("ps_x_total_usd"), type: "number", decimals: 2, width: 14 },
     ];
-    const rows = list.map((l) => [l.sku ?? "", nameOf(l), packs(l)]);
+    const rows = list.map((l) => [
+      l.sku ?? "", l.name, l.unit ? normalizeUnitLabel(l.unit) : "",
+      l.pack_size_guessed ? null : l.kind === "pack" ? l.pack_size : null,
+      qty(l), perUnit(l) > 1 ? t("ps_x_unit_box") : t("ps_x_unit_pc"), unitPrice(l), total(l),
+    ]);
+    // a total line under the products; it says how many products have no price (their total is not in the sum)
+    const sum = Math.round(list.reduce((a, l) => a + (total(l) ?? 0), 0) * 100) / 100;
+    const unpriced = list.filter((l) => total(l) == null).length;
+    rows.push(["", unpriced ? `${t("ps_x_total")} (${t("ps_x_unpriced").replace("{n}", unpriced)})` : t("ps_x_total"), "", null, null, "", null, sum]);
     const safe = String(supplier || "order").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 40) || "order";
     const filename = `purchase-${safe}-${data.today}`;
     try {
