@@ -1395,6 +1395,7 @@ export const hyCommon = {
     report_customer_pipeline_description: "ERP ID սպասող նոր հաճախորդներ և ինչպես են նորերը դառնում գնորդ։",
     notification_type_weekly_scorecard: "Շաբաթական արդյունքներ (երկուշաբթի)",
     notification_type_price_changed: "Գները փոխվել են (Excel)",
+    notification_type_purchase_price_change: "Մատակարարի գինը փոխվել է (գնում)",
     qa_sales: "Վաճառք",
     export_excel: "Արտահանել Excel",
     file_ready: "Ֆայլը պատրաստ է",

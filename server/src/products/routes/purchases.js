@@ -10,10 +10,11 @@ import { uploadDirPath } from "../../shared/upload.js";
 import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { canManagePurchases, canDeletePurchases } from "../../shared/roles.js";
+import { canManagePurchases, canDeletePurchases, canManageProducts } from "../../shared/roles.js";
 import { pool, runLongWork } from "../../db/pool.js";
 import { savePurchase, listPurchases, getPurchase, listSuppliers, getExcelInvoice, excelStatus, productHistory, applyExcelPurchases, PurchaseError, invoiceFacts, logPurchase, exportPurchaseRows } from "../purchases.js";
 import { parsePurchaseWorkbook } from "../purchaseExcel.js";
+import { listPriceAlerts, resolvePriceAlert, invoiceKey, PriceAlertError } from "../purchasePriceAlerts.js";
 import { buildPurchaseSuggestions } from "../purchaseSuggestionsData.js";
 import { supplierScorecard } from "../purchaseFollowUp.js";
 import { cleanDraft, listDrafts, saveDraft, deleteDraft, DraftError } from "../suggestionDrafts.js";
@@ -274,6 +275,29 @@ purchasesRouter.post("/import-excel", (req, res, next) => {
 });
 
 // One invoice as the Excel has it (?invoice_no=&date=): for an invoice that is only in the Excel, and for copying it into the app.
+// Supplier price changes (purchasePriceAlerts.js, owner 2026-12-10): the open ones, or every one of an app invoice (?invoice_id=) or of an
+// Excel invoice (?invoice_no=&date=)
+purchasesRouter.get("/price-alerts", async (req, res) => {
+  const id = Number(req.query.invoice_id);
+  const invoiceId = Number.isInteger(id) && id > 0 && id <= MAX_INT ? id : null;
+  const no = String(req.query.invoice_no ?? "").trim();
+  const key = no && day(req.query.date) ? invoiceKey(no, day(req.query.date)) : null;
+  res.json(await listPriceAlerts({ invoiceId, invoiceKey: key }));
+});
+// apply the suggested Silver price (canManageProducts: it changes the price list) or keep the price (whoever sees the purchases)
+for (const [path, action] of [["apply", "applied"], ["keep", "kept"]]) purchasesRouter.post(`/price-alerts/:id/${path}`, (req, res) => resolveAlert(req, res, action));
+async function resolveAlert(req, res, action) {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0 || id > MAX_INT) return res.status(404).json({ error: "Alert not found" });
+  if (action === "applied" && !canManageProducts(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  try {
+    res.json(await resolvePriceAlert(id, action, req.user));
+  } catch (err) {
+    if (!(err instanceof PriceAlertError)) throw err;
+    res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.silver_now_amd !== undefined ? { silver_now_amd: err.silver_now_amd } : {}) });
+  }
+}
+
 purchasesRouter.get("/excel-invoice", async (req, res) => {
   const date = day(req.query.date);
   if (!date || !req.query.invoice_no) return res.status(400).json({ error: "invoice_no and date are required" });

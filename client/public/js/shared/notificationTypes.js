@@ -36,6 +36,8 @@ export const NOTIFICATION_GROUPS = [
       { type: "document_issue", roles: ["admin", "ceo", "operations_director", "sales_director", "sales_manager", "delivery_manager", "accountant"] },
       // the Excel sync changed prices (one notification per sync, priceSyncLog.js)
       { type: "price_changed", roles: ["admin", "sales_director", "sales_manager"] },
+      // a new purchase invoice brings another supplier price than the last one paid (products/purchasePriceAlerts.js; roles.js getsPurchasePriceAlerts)
+      { type: "purchase_price_change", roles: ["admin", "ceo", "accountant"] },
       // wished products (productWishes.js): a new wish for management, "available again" for the customer's rep
       { type: "product_wish", roles: ["admin", "ceo", "operations_director", "sales_director"] },
       { type: "wish_back_in_stock", roles: ["admin", "sales_director", "sales_manager"] },

@@ -49,3 +49,4 @@ test/integration/paymentExcelState.test.js
 test/integration/deliveryCash.test.js
 # finishing the channel check is a company-wide switch (the Staff list then sets every channel owner and rep "Sales channel")
 test/integration/channelOwners.test.js
+test/integration/purchasePriceAlerts.test.js

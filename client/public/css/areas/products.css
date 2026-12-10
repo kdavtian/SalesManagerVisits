@@ -567,3 +567,30 @@
 
 /* "Castrol · via Sole Trans": the transporter in a lighter, smaller weight (views/purchases.js supplierHtml, owner 2026-11-27) */
 .pu-via { font-weight: 400; font-size: 0.85em; color: var(--text-dim); }
+
+/* supplier price changes on a new purchase (views/purchases/priceAlerts.js; owner 2026-12-10) */
+.pu-prices-row { padding: 10px 16px 0; }
+.pu-prices-btn { display: flex; align-items: center; justify-content: flex-start; gap: 8px; min-height: 44px; border-color: var(--warning, #b7791f); color: var(--text); }
+.pu-prices-btn .pu-count { margin-left: auto; }
+.pu-prices-arrow { color: var(--warning, #b7791f); font-weight: 700; }
+.ppc-title { display: flex; align-items: center; gap: 6px; }
+.ppc-list { display: flex; flex-direction: column; gap: 10px; }
+.ppc-invoice { margin: 6px 0 0; overflow-wrap: anywhere; }
+.ppc-card { border: 1px solid var(--control-border); border-radius: 12px; padding: 12px 14px; background: var(--card-bg, var(--surface)); }
+.ppc-section .ppc-card + .ppc-card { margin-top: 10px; }
+.ppc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.ppc-name { overflow-wrap: anywhere; min-width: 0; }
+.ppc-change { flex: none; white-space: nowrap; }
+.ppc-facts { list-style: none; margin: 8px 0 0; padding: 0; font-size: 0.92rem; line-height: 1.45; }
+.ppc-facts li::before { content: "• "; color: var(--text-dim); }
+.ppc-label { color: var(--text-dim); }
+.ppc-n { white-space: nowrap; }
+.ppc-worse { color: var(--danger, #c53030); }
+.ppc-better { color: var(--success, #1f9d55); }
+.ppc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+/* full-width buttons, one per row: "Apply 22,368 AMD?" never wraps, at 320 px either */
+.ppc-actions .btn { min-height: 44px; flex: 1 1 100%; white-space: nowrap; }
+.ppc-done { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 0.9rem; color: var(--success, #1f9d55); }
+.ppc-done.muted { color: var(--text-dim); }
+.ppc-done svg { width: 18px; height: 18px; flex: none; }
+.ppc-error { margin: 8px 0 0; }

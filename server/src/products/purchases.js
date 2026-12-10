@@ -4,6 +4,7 @@
 // An invoice is matched app <-> Excel by its number (case and spaces ignored) and date; it "matches" when the packs and the USD total agree.
 import { pool } from "../db/pool.js";
 import { APP_STOCK_SQL } from "../orders/appStock.js";
+import { checkInvoicePriceChanges, checkExcelPriceChanges, openAlertCounts } from "./purchasePriceAlerts.js";
 
 const USD_TOLERANCE = 0.05; // rounding in the workbook's own SUM column
 const lineKey = (l) => (l.product_id ? `p${l.product_id}` : `n${String(l.product_name ?? "").trim().toLowerCase()}`);
@@ -55,6 +56,8 @@ export async function savePurchase(body, userId, id = null, db = pool) {
   if (!isRealDay(date)) throw new PurchaseError("invoice_date must be YYYY-MM-DD");
   if (rawRate !== null && (!Number.isFinite(rawRate) || rawRate <= 0 || rawRate > 10000)) throw new PurchaseError("usd_rate must be a positive number");
   const lines = cleanLines(body?.lines);
+  let invoiceId = id;
+  let priceLinesBefore = null;
   const client = await db.connect();
   try {
     await client.query("BEGIN");
@@ -108,8 +111,9 @@ export async function savePurchase(body, userId, id = null, db = pool) {
       l.brand = p ? p.brand ?? null : l.brand ? String(l.brand).trim().slice(0, 80) : null;
       l.size_l = p ? (Number(p.size_l) || Number(String(p.unit ?? "").replace(",", ".").match(/[\d.]+/)?.[0]) || null) : Number.isFinite(ownSize) && ownSize > 0 && ownSize <= 1000 ? ownSize : null;
     }
-    let invoiceId = id;
     const before = id ? await invoiceFacts(client, id) : null;
+    // the prices the invoice had: the price check after the save looks only at a line whose price is new (purchasePriceAlerts.js)
+    if (id) priceLinesBefore = (await client.query("SELECT product_id, cost_usd::float8 AS cost_usd FROM purchase_lines WHERE invoice_id = $1 AND product_id IS NOT NULL", [id])).rows;
     // the office marks it Arrived from the form: who and when, as the receiving screen would
     const becomesArrived = status === "arrived" && (!current || current.status !== "arrived");
     const counted = new Map();
@@ -150,13 +154,15 @@ export async function savePurchase(body, userId, id = null, db = pool) {
     const after = await invoiceFacts(client, invoiceId);
     await logPurchase(client, { invoiceId, action: id ? "update" : "create", userId, facts: after, details: id ? changesOf(before, after) : { after: totalsOf(after) } });
     await client.query("COMMIT");
-    return invoiceId;
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
   } finally {
     client.release();
   }
+  // the supplier's price against the last one paid, per line (purchasePriceAlerts.js; owner 2026-12-10): after the save, never failing it
+  await checkInvoicePriceChanges(invoiceId, db, priceLinesBefore);
+  return invoiceId;
 }
 
 // ---- history (purchase_log, migration 218; owner plan P3, 2026-11-20) ------------------------------------------------------------------
@@ -375,8 +381,11 @@ export async function applyExcelPurchases(rows, db = pool) {
     clean.push([invoiceNo.slice(0, 80), date, r?.supplier ? String(r.supplier).trim().slice(0, 120) : null, r?.product_id ? String(r.product_id).trim() : null, r?.brand ? String(r.brand).trim() : null, r?.product_name ? String(r.product_name).trim() : null, num(r?.size_l), num(r?.qty), num(r?.cost_usd), num(r?.amount_amd), r?.info ? String(r.info).slice(0, 500) : null, Number(r?.excel_row) || i + 1]);
   });
   const client = await db.connect();
+  let before;
   try {
     await client.query("BEGIN");
+    // the invoices of the previous copy: one that is not among them is new, and its prices are checked after the copy is stored
+    ({ rows: before } = await client.query(`SELECT DISTINCT ${SQL_KEY("invoice_no")} || '|' || to_char(invoice_date, 'YYYY-MM-DD') AS key FROM erp_purchase_lines`));
     await client.query("DELETE FROM erp_purchase_lines");
     const cols = (k) => clean.map((c) => c[k]);
     if (clean.length) {
@@ -392,6 +401,13 @@ export async function applyExcelPurchases(rows, db = pool) {
     throw err;
   } finally {
     client.release();
+  }
+  // supplier price changes of the invoices this copy brought for the first time (purchasePriceAlerts.js; never fails the copy). The first
+  // copy ever is history, not news: nothing to compare "new" with.
+  if (before.length) {
+    const had = new Set(before.map((r) => r.key));
+    const fresh = [...new Set(clean.map((c) => keyOf(c[0], c[1])))].filter((k) => !had.has(k));
+    await checkExcelPriceChanges(fresh, db);
   }
   return { rows: clean.length, skipped };
 }
@@ -472,6 +488,8 @@ export async function listPurchases({ from = null, to = null, supplierId = null 
     if (supplierId && supplierKey(e.supplier) !== supplierKey(supplierName)) continue;
     rows.push({ app: null, excel: e });
   }
+  // open supplier price changes (purchasePriceAlerts.js): an app invoice by its id (+ what its Excel copy alerted first), an Excel one by key
+  const alerts = await openAlertCounts(db);
   const out = rows.map(({ app: a, excel: e }) => {
     const status = a && e ? (Math.abs(a.qty - e.qty) < 0.001 && Math.abs(a.usd - e.usd) <= USD_TOLERANCE ? "match" : "diff") : a ? "app_only" : "excel_only";
     const base = a ?? e;
@@ -496,6 +514,7 @@ export async function listPurchases({ from = null, to = null, supplierId = null 
       has_difference: Boolean(a?.has_difference),
       paper_missing: Boolean(a && (!a.invoice_no || a.usd_rate === null)),
       created_by_name: a?.created_by_name ?? null,
+      price_changes: (a ? alerts.byId.get(a.id) ?? 0 : 0) + (base.invoice_no ? alerts.byKey.get(keyOf(base.invoice_no, base.invoice_date)) ?? 0 : 0),
       excel: e ? { qty: e.qty, usd: round2(e.usd), lines: e.lines } : null,
     };
   });

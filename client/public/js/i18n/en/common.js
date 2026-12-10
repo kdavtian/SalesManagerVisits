@@ -1394,6 +1394,7 @@ export const enCommon = {
     report_customer_pipeline_description: "New customers waiting for an ERP ID, and how new customers become buyers.",
     notification_type_weekly_scorecard: "Weekly results (Monday)",
     notification_type_price_changed: "Prices changed (Excel sync)",
+    notification_type_purchase_price_change: "Supplier price changed (purchase)",
     qa_sales: "Sales",
     export_excel: "Export to Excel",
     file_ready: "File is ready",

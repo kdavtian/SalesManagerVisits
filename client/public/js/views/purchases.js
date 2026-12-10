@@ -13,6 +13,7 @@ import { openReceiveSheet } from "../purchaseReceive.js";
 import { sinceText } from "../purchaseNumbers.js";
 import { openPurchaseForm } from "./purchases/form.js";
 import { openImportSheet } from "./purchases/importSheet.js";
+import { openPriceAlertsSheet, priceAlertsHint, priceAlertsHtml, wirePriceAlerts } from "./purchases/priceAlerts.js";
 
 // "coming" (P5): the purchases Ordered / On the way; they are not yet bought stock, so the KPIs and supplier cards leave them out
 const STATUSES = ["", "coming", "match", "diff", "app_only", "excel_only"];
@@ -33,6 +34,8 @@ function flowBadges(r) {
   if (isComing(r)) out.push(`<span class="badge badge-info">${t(`pu_flow_${r.flow}`)}${r.expected_date ? ` · ${escapeHtml(formatDateDMY(r.expected_date))}` : ""}</span>`);
   if (r.paper_missing && !isComing(r)) out.push(`<span class="badge badge-warning">${t("pu_paper_missing")}</span>`);
   if (r.has_difference) out.push(`<span class="badge badge-danger">${t("pu_difference")}</span>`);
+  // open supplier price changes on this invoice (owner 2026-12-10)
+  if (r.price_changes > 0) out.push(`<span class="badge badge-warning">${t("ppc_badge")}${r.price_changes > 1 ? ` · ${r.price_changes}` : ""}</span>`);
   return out.join("");
 }
 const STATUS_BADGE = { match: "badge-success", diff: "badge-danger", app_only: "badge-warning", excel_only: "badge-neutral" };
@@ -56,6 +59,9 @@ const monthTitle = (iso) => {
   return d.toLocaleDateString(document.documentElement.lang === "hy" ? "hy-AM" : "en-US", { month: "long", year: "numeric" });
 };
 
+// a notification's link (#/purchases?prices=...) until its sheet is closed (see renderPurchases)
+let pendingPricesLink = null;
+
 export function renderPurchases(root, navigate) {
   let period = "3m";
   let status = "";
@@ -76,6 +82,7 @@ export function renderPurchases(root, navigate) {
         </div>
       </div>
       <div class="pu-new-row"><button type="button" class="btn btn-primary btn-block pu-new-btn" id="pu-new">${icons.plus}<span>${t("pu_new")}</span></button></div>
+      <div id="pu-prices"></div>
       <div id="pu-excel"></div>
       <div class="pu-chips" id="pu-periods" role="group">${PERIODS.map((p) => `<button type="button" class="map-filter-chip ${p === period ? "chip-active" : ""}" data-period="${p}" aria-pressed="${p === period}">${t(`pu_period_${p}`)}</button>`).join("")}</div>
       <div class="pu-kpis" id="pu-kpis"></div>
@@ -303,14 +310,44 @@ export function renderPurchases(root, navigate) {
     );
   }
 
+  // the open supplier price changes (owner 2026-12-10): one button above the list, a tap opens them all; a notification opens it by link
+  // (#/purchases?prices=<invoice id> or ?prices=open), once
+  const pricesLink = new URLSearchParams(location.hash.split("?")[1] ?? "").get("prices");
+  // the screen can be drawn twice while the app starts: the link is kept until its sheet is closed, and a drawing that finds no sheet
+  // open opens it again (the address loses the link at once, so a reload or Back does not repeat it)
+  if (pricesLink) {
+    pendingPricesLink = pricesLink;
+    history.replaceState(history.state, "", "#/purchases");
+  }
+  // opened once the list has loaded (the start-up drawings are over by then; each of them removes open sheets)
+  function openLinkedPrices() {
+    if (!pendingPricesLink || !root.isConnected || document.querySelector(".ppc-sheet")) return;
+    openPriceAlertsSheet({
+      invoiceId: /^\d+$/.test(pendingPricesLink) ? Number(pendingPricesLink) : null,
+      onChanged: () => load(),
+      onClose: () => {
+        pendingPricesLink = null;
+      },
+    });
+  }
+  function paintPrices(open) {
+    const el = root.querySelector("#pu-prices");
+    el.innerHTML = open?.length
+      ? `<div class="pu-prices-row"><button type="button" class="btn btn-block pu-prices-btn" id="pu-prices-open"><span class="pu-prices-arrow" aria-hidden="true">↕</span><span>${t("ppc_title")}</span><span class="pu-count">${open.length}</span></button></div>`
+      : "";
+    el.querySelector("#pu-prices-open")?.addEventListener("click", () => openPriceAlertsSheet({ onChanged: () => load() }));
+  }
+
   async function load() {
     listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
     try {
-      const [list, st] = await Promise.all([api.listPurchases({ from: periodFrom(period) }), api.getPurchasesStatus().catch(() => null)]);
+      const [list, st, open] = await Promise.all([api.listPurchases({ from: periodFrom(period) }), api.getPurchasesStatus().catch(() => null), api.listPriceAlerts().catch(() => null)]);
       rows = list;
       excel = st;
+      paintPrices(open);
       paintExcel();
       paint();
+      openLinkedPrices();
       // the scorecard follows (12 months, whatever the period): fetched once per screen, the list never waits for it
       if (!scorecardAsked) {
         scorecardAsked = true;
@@ -450,8 +487,11 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
   overlay.addEventListener("click", (e) => e.target === overlay && close());
   const sheet = overlay.querySelector(".sheet");
   try {
+    // the invoice's supplier price changes come along (owner 2026-12-10); a failure there never blocks the invoice
+    const alertsAsked = (id ? api.listPriceAlerts({ invoice_id: id }) : invoiceNo && date ? api.listPriceAlerts({ invoice_no: invoiceNo, date }) : Promise.resolve([])).catch(() => []);
     const app = id ? await api.getPurchase(id) : null;
     const excel = app ? app.excel_lines : await api.getExcelPurchase(invoiceNo, date, row?.supplier ?? "");
+    const priceAlerts = await alertsAsked;
     const sumOf = (lines) => lines.reduce((a, l) => a + (Number(l.qty) || 0) * (Number(l.cost_usd) || 0), 0);
     const litersOf = (lines) => lines.reduce((a, l) => a + (Number(l.qty) || 0) * (Number(l.size_l) || 0), 0);
     // the count on arrival (P5): a line whose pieces received differ from the invoice says so, in red
@@ -501,6 +541,7 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
       ${row ? `<p class="pu-sheet-status">${isComing(row) ? "" : `<span class="badge ${STATUS_BADGE[row.status]}">${t(STATUS_LABEL[row.status])}</span>`}${flowBadges(app ? { ...row, flow: app.status, expected_date: app.expected_date, paper_missing: !app.invoice_no || !app.usd_rate, has_difference: app.lines.some(recvDiff) } : row)}${rate ? ` <span class="muted">${formatAmd(Math.round(sumOf(app.lines) * rate))} · ${liters(litersOf(app.lines))}</span>` : ""}</p>` : ""}
       ${app?.arrived_at && app.lines.some((l) => l.received_qty !== null) ? `<p class="muted pu-arrived">${t("pu_received_by")}: ${escapeHtml(formatDateDMY(new Date(app.arrived_at).toLocaleDateString("sv-SE", { timeZone: "Asia/Yerevan" })))}${app.arrived_by_name ? ` · ${escapeHtml(app.arrived_by_name)}` : ""}${app.arrival_note ? ` · ${escapeHtml(app.arrival_note)}` : ""}</p>` : ""}
       ${app?.note ? `<p class="muted">${escapeHtml(app.note)}</p>` : ""}
+      ${priceAlerts.length ? `<section class="ppc-section" id="pu-price-alerts"><h3 class="section-title section-title-tight ppc-title">${t("ppc_title")}<button type="button" class="settings-hint-icon" data-ppc-hint aria-label="${t("more_info")}">!</button></h3>${priceAlertsHtml(priceAlerts)}</section>` : ""}
       ${notes.length ? `<p class="pu-excel-notes"><span class="muted">${t("pu_excel_notes")}:</span> ${notes.map(escapeHtml).join(" · ")}</p>` : ""}
       ${block(t("pu_app_side"), app?.lines, "app")}
       ${block(t("pu_excel_side"), excel, "excel")}
@@ -515,6 +556,11 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
       </div>`;
     sheet.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", close));
     if (app) wireFiles(sheet, app, onSaved);
+    const alertsEl = sheet.querySelector("#pu-price-alerts");
+    if (alertsEl) {
+      wirePriceAlerts(alertsEl, priceAlerts, () => onSaved?.());
+      alertsEl.querySelector("[data-ppc-hint]").addEventListener("click", priceAlertsHint);
+    }
     sheet.querySelector("#pu-receive")?.addEventListener("click", () => {
       close();
       openReceiveSheet(app, { onDone: () => onSaved?.() });
