@@ -217,7 +217,7 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
   const TAB_KEY = "settings.tab";
 
   // A route like #/settings?section=a-team (or an old notification link) decides the starting point.
-  const SECTION_ALIASES = { "plan-approvals": "a-sales", "system-health": "a-system", places: "a-system" };
+  const SECTION_ALIASES = { "plan-approvals": "a-sales", "system-health": "a-system", places: "a-system", demand: "a-sales" };
   const wantedPage = pageById(SECTION_ALIASES[section] || section);
   let storedTab = null;
   try {
@@ -432,6 +432,14 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
   // Old notification links and the Home "Excel sync" line point at a row inside a page.
   if (section === "plan-approvals" && hasAdminWorkspace) {
     requestAnimationFrame(() => root.querySelector("#plan-approvals-slot")?.scrollIntoView({ block: "start" }));
+  }
+  // Purchases > Supplier scorecard's "Change the setting" (2026-12-10): the lead time field, ready to type
+  if (section === "demand" && hasAdminWorkspace) {
+    requestAnimationFrame(() => {
+      const field = root.querySelector('#demand-form input[name="lead"]');
+      field?.scrollIntoView({ block: "center" });
+      field?.focus({ preventScroll: true });
+    });
   }
   if (section === "system-health" && hasAdminWorkspace) {
     requestAnimationFrame(() => root.querySelector("#row-system-health")?.click());
