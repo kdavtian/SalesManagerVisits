@@ -19,13 +19,13 @@ import { openScorecardSheet, scoreLineText, adviceHtml } from "./purchases/score
 const STATUSES = ["", "coming", "match", "diff", "app_only", "excel_only"];
 const STATUS_LABEL = { "": "pu_st_all", coming: "pu_status_coming", match: "pu_st_match", diff: "pu_st_diff", app_only: "pu_st_app_only", excel_only: "pu_st_excel_only" };
 const isComing = (r) => r.flow && r.flow !== "arrived";
-// the company the goods come from: a transporter's invoices belong to the real supplier (owner 2026-12-10, supplier scorecard; as the smart
-// purchase suggestions group them). The supplier cards and their filter go by it; an invoice row still shows "via" the transporter.
+// the company the goods come from: the supplier scorecard counts a transporter's invoices for the real supplier (owner 2026-12-10). The
+// supplier cards stay one per invoice supplier (owner 2026-12-10: keep the transporter's own card); its scorecard is the real supplier's.
 const realSupplier = (r) => String(r.goods_from || r.supplier || "—").replace(/\s+/g, " ").trim();
 const realKey = (r) => realSupplier(r).toLowerCase();
 const noOf = (no) => (String(no ?? "").trim() ? `№ ${escapeHtml(no)}` : `<span class="muted">№ —</span>`);
 // A supplier's name; a transporter's as the real supplier with "via" the transporter ("Castrol · via Sole Trans"; owner 2026-11-27,
-// Purchases plan C). Search finds the invoice's own name too; the supplier cards and their filter go by the real supplier (realKey).
+// Purchases plan C). Search and the supplier filter keep using the name on the invoice.
 function supplierHtml(name, goodsFrom) {
   const own = String(name || "").trim() || "—";
   if (!goodsFrom || goodsFrom.toLowerCase() === own.toLowerCase()) return escapeHtml(own);
@@ -180,15 +180,14 @@ export function renderPurchases(root, navigate) {
     return text ? `<span class="pu-supplier-score">${escapeHtml(text)}</span>` : "";
   }
   function scorePanel(g) {
-    const sc = scoreOf(g.key);
+    const sc = scoreOf(g.realKey);
     return `<div class="pu-scorecard">${adviceHtml(sc)}<button type="button" class="btn btn-block pu-sc-open" id="pu-sc-open">${icons.chart}<span>${escapeHtml(t("pu_sc_title"))}</span></button></div>`;
   }
   const bySupplier = (list) => {
     const map = new Map();
     for (const r of list) {
-      const key = realKey(r);
-      const g = map.get(key) ?? { key, name: realSupplier(r), via: [], usd: 0, liquid: 0, liters: 0, invoices: 0 };
-      if (r.goods_from && r.supplier && !g.via.includes(r.supplier) && realKey({ supplier: r.supplier }) !== key) g.via.push(r.supplier);
+      const key = String(r.supplier || "—").toLowerCase();
+      const g = map.get(key) ?? { key, name: r.supplier || "—", goods_from: r.goods_from ?? null, real: realSupplier(r), realKey: realKey(r), usd: 0, liquid: 0, liters: 0, invoices: 0 };
       g.usd += r.usd;
       g.liquid += r.liquid_usd ?? r.usd;
       g.liters += r.liters;
@@ -205,8 +204,8 @@ export function renderPurchases(root, navigate) {
 
   function paint() {
     const base = rows.filter(matches); // before the supplier filter: the supplier cards show every supplier's share
-    const shown = supplier ? base.filter((r) => realKey(r) === supplier) : base;
-    const statusBase = rows.filter((r) => (!query || `${r.supplier ?? ""} ${r.goods_from ?? ""} ${r.invoice_no ?? ""}`.toLowerCase().includes(query)) && (!supplier || realKey(r) === supplier));
+    const shown = supplier ? base.filter((r) => String(r.supplier || "—").toLowerCase() === supplier) : base;
+    const statusBase = rows.filter((r) => (!query || `${r.supplier ?? ""} ${r.goods_from ?? ""} ${r.invoice_no ?? ""}`.toLowerCase().includes(query)) && (!supplier || String(r.supplier || "—").toLowerCase() === supplier));
     const counts = Object.fromEntries(STATUSES.map((s) => [s, s === "coming" ? statusBase.filter(isComing).length : s ? statusBase.filter((r) => r.status === s).length : statusBase.length]));
     root.querySelector("#pu-statuses").innerHTML = STATUSES.filter((s) => s !== "coming" || counts.coming || status === "coming").map(
       (s) => `<button type="button" class="map-filter-chip ${s === status ? "chip-active" : ""}" data-status="${s}" aria-pressed="${s === status}">${t(STATUS_LABEL[s])} <span class="pu-count">${counts[s]}</span></button>`
@@ -242,11 +241,11 @@ export function renderPurchases(root, navigate) {
         ? groups
             .map(
               (g) => `<button type="button" class="pu-supplier ${g.key === supplier ? "pu-supplier-active" : ""}" data-supplier="${escapeHtml(g.key)}" aria-pressed="${g.key === supplier}">
-                <span class="pu-supplier-name">${escapeHtml(g.name)}${g.via.length ? ` <span class="pu-via">· ${escapeHtml(t("pu_via").replace("{name}", () => g.via.join(", ")))}</span>` : ""}</span>
+                <span class="pu-supplier-name">${supplierHtml(g.name, g.goods_from)}</span>
                 <span class="pu-supplier-usd">${usd0(g.usd)}</span>
                 <span class="pu-supplier-bar" aria-hidden="true"><i style="width:${Math.max(3, Math.round((g.usd / topUsd) * 100))}%"></i></span>
                 <span class="pu-supplier-meta muted">${Math.round((g.usd / topUsd) * 100)}% · ${liters(g.liters)}${g.liters > 0 ? ` · ${usd(g.liquid / g.liters)}/L` : ""}</span>
-                ${scoreLine(scoreOf(g.key))}
+                ${scoreLine(scoreOf(g.realKey))}
               </button>`
             )
             .join("")
@@ -256,7 +255,7 @@ export function renderPurchases(root, navigate) {
     panel.innerHTML = picked ? scorePanel(picked) : "";
     panel.querySelector("[data-sc-setting]")?.addEventListener("click", toLeadSetting);
     panel.querySelector("#pu-sc-open")?.addEventListener("click", () =>
-      openScorecardSheet({ key: picked.key, name: picked.name, via: scoreOf(picked.key)?.via ?? picked.via, data: scorecard, onSetting: toLeadSetting })
+      openScorecardSheet({ key: picked.realKey, name: picked.real, via: scoreOf(picked.realKey)?.via ?? [], data: scorecard, onSetting: toLeadSetting })
     );
     root.querySelectorAll("[data-supplier]").forEach((b) =>
       b.addEventListener("click", () => {

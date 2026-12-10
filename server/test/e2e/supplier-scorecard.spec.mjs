@@ -75,18 +75,22 @@ test("@smoke Supplier scorecard: transporter under the real supplier, the lead a
   await page.goto("/#/purchases");
   await page.locator('[data-period="year"]').click();
   await page.locator('[data-period="all"]').click();
-  const card = page.locator(".pu-supplier", { hasText: REAL });
-  await expect(card).toContainText(`via ${CARRIER}`, { timeout: 15000 });
-  await expect(page.locator(".pu-supplier", { hasText: CARRIER }).filter({ hasNotText: REAL })).toHaveCount(0);
+  // owner 2026-12-10: the transporter keeps its own card ("Castrol · via Sole Trans"); both cards carry the real supplier's score:
   // 4 of 6 on time against the promised date; median lead of 48..70 = 53 days
-  await expect(card.locator(".pu-supplier-score")).toContainText("On time 67% · 53 days · Price +");
-  await card.click();
-  // the list shows the transporter's invoices too
+  const card = page.locator(".pu-supplier", { hasText: REAL }).filter({ hasNotText: CARRIER });
+  const carrierCard = page.locator(".pu-supplier", { hasText: `via ${CARRIER}` });
+  await expect(card.locator(".pu-supplier-score")).toContainText("On time 67% · 53 days · Price +", { timeout: 15000 });
+  await expect(carrierCard.locator(".pu-supplier-score")).toContainText("On time 67% · 53 days · Price +");
+  await carrierCard.click();
+  // the list shows the transporter's invoices only (the card filters by the invoice supplier, as before)
   await expect(page.locator(".pu-row", { hasText: CARRIER }).first()).toBeVisible();
+  await expect(page.locator(".pu-row").filter({ hasNotText: CARRIER })).toHaveCount(0);
   const advice = page.locator("#pu-scorecard .pu-sc-advice");
   if (Math.abs(53 - st.lead) >= Math.max(3, Math.round(st.lead * 0.1))) await expect(advice).toContainText(`Lead time setting is ${st.lead} days; this supplier's real median is 53 days (6 deliveries).`);
   await page.locator("#pu-sc-open").click();
   const sheet = page.locator(".pu-sc-sheet");
+  await expect(sheet.locator("#pu-sc-title")).toContainText(REAL);
+  await expect(sheet.locator(".pu-sc-kind")).toContainText(`via ${CARRIER}`);
   await expect(sheet.locator(".pu-sc-row", { hasText: "Lead time" })).toContainText("53 days");
   await expect(sheet.locator(".pu-sc-row", { hasText: "Lead time" })).toContainText("longest 70 days · 6 deliveries");
   await expect(sheet.locator(".pu-sc-row", { hasText: "On time" })).toContainText("4 of 6 · late by 6 days on average, at most 9");
@@ -140,7 +144,7 @@ test("Supplier scorecard: screenshots", async ({ page, fixtures }) => {
     await page.goto("/#/purchases");
     await page.reload(); // a fresh screen each width (the same address does not load again)
     await page.locator('[data-period="all"]').click();
-    const card = page.locator(".pu-supplier", { hasText: REAL });
+    const card = page.locator(".pu-supplier", { hasText: REAL }).filter({ hasNotText: CARRIER });
     await expect(card.locator(".pu-supplier-score")).toBeVisible({ timeout: 15000 });
     await page.screenshot({ path: `${process.env.SHOTS}/after-${tag}-cards.png` });
     await card.click();
