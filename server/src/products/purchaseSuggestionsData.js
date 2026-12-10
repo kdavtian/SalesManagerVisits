@@ -92,8 +92,8 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
       sku: row.sku || null, name: row.name,
       // our selling price (Silver, else the base price): what the lost sales are worth
       price_amd: row.price_amd == null ? null : Number(row.price_amd), brand: row.brand, family: row.family, unit: row.unit,
-      // the supplier's price of one piece as the Excel Products sheet has it (Pack Cost USD / Items per Pack): the supplier Excel's price
-      // (owner 2026-12-10); the last purchase price is the fallback (cost_usd below)
+      // the supplier's price of one piece as the Excel Products sheet has it (Pack Cost USD / Items per Pack): the price of a product
+      // never bought yet (cost_usd below)
       excel_piece_usd: Number(row.pack_cost_usd) > 0 && Number(row.items_per_pack) > 0 ? Number(row.pack_cost_usd) / Number(row.items_per_pack) : null,
       liters_per_piece: sizeLiters(row), kind: step.kind, pack_size: step.packSize, step_pieces: step.stepPieces, pack_size_guessed: step.packSizeGuessed,
       stock_now: Math.max(0, Math.round(free)), coming: Math.round(coming), wanted: row.submitted_qty, daily_demand: Math.round(daily * 100) / 100,
@@ -129,7 +129,9 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
     }
     if (!shown.has(key)) shown.set(key, raw);
     l.supplier = shown.get(key);
-    l.cost_usd = last?.cost_usd ?? null;
+    // one price for the card, the budget, the draft and the supplier Excel: the last price paid, else the Excel Products sheet's
+    // Pack Cost USD per piece (synced by the bot; owner 2026-12-10)
+    l.cost_usd = last?.cost_usd ?? l.excel_piece_usd ?? null;
     l.last_bought = last?.day ?? null;
     if (!bySupplier.has(l.supplier)) bySupplier.set(l.supplier, []);
     bySupplier.get(l.supplier).push(l);

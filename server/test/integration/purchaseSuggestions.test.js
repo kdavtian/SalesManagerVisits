@@ -89,6 +89,13 @@ test("suggestions: per supplier, whole steps, stock and days after receiving", a
   await pool.query("UPDATE products SET pack_cost_usd = 48 WHERE id = $1", [oil.id]);
   const priced = (await apiRequest("/api/purchases/suggestions", { cookie: cookies.admin })).data.suppliers.find((g) => g.supplier === supplier).lines.find((l) => l.product_id === oil.id);
   assert.equal(priced.excel_piece_usd, 4, "48 USD a box of 12");
+  assert.equal(priced.cost_usd, 3.5, "the last price paid stays the price");
+  // a product never bought from anyone: its price is the Excel's (one price for the card, the budget and the supplier Excel)
+  const fresh = await selling("ITEST-PS Never bought 4L", "4L", 7, { itemsPerPack: 4, stock: 0 });
+  await pool.query("UPDATE products SET pack_cost_usd = 30 WHERE id = $1", [fresh.id]);
+  const noSupplier = (await apiRequest("/api/purchases/suggestions", { cookie: cookies.admin })).data.suppliers.flatMap((g) => g.lines).find((l) => l.product_id === fresh.id);
+  assert.ok(noSupplier, "a product that sells and has no stock is suggested");
+  assert.equal(noSupplier.cost_usd, 7.5, "30 USD a box of 4");
   await pool.query("UPDATE products SET pack_cost_usd = NULL WHERE id = $1", [oil.id]);
 });
 

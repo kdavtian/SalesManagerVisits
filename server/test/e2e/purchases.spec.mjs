@@ -157,7 +157,7 @@ test("@smoke Purchases form: supplier chip, next number, last rate, history besi
       await expect(form.locator(".pu-fl")).toHaveCount(1);
       await expect(form.locator(".pu-fl-hist")).toContainText("Last bought: $16.00", { timeout: 10000 });
       await expect(form.locator(".pu-fl-hist")).toContainText("In stock: 120");
-      await expect(form.locator(".pu-fl-hist")).toContainText("12 months: 150 packs");
+      await expect(form.locator(".pu-fl-hist")).toContainText("12 months: 150 pcs");
       await page.keyboard.type("60");
       await page.keyboard.press("Enter");
       await page.keyboard.type("17");
@@ -173,7 +173,7 @@ test("@smoke Purchases form: supplier chip, next number, last rate, history besi
       await page.keyboard.press("Enter");
       // totals: 60 x 17 + 10 x 9.5 = 1115.00 USD; 70 packs; 60 x 4 + 10 x 1 = 250 L
       await expect(form.locator("#pu-total")).toContainText("$1,115.00");
-      await expect(form.locator("#pu-total")).toContainText("70 packs");
+      await expect(form.locator("#pu-total")).toContainText("70 pcs");
       await expect(form.locator("#pu-total")).toContainText("250 L");
       await shot(page, `purchases-form-${vp.name}`);
       // the draft survives a closed sheet

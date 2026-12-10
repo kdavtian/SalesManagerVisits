@@ -97,17 +97,19 @@ test("@iphone purchase suggestions: a step up recomputes the line, Create purcha
     await wb.xlsx.readFile(await download.path());
     const ws = wb.worksheets[0];
     // owner 2026-12-10: also the size, the pack size and the price (the Excel's Pack Cost USD, else the last price paid), a total line
-    expect(ws.getRow(1).values.slice(1)).toEqual(["SKU", "Product", "Size", "Pack size, pcs", "Packs", "Price per pack, USD", "Total, USD"]);
+    expect(ws.getRow(1).values.slice(1)).toEqual(["SKU", "Product", "Size", "Pack size, pcs", "Qty", "Unit", "Price per unit, USD", "Total, USD"]);
     const rowOf = ws.getRows(2, ws.rowCount - 1).find((r) => String(r.getCell(2).value).includes(oil.name));
     expect(rowOf.getCell(1).value).toBe("15D5A2"); // the Excel's SKU, not the product id (owner 2026-11-27)
     expect(rowOf.getCell(3).value).toBe("1 L");
     expect(rowOf.getCell(4).value).toBe(12);
     expect(rowOf.getCell(5).value).toBe(boxes + 5);
-    expect(rowOf.getCell(6).value).toBe(42); // 3.5 USD a piece x 12
-    expect(rowOf.getCell(7).value).toBe(42 * (boxes + 5));
+    expect(rowOf.getCell(6).value).toBe("box");
+    expect(rowOf.getCell(7).value).toBe(42); // 3.5 USD a piece x 12
+    expect(rowOf.getCell(8).value).toBe(42 * (boxes + 5));
     const last = ws.getRow(ws.rowCount);
     expect(last.getCell(2).value).toBe("Total");
-    expect(last.getCell(7).value).toBe(42 * (boxes + 5));
+    expect(last.getCell(5).value).toBe(null);
+    expect(last.getCell(8).value).toBe(42 * (boxes + 5));
     // a finger on the card while scrolling does not grey it (owner screenshot 2026-11-27: the shared .card pressed look)
     const cardEl = page.locator(".ps-supplier", { hasText: supplier });
     const bgBefore = await cardEl.evaluate((el) => getComputedStyle(el).backgroundColor);

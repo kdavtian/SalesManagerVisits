@@ -254,7 +254,7 @@ test("the export is a real workbook with the invoice's lines", async () => {
   assert.equal(ws.getRow(1).getCell(1).value, "Date");
   // SKU and pack size come from the catalogue (the Excel Products sheet, synced by the bot; owner 2026-12-10)
   assert.equal(ws.getRow(1).getCell(5).value, "SKU");
-  assert.equal(ws.getRow(1).getCell(9).value, "Pack size, pcs");
+  assert.equal(ws.getRow(1).getCell(9).value, "Pcs per box");
   const rows = [];
   ws.eachRow((r, n) => n > 1 && rows.push([r.getCell(2).value, r.getCell(5).value, r.getCell(9).value, r.getCell(10).value, r.getCell(12).value]));
   assert.deepEqual(rows, [["P3/2", "CS-P3-1", 4, 3, 22.5], ["P3/2", "", null, 2, 2]]);
