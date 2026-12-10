@@ -87,8 +87,8 @@ test("supplier scorecard: on time, average delivery, differences, price change; 
   assert.equal((await apiRequest("/api/purchases/scorecard", { cookie: cookies.sales_manager })).status, 403);
   const res = await apiRequest("/api/purchases/scorecard", { cookie: cookies.admin });
   assert.equal(res.status, 200, JSON.stringify(res.data));
-  const sc = res.data[`itest-pf score ${stamp}`];
-  assert.ok(sc, JSON.stringify(Object.keys(res.data)));
+  const sc = res.data.suppliers[`itest-pf score ${stamp}`];
+  assert.ok(sc, JSON.stringify(Object.keys(res.data.suppliers)));
   assert.equal(sc.tracked, 2);
   assert.equal(sc.on_time_pct, 50);
   assert.equal(sc.avg_lead_days, 42, "(34 + 50) / 2");
@@ -128,6 +128,6 @@ test("price change: a day's price is the average of its lines (two prices the sa
     const i = await invoice(sid, { status: "arrived", arrivedDaysAgo: daysAgo, invoiceNo: `ITEST-PF-SD${k}-${stamp}`, invoiceDaysAgo: daysAgo });
     await pool.query("INSERT INTO purchase_lines (invoice_id, product_id, product_name, qty, cost_usd) VALUES ($1, $2, 'x', 10, 2.00), ($1, $2, 'x', 10, 2.20)", [i, p.id]);
   }
-  const sc = (await apiRequest("/api/purchases/scorecard", { cookie: cookies.admin })).data[`itest-pf same day ${stamp}`];
+  const sc = (await apiRequest("/api/purchases/scorecard", { cookie: cookies.admin })).data.suppliers[`itest-pf same day ${stamp}`];
   assert.equal(sc.price_change_pct, 0);
 });
