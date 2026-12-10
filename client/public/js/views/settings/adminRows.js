@@ -401,14 +401,15 @@ export function wireAdminRows(ctx) {
           (withTurnOff ? `<button type="button" class="btn btn-primary tier-diff-off" id="tier-diff-off">${t("tier_off_btn")}</button>` : "")
       );
       overlay.querySelector("#tier-diff-off")?.addEventListener("click", async (e) => {
-        e.currentTarget.disabled = true;
+        const btn = e.currentTarget;
+        btn.disabled = true;
         try {
           const result = await api.updateSettings({ tier_prices_from_excel: false });
           tierToggle.setAttribute("aria-checked", String(result.tier_prices_from_excel));
           overlay.remove();
         } catch (err) {
           alert(err.message);
-          e.currentTarget.disabled = false;
+          btn.disabled = false;
         }
       });
     };

@@ -13,7 +13,8 @@ export async function snapshotTierPrices(client, erpProductIds) {
 }
 
 // Returns the number of distinct products whose price changed.
-export async function logTierPriceChanges(client, before, erpProductIds) {
+// who / note: an admin's action (the "Tier prices from Excel" switch turned on) is recorded under that admin with its own note.
+export async function logTierPriceChanges(client, before, erpProductIds, { changedBy = null, note = "ERP sync" } = {}) {
   const after = await snapshotTierPrices(client, erpProductIds);
   const changed = new Set();
   for (const [erpId, now] of after) {
@@ -25,8 +26,8 @@ export async function logTierPriceChanges(client, before, erpProductIds) {
       if (!oldValue || !newValue || oldValue === newValue) continue;
       await client.query(
         `INSERT INTO product_price_history (product_id, price_type, old_value, new_value, changed_by, note)
-         VALUES ($1, $2, $3, $4, NULL, 'ERP sync')`,
-        [now.id, priceType, oldValue, newValue]
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [now.id, priceType, oldValue, newValue, changedBy, note]
       );
       changed.add(now.id);
     }

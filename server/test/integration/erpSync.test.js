@@ -627,17 +627,29 @@ test("POST /api/erp-sync: Tier prices from Excel -- on = Excel writes them (also
     assert.deepEqual([mine.app_unit, mine.excel_unit, mine.app_bronze, mine.excel_bronze, mine.app_gold, mine.excel_gold], [10200, 11000, 10500, 11000, 9300, 10100]);
     const freshId = (await row(fresh)).id;
     assert.ok(!diff.data.products.some((d) => d.id === freshId), "a product equal to Excel is not listed");
-    await send([product(erpId, null)]); // a blank Excel price never wipes the stored one
-    assert.equal(Number((await row(erpId)).erp_unit_price_amd), 11000);
+    // a blank Silver / Gold cell is stored blank (the copy never keeps a price Excel no longer has) and is not a difference
+    await send([product(edited, 21000, { silver_price_amd: null, gold_price_amd: null })]);
+    const blank = await row(edited);
+    assert.deepEqual([blank.erp_silver_price_amd, blank.erp_gold_price_amd], [null, null]);
+    assert.deepEqual(prices(blank), [20200, 20200, 19700, 19300], "the app keeps its prices while off");
+    // an inactive product keeps its prices when the switch goes on (its Excel copy may be old; the list never showed it)
+    await pool.query("UPDATE products SET active = false WHERE erp_product_id = $1", [fresh]);
+    await pool.query("UPDATE products SET erp_bronze_price_amd = 99999 WHERE erp_product_id = $1", [fresh]);
 
     // ON again: Excel's stored prices apply at once, tier changes go to the price history
     const on = await apiRequest("/api/settings", { method: "PATCH", cookie, body: { tier_prices_from_excel: true } });
     assert.equal(on.data.tier_prices_from_excel, true);
     assert.ok(on.data.tier_prices_changed >= 2);
     assert.deepEqual(prices(await row(erpId)), [11000, 11000, 10500, 10100]);
-    assert.deepEqual(prices(await row(edited)), [21000, 21000, 20500, 20100]);
-    const h = (await pool.query("SELECT old_value, new_value FROM product_price_history WHERE product_id = $1 AND price_type = 'bronze' ORDER BY id DESC LIMIT 1", [p.id])).rows[0];
-    assert.deepEqual([Number(h.old_value), Number(h.new_value)], [10500, 11000]);
+    assert.deepEqual(prices(await row(edited)), [21000, 21000, 19700, 19300], "a price Excel leaves blank keeps the app's");
+    assert.equal(Number((await row(fresh)).bronze_price_amd), 30000, "an inactive product is not changed");
+    const h = (await pool.query("SELECT old_value, new_value, changed_by, note FROM product_price_history WHERE product_id = $1 AND price_type = 'bronze' ORDER BY id DESC LIMIT 1", [p.id])).rows[0];
+    assert.deepEqual([Number(h.old_value), Number(h.new_value), h.changed_by, h.note], [10500, 11000, admin.id, "Tier prices from Excel: on"]);
+    // already on: saving "on" again applies nothing
+    await pool.query("UPDATE products SET bronze_price_amd = 10800 WHERE id = $1", [p.id]);
+    const again = await apiRequest("/api/settings", { method: "PATCH", cookie, body: { tier_prices_from_excel: true } });
+    assert.equal(again.data.tier_prices_changed, 0);
+    assert.equal(Number((await row(erpId)).bronze_price_amd), 10800);
 
     // RBAC and validation: only who may change app settings
     const rep = await loginAs((await createUser("sales_manager")).email);

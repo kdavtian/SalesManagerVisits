@@ -26,7 +26,7 @@ import { refreshOrderRhythm } from "../../orders/orderRhythm.js";
 import { applyCashLedger } from "../../money/cashflow.js";
 import { snapshotTierPrices, logTierPriceChanges } from "../../products/priceSyncLog.js";
 import { applyLandingCosts, applyExcelRetail, getLandingSettings } from "../../products/landingCalc.js";
-import { getTierPricesFromExcel } from "../../products/tierFromExcel.js";
+import { getTierPricesFromExcel, storeExcelTierPrices } from "../../products/tierFromExcel.js";
 import { syncProductsAndWholesaleCustomersToPlatform } from "../platformSync.js";
 import { pendingBoardPost, markBoardPosted } from "../../money/payments2/board.js";
 import {
@@ -440,19 +440,8 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
          WHERE products.manually_edited_at IS NULL`,
         [prodErpIds, prodNames, prodBrands, prodUnits, prodPrices, prodFamilies, prodBronzePrices, prodSilverPrices, prodGoldPrices, prodStockQtys, prodLandingCosts, prodNetCosts, prodErpIds.filter((_, i) => prodActives[i] === false), tierFromExcel]
       );
-      // Excel's own prices are always kept (erp_*_price_amd), whichever source is in charge: the switch lists the differences from them and
-      // applies them when it is turned on again. A blank sheet value never wipes a stored one.
-      await client.query(
-        `UPDATE products p SET
-           erp_unit_price_amd = COALESCE(t.unit_price_amd, p.erp_unit_price_amd),
-           erp_bronze_price_amd = COALESCE(t.bronze_price_amd, p.erp_bronze_price_amd),
-           erp_silver_price_amd = COALESCE(t.silver_price_amd, p.erp_silver_price_amd),
-           erp_gold_price_amd = COALESCE(t.gold_price_amd, p.erp_gold_price_amd)
-         FROM unnest($1::text[], $2::numeric[], $3::numeric[], $4::numeric[], $5::numeric[])
-           AS t(erp_product_id, unit_price_amd, bronze_price_amd, silver_price_amd, gold_price_amd)
-         WHERE p.erp_product_id = t.erp_product_id AND t.unit_price_amd > 0`,
-        [prodErpIds, prodPrices, prodBronzePrices, prodSilverPrices, prodGoldPrices]
-      );
+      // Excel's own prices are always kept beside the app's (tierFromExcel.js), whichever source is in charge
+      await storeExcelTierPrices(client, { erpIds: prodErpIds, unit: prodPrices, bronze: prodBronzePrices, silver: prodSilverPrices, gold: prodGoldPrices });
       // landing_cost_amd specifically is never exposed on any product edit
       // form (see migration 064 -- "read-only in the app: ... only ever
       // written by the sync"), so unlike every other column in the upsert

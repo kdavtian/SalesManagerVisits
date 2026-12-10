@@ -24,7 +24,8 @@ import {
 import { getBonusesEnabled, setBonusesEnabled } from "../../bonus/bonusSettings.js";
 import { getAskKadSettings, setAskKadEnabled, setAskKadMonthlyCapUsd } from "../../team/askKad/settings.js";
 import { getAiCheckSettings, setAiCheckEnabled, setAiCheckMonthlyCapUsd, isAiConfigured } from "../../customers/aiBlankCheck.js";
-import { getTierPricesFromExcel, setTierPricesFromExcel, applyExcelTierPrices, tierPriceDifferences } from "../../products/tierFromExcel.js";
+import { syncProductsAndWholesaleCustomersToPlatform } from "../../erp/platformSync.js";
+import { getTierPricesFromExcel, setTierPricesFromExcel, tierPriceDifferences } from "../../products/tierFromExcel.js";
 import { getLandingSettings, setLandingSetting, setLandingRates, landingRateDefaults, displayRates, applyLandingCosts, applyExcelRetail, retailDifferences } from "../../products/landingCalc.js";
 import { ensureCurrentRound, ensureOnceRound } from "../../bonus/bonusChallengeRounds.js";
 import { ROLES } from "../../shared/roles.js";
@@ -349,10 +350,14 @@ settingsRouter.patch("/", requireAdmin, async (req, res) => {
 
   if (req.body?.tier_prices_from_excel !== undefined) {
     if (typeof req.body.tier_prices_from_excel !== "boolean") return res.status(400).json({ error: "tier_prices_from_excel must be a boolean" });
-    await setTierPricesFromExcel(req.body.tier_prices_from_excel);
-    // turning it on again: Excel's stored prices apply at once, as the next upload would
-    if (req.body.tier_prices_from_excel) result.tier_prices_changed = await applyExcelTierPrices(pool);
-    result.tier_prices_from_excel = req.body.tier_prices_from_excel;
+    // turning it on again: Excel's stored prices apply at once (same transaction), as the next upload would
+    const { value, changed } = await setTierPricesFromExcel(req.body.tier_prices_from_excel, { userId: req.user.id });
+    result.tier_prices_from_excel = value;
+    result.tier_prices_changed = changed;
+    // the website mirrors the catalogue's prices (as after an upload); best effort, never blocks the answer
+    if (changed > 0 && process.env.NODE_ENV !== "test") {
+      syncProductsAndWholesaleCustomersToPlatform().catch((err) => console.error("Platform sync failed:", err.message));
+    }
   }
 
   if (req.body?.ask_kad_enabled !== undefined) {
