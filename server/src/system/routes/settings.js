@@ -24,6 +24,8 @@ import {
 import { getBonusesEnabled, setBonusesEnabled } from "../../bonus/bonusSettings.js";
 import { getAskKadSettings, setAskKadEnabled, setAskKadMonthlyCapUsd } from "../../team/askKad/settings.js";
 import { getAiCheckSettings, setAiCheckEnabled, setAiCheckMonthlyCapUsd, isAiConfigured } from "../../customers/aiBlankCheck.js";
+import { syncProductsAndWholesaleCustomersToPlatform } from "../../erp/platformSync.js";
+import { getTierPricesFromExcel, setTierPricesFromExcel, tierPriceDifferences } from "../../products/tierFromExcel.js";
 import { getLandingSettings, setLandingSetting, setLandingRates, landingRateDefaults, displayRates, applyLandingCosts, applyExcelRetail, retailDifferences } from "../../products/landingCalc.js";
 import { ensureCurrentRound, ensureOnceRound } from "../../bonus/bonusChallengeRounds.js";
 import { ROLES } from "../../shared/roles.js";
@@ -135,6 +137,8 @@ settingsRouter.get("/", async (req, res) => {
     landing_rates: displayRates(landing.rates),
     landing_rate_defaults: landingRateDefaults(),
     retail_from_excel: landing.retailFromExcel,
+    // Base + Bronze / Silver / Gold prices from Excel (tierFromExcel.js): on = every upload writes them, off = the app is the source.
+    tier_prices_from_excel: await getTierPricesFromExcel(),
     // What the customer reads before signing and the warning on every blank (documentTexts.js), and the built-in ones for "Reset".
     document_texts: documentTexts,
     document_text_defaults: DOCUMENT_TEXT_DEFAULTS,
@@ -148,6 +152,9 @@ settingsRouter.get("/admin-counts", async (req, res) => res.json(await buildAdmi
 
 // What switching "Retail price from Excel" on would change: the app's retail next to the workbook's, per product.
 settingsRouter.get("/retail-differences", requireAdmin, async (req, res) => res.json({ products: await retailDifferences() }));
+
+// Where the app's base / Bronze / Silver / Gold prices differ from Excel's, per product (shown before "Tier prices from Excel" is turned off).
+settingsRouter.get("/tier-price-differences", requireAdmin, async (req, res) => res.json({ products: await tierPriceDifferences() }));
 
 settingsRouter.patch("/", requireAdmin, async (req, res) => {
   const result = {};
@@ -339,6 +346,18 @@ settingsRouter.patch("/", requireAdmin, async (req, res) => {
     await setLandingSetting("retailFromExcel", req.body.retail_from_excel);
     if (req.body.retail_from_excel) result.retail_changed = await applyExcelRetail(pool);
     result.retail_from_excel = req.body.retail_from_excel;
+  }
+
+  if (req.body?.tier_prices_from_excel !== undefined) {
+    if (typeof req.body.tier_prices_from_excel !== "boolean") return res.status(400).json({ error: "tier_prices_from_excel must be a boolean" });
+    // turning it on again: Excel's stored prices apply at once (same transaction), as the next upload would
+    const { value, changed } = await setTierPricesFromExcel(req.body.tier_prices_from_excel, { userId: req.user.id });
+    result.tier_prices_from_excel = value;
+    result.tier_prices_changed = changed;
+    // the website mirrors the catalogue's prices (as after an upload); best effort, never blocks the answer
+    if (changed > 0 && process.env.NODE_ENV !== "test") {
+      syncProductsAndWholesaleCustomersToPlatform().catch((err) => console.error("Platform sync failed:", err.message));
+    }
   }
 
   if (req.body?.ask_kad_enabled !== undefined) {

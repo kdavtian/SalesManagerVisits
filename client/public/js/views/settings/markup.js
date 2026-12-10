@@ -331,6 +331,11 @@ export function paintSettingsMarkup(ctx) {
             <p class="muted radius-help" id="retail-excel-help-text" hidden>${t("retail_excel_help")}</p>
             <button type="button" class="btn" id="retail-diff-btn">${t("retail_diff_btn")}</button>
           </div>
+          ${settingsToggleRow({ icon: ICON.bolt, label: t("tier_excel_label"), value: "", id: "toggle-tier-excel", checked: true, color: "orange", hintBtnId: "tier-excel-hint-btn", hintTextId: "tier-excel-help-text" })}
+          <div class="settings-list-group-item">
+            <p class="muted radius-help" id="tier-excel-help-text" hidden>${t("tier_excel_help")}</p>
+            <button type="button" class="btn" id="tier-diff-btn">${t("retail_diff_btn")}</button>
+          </div>
         </div>`
             : ""
         }

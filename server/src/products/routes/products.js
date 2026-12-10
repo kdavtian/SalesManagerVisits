@@ -43,7 +43,11 @@ export const PRODUCT_FIELDS_FOR_ALL = [
   "reserved_qty", "submitted_qty", "back_on_shelf_qty", "promo_id", "promo_price_amd", "promo_starts_on", "promo_ends_on",
 ];
 // supplier_id (migration 243): who the product is bought from sits with the purchase price, so with the costs
-export const PRODUCT_COST_FIELDS = ["gold_price_amd", "landing_cost_amd", "net_cost_amd", "pack_cost_usd", "landing_workbook_amd", "landing_source", "supplier_id"];
+// erp_*_price_amd (migration 247): Excel's own base / tier prices beside the app's ("Tier prices from Excel"), management only like Gold
+export const PRODUCT_COST_FIELDS = [
+  "gold_price_amd", "landing_cost_amd", "net_cost_amd", "pack_cost_usd", "landing_workbook_amd", "landing_source", "supplier_id",
+  "erp_unit_price_amd", "erp_bronze_price_amd", "erp_silver_price_amd", "erp_gold_price_amd",
+];
 const ALLOWED_FOR_ALL = new Set(PRODUCT_FIELDS_FOR_ALL);
 
 function redactProduct(row, role) {

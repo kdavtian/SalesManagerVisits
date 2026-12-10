@@ -17,7 +17,7 @@ test.before(async () => {
   whCookie = await loginAs(wh.email);
   customer = await createCustomer({ created_by: admin.id, assigned_manager_id: rep.id });
   product = await createProduct({ unit_price_amd: 5000 });
-  await pool.query("UPDATE products SET bronze_price_amd = 5000, silver_price_amd = 4800, gold_price_amd = 4600, retail_price_amd = 6500 WHERE id = $1", [product.id]);
+  await pool.query("UPDATE products SET bronze_price_amd = 5000, silver_price_amd = 4800, gold_price_amd = 4600, retail_price_amd = 6500, erp_unit_price_amd = 5100, erp_bronze_price_amd = 5100, erp_silver_price_amd = 4900, erp_gold_price_amd = 4700 WHERE id = $1", [product.id]);
   const { rows: [o] } = await pool.query("INSERT INTO orders (customer_id, user_id, status, total_amd, order_code) VALUES ($1, $2, 'confirmed', 10000, $3) RETURNING id", [customer.id, rep.id, `WR${process.pid}`]);
   orderId = o.id;
   trackOrder(orderId);
@@ -57,7 +57,7 @@ test("the warehouse manager's product answers carry retail but no bronze / silve
   assert.equal(w.status, 200);
   const row = w.data.find((p) => p.id === product.id);
   assert.ok(row);
-  for (const k of ["bronze_price_amd", "silver_price_amd", "gold_price_amd", "unit_price_amd", "net_cost_amd", "landing_cost_amd", "effective_standard_amd", "effective_special_amd"]) {
+  for (const k of ["bronze_price_amd", "silver_price_amd", "gold_price_amd", "unit_price_amd", "net_cost_amd", "landing_cost_amd", "effective_standard_amd", "effective_special_amd", "erp_unit_price_amd", "erp_bronze_price_amd", "erp_silver_price_amd", "erp_gold_price_amd"]) {
     assert.equal(k in row, false, `${k} must not be sent`);
   }
   assert.equal(Number(row.retail_price_amd), 6500);
