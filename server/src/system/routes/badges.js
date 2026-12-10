@@ -23,6 +23,7 @@ import {
   canDeliverOrders,
   canPlanForOthers,
   canReviewCustomerEdits,
+  canManagePurchases,
 } from "../../shared/roles.js";
 
 export const badgesRouter = Router();
@@ -32,7 +33,7 @@ badgesRouter.get("/", async (req, res) => {
   const role = req.user.role;
   const userId = req.user.id;
 
-  const [orders, payments, unrecorded, warehouse, delivery, notifications, planApprovals, editRequests, accounting, requests] = await Promise.all([
+  const [orders, payments, unrecorded, warehouse, delivery, notifications, planApprovals, editRequests, accounting, requests, purchasePrices] = await Promise.all([
     canConfirmSubmittedOrders(role)
       ? pool.query("SELECT COUNT(*)::int AS count FROM orders WHERE status = 'submitted'")
       : Promise.resolve({ rows: [{ count: 0 }] }),
@@ -75,6 +76,11 @@ badgesRouter.get("/", async (req, res) => {
 
     // every approval waiting that this person may decide (the Requests screen, owner 2026-11-08)
     decidableRequests(pool, req.user),
+
+    // supplier price changes nobody acted on yet (products/purchasePriceAlerts.js): the Home Purchases tile (owner 2026-12-10, idea 1)
+    canManagePurchases(role)
+      ? pool.query("SELECT count(*)::int AS count FROM purchase_price_alerts WHERE resolved IS NULL")
+      : Promise.resolve({ rows: [{ count: 0 }] }),
   ]);
 
   res.json({
@@ -88,5 +94,6 @@ badgesRouter.get("/", async (req, res) => {
     editRequests: editRequests.rows[0].count,
     accounting,
     requests: requests.length,
+    purchasePrices: purchasePrices.rows[0].count,
   });
 });
