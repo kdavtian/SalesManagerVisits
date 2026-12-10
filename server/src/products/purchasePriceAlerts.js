@@ -2,7 +2,7 @@
 // accountant"). A purchase invoice saved in the app (purchases.js savePurchase), or a NEW invoice brought by the Excel Purchase_IN copy
 // (purchases.js applyExcelPurchases), is checked line by line: the USD price per piece against the last price paid for that product before
 // this invoice (app + Excel purchases, an invoice in both counted once, as productHistory reads them). Every change, up or down, is a row
-// of purchase_price_alerts (migration 244) with the new landing cost (landingCalc.js), the margin at the Silver price before and after, and
+// of purchase_price_alerts (migration 245) with the new landing cost (landingCalc.js), the margin at the Silver price before and after, and
 // the Silver price that keeps the old margin %. ONE notification per invoice; the Purchases screen lists the open rows and applies the
 // suggested Silver price (canManageProducts) or keeps the price.
 // Never twice: a row is one product at one new price on one invoice, so saving the invoice again re-checks only the lines whose price
