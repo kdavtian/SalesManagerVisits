@@ -476,8 +476,9 @@ const NUMERIC_FIELDS = new Set([
 ]);
 const LANDING_INPUTS = new Set(["brand", "size_l", "pack_cost_usd", "items_per_pack", "pack_netto_kg"]);
 // Which editable fields count as a "price" for history-logging purposes --
-// bronze is the standard/trade price (see pricingService.getEffectiveProductPricing).
-const PRICE_HISTORY_FIELD = { bronze_price_amd: "standard", retail_price_amd: "retail" };
+// bronze is the standard/trade price (see pricingService.getEffectiveProductPricing); Silver and Gold hand edits are
+// logged under the same 'silver' / 'gold' types the Excel sync uses (priceSyncLog.js), with the user who changed them.
+const PRICE_HISTORY_FIELD = { bronze_price_amd: "standard", retail_price_amd: "retail", silver_price_amd: "silver", gold_price_amd: "gold" };
 
 productsRouter.patch("/:id", async (req, res) => {
   const updates = Object.entries(req.body ?? {}).filter(([key]) => EDITABLE_FIELDS.includes(key));
@@ -565,7 +566,10 @@ async function logPriceChanges(before, after, userId, note = null) {
   for (const [field, priceType] of Object.entries(PRICE_HISTORY_FIELD)) {
     const oldValue = before[field] === null ? null : Number(before[field]);
     const newValue = after[field] === null ? null : Number(after[field]);
-    if (oldValue !== newValue) {
+    // AMD prices are whole numbers on screen: the edit sheet sends a workbook price such as 6363.6364 back rounded (6364) on any
+    // save, so a change that is only that rounding is not a hand price edit and would show as "6,364 -> 6,364" in the trail.
+    const sameWhole = oldValue !== null && newValue !== null && Math.round(oldValue) === Math.round(newValue);
+    if (oldValue !== newValue && !sameWhole) {
       entries.push([after.id, priceType, oldValue, newValue, userId, note]);
     }
   }

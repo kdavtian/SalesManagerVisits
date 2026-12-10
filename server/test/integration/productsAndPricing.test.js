@@ -105,6 +105,65 @@ test("PATCH /api/products/:id: net_cost_amd round-trips and is not logged to pro
   assert.equal(rows.length, 0, "net_cost_amd is not one of the tracked price-history fields");
 });
 
+test("PATCH /api/products/:id: a hand edit of Silver and of Gold writes one 'silver' / 'gold' history row each, with old, new and the user; an unchanged value writes none", async () => {
+  const editor = await createUser("admin");
+  const editorCookie = await loginAs(editor.email);
+  const product = await createProduct({ unit_price_amd: 1000 });
+  await pool.query("UPDATE products SET silver_price_amd = 900, gold_price_amd = 850 WHERE id = $1", [product.id]);
+
+  const silver = await apiRequest(`/api/products/${product.id}`, { method: "PATCH", cookie: editorCookie, body: { silver_price_amd: 920 } });
+  assert.equal(silver.status, 200);
+  const gold = await apiRequest(`/api/products/${product.id}`, { method: "PATCH", cookie: editorCookie, body: { gold_price_amd: 870 } });
+  assert.equal(gold.status, 200);
+  // the same values again: nothing changed, nothing logged
+  const same = await apiRequest(`/api/products/${product.id}`, { method: "PATCH", cookie: editorCookie, body: { silver_price_amd: 920, gold_price_amd: 870 } });
+  assert.equal(same.status, 200);
+
+  const { rows } = await pool.query(
+    "SELECT price_type, old_value, new_value, changed_by FROM product_price_history WHERE product_id = $1 ORDER BY id",
+    [product.id]
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.price_type, Number(r.old_value), Number(r.new_value), r.changed_by]),
+    [
+      ["silver", 900, 920, editor.id],
+      ["gold", 850, 870, editor.id],
+    ]
+  );
+
+  // the product card's trail shows them (the screen labels 'silver' / 'gold' as the tier names)
+  const trail = await apiRequest(`/api/products/${product.id}/price-history`, { cookie: editorCookie });
+  assert.equal(trail.status, 200);
+  assert.deepEqual(trail.data.map((h) => h.price_type).sort(), ["gold", "silver"]);
+  assert.ok(trail.data.every((h) => h.changed_by_name === editor.name));
+});
+
+test("PATCH /api/products/:id: a save that only rounds a fractional workbook tier price to whole AMD logs no price change", async () => {
+  const product = await createProduct({ unit_price_amd: 1000 });
+  await pool.query("UPDATE products SET silver_price_amd = 6363.6364, gold_price_amd = 6100.4, bronze_price_amd = 6999.5 WHERE id = $1", [product.id]);
+  // what the product card's edit sheet sends when only the name changed: the tier prices as shown, rounded
+  const res = await apiRequest(`/api/products/${product.id}`, {
+    method: "PATCH",
+    cookie: cookies.admin,
+    body: { name: `Itest Renamed ${Date.now()}`, silver_price_amd: 6364, gold_price_amd: 6100, bronze_price_amd: 7000 },
+  });
+  assert.equal(res.status, 200);
+  const { rows } = await pool.query("SELECT price_type FROM product_price_history WHERE product_id = $1", [product.id]);
+  assert.deepEqual(rows, []);
+});
+
+test("POST /api/products/bulk-price-update: Silver and Gold are not bulk-editable (400), so no unlogged bulk path exists for them", async () => {
+  const product = await createProduct({ unit_price_amd: 1000 });
+  for (const price_field of ["silver_price_amd", "gold_price_amd"]) {
+    const res = await apiRequest("/api/products/bulk-price-update", {
+      method: "POST",
+      cookie: cookies.admin,
+      body: { product_ids: [product.id], price_field, operation: "percent", value: 5, apply: true },
+    });
+    assert.equal(res.status, 400);
+  }
+});
+
 test("PATCH /api/products/:id: a nonexistent id is a 404", async () => {
   const res = await apiRequest("/api/products/999999999", { method: "PATCH", cookie: cookies.admin, body: { bronze_price_amd: 100 } });
   assert.equal(res.status, 404);

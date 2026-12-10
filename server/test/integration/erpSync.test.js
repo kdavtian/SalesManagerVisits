@@ -289,6 +289,9 @@ test("POST /api/erp-sync: stock follows the workbook even for a manually edited 
     let row = (await pool.query("SELECT name, stock_qty FROM products WHERE erp_product_id = $1", [erpId])).rows[0];
     assert.equal(row.name, "Renamed By Hand", "the name stays gated");
     assert.equal(row.stock_qty, 25, "the stock follows Excel (it used to stay at 40 for ever)");
+    // every sync leaves today's row of the stock history, one per product per day: the second sync of the day replaced the first
+    const { rows: history } = await pool.query("SELECT h.stock_qty, h.free_qty FROM product_stock_days h JOIN products p ON p.id = h.product_id WHERE p.erp_product_id = $1", [erpId]);
+    assert.deepEqual(history, [{ stock_qty: 25, free_qty: 25 }]);
     await syncRequest({ customers: [], products: [{ erp_product_id: erpId, name: "Stock Test Oil", unit_price_amd: 9000 }] }, { "X-Sync-Key": SYNC_KEY, ...BYPASS });
     row = (await pool.query("SELECT stock_qty FROM products WHERE erp_product_id = $1", [erpId])).rows[0];
     assert.equal(row.stock_qty, 25, "a payload without stock leaves it");

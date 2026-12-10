@@ -17,6 +17,8 @@
 //   coming               = already Ordered / On the way to us (purchases.js incomingQtyByProduct)
 //   wanted               = submitted orders not confirmed yet (planning takes them as sold)
 //   days left now        = stock now / daily
+//   days with coming     = (stock now + coming) / daily, only when something is coming (owner, 2026-12-10). For reading only: it is
+//                          never an input of the order (the order walks the days, stockAtArrival)
 //   stock at arrival     = the days walked in order (stockAtArrival): the free stock sells, goods on the way join the shelf on their
 //                          expected day, a day with an empty shelf is a lost sale (review 2026-11-25: the customer buys elsewhere, so
 //                          those days are not bought for; and goods ordered earlier are not "sold" before they come)
@@ -142,6 +144,7 @@ export function purchaseLine({ stockNow, coming = 0, comingLots = null, wanted =
   const { atArrival, backlog: owedAll, ranOut, lost } = stockAtArrival({ stockNow: free, comingLots: lots, wanted: (Number(wanted) || 0) + wish, daily: d, leadTimeDays });
   const backlog = ordersOnly == null ? owedAll : Math.min(ordersOnly, owedAll);
   const wishLeft = owedAll - backlog;
+  const comingAll = lots.reduce((a, l) => a + Math.max(0, Number(l?.qty) || 0), 0);
   const safety = Math.min(Math.max(0, Number(safetyStock) || 0), d * cover * SAFETY_CAP_OF_COVER);
   const baseNeed = d * cover + owedAll - atArrival;
   const need = baseNeed + safety;
@@ -174,6 +177,8 @@ export function purchaseLine({ stockNow, coming = 0, comingLots = null, wanted =
     lost_days: d > 0 ? Math.round(lost / d) : 0,
     after_receiving: Math.round(after),
     days_now: d > 0 ? round1(Math.max(0, free) / d) : null,
+    // how long the stock lasts counting the goods already ordered / on the way; null when nothing is coming. Display only.
+    days_with_coming: d > 0 && comingAll > 0 ? round1(Math.max(0, free + comingAll) / d) : null,
     days_after_receiving: daysAfter,
     too_much: qty > 0 && daysAfter != null && cover > 0 && daysAfter > cover * TOO_MUCH_COVERS,
     runs_out_before_arrival: d > 0 && ranOut,

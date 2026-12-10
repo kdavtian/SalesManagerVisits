@@ -3,7 +3,7 @@
 // receiving), grouped by the supplier it was last bought from (the app's purchases, else the Excel Purchase_IN) with its last price.
 //
 // Stock now = FREE stock (orders/appStock.js: Excel − held by orders + back on the shelf not in Excel yet). Sales a day come from the demand
-// model (demandModel.js: weighted weekly Excel sales, damped spikes, Croston for lumpy sales, safety stock at the service level); a product
+// model (demandModel.js: weighted weekly Excel sales, out-of-stock weeks left out, damped spikes, Croston for lumpy sales, safety stock at the service level); a product
 // out of stock with no model estimate falls back to its last 90 days' sales. Lead time and cover days are the admin's settings
 // (demandSettings.js). A purchase line's quantity and price are per piece (the Excel's "pack" = one bottle).
 import { pool } from "../db/pool.js";
@@ -78,6 +78,8 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
       leadTimeDays: lead, serviceZ: settings.serviceZ, reviewDays: cover,
       weeklyQty: demand.weekly.get(row.erp_product_id) ?? [], stockQty: free + coming, reservedQty: row.submitted_qty,
       lastSaleDate: row.last_sale_date, createdAt: row.created_at, today,
+      // out-of-stock weeks are not weeks of no demand (demandModel.js rule 8); stockQty above includes the goods on the way, so "out now" is said here
+      stockoutWeeks: demand.stockout.get(row.erp_product_id) ?? null, outNow: free <= 0,
     });
     const daily = forecast.dailyDemand ?? (Number(row.qty_90d) || 0) / 90;
     // a product with free stock again is serving its wishes (back_in_stock_at is set only by the next Excel sync): not counted on top,
@@ -104,6 +106,8 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
       // wish_qty: the wish as asked (line.wished is what is left of it after the goods on the way; Codex review 2026-11-27)
       free_raw: free, coming_lots: lots, daily_raw: daily, wish_qty: wished?.qty ?? 0,
       safety_stock: forecast.safetyStock ?? 0, trend: forecast.trend, status: forecast.status, wished_customers: wished?.customers ?? 0,
+      // weeks left out of the sales history as out of stock (the "why" says so); stockout_guessed of them are estimated, not recorded
+      stockout_weeks: forecast.stockoutWeeks ?? 0, stockout_guessed: forecast.stockoutGuessed ?? 0,
       ...line,
     });
   }
