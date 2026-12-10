@@ -116,10 +116,12 @@ export function estimatedLandingAmd(row, rate, rates = null) {
 }
 
 /** The product card's live figures (form preview): the landing cost AMD from the purchase price, and whether it is an estimate. */
-export async function landingPreview(row, db = pool) {
+// `excel`: the product comes from the Excel (no estimate for it, as applyLandingCosts). Calculation switched off: nothing.
+export async function landingPreview(row, db = pool, { excel = false } = {}) {
   const settings = await getLandingSettings(db);
+  if (!settings.enabled) return { landing_cost_amd: null, estimated: false, usd_rate: settings.rate };
   const exact = calculatedLandingAmd(row, settings.rate, settings.rates);
-  const amd = exact ?? estimatedLandingAmd(row, settings.rate, settings.rates);
+  const amd = exact ?? (excel ? null : estimatedLandingAmd(row, settings.rate, settings.rates));
   return { landing_cost_amd: amd, estimated: amd != null && exact == null, usd_rate: settings.rate };
 }
 
@@ -129,7 +131,7 @@ export async function landingPreview(row, db = pool) {
 export async function applyLandingCosts(db = pool, erpIds = null, { productIds = null } = {}) {
   const settings = await getLandingSettings(db);
   const { rows } = await db.query(
-    `SELECT id, brand, pack_cost_usd, items_per_pack, pack_netto_kg, size_l, landing_workbook_amd
+    `SELECT id, brand, pack_cost_usd, items_per_pack, pack_netto_kg, size_l, landing_workbook_amd, erp_product_id, landing_cost_amd, landing_source
        FROM products WHERE ($1::text[] IS NULL OR erp_product_id = ANY($1)) AND ($2::int[] IS NULL OR id = ANY($2))`,
     [erpIds, productIds]
   );
@@ -138,6 +140,7 @@ export async function applyLandingCosts(db = pool, erpIds = null, { productIds =
   const sources = [];
   for (const row of rows) {
     const workbook = positive(row.landing_workbook_amd);
+    const appMade = row.erp_product_id == null;
     const calc = settings.enabled ? calculatedLandingAmd(row, settings.rate, settings.rates) : null;
     // The workbook computes at its own rate (377.5), so the comparison is made at that rate: only a data error shows as a big gap.
     const likeWorkbook = calc && workbook ? calculatedLandingAmd(row, 377.5) : null;
@@ -146,9 +149,15 @@ export async function applyLandingCosts(db = pool, erpIds = null, { productIds =
     if (calc && !outlier) {
       amounts.push(calc);
       sources.push("calculated");
-    } else if (!workbook && settings.enabled && estimatedLandingAmd(row, settings.rate, settings.rates)) {
+    } else if (!workbook && appMade && settings.enabled && estimatedLandingAmd(row, settings.rate, settings.rates)) {
+      // only a product added in the app: an Excel product without its pack figures keeps the workbook's answer (the estimate's
+      // "1 piece a box" would make a 12-piece box's price the cost of one piece)
       amounts.push(estimatedLandingAmd(row, settings.rate, settings.rates));
       sources.push("estimated");
+    } else if (!workbook && appMade && !settings.enabled) {
+      // the calculation is switched off: an app-made product keeps the landing cost it has (nothing else would give it one)
+      amounts.push(row.landing_cost_amd ?? null);
+      sources.push(row.landing_source ?? null);
     } else {
       amounts.push(workbook);
       sources.push(workbook ? "workbook" : null);

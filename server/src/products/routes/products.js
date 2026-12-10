@@ -251,7 +251,7 @@ productsRouter.get("/card-suppliers", requireCostAdder, async (_req, res) => {
 productsRouter.post("/card-preview", requireCostAdder, async (req, res) => {
   const b = req.body ?? {};
   const num = (v) => (v === undefined || v === null || v === "" || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Number(v));
-  res.json(await landingPreview({ brand: b.brand ? String(b.brand).slice(0, 60) : null, size_l: num(b.size_l), items_per_pack: num(b.items_per_pack), pack_netto_kg: num(b.pack_netto_kg), pack_cost_usd: num(b.pack_cost_usd) }));
+  res.json(await landingPreview({ brand: b.brand ? String(b.brand).slice(0, 60) : null, size_l: num(b.size_l), items_per_pack: num(b.items_per_pack), pack_netto_kg: num(b.pack_netto_kg), pack_cost_usd: num(b.pack_cost_usd) }, undefined, { excel: b.excel === true }));
 });
 
 productsRouter.post("/", requireProductAdder, async (req, res) => {

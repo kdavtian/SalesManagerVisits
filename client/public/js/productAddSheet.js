@@ -59,6 +59,12 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
   const brands = uniqueSorted(catalog.map((p) => p.brand));
   const families = uniqueSorted(catalog.map((p) => p.family));
   const p = product ?? {};
+  // the product's own supplier is always a choice, even when it is no longer active or the list did not load: saving the card for
+  // another change must not drop it
+  const supplierChoices = () =>
+    p.supplier_id != null && !suppliers.some((s) => s.id === Number(p.supplier_id))
+      ? [...suppliers, { id: Number(p.supplier_id), name: p.supplier_name || `#${p.supplier_id}` }]
+      : suppliers;
   const category = categoryOf(p.family);
   const size = p.size_l != null ? Number(p.size_l) : null;
   const overlay = document.createElement("div");
@@ -72,7 +78,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
         ${
           costs
             ? `<label>${t("pa_supplier")}
-                <select name="supplier_id"><option value="">${t("pa_supplier_none")}</option>${suppliers
+                <select name="supplier_id"><option value="">${t("pa_supplier_none")}</option>${supplierChoices()
                   .map((s) => `<option value="${s.id}"${Number(p.supplier_id) === s.id ? " selected" : ""}>${escapeHtml(s.name)}</option>`)
                   .join("")}</select>
               </label>`
@@ -193,6 +199,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
         items_per_pack: decimal(field("items_per_pack").value),
         pack_netto_kg: decimal(field("pack_netto_kg").value),
         pack_cost_usd: decimal(field("pack_cost_usd").value),
+        excel: Boolean(p.erp_product_id), // an Excel product gets no estimate (the server keeps the workbook's figure)
       };
       if (!(body.pack_cost_usd > 0)) {
         // no purchase price: nothing to calculate; a product that never had one keeps the Excel's own landing cost

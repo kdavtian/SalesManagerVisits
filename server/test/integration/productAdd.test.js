@@ -121,3 +121,19 @@ test("the sales director adds a product (from New order) with the full card, on 
   assert.equal(page.data.supplier_name, undefined);
   assert.equal(page.data.landing_cost_amd, undefined);
 });
+
+test("an Excel product without pieces per box gets no estimated landing cost (the box price is not one piece's cost)", async () => {
+  const brand = `ITE${Date.now()}`;
+  const { rows } = await pool.query(
+    "INSERT INTO products (name, brand, unit, size_l, unit_price_amd, erp_product_id) VALUES ('Excel Oil', $1, '1L', 1, 3000, $2) RETURNING id",
+    [brand, `${brand}-erp`]
+  );
+  made.push(rows[0].id);
+  const patched = await apiRequest(`/api/products/${rows[0].id}`, { method: "PATCH", cookie: adminCookie, body: { pack_cost_usd: 60 } });
+  assert.equal(patched.status, 200, JSON.stringify(patched.data));
+  const { rows: after } = await pool.query("SELECT landing_cost_amd, landing_source FROM products WHERE id = $1", [rows[0].id]);
+  assert.equal(after[0].landing_cost_amd, null);
+  assert.notEqual(after[0].landing_source, "estimated");
+  const preview = await apiRequest("/api/products/card-preview", { method: "POST", cookie: accCookie, body: { brand, size_l: 1, pack_cost_usd: 60, excel: true } });
+  assert.equal(preview.data.landing_cost_amd, null);
+});
