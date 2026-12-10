@@ -30,6 +30,8 @@ test/integration/productAdd.test.js
 test/integration/purchases.test.js
 test/integration/cashCategoryTree.test.js
 test/integration/purchasesPlus.test.js
+# writes Excel Purchase_IN lines, which other purchase tests replace whole
+test/integration/supplierScorecard.test.js
 test/integration/opsApi.test.js
 test/integration/salesStrategy.test.js
 test/integration/excelBalanceHandoffs.test.js

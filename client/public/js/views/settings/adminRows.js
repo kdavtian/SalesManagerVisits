@@ -56,6 +56,9 @@ export function wireAdminRows(ctx) {
     const demandCoverInput = demandForm.querySelector('input[name="cover"]');
     const demandLevelInput = demandForm.querySelector('input[name="level"]');
     const demandSuccess = ctx.root.querySelector("#demand-success");
+    const truckToggle = ctx.root.querySelector("#toggle-truck-fill");
+    const truckForm = ctx.root.querySelector("#truck-form");
+    const truckSuccess = ctx.root.querySelector("#truck-success");
     const pinForm = ctx.root.querySelector("#calculator-pin-form");
     const pinInput = pinForm.querySelector('input[name="pin"]');
     const pinSuccess = ctx.root.querySelector("#calculator-pin-success");
@@ -87,6 +90,14 @@ export function wireAdminRows(ctx) {
       demandLeadInput.value = s.demand_lead_time_days ?? 45;
       demandCoverInput.value = s.demand_cover_days ?? 45;
       demandLevelInput.value = s.demand_service_level_pct ?? 95;
+      // Fill the truck (purchase suggestion cards; migration 243)
+      truckToggle?.setAttribute("aria-checked", String(s.truck_fill_enabled !== false));
+      if (truckForm) {
+        truckForm.capacity.value = s.truck_capacity_kg ?? 20000;
+        truckForm.pallet.value = s.truck_pallet_kg ?? 800;
+        truckForm.hint.value = s.truck_hint_below_pct ?? 80;
+        truckForm.hidden = s.truck_fill_enabled === false;
+      }
       askKadToggle.setAttribute("aria-checked", String(s.ask_kad_enabled !== false));
       landingToggle.setAttribute("aria-checked", String(s.landing_calc_enabled !== false));
       landingRateInput.value = s.landing_usd_rate ?? 366;
@@ -398,6 +409,35 @@ export function wireAdminRows(ctx) {
       try {
         await api.updateSettings({ demand_lead_time_days: Number(demandLeadInput.value), demand_cover_days: Number(demandCoverInput.value), demand_service_level_pct: Number(demandLevelInput.value) });
         demandSuccess.hidden = false;
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+
+    // Fill the truck: On/Off (the numbers hide while it is off) and the truck / pallet kg and the "room left" threshold
+    truckToggle?.addEventListener("click", async () => {
+      const turningOn = truckToggle.getAttribute("aria-checked") !== "true";
+      truckToggle.disabled = true;
+      try {
+        const result = await api.updateSettings({ truck_fill_enabled: turningOn });
+        truckToggle.setAttribute("aria-checked", String(result.truck_fill_enabled));
+        truckForm.hidden = !result.truck_fill_enabled;
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        truckToggle.disabled = false;
+      }
+    });
+    truckForm?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      truckSuccess.hidden = true;
+      const submitBtn = truckForm.querySelector('button[type="submit"]');
+      submitBtn.disabled = true;
+      try {
+        await api.updateSettings({ truck_capacity_kg: Number(truckForm.capacity.value), truck_pallet_kg: Number(truckForm.pallet.value), truck_hint_below_pct: Number(truckForm.hint.value) });
+        truckSuccess.hidden = false;
+      } catch (err) {
+        alert(err.message);
       } finally {
         submitBtn.disabled = false;
       }

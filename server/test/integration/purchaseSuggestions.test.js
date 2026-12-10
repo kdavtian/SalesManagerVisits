@@ -223,3 +223,46 @@ test("suggestions: all products of one supplier for New purchase", async () => {
   assert.equal(calmLine.suggested, 0);
   assert.equal(calmLine.cost_usd, 9);
 });
+
+// Fill the truck (owner 2026-12-10, idea 3): the weight of each line and supplier, and the App-configuration settings (On/Off, truck kg,
+// pallet kg, threshold %) the cards read
+test("suggestions: weight per piece and per supplier; the truck settings", async () => {
+  const supplier = `ITEST-PS Truck ${stamp}`;
+  const known = await selling("ITEST-PS Truck Edge 1L", "1L", 14, { itemsPerPack: 12, stock: 0 });
+  await pool.query("UPDATE products SET pack_netto_kg = 10.8 WHERE id = $1", [known.id]); // 0.9 kg a bottle
+  const guessed = await selling("ITEST-PS Truck Magnatec 4L", "4L", 7, { itemsPerPack: 4, stock: 0 }); // no Pack Netto kg: 4 x 0.9
+  await boughtFrom(known, supplier, 3);
+  await boughtFrom(guessed, supplier, 10);
+
+  const res = await apiRequest("/api/purchases/suggestions", { cookie: cookies.admin });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.data.truck, { enabled: true, capacity_kg: 20000, pallet_kg: 800, hint_below_pct: 80 }, "the defaults");
+  const group = res.data.suppliers.find((g) => g.supplier === supplier);
+  const k = group.lines.find((l) => l.product_id === known.id);
+  const g = group.lines.find((l) => l.product_id === guessed.id);
+  assert.deepEqual([k.kg_per_piece, k.kg_estimated], [0.9, false]);
+  assert.equal(g.kg_estimated, true);
+  assert.ok(Math.abs(g.kg_per_piece - 3.6) < 1e-9);
+  assert.equal(group.totals.kg, Math.round((k.order * 0.9 + g.order * 3.6) * 10) / 10);
+  assert.equal(group.totals.kg_estimated, g.order > 0 ? 1 : 0);
+
+  // the settings: admin only, validated, read back by GET /settings and the suggestions
+  const body = { truck_fill_enabled: false, truck_capacity_kg: 9280, truck_pallet_kg: 0, truck_hint_below_pct: 90 };
+  assert.equal((await apiRequest("/api/settings", { method: "PATCH", cookie: cookies.sales_manager, body })).status, 403);
+  for (const bad of [{ truck_capacity_kg: 50 }, { truck_capacity_kg: 1.5 }, { truck_pallet_kg: -1 }, { truck_hint_below_pct: 0 }, { truck_fill_enabled: "yes" }, { truck_hint_below_pct: true }, { truck_pallet_kg: "" }]) {
+    assert.equal((await apiRequest("/api/settings", { method: "PATCH", cookie: cookies.admin, body: bad })).status, 400, JSON.stringify(bad));
+  }
+  try {
+    const saved = await apiRequest("/api/settings", { method: "PATCH", cookie: cookies.admin, body });
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+    assert.deepEqual([saved.data.truck_fill_enabled, saved.data.truck_capacity_kg, saved.data.truck_pallet_kg, saved.data.truck_hint_below_pct], [false, 9280, 0, 90]);
+    const s = (await apiRequest("/api/settings", { cookie: cookies.admin })).data;
+    assert.deepEqual([s.truck_fill_enabled, s.truck_capacity_kg, s.truck_pallet_kg, s.truck_hint_below_pct], [false, 9280, 0, 90]);
+    // one value alone keeps the others
+    await apiRequest("/api/settings", { method: "PATCH", cookie: cookies.admin, body: { truck_capacity_kg: 12000 } });
+    const after = (await apiRequest("/api/purchases/suggestions", { cookie: cookies.admin })).data.truck;
+    assert.deepEqual(after, { enabled: false, capacity_kg: 12000, pallet_kg: 0, hint_below_pct: 90 });
+  } finally {
+    await pool.query("UPDATE app_settings SET truck_fill_enabled = true, truck_capacity_kg = 20000, truck_pallet_kg = 800, truck_hint_below_pct = 80 WHERE id = 1");
+  }
+});

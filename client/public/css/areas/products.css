@@ -540,13 +540,41 @@
 .pu-save-why { margin: 0 0 6px; font-size: 0.8rem; }
 .pu-save-pending { opacity: 0.55; }
 
-/* Purchases: the supplier scorecard (server products/purchaseFollowUp.js) */
+/* Purchases: the supplier scorecard (server products/supplierScorecard.js, views/purchases/scorecardSheet.js) */
 .pu-supplier-score { display: block; margin-top: 2px; font-size: 0.72rem; color: var(--text-dim); }
-.pu-scorecard { margin: 0 0 12px; padding: 12px; }
-.pu-scorecard h3 { margin: 0 0 6px; font-size: 0.95rem; }
-.pu-sc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 6px 0; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.pu-scorecard { display: flex; flex-direction: column; gap: 8px; margin: 10px 16px 0; }
+.pu-sc-open { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; }
+.pu-sc-open svg { width: 18px; height: 18px; }
+.pu-sc-advice { padding: 10px 12px; border-radius: var(--radius); background: color-mix(in srgb, var(--warning) 10%, transparent); border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent); }
+.pu-sc-advice p { margin: 0 0 8px; font-size: 0.85rem; line-height: 1.35; }
+.pu-sc-advice p:last-child { margin-bottom: 0; }
+.pu-sc-go { min-height: 44px; width: 100%; }
+.pu-sc-title { display: flex; align-items: center; gap: 6px; margin: 0 44px 2px 0; overflow-wrap: anywhere; }
+.pu-sc-kind { margin: 0 0 10px; font-size: 0.8rem; }
+.pu-sc-periods { padding: 0 0 4px; }
+.pu-sc-periods .map-filter-chip { min-height: 44px; }
+.pu-sc-section { margin: 14px 0 6px; }
+.pu-sc-card { padding: 2px 12px; }
+.pu-sc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.pu-sc-card > .pu-sc-row:last-child { border-bottom: 0; }
+.pu-sc-row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.pu-sc-row > strong { text-align: right; white-space: nowrap; }
 .pu-sc-sub { grid-column: 1 / -1; font-size: 0.75rem; }
-.pu-sc-hint { margin: 8px 0 0; font-size: 0.75rem; }
+.pu-sc-main { margin: 8px 0 0; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.02em; }
+.pu-sc-product > span:first-child { font-size: 0.88rem; }
+.pu-sc-up { color: var(--danger); }
+.pu-sc-down { color: var(--success); }
+.pu-sc-empty { margin: 8px 0; font-size: 0.85rem; }
+.pu-sc-sheet .empty-state { margin: 16px 0; }
+.pu-sc-why { color: var(--text-dim); }
+@media (min-width: 900px) {
+  /* a computer: the advice is one row (text, then its button), the scorecard button as wide as its label */
+  .pu-scorecard { align-items: flex-start; }
+  .pu-scorecard .pu-sc-advice { display: flex; align-items: center; gap: 16px; align-self: stretch; }
+  .pu-scorecard .pu-sc-advice p { margin: 0; flex: 1; }
+  .pu-scorecard .pu-sc-go { width: auto; flex: none; }
+  .pu-sc-open.btn-block { width: auto; padding-inline: 20px; }
+}
 
 /* The product card's Market section (views/market/productCard.js) */
 .pm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -594,3 +622,14 @@
 .ppc-done.muted { color: var(--text-dim); }
 .ppc-done svg { width: 18px; height: 18px; flex: none; }
 .ppc-error { margin: 8px 0 0; }
+/* Fill the truck (owner 2026-12-10, idea 3): the order's weight and how full a truck it makes, in the pinned head; the room row under it */
+.ps-supplier-head p.ps-truck { flex-basis: 100%; display: flex; align-items: center; gap: 6px; margin-top: 3px; font-size: 0.78rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.ps-truck[hidden], .ps-truck-room[hidden] { display: none; }
+.ps-truck-bar { flex: none; width: 44px; height: 6px; border-radius: 3px; background: var(--bg-card-pressed); overflow: hidden; }
+.ps-truck-bar i { display: block; height: 100%; background: var(--accent); }
+.ps-truck-text { min-width: 0; }
+.ps-supplier-head .ps-truck-bang { flex: none; position: relative; }
+.ps-truck-note { flex-basis: 100%; }
+.ps-truck-room { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 8px 0; font-size: 0.82rem; }
+.ps-truck-fill { flex: none; min-height: 44px; padding: 6px 12px; }
+.ps-truck-room + .ps-line { border-top: 1px solid var(--border); }

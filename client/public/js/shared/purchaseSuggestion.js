@@ -216,3 +216,88 @@ export function fitToBudget(lines, budgetUsd) {
   }
   return { orders, cut, spent: Math.round(spent * 100) / 100 };
 }
+
+// ---- Fill the truck (owner, 2026-12-10, idea 3): the weight of a supplier's order and how full a truck it makes, so each order fills the
+// transport and its cost per litre goes down. The truck capacity, the pallet weight and the "room left" threshold are App-configuration
+// settings (products/demandSettings.js getTruckSettings).
+/** Kilograms per litre when a product has no Excel weight (oil is lighter than water). */
+export const ESTIMATE_KG_PER_LITER = 0.9;
+
+/**
+ * The weight of one piece: the Excel "Pack Netto kg" / "Items per Pack" (synced by the bot) when both are known, else litres × 0.9 (flagged
+ * `estimated`, the card says how many products used it). { kg: null } when neither is known (merchandise).
+ */
+export function pieceKg(product) {
+  const packKg = Number(product?.pack_netto_kg);
+  const items = Number(product?.items_per_pack);
+  if (packKg > 0 && items > 0) return { kg: packKg / items, estimated: false };
+  const liters = sizeLiters(product);
+  if (liters > 0) return { kg: liters * ESTIMATE_KG_PER_LITER, estimated: true };
+  return { kg: null, estimated: false };
+}
+
+/**
+ * How full the trucks of an order are: `trucks` = trucks needed (at least 1 once something is ordered), `pct` = how full the LAST truck is
+ * (31 = 31 %), `roomKg` = what still fits into the trucks needed, `pallets` = pallets of `palletKg` (null without a pallet weight),
+ * `hint` = the last truck is under `hintBelowPct` (the card offers "Room for X kg more" and "Fill the truck").
+ */
+export function truckLoad(kg, { capacityKg, palletKg = null, hintBelowPct = 80 } = {}) {
+  const w = Math.max(0, Number(kg) || 0);
+  const cap = Number(capacityKg) > 0 ? Number(capacityKg) : null;
+  const pallets = Number(palletKg) > 0 && w > 0 ? Math.ceil(w / Number(palletKg) - 1e-9) : null;
+  if (!cap) return { kg: w, trucks: 0, pct: null, roomKg: null, pallets, hint: false };
+  const trucks = Math.max(1, Math.ceil(w / cap - 1e-9));
+  const inLast = w - (trucks - 1) * cap;
+  const pct = Math.round((inLast / cap) * 100);
+  const roomKg = Math.max(0, trucks * cap - w);
+  // the rounded percent the card shows decides the hint ("80 %" never offers more room at an 80 % threshold; review 2026-12-10)
+  return { kg: w, trucks, pct, roomKg, pallets, hint: w > 0 && pct < Number(hintBelowPct) };
+}
+
+/**
+ * "Fill the truck": whole steps added to a supplier's order until the trucks it needs are full. Each step goes to the product whose stock
+ * would run out first after receiving (out of stock / fewest days after receiving), so the room goes to what sells, spread over the
+ * products instead of piled on one. A product is skipped when its step does not fit the room left, when it does not sell (no daily sales)
+ * or has no weight, and when one more step would make it "too much" (lasting over TOO_MUCH_COVERS × cover days after receiving).
+ * lines: [{ id, order, step, kg (a piece), daily, afterPieces (stock after receiving at the current order, may be < 0 while orders are owed) }]
+ * opts.otherKg = the weight of the order's other lines (on the truck, not filled). Returns { orders: Map(id -> pieces), added: Map(id ->
+ * pieces added), kg (the order's weight after filling) }.
+ */
+export function fillTruck(lines, { capacityKg, coverDays, otherKg = 0 }) {
+  const cap = Number(capacityKg) > 0 ? Number(capacityKg) : 0;
+  const cover = Math.max(0, Number(coverDays) || 0);
+  const state = lines.map((l) => ({
+    id: l.id,
+    order: Math.max(0, Number(l.order) || 0),
+    step: Math.max(1, Math.round(Number(l.step) || 1)),
+    kg: Number(l.kg) > 0 ? Number(l.kg) : 0,
+    daily: Number(l.daily) > 0 ? Number(l.daily) : 0,
+    after: Number(l.afterPieces) || 0,
+    added: 0,
+  }));
+  // otherKg: the weight of the order's lines that may not be filled (hidden rows): on the truck, but never given more
+  let kg = Math.max(0, Number(otherKg) || 0) + state.reduce((a, s) => a + s.order * s.kg, 0);
+  const orders = new Map(state.map((s) => [s.id, s.order]));
+  const added = new Map();
+  if (!cap) return { orders, added, kg };
+  const target = Math.max(1, Math.ceil(kg / cap - 1e-9)) * cap;
+  const maxDays = cover > 0 ? cover * TOO_MUCH_COVERS : Infinity;
+  const open = state.filter((s) => s.kg > 0 && s.daily > 0);
+  // one step a turn to the product that runs out first after receiving; ends when no step fits (bounded: every turn adds weight)
+  for (;;) {
+    const room = target - kg;
+    const fits = open.filter((s) => s.step * s.kg <= room + 1e-9 && (s.after + s.step) / s.daily <= maxDays + 1e-9);
+    if (!fits.length) break;
+    fits.sort((a, b) => a.after / a.daily - b.after / b.daily || String(a.id).localeCompare(String(b.id)));
+    const s = fits[0];
+    s.order += s.step;
+    s.after += s.step;
+    s.added += s.step;
+    kg += s.step * s.kg;
+  }
+  for (const s of state) {
+    orders.set(s.id, s.order);
+    if (s.added) added.set(s.id, s.added);
+  }
+  return { orders, added, kg };
+}

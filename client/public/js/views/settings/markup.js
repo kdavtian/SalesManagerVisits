@@ -221,6 +221,26 @@ export function paintSettingsMarkup(ctx) {
           </form>
         </div>
         <div class="card settings-list-group">
+          ${settingsToggleRow({ icon: ICON.chart, label: t("truck_fill_label"), value: "", id: "toggle-truck-fill", checked: true, color: "green", hintBtnId: "truck-fill-hint", hintTextId: "truck-fill-help-text" })}
+          <p class="muted settings-hint-text" id="truck-fill-help-text" hidden>${t("truck_fill_help")}</p>
+          <form id="truck-form" class="settings-list-group-item">
+            <label>
+              <span class="settings-form-label">${t("truck_capacity_label")}</span>
+              <input type="number" name="capacity" min="100" max="100000" step="1" inputmode="numeric" required />
+            </label>
+            <label>
+              <span class="settings-form-label">${t("truck_pallet_label")}</span>
+              <input type="number" name="pallet" min="0" max="5000" step="1" inputmode="numeric" required />
+            </label>
+            <label>
+              <span class="settings-form-label">${t("truck_hint_label")}</span>
+              <input type="number" name="hint" min="1" max="100" step="1" inputmode="numeric" required />
+            </label>
+            <p class="form-success" id="truck-success" role="status" hidden>${t("saved")}</p>
+            <button type="submit" class="btn btn-primary">${t("save")}</button>
+          </form>
+        </div>
+        <div class="card settings-list-group">
           ${settingsToggleRow({ icon: ICON.calendar, label: t("auto_route_plan_label"), value: "", id: "toggle-auto-route-plan", checked: true, color: "green", hintBtnId: "auto-route-plan-hint", hintTextId: "auto-route-plan-help-text" })}
           <p class="muted settings-hint-text" id="auto-route-plan-help-text" hidden>${t("auto_route_plan_help")}</p>
         </div>

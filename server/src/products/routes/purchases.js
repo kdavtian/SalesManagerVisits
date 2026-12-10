@@ -16,7 +16,7 @@ import { savePurchase, listPurchases, getPurchase, listSuppliers, getExcelInvoic
 import { parsePurchaseWorkbook } from "../purchaseExcel.js";
 import { listPriceAlerts, resolvePriceAlert, invoiceKey, PriceAlertError } from "../purchasePriceAlerts.js";
 import { buildPurchaseSuggestions } from "../purchaseSuggestionsData.js";
-import { supplierScorecard } from "../purchaseFollowUp.js";
+import { buildSupplierScorecard } from "../supplierScorecard.js";
 import { cleanDraft, listDrafts, saveDraft, deleteDraft, DraftError } from "../suggestionDrafts.js";
 
 export const purchasesRouter = Router();
@@ -208,9 +208,10 @@ purchasesRouter.post("/suppliers", async (req, res) => {
   res.status(201).json(rows[0]);
 });
 
-// The suppliers' scorecard of the last 12 months: on time, lead days, differences, price change (products/purchaseFollowUp.js).
-purchasesRouter.get("/scorecard", async (_req, res) => {
-  res.json(await supplierScorecard());
+// The supplier scorecard over a chosen period (?months=3..36, default 12): delivery, receiving, price, volume, lead advice
+// (products/supplierScorecard.js; owner 2026-12-10, idea 6)
+purchasesRouter.get("/scorecard", async (req, res) => {
+  res.json(await buildSupplierScorecard({ months: req.query.months }));
 });
 
 // Smart purchase suggestions (owner, 2026-11-25): what to order from each supplier, in whole steps, with stock now / after receiving and

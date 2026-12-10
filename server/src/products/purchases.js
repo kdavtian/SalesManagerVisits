@@ -13,7 +13,7 @@ const round2 = (n) => Math.round(Number(n) * 100) / 100;
 // a YYYY-MM-DD that is a real calendar day (2026-02-31 is a 400, not a database error)
 const isRealDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
 // a supplier's name as both sides write it: case and extra spaces ignored ("Sole  Trans " = "sole trans")
-const supplierKey = (name) => String(name ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+export const supplierKey = (name) => String(name ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 
 export class PurchaseError extends Error {
   constructor(message, extra = {}) {

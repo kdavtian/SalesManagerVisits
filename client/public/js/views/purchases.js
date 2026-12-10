@@ -14,11 +14,16 @@ import { sinceText } from "../purchaseNumbers.js";
 import { openPurchaseForm } from "./purchases/form.js";
 import { openImportSheet } from "./purchases/importSheet.js";
 import { openPriceAlertsSheet, priceAlertsHint, priceAlertsHtml, wirePriceAlerts } from "./purchases/priceAlerts.js";
+import { openScorecardSheet, scoreLineText, adviceHtml } from "./purchases/scorecardSheet.js";
 
 // "coming" (P5): the purchases Ordered / On the way; they are not yet bought stock, so the KPIs and supplier cards leave them out
 const STATUSES = ["", "coming", "match", "diff", "app_only", "excel_only"];
 const STATUS_LABEL = { "": "pu_st_all", coming: "pu_status_coming", match: "pu_st_match", diff: "pu_st_diff", app_only: "pu_st_app_only", excel_only: "pu_st_excel_only" };
 const isComing = (r) => r.flow && r.flow !== "arrived";
+// the company the goods come from: the supplier scorecard counts a transporter's invoices for the real supplier (owner 2026-12-10). The
+// supplier cards stay one per invoice supplier (owner 2026-12-10: keep the transporter's own card); its scorecard is the real supplier's.
+const realSupplier = (r) => String(r.goods_from || r.supplier || "—").replace(/\s+/g, " ").trim();
+const realKey = (r) => realSupplier(r).toLowerCase();
 const noOf = (no) => (String(no ?? "").trim() ? `№ ${escapeHtml(no)}` : `<span class="muted">№ —</span>`);
 // A supplier's name; a transporter's as the real supplier with "via" the transporter ("Castrol · via Sole Trans"; owner 2026-11-27,
 // Purchases plan C). Search and the supplier filter keep using the name on the invoice.
@@ -171,33 +176,25 @@ export function renderPurchases(root, navigate) {
     el.innerHTML = "";
   }
 
-  // the suppliers' scorecard of the last 12 months (server products/purchaseFollowUp.js): a line on each card, the whole card when one is picked
-  let scorecard = {};
+  // the supplier scorecard of the last 12 months (server products/supplierScorecard.js): a line on each card; a picked card shows the
+  // lead time advice and opens the whole scorecard (6 / 12 / 24 months)
+  let scorecard = null;
   let scorecardAsked = false;
-  const scoreKey = (k) => String(k ?? "").replace(/\s+/g, " ").trim().toLowerCase();
-  const pct = (n) => (n == null ? "—" : `${n}%`);
+  const scoreOf = (key) => scorecard?.suppliers?.[key] ?? null;
+  const toLeadSetting = () => (navigate ? navigate : (h) => (location.hash = h))("#/settings?section=demand");
   function scoreLine(sc) {
-    if (!sc || (!sc.tracked && sc.price_change_pct == null)) return "";
-    const bits = [];
-    if (sc.tracked) bits.push(`${t("pu_sc_on_time")} ${pct(sc.on_time_pct)}`, `${sc.avg_lead_days} ${t("ps_days")}`);
-    if (sc.price_change_pct != null) bits.push(`${t("pu_sc_price")} ${sc.price_change_pct > 0 ? "+" : ""}${sc.price_change_pct}%`);
-    return `<span class="pu-supplier-score">${escapeHtml(bits.join(" · "))}</span>`;
+    const text = scoreLineText(sc);
+    return text ? `<span class="pu-supplier-score">${escapeHtml(text)}</span>` : "";
   }
-  function scorePanel(name, sc) {
-    if (!sc) return `<div class="card pu-scorecard"><h3>${escapeHtml(name)}</h3><p class="muted">${t("pu_sc_none")}</p></div>`;
-    const row = (label, value, sub = "") => `<div class="pu-sc-row"><span class="muted">${label}</span><strong>${value}</strong>${sub ? `<span class="muted pu-sc-sub">${sub}</span>` : ""}</div>`;
-    return `<div class="card pu-scorecard"><h3>${escapeHtml(name)} · ${t("pu_sc_title")}</h3>
-      ${row(t("pu_sc_on_time"), pct(sc.on_time_pct), sc.tracked ? t("pu_sc_of").replace("{n}", sc.tracked) : t("pu_sc_no_dates"))}
-      ${row(t("pu_sc_lead"), sc.avg_lead_days == null ? "—" : `${sc.avg_lead_days} ${t("ps_days")}`)}
-      ${row(t("pu_sc_diff"), pct(sc.diff_pct), sc.received ? t("pu_sc_of").replace("{n}", sc.received) : "")}
-      ${row(t("pu_sc_price"), sc.price_change_pct == null ? "—" : `${sc.price_change_pct > 0 ? "+" : ""}${sc.price_change_pct}%`, sc.price_products ? t("pu_sc_products").replace("{n}", sc.price_products) : "")}
-      <p class="muted pu-sc-hint">${t("pu_sc_hint")}</p></div>`;
+  function scorePanel(g) {
+    const sc = scoreOf(g.realKey);
+    return `<div class="pu-scorecard">${adviceHtml(sc)}<button type="button" class="btn btn-block pu-sc-open" id="pu-sc-open">${icons.chart}<span>${escapeHtml(t("pu_sc_title"))}</span></button></div>`;
   }
   const bySupplier = (list) => {
     const map = new Map();
     for (const r of list) {
       const key = String(r.supplier || "—").toLowerCase();
-      const g = map.get(key) ?? { key, name: r.supplier || "—", goods_from: r.goods_from ?? null, usd: 0, liquid: 0, liters: 0, invoices: 0 };
+      const g = map.get(key) ?? { key, name: r.supplier || "—", goods_from: r.goods_from ?? null, real: realSupplier(r), realKey: realKey(r), usd: 0, liquid: 0, liters: 0, invoices: 0 };
       g.usd += r.usd;
       g.liquid += r.liquid_usd ?? r.usd;
       g.liters += r.liters;
@@ -255,13 +252,18 @@ export function renderPurchases(root, navigate) {
                 <span class="pu-supplier-usd">${usd0(g.usd)}</span>
                 <span class="pu-supplier-bar" aria-hidden="true"><i style="width:${Math.max(3, Math.round((g.usd / topUsd) * 100))}%"></i></span>
                 <span class="pu-supplier-meta muted">${Math.round((g.usd / topUsd) * 100)}% · ${liters(g.liters)}${g.liters > 0 ? ` · ${usd(g.liquid / g.liters)}/L` : ""}</span>
-                ${scoreLine(scorecard[scoreKey(g.key)])}
+                ${scoreLine(scoreOf(g.realKey))}
               </button>`
             )
             .join("")
         : "";
     const picked = supplier ? groups.find((g) => g.key === supplier) : null;
-    root.querySelector("#pu-scorecard").innerHTML = picked ? scorePanel(picked.name, scorecard[scoreKey(picked.key)]) : "";
+    const panel = root.querySelector("#pu-scorecard");
+    panel.innerHTML = picked ? scorePanel(picked) : "";
+    panel.querySelector("[data-sc-setting]")?.addEventListener("click", toLeadSetting);
+    panel.querySelector("#pu-sc-open")?.addEventListener("click", () =>
+      openScorecardSheet({ key: picked.realKey, name: picked.real, via: scoreOf(picked.realKey)?.via ?? [], data: scorecard, onSetting: toLeadSetting })
+    );
     root.querySelectorAll("[data-supplier]").forEach((b) =>
       b.addEventListener("click", () => {
         supplier = supplier === b.dataset.supplier ? "" : b.dataset.supplier;
@@ -354,7 +356,7 @@ export function renderPurchases(root, navigate) {
         api
           .getSupplierScorecard()
           .then((sc) => {
-            scorecard = sc ?? {};
+            scorecard = sc ?? null;
             if (root.isConnected) paint();
           })
           .catch(() => {
