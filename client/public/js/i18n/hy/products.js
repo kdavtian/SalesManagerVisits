@@ -292,6 +292,7 @@ export const hyProducts = {
     ps_truck_filled: "Ավելացվեց {n} ապրանքի՝ +{kg}։ Բեռնատարը լցված է {pct}%-ով։",
     ps_truck_nothing: "Այլևս ոչինչ չի տեղավորվում. վաճառվող յուրաքանչյուր ապրանք կլինի չափից շատ, կամ նրա քայլը չի տեղավորվում մնացած տեղում։",
     ps_truck_estimated: "Քաշը գնահատված է՝ լիտր × 0.9 կգ (Excel-ում Pack Netto kg / Items per Pack չկա), պատվիրված ապրանքներ՝ {n}։",
+    ps_truck_no_weight: "Առանց քաշի (Excel-ում քաշ և չափ չկա), հաշվի չեն առնված՝ {n}։",
     ps_x_weight: "Քաշ, կգ",
     ps_budget_on: "Բյուջե {budget} · ծախս {spent}",
     ps_budget_label: "Այս պատվերի բյուջեն, $",

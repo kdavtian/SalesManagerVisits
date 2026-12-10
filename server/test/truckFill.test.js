@@ -55,3 +55,9 @@ test("fillTruck: a product is never pushed past 2 x the cover days; nothing fits
   const none = fillTruck([{ id: 1, order: 0, step: 60, kg: 0.9, daily: 2, afterPieces: 0 }], { capacityKg: 0, coverDays: 45 });
   assert.equal(none.added.size, 0, "no capacity: no fill");
 });
+
+test("truckLoad: the hint follows the rounded percent shown; fillTruck counts the weight of rows it may not fill", () => {
+  assert.equal(truckLoad(15920, { capacityKg: 20000, hintBelowPct: 80 }).hint, false, "79.6 % shows as 80 %: no hint at 80");
+  const r = fillTruck([{ id: 1, order: 0, step: 1, kg: 100, daily: 10, afterPieces: 0 }], { capacityKg: 1000, coverDays: 45, otherKg: 700 });
+  assert.equal(r.orders.get(1), 3, "only 300 kg left beside the 700 kg of hidden rows");
+});

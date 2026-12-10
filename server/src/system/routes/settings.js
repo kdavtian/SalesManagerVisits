@@ -225,8 +225,10 @@ settingsRouter.patch("/", requireAdmin, async (req, res) => {
       return res.status(400).json({ error: "truck_fill_enabled must be a boolean" });
     }
     const whole = (key, [min, max]) => {
-      if (b[key] === undefined) return { value: null };
-      const n = Number(b[key]);
+      if (b[key] === undefined || b[key] === null) return { value: null };
+      // a number or a number written as text; never true / "" (which Number() would read as 1 / 0; review 2026-12-10)
+      const raw = b[key];
+      const n = typeof raw === "number" || (typeof raw === "string" && raw.trim() !== "") ? Number(raw) : NaN;
       return Number.isInteger(n) && n >= min && n <= max ? { value: n } : { error: `${key} must be a whole number between ${min} and ${max}` };
     };
     const capacity = whole("truck_capacity_kg", TRUCK_CAPACITY_RANGE);

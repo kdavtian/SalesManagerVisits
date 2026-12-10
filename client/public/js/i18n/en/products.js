@@ -292,6 +292,7 @@ export const enProducts = {
     ps_truck_filled: "Added to {n} products: +{kg}. The truck is {pct}% full.",
     ps_truck_nothing: "Nothing more fits: every product that sells would be too much, or its step does not fit the room left.",
     ps_truck_estimated: "Weight estimated as litres × 0.9 kg (no Pack Netto kg / Items per Pack in the Excel), ordered products: {n}.",
+    ps_truck_no_weight: "No weight (no Excel weight and no size), not counted: {n}.",
     ps_x_weight: "Weight, kg",
     ps_budget_on: "Budget {budget} · used {spent}",
     ps_budget_label: "Budget for this order, $",

@@ -250,7 +250,8 @@ export function truckLoad(kg, { capacityKg, palletKg = null, hintBelowPct = 80 }
   const inLast = w - (trucks - 1) * cap;
   const pct = Math.round((inLast / cap) * 100);
   const roomKg = Math.max(0, trucks * cap - w);
-  return { kg: w, trucks, pct, roomKg, pallets, hint: w > 0 && (inLast / cap) * 100 < Number(hintBelowPct) };
+  // the rounded percent the card shows decides the hint ("80 %" never offers more room at an 80 % threshold; review 2026-12-10)
+  return { kg: w, trucks, pct, roomKg, pallets, hint: w > 0 && pct < Number(hintBelowPct) };
 }
 
 /**
@@ -259,9 +260,10 @@ export function truckLoad(kg, { capacityKg, palletKg = null, hintBelowPct = 80 }
  * products instead of piled on one. A product is skipped when its step does not fit the room left, when it does not sell (no daily sales)
  * or has no weight, and when one more step would make it "too much" (lasting over TOO_MUCH_COVERS × cover days after receiving).
  * lines: [{ id, order, step, kg (a piece), daily, afterPieces (stock after receiving at the current order, may be < 0 while orders are owed) }]
- * Returns { orders: Map(id -> pieces), added: Map(id -> pieces added), kg (the order's weight after filling) }.
+ * opts.otherKg = the weight of the order's other lines (on the truck, not filled). Returns { orders: Map(id -> pieces), added: Map(id ->
+ * pieces added), kg (the order's weight after filling) }.
  */
-export function fillTruck(lines, { capacityKg, coverDays }) {
+export function fillTruck(lines, { capacityKg, coverDays, otherKg = 0 }) {
   const cap = Number(capacityKg) > 0 ? Number(capacityKg) : 0;
   const cover = Math.max(0, Number(coverDays) || 0);
   const state = lines.map((l) => ({
@@ -273,7 +275,8 @@ export function fillTruck(lines, { capacityKg, coverDays }) {
     after: Number(l.afterPieces) || 0,
     added: 0,
   }));
-  let kg = state.reduce((a, s) => a + s.order * s.kg, 0);
+  // otherKg: the weight of the order's lines that may not be filled (hidden rows): on the truck, but never given more
+  let kg = Math.max(0, Number(otherKg) || 0) + state.reduce((a, s) => a + s.order * s.kg, 0);
   const orders = new Map(state.map((s) => [s.id, s.order]));
   const added = new Map();
   if (!cap) return { orders, added, kg };

@@ -249,7 +249,7 @@ test("suggestions: weight per piece and per supplier; the truck settings", async
   // the settings: admin only, validated, read back by GET /settings and the suggestions
   const body = { truck_fill_enabled: false, truck_capacity_kg: 9280, truck_pallet_kg: 0, truck_hint_below_pct: 90 };
   assert.equal((await apiRequest("/api/settings", { method: "PATCH", cookie: cookies.sales_manager, body })).status, 403);
-  for (const bad of [{ truck_capacity_kg: 50 }, { truck_capacity_kg: 1.5 }, { truck_pallet_kg: -1 }, { truck_hint_below_pct: 0 }, { truck_fill_enabled: "yes" }]) {
+  for (const bad of [{ truck_capacity_kg: 50 }, { truck_capacity_kg: 1.5 }, { truck_pallet_kg: -1 }, { truck_hint_below_pct: 0 }, { truck_fill_enabled: "yes" }, { truck_hint_below_pct: true }, { truck_pallet_kg: "" }]) {
     assert.equal((await apiRequest("/api/settings", { method: "PATCH", cookie: cookies.admin, body: bad })).status, 400, JSON.stringify(bad));
   }
   try {
