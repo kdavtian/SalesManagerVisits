@@ -129,6 +129,8 @@ export async function buildSupplierScorecard({ months = SCORECARD_MONTHS.default
   ]);
 
   const out = {};
+  // every section keyed the same way in JavaScript (the real supplier's name; Postgres lower() may differ from it for Armenian
+  // capitals under some database locales -- review 2026-12-10)
   const card = (rk, name) =>
     (out[rk] ??= {
       key: rk,
@@ -144,7 +146,7 @@ export async function buildSupplierScorecard({ months = SCORECARD_MONTHS.default
     });
 
   for (const r of delivery) {
-    const c = card(r.rk, r.name);
+    const c = card(supplierKey(r.name), r.name);
     Object.assign(c, {
       deliveries: r.deliveries,
       median_lead_days: round(r.median_lead),
@@ -159,7 +161,7 @@ export async function buildSupplierScorecard({ months = SCORECARD_MONTHS.default
     });
   }
   for (const r of receiving) {
-    const c = card(r.rk, r.name);
+    const c = card(supplierKey(r.name), r.name);
     Object.assign(c, {
       received: r.received,
       diff_pct: pct(r.differing, r.received),
@@ -177,8 +179,9 @@ export async function buildSupplierScorecard({ months = SCORECARD_MONTHS.default
   }
   const perSupplier = new Map();
   for (const r of prices) {
-    if (!perSupplier.has(r.rk)) perSupplier.set(r.rk, { name: r.name, list: [] });
-    perSupplier.get(r.rk).list.push(r);
+    const k = supplierKey(r.name);
+    if (!perSupplier.has(k)) perSupplier.set(k, { name: r.name, list: [] });
+    perSupplier.get(k).list.push(r);
   }
   for (const [rk, { name, list }] of perSupplier) {
     const c = card(rk, name);

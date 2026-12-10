@@ -25,7 +25,7 @@ const realSupplier = (r) => String(r.goods_from || r.supplier || "—").replace(
 const realKey = (r) => realSupplier(r).toLowerCase();
 const noOf = (no) => (String(no ?? "").trim() ? `№ ${escapeHtml(no)}` : `<span class="muted">№ —</span>`);
 // A supplier's name; a transporter's as the real supplier with "via" the transporter ("Castrol · via Sole Trans"; owner 2026-11-27,
-// Purchases plan C). Search and the supplier filter keep using the name on the invoice.
+// Purchases plan C). Search finds the invoice's own name too; the supplier cards and their filter go by the real supplier (realKey).
 function supplierHtml(name, goodsFrom) {
   const own = String(name || "").trim() || "—";
   if (!goodsFrom || goodsFrom.toLowerCase() === own.toLowerCase()) return escapeHtml(own);
