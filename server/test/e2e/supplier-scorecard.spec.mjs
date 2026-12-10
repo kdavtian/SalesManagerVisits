@@ -11,7 +11,9 @@ const OTHER = `Liqui Moly E2E ${stamp}`;
 const supplierIds = [];
 const products = [];
 
-const ago = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+// Yerevan's calendar day (UTC+4, no summer time), as the scorecard counts: with the UTC day these dates were a day off from 20:00 to
+// 24:00 UTC and the test failed in those hours (2026-12-10)
+const ago = (n) => new Date(Date.now() + 4 * 3600000 - n * 86400000).toISOString().slice(0, 10);
 async function seed() {
   for (const [name, goodsFrom] of [[REAL, null], [CARRIER, REAL], [OTHER, null]]) {
     const { rows: [s] } = await pool.query("INSERT INTO suppliers (name, goods_from) VALUES ($1, $2) RETURNING id", [name, goodsFrom]);

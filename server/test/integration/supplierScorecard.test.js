@@ -31,7 +31,9 @@ async function supplier(name, goodsFrom = null) {
   supplierIds.push(s.id);
   return s.id;
 }
-const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+// Yerevan's calendar day (UTC+4, no summer time), as the scorecard counts: with the UTC day these dates were a day off from 20:00 to
+// 24:00 UTC and the test failed in those hours (2026-12-10)
+const daysAgo = (n) => new Date(Date.now() + 4 * 3600000 - n * 86400000).toISOString().slice(0, 10);
 let invoiceCounter = 0;
 // an invoice entered `entered` days ago and received `arrived` days ago (null = not yet), with its lines [{ product, qty, cost, received }]
 async function invoice(sid, { status = "arrived", entered = 0, arrived = null, expected = null, invoiceAgo = entered, lines = [] }) {
@@ -40,7 +42,7 @@ async function invoice(sid, { status = "arrived", entered = 0, arrived = null, e
   const { rows: [i] } = await pool.query(
     `INSERT INTO purchase_invoices (invoice_no, invoice_date, supplier_id, usd_rate, status, expected_date, arrived_at, created_at)
      VALUES ($1, CURRENT_DATE - $2::int, $3, 400, $4, $5::date, CASE WHEN $6::int IS NULL THEN NULL ELSE now() - make_interval(days => $6::int) END,
-             now() - make_interval(days => $7::int)) RETURNING id`,
+             now() - make_interval(days => $7::int)) RETURNING id, invoice_date::text AS date`,
     [no, invoiceAgo, sid, status, expected, arrived, entered]
   );
   for (const l of lines) {
@@ -48,7 +50,7 @@ async function invoice(sid, { status = "arrived", entered = 0, arrived = null, e
       i.id, l.product?.id ?? null, l.product?.name ?? "x", l.qty, l.cost ?? 1, l.received ?? null, l.size ?? null,
     ]);
   }
-  return { id: i.id, no, date: daysAgo(invoiceAgo) };
+  return { id: i.id, no, date: i.date }; // the date the database stored, whatever the hour
 }
 const scorecard = async (q = "") => {
   const res = await apiRequest(`/api/purchases/scorecard${q}`, { cookie: cookies.admin });
