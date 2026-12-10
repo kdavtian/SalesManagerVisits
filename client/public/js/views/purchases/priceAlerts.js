@@ -90,6 +90,7 @@ export function wirePriceAlerts(container, alerts, onChanged) {
         const updated = await call();
         Object.assign(a, updated);
         card.outerHTML = cardHtml(a);
+        window.dispatchEvent(new Event("purchase-prices-changed")); // the Home tile's count follows (badges.js)
         onChanged?.(a);
       } catch (err) {
         if (err?.body?.silver_now_amd !== undefined) a.silver_now_amd = err.body.silver_now_amd;

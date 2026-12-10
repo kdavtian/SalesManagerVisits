@@ -121,4 +121,5 @@ test("badges: one request; a rep gets only the counts it may see", async () => {
   assert.equal(r.data.editRequests, 0);
   assert.equal(r.data.unrecorded, 0);
   assert.equal(r.data.warehouse, 0);
+  assert.equal(r.data.purchasePrices, 0, "supplier price changes: Purchases roles only");
 });
