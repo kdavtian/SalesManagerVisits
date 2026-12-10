@@ -255,13 +255,14 @@ warehouseRouter.get("/inventory", async (req, res) => {
   // outliers damped, lumpy sales by Croston, safety stock and reorder point, stock already promised to open orders left out
   // Owner, 2026-11-23: the list shows FREE stock (appStock.js freeStockSql: what can still be sold), the Excel number beside it. The days-left
   // model starts from the same free stock and, being planning, also leaves out what submitted orders already want.
-  const [{ weekly }, demandSettings] = await Promise.all([loadDemandInputs(pool, today), getDemandSettings(pool)]);
+  const [{ weekly, stockout }, demandSettings] = await Promise.all([loadDemandInputs(pool, today), getDemandSettings(pool)]);
   for (const row of rows) {
     row.available_qty = row.stock_qty == null ? null : Number(row.stock_qty) - row.held_qty + row.back_on_shelf_qty;
     const forecast = computeDemandForecast({
       leadTimeDays: demandSettings.leadTimeDays,
       serviceZ: demandSettings.serviceZ, reviewDays: demandSettings.coverDays,
       weeklyQty: weekly.get(row.erp_product_id) ?? [],
+      stockoutWeeks: stockout.get(row.erp_product_id) ?? null, // out-of-stock weeks are not weeks of no demand (demandModel.js rule 8)
       stockQty: row.available_qty,
       reservedQty: row.submitted_qty,
       lastSaleDate: row.last_sale_date,
@@ -323,7 +324,7 @@ warehouseRouter.get("/reorder-suggestions", async (req, res) => {
     // free stock (appStock.js: Excel − held + back on the shelf) + what is ordered / on the way; submitted orders wanted on top (planning)
     const free = (Number(row.stock_qty) || 0) - row.held_qty + row.back_on_shelf_qty;
     const stockWithComing = free + coming;
-    const forecast = computeDemandForecast({ leadTimeDays: demandSettings.leadTimeDays, serviceZ: demandSettings.serviceZ, reviewDays: demandSettings.coverDays, weeklyQty: demand.weekly.get(row.erp_product_id) ?? [], stockQty: stockWithComing, reservedQty: row.submitted_qty, lastSaleDate: row.last_sale_date, createdAt: row.created_at, today });
+    const forecast = computeDemandForecast({ leadTimeDays: demandSettings.leadTimeDays, serviceZ: demandSettings.serviceZ, reviewDays: demandSettings.coverDays, weeklyQty: demand.weekly.get(row.erp_product_id) ?? [], stockQty: stockWithComing, reservedQty: row.submitted_qty, lastSaleDate: row.last_sale_date, createdAt: row.created_at, today, stockoutWeeks: demand.stockout.get(row.erp_product_id) ?? null, outNow: free <= 0 });
     // out / critical / low only; how much: the purchase suggestions' own calculation (shared/purchaseSuggestion.js purchaseLine: what must
     // last the cover days after the arrival, the goods on the way joining the shelf on their expected day, empty days lost)
     if (!["out", "critical", "low"].includes(forecast.status)) continue;
@@ -331,7 +332,9 @@ warehouseRouter.get("/reorder-suggestions", async (req, res) => {
     if (!(daily > 0)) continue;
     const line = purchaseLine({ stockNow: free, comingLots: lots, wanted: row.submitted_qty, daily, leadTimeDays: demandSettings.leadTimeDays, coverDays: demandSettings.coverDays, safetyStock: forecast.safetyStock ?? 0, stepPieces: packRule(row).stepPieces, trend: forecast.trend });
     if (!(line.need > 0)) continue;
-    const suggestion = { urgency: forecast.status, suggested_qty: line.need, daily_demand: daily, days_of_stock: forecast.daysOfStock };
+    // days_now = the free stock alone; days_with_coming = with the goods on the way (null when nothing is coming). days_of_stock (the
+    // model's number: with the goods on the way, submitted orders left out) stays for phones still on the older app.
+    const suggestion = { urgency: forecast.status, suggested_qty: line.need, daily_demand: daily, days_of_stock: forecast.daysOfStock, days_now: line.days_now, days_with_coming: line.days_with_coming };
     // what is really bought: whole steps of packs, rounded the way the smart suggestions round (one step less when it still covers the cover
     // days or sales are falling; owner 2026-11-26), so To order and Smart suggestions agree; the pure need stays as need_qty
     const packs = roundToPacks(line.suggested, row);

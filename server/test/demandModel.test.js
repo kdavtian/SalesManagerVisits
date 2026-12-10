@@ -114,3 +114,109 @@ test("out of stock still carries its demand; a dead or never-sold one does not",
   assert.equal(computeDemandForecast({ today, lastSaleDate: "2026-01-01", createdAt: "2025-01-01", weeklyQty: [], stockQty: 0 }).dailyDemand, 0);
   assert.equal(computeDemandForecast({ today, lastSaleDate: null, createdAt: "2025-01-01", weeklyQty: [], stockQty: 0 }).dailyDemand, null);
 });
+
+// ---- Out-of-stock weeks are not weeks of no demand (owner, 2026-12-10; demandModel.js rule 8)
+const { stockoutMask, bucketStockoutWeeks } = await import("../src/products/demandModel.js");
+
+test("stock-outs: sold 10 a week, out for 6 weeks, back now: demand stays about 10 a week (was about 6)", () => {
+  const weekly = steady(10);
+  for (let w = 1; w <= 6; w++) weekly[w] = 0; // newest week sells again, the 6 before it were empty shelves
+  const known = Array(MODEL.weeks).fill(null);
+  for (let w = 1; w <= 6; w++) known[w] = true;
+  const before = computeDemandForecast({ ...base, weeklyQty: weekly, stockQty: 100 });
+  const after = computeDemandForecast({ ...base, weeklyQty: weekly, stockQty: 100, stockoutWeeks: known });
+  assert.ok(before.dailyDemand * 7 < 7.5, `without the history the empty weeks read as no demand: ${before.dailyDemand * 7}`);
+  assert.ok(Math.abs(after.dailyDemand * 7 - 10) < 1e-9, `with it: ${after.dailyDemand * 7}`);
+  assert.equal(after.stockoutWeeks, 6);
+  assert.equal(after.stockoutGuessed, 0);
+  assert.equal(after.trend, "flat", "the trend does not read the empty weeks as falling sales");
+  assert.equal(before.stockoutWeeks, 0);
+});
+
+test("stock-outs: out now with no sale since (no history): the trailing weeks are estimated as out of stock, at most 8", () => {
+  const weekly = steady(10);
+  for (let w = 0; w < 5; w++) weekly[w] = 0;
+  const f = computeDemandForecast({ ...base, weeklyQty: weekly, stockQty: 0 });
+  assert.equal(f.status, "out");
+  assert.ok(Math.abs(f.dailyDemand * 7 - 10) < 1e-9, `${f.dailyDemand * 7}`);
+  assert.equal(f.stockoutWeeks, 5);
+  assert.equal(f.stockoutGuessed, 5);
+  // the same history with stock on the shelf is NOT guessed: the zero weeks are real
+  const inStock = computeDemandForecast({ ...base, weeklyQty: weekly, stockQty: 50 });
+  assert.equal(inStock.stockoutWeeks, 0);
+  assert.ok(inStock.dailyDemand * 7 < 7);
+  // stock that is only "on the way": the caller says the shelf is empty now
+  const coming = computeDemandForecast({ ...base, weeklyQty: weekly, stockQty: 60, outNow: true });
+  assert.equal(coming.stockoutWeeks, 5);
+  // 12 trailing weeks without a sale: only the newest 8 are taken, the 4 before them stay weeks of no demand
+  const long = steady(10);
+  for (let w = 0; w < 12; w++) long[w] = 0;
+  const g = computeDemandForecast({ ...base, weeklyQty: long, stockQty: 0 });
+  assert.equal(g.stockoutWeeks, 8);
+  assert.ok(g.dailyDemand * 7 < 10 && g.dailyDemand * 7 > 0);
+});
+
+test("stock-outs: a week the history knows was in stock is never guessed, and ends the run", () => {
+  const weekly = steady(10);
+  for (let w = 0; w < 5; w++) weekly[w] = 0;
+  const known = Array(MODEL.weeks).fill(null);
+  known[2] = false; // recorded: stock was on the shelf that week, and nothing sold
+  const { mask, guessed } = stockoutMask(weekly, known, true);
+  assert.deepEqual(mask.slice(0, 6), [false, false, false, false, false, false], "weeks 3-4 did not sell either: not 2 selling weeks before the run");
+  assert.equal(guessed, 0);
+});
+
+test("stock-outs: a dead product still reads dead, a slow one slow, a new one new", () => {
+  const known = Array(MODEL.weeks).fill(true);
+  assert.equal(computeDemandForecast({ ...base, weeklyQty: [], stockQty: 30, lastSaleDate: "2026-01-01", stockoutWeeks: known }).status, "dead");
+  assert.equal(computeDemandForecast({ ...base, weeklyQty: [], stockQty: 30, lastSaleDate: null, stockoutWeeks: known }).status, "dead");
+  assert.equal(computeDemandForecast({ ...base, weeklyQty: [], stockQty: 30, lastSaleDate: "2026-06-01", stockoutWeeks: known }).status, "slow");
+  assert.equal(computeDemandForecast({ ...base, weeklyQty: [], stockQty: 30, lastSaleDate: null, createdAt: "2026-10-20" }).status, "new");
+  // out of stock with one old sale: not 2 selling weeks before the run, so nothing is guessed and one sale is not a steady demand
+  const one = Array(MODEL.weeks).fill(0);
+  one[9] = 12;
+  const f = computeDemandForecast({ ...base, weeklyQty: one, stockQty: 0, lastSaleDate: "2026-09-01" });
+  assert.equal(f.stockoutWeeks, 0);
+  assert.equal(f.method, "croston");
+});
+
+test("stock-outs: an intermittent product in stock is unaffected, with or without an (in stock) history", () => {
+  const lumpy = Array(MODEL.weeks).fill(0);
+  for (let w = 2; w < MODEL.weeks; w += 4) lumpy[w] = 12;
+  const plain = computeDemandForecast({ ...base, weeklyQty: lumpy, stockQty: 80 });
+  const withHistory = computeDemandForecast({ ...base, weeklyQty: lumpy, stockQty: 80, stockoutWeeks: Array(MODEL.weeks).fill(false) });
+  assert.equal(plain.method, "croston");
+  assert.deepEqual(withHistory, plain);
+  // and out of stock now: its 2 newest empty weeks are its normal gap (it sold in 1 of the 4 weeks before), not guessed
+  const out = computeDemandForecast({ ...base, weeklyQty: lumpy, stockQty: 0 });
+  assert.equal(out.stockoutWeeks, 0);
+  assert.ok(Math.abs(out.dailyDemand - plain.dailyDemand) < 1e-12);
+});
+
+test("stock-outs: never too little data -- fewer than 4 usable weeks, or none with a sale, leaves nothing out", () => {
+  const weekly = steady(10);
+  const known = Array(MODEL.weeks).fill(true);
+  known[0] = known[1] = known[2] = false; // only 3 weeks in stock
+  const f = computeDemandForecast({ ...base, weeklyQty: weekly, stockQty: 100, stockoutWeeks: known });
+  assert.equal(f.stockoutWeeks, 0);
+  assert.ok(Math.abs(f.dailyDemand * 7 - 10) < 1e-9);
+  // a week that sold but was out of stock on most days is left out too (its sales are cut-off demand)
+  const cut = steady(10);
+  cut[1] = 2;
+  const k2 = Array(MODEL.weeks).fill(false);
+  k2[1] = true;
+  const g = computeDemandForecast({ ...base, weeklyQty: cut, stockQty: 100, stockoutWeeks: k2 });
+  assert.equal(g.stockoutWeeks, 1);
+  assert.ok(Math.abs(g.dailyDemand * 7 - 10) < 1e-9);
+});
+
+test("stock-outs: the recorded history says out of stock from 4 empty days of a week; under 4 recorded days it does not know", () => {
+  const m = bucketStockoutWeeks([
+    { product_id: "P", wk: 0, days: 7, out_days: 4 },
+    { product_id: "P", wk: 1, days: 7, out_days: 3 },
+    { product_id: "P", wk: 2, days: 3, out_days: 3 },
+    { product_id: "P", wk: 3, days: 5, out_days: 5 },
+    { product_id: "P", wk: 26, days: 7, out_days: 7 },
+  ]).get("P");
+  assert.deepEqual(m.slice(0, 5), [true, false, null, true, null]);
+});

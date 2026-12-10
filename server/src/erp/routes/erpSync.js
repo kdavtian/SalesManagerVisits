@@ -27,6 +27,7 @@ import { applyCashLedger } from "../../money/cashflow.js";
 import { snapshotTierPrices, logTierPriceChanges } from "../../products/priceSyncLog.js";
 import { applyLandingCosts, applyExcelRetail, getLandingSettings } from "../../products/landingCalc.js";
 import { syncProductsAndWholesaleCustomersToPlatform } from "../platformSync.js";
+import { recordStockDay } from "../../products/stockHistory.js";
 import { pendingBoardPost, markBoardPosted } from "../../money/payments2/board.js";
 import {
   transformErpCustomers,
@@ -547,6 +548,9 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
         );
       }
     }
+
+    // today's row of the stock history (products/stockHistory.js; demandModel.js rule 8: out-of-stock weeks are not weeks of no demand)
+    if (products !== undefined) await optionalSyncStep(client, "record stock history", () => recordStockDay(client), syncWarnings);
 
     await client.query("COMMIT");
   } catch (err) {

@@ -18,6 +18,18 @@
 //     stock the next customer can have.
 //  7. Status from the reorder point, not from a fixed day count: critical = free stock is at or under the reorder point (order now),
 //     low = it will reach it within the review period, ok = further away.
+//  8. Out-of-stock weeks are not weeks of "no demand" (owner, 2026-12-10). A week the product could not be sold says nothing about how much
+//     customers wanted, so it is LEFT OUT of the series (not counted as 0) for the weighted mean, Croston, the variability and the trend.
+//     Which weeks:
+//       a) recorded: the stock history (products/stockHistory.js, one row per product per day since 2026-12) shows the free stock at or
+//          under 0 on at least MODEL.stockoutMinDays (4) days of the week. A week with 4+ recorded days and fewer than 4 of them empty is
+//          KNOWN to be in stock; a week with fewer than 4 recorded days is unknown.
+//       b) estimated, only for weeks the history does not know and only at the newest end: when the product is out of stock NOW, the
+//          unbroken run of weeks without a sale that ends today is taken as out of stock -- at most MODEL.stockoutGuessMaxWeeks (8) weeks,
+//          and only when it sold in at least 2 of the 4 weeks just before the run (a product that was selling and then stopped the moment
+//          the shelf emptied). Nothing else is ever guessed.
+//     Never too little data: when fewer than MODEL.minUsableWeeks (4) weeks would remain, or none of them has a sale, nothing is left out
+//     (the model behaves as before). Dead / slow / new are decided before this step and do not change.
 
 export const MODEL = Object.freeze({
   weeks: 26,
@@ -33,6 +45,10 @@ export const MODEL = Object.freeze({
   newProductGraceDays: 60,
   trendUp: 1.15,
   trendDown: 0.85,
+  stockoutMinDays: 4, // a week is "out of stock" when the recorded free stock was <= 0 on at least this many of its days
+  stockoutGuessMaxWeeks: 8, // without history: at most this many newest no-sale weeks are taken as out of stock (product out now)
+  stockoutGuessSoldBefore: 2, // ... and only when at least this many of the 4 weeks before that run had a sale
+  minUsableWeeks: 4, // fewer usable weeks than this after leaving the out-of-stock weeks out -> nothing is left out
 });
 
 const DAY = 86400000;
@@ -97,13 +113,41 @@ function crostonWeekly(series) {
 }
 
 /**
+ * Which weeks of `raw` (newest first) are left out as out of stock (rule 8 above). known[i]: true = recorded out of stock, false = recorded
+ * in stock, null / undefined = no history. Returns { mask: boolean[], guessed: how many of them are the estimate, not the record }.
+ */
+export function stockoutMask(raw, known, outNow) {
+  const state = (i) => (Array.isArray(known) ? known[i] ?? null : null);
+  const mask = raw.map((_, i) => state(i) === true);
+  let guessed = 0;
+  if (outNow) {
+    let run = 0;
+    while (run < raw.length && raw[run] === 0 && state(run) !== false) run += 1;
+    const soldBefore = raw.slice(run, run + 4).filter((x) => x > 0).length;
+    if (run > 0 && soldBefore >= MODEL.stockoutGuessSoldBefore) {
+      for (let i = 0; i < Math.min(run, MODEL.stockoutGuessMaxWeeks); i++) {
+        if (!mask[i]) {
+          mask[i] = true;
+          guessed += 1;
+        }
+      }
+    }
+  }
+  return { mask, guessed };
+}
+
+/**
  * input: { weeklyQty: number[] newest first, stockQty, reservedQty = 0, lastSaleDate, createdAt, today, leadTimeDays, serviceZ }
  *   leadTimeDays / serviceZ: the admin's settings (demandSettings.js); without them the model's own 45 days and z = 1.65
- * Returns { status, dailyDemand, daysOfStock, trend, method, safetyStock, reorderPoint, freeStock, daysToReorder, variability }
+ *   stockoutWeeks: per week, newest first: true = recorded out of stock, false = recorded in stock, null = unknown (demandInputs.js)
+ *   outNow: the FREE stock is at or under 0 today (for the estimate of rule 8b); without it, stockQty <= 0. A caller whose stockQty
+ *     includes goods on the way (purchase suggestions, To order) must pass it.
+ * Returns { status, dailyDemand, daysOfStock, trend, method, safetyStock, reorderPoint, freeStock, daysToReorder, variability,
+ *   stockoutWeeks (weeks left out as out of stock), stockoutGuessed (how many of them are estimated, not recorded) }
  *   status: 'unknown' | 'out' | 'new' | 'dead' | 'slow' | 'critical' | 'low' | 'ok'  (the same words the old model used)
  */
-export function computeDemandForecast({ weeklyQty = [], stockQty, reservedQty = 0, lastSaleDate = null, createdAt = null, today, leadTimeDays = MODEL.leadTimeDays, serviceZ = MODEL.serviceZ, reviewDays = MODEL.reviewDays }) {
-  const none = { dailyDemand: null, daysOfStock: null, trend: null, method: null, safetyStock: null, reorderPoint: null, freeStock: null, daysToReorder: null, variability: null };
+export function computeDemandForecast({ weeklyQty = [], stockQty, reservedQty = 0, lastSaleDate = null, createdAt = null, today, leadTimeDays = MODEL.leadTimeDays, serviceZ = MODEL.serviceZ, reviewDays = MODEL.reviewDays, stockoutWeeks = null, outNow = null }) {
+  const none = { dailyDemand: null, daysOfStock: null, trend: null, method: null, safetyStock: null, reorderPoint: null, freeStock: null, daysToReorder: null, variability: null, stockoutWeeks: 0, stockoutGuessed: 0 };
   if (stockQty == null) return { status: "unknown", ...none };
   const stock = Number(stockQty);
   // Out of stock still gets its demand from the sales history (review 2026-11-23): To order needs it to size the purchase. It used to stop here
@@ -126,7 +170,18 @@ export function computeDemandForecast({ weeklyQty = [], stockQty, reservedQty = 
   let oldestSale = series.length - 1;
   while (oldestSale > 0 && series[oldestSale] === 0) oldestSale -= 1;
   const window = Math.max(MODEL.minWindowWeeks, oldestSale + 1);
-  const clean = winsorize(series.slice(0, window));
+  // rule 8: the out-of-stock weeks are left out of the series (not zeros) -- unless too little would remain
+  const raw = series.slice(0, window);
+  const { mask, guessed } = stockoutMask(raw, stockoutWeeks, outNow ?? out);
+  let usable = raw.filter((_, i) => !mask[i]);
+  let skipped = raw.length - usable.length;
+  let skippedGuessed = guessed;
+  if (usable.length < MODEL.minUsableWeeks || !usable.some((x) => x > 0)) {
+    usable = raw;
+    skipped = 0;
+    skippedGuessed = 0;
+  }
+  const clean = winsorize(usable);
   const zeroShare = clean.filter((x) => x === 0).length / clean.length;
   const intermittent = zeroShare > MODEL.intermittentShare;
   const { mean, sd } = weightedStats(clean);
@@ -159,7 +214,7 @@ export function computeDemandForecast({ weeklyQty = [], stockQty, reservedQty = 
   else if (freeStock <= dailyDemand * (leadTimeDays + reviewDays) + safetyStock) status = "low"; // reviewDays: the cover-days setting (migration 224)
   else status = "ok";
 
-  return { status, dailyDemand, daysOfStock, trend, method: intermittent ? "croston" : "ewma", safetyStock, reorderPoint, freeStock, daysToReorder, variability };
+  return { status, dailyDemand, daysOfStock, trend, method: intermittent ? "croston" : "ewma", safetyStock, reorderPoint, freeStock, daysToReorder, variability, stockoutWeeks: skipped, stockoutGuessed: skippedGuessed };
 }
 
 // Weekly buckets (newest first) from [{ product_id, wk, qty }] rows, wk = whole weeks before today (0 = the last 7 days).
@@ -170,6 +225,19 @@ export function bucketWeeks(rows) {
     if (!Number.isInteger(wk) || wk < 0 || wk >= MODEL.weeks) continue;
     if (!byProduct.has(r.product_id)) byProduct.set(r.product_id, Array(MODEL.weeks).fill(0));
     byProduct.get(r.product_id)[wk] += Number(r.qty) || 0;
+  }
+  return byProduct;
+}
+
+// Out-of-stock weeks (newest first; true / false / null, rule 8a) from [{ product_id, wk, days, out_days }] rows of the stock history.
+export function bucketStockoutWeeks(rows) {
+  const byProduct = new Map();
+  for (const r of rows) {
+    const wk = Number(r.wk);
+    if (!Number.isInteger(wk) || wk < 0 || wk >= MODEL.weeks) continue;
+    if (!byProduct.has(r.product_id)) byProduct.set(r.product_id, Array(MODEL.weeks).fill(null));
+    const out = Number(r.out_days) >= MODEL.stockoutMinDays;
+    byProduct.get(r.product_id)[wk] = out ? true : Number(r.days) >= MODEL.stockoutMinDays ? false : null;
   }
   return byProduct;
 }
