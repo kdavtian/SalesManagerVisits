@@ -97,19 +97,20 @@ test("@iphone purchase suggestions: a step up recomputes the line, Create purcha
     await wb.xlsx.readFile(await download.path());
     const ws = wb.worksheets[0];
     // owner 2026-12-10: also the size, the pack size and the price (the Excel's Pack Cost USD, else the last price paid), a total line
-    expect(ws.getRow(1).values.slice(1)).toEqual(["SKU", "Product", "Size", "Pack size, pcs", "Qty", "Unit", "Price per unit, USD", "Total, USD"]);
+    expect(ws.getRow(1).values.slice(1)).toEqual(["SKU", "Product", "Size", "Pack size, pcs", "Qty", "Unit", "Weight, kg", "Price per unit, USD", "Total, USD"]);
     const rowOf = ws.getRows(2, ws.rowCount - 1).find((r) => String(r.getCell(2).value).includes(oil.name));
     expect(rowOf.getCell(1).value).toBe("15D5A2"); // the Excel's SKU, not the product id (owner 2026-11-27)
     expect(rowOf.getCell(3).value).toBe("1 L");
     expect(rowOf.getCell(4).value).toBe(12);
     expect(rowOf.getCell(5).value).toBe(boxes + 5);
     expect(rowOf.getCell(6).value).toBe("box");
-    expect(rowOf.getCell(7).value).toBe(42); // 3.5 USD a piece x 12
-    expect(rowOf.getCell(8).value).toBe(42 * (boxes + 5));
+    expect(rowOf.getCell(7).value).toBe(null); // no Pack Netto kg: an estimated weight never goes to the supplier (owner 2026-12-10, idea 3)
+    expect(rowOf.getCell(8).value).toBe(42); // 3.5 USD a piece x 12
+    expect(rowOf.getCell(9).value).toBe(42 * (boxes + 5));
     const last = ws.getRow(ws.rowCount);
     expect(last.getCell(2).value).toBe("Total");
     expect(last.getCell(5).value).toBe(null);
-    expect(last.getCell(8).value).toBe(42 * (boxes + 5));
+    expect(last.getCell(9).value).toBe(42 * (boxes + 5));
     // a finger on the card while scrolling does not grey it (owner screenshot 2026-11-27: the shared .card pressed look)
     const cardEl = page.locator(".ps-supplier", { hasText: supplier });
     const bgBefore = await cardEl.evaluate((el) => getComputedStyle(el).backgroundColor);
@@ -148,5 +149,71 @@ test("@iphone purchase suggestions: a step up recomputes the line, Create purcha
     await pool.query("DELETE FROM purchase_invoices WHERE supplier_id = $1", [s.id]);
     await pool.query("DELETE FROM suppliers WHERE id = $1", [s.id]);
     await pool.query("DELETE FROM purchase_suggestion_drafts WHERE supplier ILIKE $1", [`${tag}%`]);
+  }
+});
+
+// Owner, 2026-12-10 (idea 3, "Fill the truck or pallet"): each supplier card shows the order's weight and how full a truck it makes; under
+// the threshold "Room for X more" and "Fill the truck", which adds whole steps in place (the card is not redrawn) and keeps within the truck.
+test("purchase suggestions: the weight, % of a truck, the estimate behind the !, Fill the truck", async ({ page, fixtures }) => {
+  const admin = await fixtures.createUser("admin");
+  const tag = `PST${Date.now().toString(36)}`;
+  const supplier = `${tag} Supplier`;
+  const { rows: [s] } = await pool.query("INSERT INTO suppliers (name) VALUES ($1) RETURNING id", [supplier]);
+  const make = async (name, unit, perPack, netto, perWeek, n) => {
+    const p = await fixtures.createProduct({ name: `${tag} ${name}` });
+    const erpId = `${tag}-ERP-${n}`;
+    await pool.query("UPDATE products SET erp_product_id = $2, unit = $3, items_per_pack = $4, pack_netto_kg = $5, stock_qty = 0, brand = 'Castrol', created_at = now() - interval '2 years' WHERE id = $1", [p.id, erpId, unit, perPack, netto]);
+    for (let w = 0; w < 26; w += 1) {
+      await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, product_id, qty, revenue_amd) VALUES ($1, $2, CURRENT_DATE - $3::int, $4, $5, 1)", [tag, `${tag}-${n}-${w}`, w * 7 + 1, erpId, perWeek]);
+    }
+    const { rows: [inv] } = await pool.query("INSERT INTO purchase_invoices (invoice_no, invoice_date, supplier_id, usd_rate, status, arrived_at) VALUES ($1, CURRENT_DATE - 100, $2, 400, 'arrived', now() - interval '100 days') RETURNING id", [`${tag}-INV-${n}`, s.id]);
+    await pool.query("INSERT INTO purchase_lines (invoice_id, product_id, product_name, qty, cost_usd) VALUES ($1, $2, 'x', 60, 3)", [inv.id, p.id]);
+    return p;
+  };
+  const known = await make("Edge 1L", "1L", 12, 10.8, 14, 1); // 0.9 kg a bottle from the Excel
+  const guessed = await make("Magnatec 4L", "4L", 4, null, 7, 2); // no Pack Netto kg: 4 L x 0.9
+  await pool.query("UPDATE app_settings SET truck_fill_enabled = true, truck_capacity_kg = 1000, truck_pallet_kg = 100, truck_hint_below_pct = 80 WHERE id = 1");
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginViaUi(page, admin.email);
+    await page.goto("/#/purchases/suggestions");
+    const card = page.locator(".ps-supplier", { hasText: supplier });
+    await expect(card).toBeVisible();
+    const truckLine = card.locator(".ps-truck");
+    await expect(truckLine).toContainText(/\d+\skg · \d+%\sof\sa\struck · pallets:\s\d+/);
+    const pct = async () => Number((await truckLine.textContent()).replace(/\u00a0/g, " ").match(/(\d+)% of a truck/)[1]);
+    const before = await pct();
+    expect(before).toBeLessThan(80);
+    // the estimate is behind the "!" (owner taste), not a paragraph on the card
+    const note = card.locator(".ps-truck-note");
+    await expect(note).toBeHidden();
+    await card.locator("[data-truck-note]").click();
+    await expect(note).toContainText("estimated as litres × 0.9 kg");
+    await expect(note).toContainText("ordered products: 1");
+    const room = card.locator(".ps-truck-room");
+    await expect(room).toContainText("Room for");
+    // Fill the truck: in place (the card element survives), whole steps, never over the truck
+    await card.evaluate((el) => (el.dataset.mark = "kept"));
+    const qtyOf = (p) => page.locator(`.ps-line[data-line="${p.id}"] .ps-qty strong`);
+    const knownBefore = Number((await qtyOf(known).textContent()).match(/^(\d+)/)[1]);
+    await room.locator("[data-truck-fill]").click();
+    await expect(card.locator(".ps-card-msg")).toContainText("Added to");
+    expect(await card.evaluate((el) => el.dataset.mark)).toBe("kept");
+    const after = await pct();
+    expect(after).toBeGreaterThan(before);
+    expect(after).toBeLessThanOrEqual(100);
+    const knownAfter = Number((await qtyOf(known).textContent()).match(/^(\d+)/)[1]);
+    expect(knownAfter).toBeGreaterThanOrEqual(knownBefore);
+    expect(knownAfter % 5).toBe(0); // whole steps of 5 boxes
+    await expect(note).toBeVisible(); // the open note stays open through the fill
+    // − on a line updates the truck line live (rule 41)
+    const text = await truckLine.textContent();
+    await page.locator(`.ps-line[data-line="${guessed.id}"] [data-minus]`).click();
+    await expect(truckLine).not.toHaveText(text);
+  } finally {
+    await pool.query("UPDATE app_settings SET truck_capacity_kg = 20000, truck_pallet_kg = 800, truck_hint_below_pct = 80 WHERE id = 1");
+    await pool.query("DELETE FROM erp_order_lines WHERE erp_customer_id = $1", [tag]);
+    await pool.query("DELETE FROM purchase_invoices WHERE supplier_id = $1", [s.id]);
+    await pool.query("DELETE FROM suppliers WHERE id = $1", [s.id]);
   }
 });

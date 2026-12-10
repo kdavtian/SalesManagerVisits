@@ -567,3 +567,14 @@
 
 /* "Castrol · via Sole Trans": the transporter in a lighter, smaller weight (views/purchases.js supplierHtml, owner 2026-11-27) */
 .pu-via { font-weight: 400; font-size: 0.85em; color: var(--text-dim); }
+/* Fill the truck (owner 2026-12-10, idea 3): the order's weight and how full a truck it makes, in the pinned head; the room row under it */
+.ps-supplier-head p.ps-truck { flex-basis: 100%; display: flex; align-items: center; gap: 6px; margin-top: 3px; font-size: 0.78rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.ps-truck[hidden], .ps-truck-room[hidden] { display: none; }
+.ps-truck-bar { flex: none; width: 44px; height: 6px; border-radius: 3px; background: var(--bg-card-pressed); overflow: hidden; }
+.ps-truck-bar i { display: block; height: 100%; background: var(--accent); }
+.ps-truck-text { min-width: 0; }
+.ps-supplier-head .ps-truck-bang { flex: none; position: relative; }
+.ps-truck-note { flex-basis: 100%; }
+.ps-truck-room { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 8px 0; font-size: 0.82rem; }
+.ps-truck-fill { flex: none; min-height: 44px; padding: 6px 12px; }
+.ps-truck-room + .ps-line { border-top: 1px solid var(--border); }
