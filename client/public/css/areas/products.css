@@ -705,3 +705,6 @@
 .pc-total > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; }
 .pc-total strong { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
 .pc-total > div > .muted:last-child:not(:first-child) { flex-basis: 100%; text-align: right; font-size: 0.75rem; }
+/* room under the last product: the "install the app" banner and the nav bar sit over the bottom of the screen, and the last row's − / +
+   must scroll clear of them (iPhone, 2026-12-10) */
+.ps-view { padding-bottom: 96px; }
