@@ -472,8 +472,9 @@ const NUMERIC_FIELDS = new Set([
 ]);
 const LANDING_INPUTS = new Set(["brand", "size_l", "pack_cost_usd", "items_per_pack", "pack_netto_kg"]);
 // Which editable fields count as a "price" for history-logging purposes --
-// bronze is the standard/trade price (see pricingService.getEffectiveProductPricing).
-const PRICE_HISTORY_FIELD = { bronze_price_amd: "standard", retail_price_amd: "retail" };
+// bronze is the standard/trade price (see pricingService.getEffectiveProductPricing); Silver and Gold hand edits are
+// logged under the same 'silver' / 'gold' types the Excel sync uses (priceSyncLog.js), with the user who changed them.
+const PRICE_HISTORY_FIELD = { bronze_price_amd: "standard", retail_price_amd: "retail", silver_price_amd: "silver", gold_price_amd: "gold" };
 
 productsRouter.patch("/:id", async (req, res) => {
   const updates = Object.entries(req.body ?? {}).filter(([key]) => EDITABLE_FIELDS.includes(key));
