@@ -125,7 +125,7 @@ export async function renderRoute(ctx) {
     location.replace("#/dashboard");
     return;
   }
-  // Purchases hold the supplier costs: admin, CEO, operations director and the accountant (server: canManagePurchases)
+  // Purchases hold the supplier costs: admin, CEO, operations and sales directors and the accountant (server: canManagePurchases)
   if (/^#\/purchases(\/suggestions)?(\?|$)/.test(location.hash) && !canManagePurchases(state.user.role)) {
     location.replace("#/dashboard");
     return;
@@ -361,6 +361,8 @@ export async function renderRoute(ctx) {
     (await fresh(import("../views/purchaseSuggestions.js"))).renderPurchaseSuggestions(ctx.app, ctx.navigate, {
       supplier: query.get("supplier") || null,
       all: query.get("all") === "1",
+      // a shared draft to open at once (the Purchases page's Drafts list)
+      draft: /^\d{1,9}$/.test(query.get("draft") ?? "") ? Number(query.get("draft")) : null,
     });
   } else if (path === "#/cashflow") {
     (await fresh(import("../views/cashflow.js"))).renderCashflow(ctx.app, ctx.navigate);

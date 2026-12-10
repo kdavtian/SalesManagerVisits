@@ -1,7 +1,7 @@
 // Purchases (owner, 2026-11-07: "add new module Purchases, it should replace Purchase_IN in Excel"; side by side first). The supplier
 // invoices of a period, from the app and from the Excel Purchase_IN sheet, each marked: matches Excel / differs / only in the app / only in
 // the Excel. A tap opens the invoice with the app lines beside the Excel lines; an Excel-only invoice is copied into the app in one tap.
-// Server: server/src/products/routes/purchases.js. Who: admin, CEO, operations director, accountant (canManagePurchases).
+// Server: server/src/products/routes/purchases.js. Who: admin, CEO, operations and sales directors, accountant (canManagePurchases).
 import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { compareProducts, sortedBrands, FAMILY_PRIORITY } from "../productSort.js";
@@ -15,6 +15,7 @@ import { openPurchaseForm } from "./purchases/form.js";
 import { openImportSheet } from "./purchases/importSheet.js";
 import { openPriceAlertsSheet, priceAlertsHint, priceAlertsHtml, wirePriceAlerts } from "./purchases/priceAlerts.js";
 import { openScorecardSheet, scoreLineText, adviceHtml } from "./purchases/scorecardSheet.js";
+import { openDraftsSheet, draftHash } from "./purchases/draftsSheet.js";
 
 // "coming" (P5): the purchases Ordered / On the way; they are not yet bought stock, so the KPIs and supplier cards leave them out
 const STATUSES = ["", "coming", "match", "diff", "app_only", "excel_only"];
@@ -69,6 +70,7 @@ let pendingPricesLink = null;
 
 export function renderPurchases(root, navigate) {
   let period = "3m";
+  let periodChosen = false; // the user picked a period (or it was switched for them once)
   let status = "";
   let supplier = ""; // lower-case supplier name; "" = all
   let query = "";
@@ -81,12 +83,17 @@ export function renderPurchases(root, navigate) {
         <!-- owner 2026-11-27 (Purchases plan B): Smart suggestions, Excel import and the period's Excel file as icons in the header; one
              New purchase button under it (three long labelled buttons wrapped at 390 px) -->
         <div class="pu-head-icons">
-          <button type="button" class="icon-btn pu-head-icon" id="pu-suggest" aria-label="${t("ps_open")}" title="${t("ps_open")}">${icons.sparkles}</button>
           <button type="button" class="icon-btn pu-head-icon" id="pu-import" aria-label="${t("pu_import")}" title="${t("pu_import")}"><span class="pu-icon-up" aria-hidden="true">${icons.download}</span></button>
           <button type="button" class="icon-btn pu-head-icon" id="pu-export" aria-label="${t("pu_export_aria")}" title="${t("pu_export_aria")}">${icons.download}</button>
         </div>
       </div>
       <div class="pu-new-row"><button type="button" class="btn btn-primary btn-block pu-new-btn" id="pu-new">${icons.plus}<span>${t("pu_new")}</span></button></div>
+      <!-- owner 2026-12-10: Drafts (the shared purchase drafts) on the page; "What to order" beside it with its name (it was an icon) -->
+      <div class="pu-plan-row">
+        <button type="button" class="btn pu-plan-btn" id="pu-drafts">${icons.pencil}<span>${t("pu_drafts")}</span><span class="pu-count" id="pu-drafts-count" hidden></span></button>
+        <button type="button" class="btn pu-plan-btn" id="pu-suggest">${icons.sparkles}<span>${t("pu_what_to_order")}</span></button>
+      </div>
+      <div id="pu-coming"></div>
       <div id="pu-prices"></div>
       <div id="pu-excel"></div>
       <div class="pu-chips" id="pu-periods" role="group">${PERIODS.map((p) => `<button type="button" class="map-filter-chip ${p === period ? "chip-active" : ""}" data-period="${p}" aria-pressed="${p === period}">${t(`pu_period_${p}`)}</button>`).join("")}</div>
@@ -134,6 +141,25 @@ export function renderPurchases(root, navigate) {
     })
   );
   root.querySelector("#pu-import").addEventListener("click", () => openImportSheet({ onDone: load }));
+  // the shared drafts (owner 2026-12-10): the count on the button; a tap lists them, Open goes to the supplier's order with the draft live
+  let drafts = [];
+  const go = (hash) => (navigate ? navigate(hash) : (location.hash = hash));
+  function paintDraftsCount() {
+    const el = root.querySelector("#pu-drafts-count");
+    el.textContent = String(drafts.length);
+    el.hidden = !drafts.length;
+  }
+  root.querySelector("#pu-drafts").addEventListener("click", () =>
+    openDraftsSheet({
+      drafts,
+      meId: state.user?.id ?? null,
+      onOpen: (d) => go(draftHash(d)),
+      onChanged: (list) => {
+        drafts = list;
+        paintDraftsCount();
+      },
+    })
+  );
   root.querySelector("#pu-list-search").addEventListener("input", (e) => {
     query = e.target.value.trim().toLowerCase();
     paint();
@@ -141,6 +167,7 @@ export function renderPurchases(root, navigate) {
   root.querySelectorAll("[data-period]").forEach((b) =>
     b.addEventListener("click", () => {
       period = b.dataset.period;
+      periodChosen = true;
       root.querySelectorAll("[data-period]").forEach((x) => {
         x.classList.toggle("chip-active", x === b);
         x.setAttribute("aria-pressed", String(x === b));
@@ -223,6 +250,17 @@ export function renderPurchases(root, navigate) {
         paint();
       })
     );
+    // what is ordered and on the way (owner 2026-12-10: the page says it first): how many, the money, the nearest arrival; a tap filters
+    const coming = statusBase.filter(isComing);
+    const nextDay = coming.map((r) => r.expected_date).filter(Boolean).sort()[0];
+    root.querySelector("#pu-coming").innerHTML =
+      coming.length && status !== "coming"
+        ? `<button type="button" class="pu-coming-strip" id="pu-coming-open"><span class="badge badge-info">${t("pu_status_coming")} · ${coming.length}</span><strong>${usd0(coming.reduce((a, r) => a + (Number(r.usd) || 0), 0))}</strong>${nextDay ? `<span class="muted">${escapeHtml(t("pu_coming_next").replace("{date}", formatDateDMY(nextDay)))}</span>` : ""}</button>`
+        : "";
+    root.querySelector("#pu-coming-open")?.addEventListener("click", () => {
+      status = "coming";
+      paint();
+    });
     // KPI cards of what is shown; a purchase still coming is not bought stock yet (P5), unless "Coming" itself is the filter
     const bought = status === "coming" ? shown : shown.filter((r) => !isComing(r));
     const sum = (k) => bought.reduce((a, r) => a + (Number(r[k]) || 0), 0);
@@ -343,7 +381,21 @@ export function renderPurchases(root, navigate) {
   async function load() {
     listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
     try {
-      const [list, st, open] = await Promise.all([api.listPurchases({ from: periodFrom(period) }), api.getPurchasesStatus().catch(() => null), api.listPriceAlerts().catch(() => null)]);
+      const [list, st, open, dr] = await Promise.all([
+        api.listPurchases({ from: periodFrom(period) }),
+        api.getPurchasesStatus().catch(() => null),
+        api.listPriceAlerts().catch(() => null),
+        api.listSuggestionDrafts().then((r) => r.drafts ?? []).catch(() => null),
+      ]);
+      if (dr) {
+        drafts = dr;
+        paintDraftsCount();
+      }
+      // the period nobody chose yet holds nothing: the page opens on every period instead of an empty screen (owner 2026-12-10)
+      if (!list.length && !periodChosen && period !== "all") {
+        periodChosen = true;
+        return root.querySelector('[data-period="all"]').click();
+      }
       rows = list;
       excel = st;
       paintPrices(open);

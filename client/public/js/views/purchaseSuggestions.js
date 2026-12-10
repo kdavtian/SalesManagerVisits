@@ -15,6 +15,8 @@ import { escapeHtml, saveBlob } from "../util.js";
 import { icons } from "../icons.js";
 import { normalizeUnitLabel, compareProducts } from "../productSort.js";
 import { purchaseLine, fitToBudget, truckLoad, fillTruck } from "../shared/purchaseSuggestion.js";
+import { state } from "../state.js";
+import { createLiveDraft } from "./purchases/liveDraft.js";
 
 // dollars as the owner writes them: 4,500$ (whole) and 12.7$ (a piece's price, up to 2 decimals)
 const usd = (n) => `${Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}$`;
@@ -43,7 +45,8 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   // New purchase (owner, 2026-11-27): "New -> choose the supplier -> all products of that supplier; an AI button fills the quantities
   // smartly, which can be changed; can be saved as a draft". The same screen, for one supplier, every product it sells us, all at 0.
   const builder = Boolean(what.all && what.supplier);
-  const keep = builder ? { supplier: what.supplier, all: true } : {};
+  // draft: a shared draft to open at once (the Purchases page's Drafts button; owner 2026-12-10)
+  const keep = { ...(builder ? { supplier: what.supplier, all: true } : {}), ...(what.draft ? { draft: what.draft } : {}) };
   root.innerHTML = `
     <div class="detail-view ps-view">
       <div class="detail-header">
@@ -184,6 +187,21 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   }
   const names = [...byKey.values()].sort((a, b) => a.localeCompare(b));
   const open = new Set(); // the rows whose details are open (kept through − / + and moves)
+  const keyOf = (n) => String(n ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+
+  // ---- shared, live drafts (owner 2026-12-10; views/purchases/liveDraft.js): the supplier cards whose draft is open here. Every change of
+  // such a card's quantities saves by itself, and the other person's changes come onto the screen with their name and old -> new.
+  const meId = state.user?.id ?? null;
+  const live = new Map(); // supplier key -> { sync, state }
+  const liveOf = (group) => live.get(keyOf(group));
+  const orderUsd = (group) => lines.filter((l) => l.group === group).reduce((a, l) => a + (l.cost_usd ?? 0) * l.order, 0);
+  /** A line's quantity (or price) changed on this phone: sent to its card's draft, when that draft is open. */
+  function touch(l) {
+    l.stamp = null; // my own change now: no longer "changed by ..."
+    liveOf(l.group)?.sync.change(l.product_id, { qty: l.order, ...(l.cost_usd != null ? { cost_usd: l.cost_usd } : {}) });
+  }
+  // a draft line's "who changed it last" onto the screen's line
+  const stampOf = (dl) => (dl?.by != null ? { by: dl.by, by_name: dl.by_name ?? "", at: dl.at ?? null, prev: dl.prev ?? null } : null);
 
   const recompute = (l) =>
     // from the server's exact inputs (not the rounded numbers shown), so the phone and the server agree to the piece
@@ -218,7 +236,10 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   function lineHtml(l) {
     const size = l.unit ? normalizeUnitLabel(l.unit) : "";
     const out = l.stock_now <= 0;
+    // changed by somebody else in the shared draft: "Anna: 60 → 120"
+    const byOther = l.stamp && l.stamp.by !== meId && l.stamp.prev != null && liveOf(l.group);
     const flags = [
+      byOther ? `<span class="badge badge-info ps-by">${escapeHtml(t("ps_by_change").replace("{who}", () => l.stamp.by_name || "—").replace("{old}", whole(l.stamp.prev)).replace("{new}", whole(l.order)))}</span>` : "",
       // an empty shelf already says "Out of stock" on the row; the badge is for a shelf that empties before the goods come
       out && l.daily_demand > 0 ? `<span class="badge badge-danger">${t("ps_out")}</span>` : l.runs_out_before_arrival ? `<span class="badge badge-danger">${t("ps_runs_out")}</span>` : "",
       // bought only for wishes, no regular sales: whatever is left after the wishes has no buyer yet (review 2026-11-27)
@@ -372,6 +393,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   }
   function applyBudget(value) {
     budget = value;
+    const before = new Map(lines.map((l) => [l.product_id, l.order]));
     if (value == null) {
       for (const l of lines) {
         // no budget: back to the suggestions -- in a new purchase, back to empty (the AI button fills it; review 2026-11-27)
@@ -390,6 +412,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
         recompute(l);
       }
     }
+    for (const l of lines) if (before.get(l.product_id) !== l.order) touch(l);
     render();
   }
   budgetChip.addEventListener("click", () => {
@@ -473,6 +496,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
               <button type="button" class="btn" data-save-draft="${escapeHtml(g)}">${escapeHtml(t("ps_save_draft"))}</button>
             </div>
             <p class="ps-truck-note muted" hidden>${escapeHtml(noteText(tot))}</p>
+            <div class="ps-live" data-live="${escapeHtml(g)}"${liveHtml(g) ? "" : " hidden"}>${liveHtml(g)}</div>
             <p class="ps-card-msg muted" role="status" hidden></p>
           </div>
           <div class="ps-truck-room"${roomHtml(g, tot) ? "" : " hidden"}>${roomHtml(g, tot)}</div>
@@ -481,6 +505,83 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       )
       .join("") + (builder ? "" : candidatesHtml());
   }
+  // the shared-draft line of a card: while its draft is open here -- "Shared draft · saved · Anna 14:32" and Changes; otherwise, when the
+  // supplier has a draft, who saved it and Continue
+  const clock = (iso) => {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return "";
+    const day = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+    const time = `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
+    return day === data.today ? time : `${shortDate(day)} ${time}`;
+  };
+  function liveHtml(g) {
+    const lv = liveOf(g);
+    if (lv) {
+      const dr = lv.sync.draft;
+      const who = dr.updated_by_name ? `${dr.updated_by_name}, ${clock(dr.updated_at)}` : clock(dr.updated_at);
+      return `<span class="ps-live-dot ps-live-${lv.state}" aria-hidden="true"></span>
+        <span class="ps-live-text"><strong>${escapeHtml(t("ps_live_on"))}</strong> · <span data-live-state>${escapeHtml(t(`ps_live_${lv.state}`))}</span>${who ? ` · <span class="muted">${escapeHtml(who)}</span>` : ""}</span>
+        <button type="button" class="btn btn-sm" data-draft-changes="${dr.id}">${escapeHtml(t("ps_live_changes"))}</button>`;
+    }
+    const dr = drafts.find((x) => keyOf(x.supplier) === keyOf(g));
+    if (!dr) return "";
+    return `<span class="ps-live-text muted">${escapeHtml(t("ps_draft_exists").replace("{who}", () => dr.updated_by_name || dr.saved_by || "—").replace("{date}", clock(dr.updated_at)))}</span>
+      <button type="button" class="btn btn-sm btn-primary" data-draft-open="${dr.id}">${escapeHtml(t("ps_draft_continue"))}</button>`;
+  }
+  function paintLive(g) {
+    const el = [...body.querySelectorAll("[data-live]")].find((x) => x.dataset.live === g);
+    if (!el) return;
+    const html = liveHtml(g);
+    el.innerHTML = html;
+    el.hidden = !html;
+  }
+  /** Opens a draft live on its supplier's card (stops an earlier one of that card). */
+  function startLive(group, draft) {
+    liveOf(group)?.sync.stop();
+    const entry = { state: "saved", sync: null };
+    entry.sync = createLiveDraft({
+      api,
+      draft,
+      total: () => orderUsd(group),
+      alive: () => body.isConnected,
+      onState: (st) => {
+        if (st === "gone") {
+          // deleted or made into a purchase by the other person: the quantities stay on the screen, only the sharing ends
+          live.delete(keyOf(group));
+          drafts = drafts.filter((x) => x.id !== draft.id);
+          paintDrafts();
+          paintLive(group);
+          cardMessage(group, t("ps_live_gone"), true);
+          return;
+        }
+        entry.state = st;
+        paintLive(group);
+      },
+      onRemote: (changed) => {
+        for (const dl of changed) {
+          const l = find(dl.product_id);
+          if (!l || keyOf(l.group) !== keyOf(group)) continue;
+          l.order = Number(dl.qty) || 0;
+          if (dl.cost_usd != null) l.cost_usd = Number(dl.cost_usd);
+          l.stamp = stampOf(dl);
+          l.next_order = false;
+          recompute(l);
+          redrawLine(l);
+          body.querySelector(`[data-line="${l.product_id}"]`)?.classList.add("ps-line-remote");
+        }
+        paintLive(group);
+      },
+    });
+    live.set(keyOf(group), entry);
+    paintLive(group);
+  }
+  // back in front (the phone was locked, another app): ask at once instead of waiting for the next round
+  const onVisible = () => {
+    if (!body.isConnected) return document.removeEventListener("visibilitychange", onVisible);
+    if (!document.hidden) for (const lv of live.values()) lv.sync.refresh();
+  };
+  document.addEventListener("visibilitychange", onVisible);
+
   // products we do not carry that customers asked for (owner 2026-11-26, plan step 10): for the assortment decision, not orderable here
   function candidatesHtml() {
     const list = data.new_candidates ?? [];
@@ -521,6 +622,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       // back to the full suggestion by hand: no longer cut by the budget (review 2026-11-27)
       l.next_order = Boolean(l.next_order) && l.order < l.suggested;
       recompute(l);
+      touch(l);
       redrawLine(l);
       // focus stays on the button pressed; − at 0 is disabled, so focus goes to + (review 2026-11-26)
       body.querySelector(`[data-line="${l.product_id}"] ${plus || (minus && !l.order) ? "[data-plus]" : reset ? "[data-toggle]" : "[data-minus]"}`)?.focus();
@@ -543,7 +645,20 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           draft_tag: `suggest:${supplier.toLowerCase()}:${data.today}${trying ? `:w${lead}-${cover}` : ""}`,
           lines: list.map((l) => ({ product_id: l.product_id, product_name: l.name, brand: l.brand, size_l: l.liters_per_piece, qty: l.order, cost_usd: l.cost_usd })),
         },
-        { onSaved: () => (builder ? navigate("#/purchases") : renderPurchaseSuggestions(root, navigate, what)) }
+        {
+          onSaved: async () => {
+            // the order is made: its shared draft is done with, so the other person does not go on editing (and ordering) it
+            // (review 2026-12-10); their screen says the draft was made into a purchase
+            const lv = liveOf(supplier);
+            if (lv) {
+              lv.sync.stop();
+              live.delete(keyOf(supplier));
+              await api.deleteSuggestionDraft(lv.sync.draft.id).catch(() => {});
+            }
+            if (builder) navigate("#/purchases");
+            else renderPurchaseSuggestions(root, navigate, { ...what, draft: undefined });
+          },
+        }
       );
     }
   });
@@ -563,8 +678,12 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     // a line moved by hand is bought from the supplier chosen: its transporter (via) no longer names the invoice (Codex review 2026-11-26);
     // moved back to the card it came from, it is the transporter's again
     if (l.via_original === undefined) l.via_original = l.via ?? null;
+    // moved off a card whose shared draft is open: taken off that draft; onto one: added to it
+    liveOf(l.group)?.sync.change(l.product_id, { qty: 0 });
     l.group = sel.value;
     l.via = l.group === l.group_original ? l.via_original : null;
+    l.stamp = null;
+    touch(l);
     render();
   });
 
@@ -627,20 +746,42 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   }
   async function saveSupplierDraft(supplier, btn) {
     const list = lines.filter((l) => l.group === supplier);
+    // already the shared draft: every change saves by itself, a whole save would only undo the other person's newest lines
+    const lv = liveOf(supplier);
+    if (lv) {
+      await lv.sync.flush();
+      cardMessage(supplier, t("ps_draft_saved"));
+      return;
+    }
+    // the supplier has a shared draft that is not open here: saving this screen over it would replace the other person's work
+    // (review 2026-12-10). Continue opens it; the changes then go into it one by one.
+    if (drafts.some((x) => keyOf(x.supplier) === keyOf(supplier))) {
+      cardMessage(supplier, t("ps_draft_use_existing"), true);
+      return;
+    }
     btn.disabled = true;
     try {
       const saved = await api.saveSuggestionDraft({
         supplier,
-        lines: list.map((l) => ({ product_id: l.product_id, qty: l.order })),
+        base_version: 0, // "I know of no draft for this supplier": refused when somebody made one meanwhile
+        lines: list.map((l) => ({ product_id: l.product_id, qty: l.order, ...(l.cost_usd != null ? { cost_usd: l.cost_usd } : {}) })),
         lead_days: lead,
         cover_days: cover,
         total_usd: list.reduce((a, l) => a + (l.cost_usd ?? 0) * l.order, 0),
       });
       drafts = [saved, ...drafts.filter((d) => d.id !== saved.id)];
       paintDrafts();
+      // from now on the card is the shared draft: every change saves by itself and the other person sees it
+      startLive(supplier, saved);
       cardMessage(supplier, t("ps_draft_saved"));
     } catch (err) {
-      cardMessage(supplier, err.message, true);
+      if (err?.status === 409) {
+        // somebody saved a draft for this supplier a moment ago: show it instead of replacing it
+        drafts = await api.listSuggestionDrafts().then((r) => r.drafts ?? []).catch(() => drafts);
+        paintDrafts();
+        paintLive(supplier);
+        cardMessage(supplier, t("ps_draft_use_existing"), true);
+      } else cardMessage(supplier, err.message, true);
     } finally {
       btn.disabled = false;
     }
@@ -653,9 +794,11 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       const supplier = ai.dataset.aiFill;
       const own = lines.filter((l) => l.group === supplier);
       for (const l of own) {
+        const was = l.order;
         l.order = l.suggested;
         l.next_order = false;
         recompute(l);
+        if (was !== l.order) touch(l);
       }
       render();
       const filled = own.filter((l) => l.order > 0);
@@ -692,6 +835,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
         l.order = orders.get(l.product_id);
         l.next_order = Boolean(l.next_order) && l.order < l.suggested;
         recompute(l);
+        touch(l);
         redrawLine(l);
       }
       const tot = totals(own);
@@ -724,7 +868,6 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   // ---- drafts (owner, 2026-11-27): the Drafts chip lists the saved drafts; Open puts a draft's quantities back on its supplier's card
   const draftsChip = root.querySelector("#ps-drafts-chip");
   const draftsPanel = root.querySelector("#ps-drafts-panel");
-  const keyOf = (n) => String(n ?? "").replace(/\s+/g, " ").trim().toLowerCase();
   // a new purchase shows only its supplier's draft
   if (builder) drafts = drafts.filter((d) => String(d.supplier).replace(/\s+/g, " ").trim().toLowerCase() === String(what.supplier).replace(/\s+/g, " ").trim().toLowerCase());
   function paintDrafts() {
@@ -757,12 +900,27 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     draftsPanel.hidden = !draftsPanel.hidden;
     draftsChip.setAttribute("aria-expanded", String(!draftsPanel.hidden));
   });
-  draftsPanel.addEventListener("click", async (e) => {
-    const openBtn = e.target.closest("[data-draft-open]");
-    const delBtn = e.target.closest("[data-draft-delete]");
-    if (openBtn) {
-      const d = drafts.find((x) => x.id === Number(openBtn.dataset.draftOpen));
+  /** Puts a draft's quantities on its supplier's card and keeps the card in step with it from then on (shared, live). */
+  async function openDraft(id) {
+      const cached = drafts.find((x) => x.id === Number(id));
+      // a change of this draft still waiting to be sent goes first, or the reopened draft would show the value before it
+      for (const lv of live.values()) if (lv.sync.draft.id === Number(id)) await lv.sync.flush();
+      // the newest version: the other person may have changed it since this screen was opened
+      let d;
+      try {
+        d = await api.getSuggestionDraft(Number(id));
+      } catch (err) {
+        if (err?.status === 404) {
+          drafts = drafts.filter((x) => x.id !== Number(id));
+          paintDrafts();
+          render();
+          return;
+        }
+        d = cached;
+      }
       if (!d) return;
+      drafts = drafts.map((x) => (x.id === d.id ? d : x));
+      const byProduct = new Map((d.lines ?? []).map((l) => [Number(l.product_id), l]));
       const qty = new Map((d.lines ?? []).map((l) => [Number(l.product_id), Number(l.qty)]));
       // the draft's supplier card: every product on it gets the draft's quantity (0 when the draft did not have it); a drafted product the
       // owner moved to another card gets its quantity there too (review 2026-11-27)
@@ -770,14 +928,19 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       // follows: back on the card it came from it is the transporter's again, elsewhere not; Codex review 2026-11-27)
       const target = lines.find((l) => keyOf(l.group) === keyOf(d.supplier))?.group ?? lines.find((l) => keyOf(l.group_original) === keyOf(d.supplier))?.group_original ?? d.supplier;
       for (const l of lines) {
-        if (!qty.has(l.product_id) || l.group === target) continue;
+        // only what the draft really orders: a line left at 0 (a product moved away from this card) pulls nothing back (review 2026-12-10)
+        if (!(qty.get(l.product_id) > 0) || l.group === target) continue;
         if (l.via_original === undefined) l.via_original = l.via ?? null;
         l.group = target;
         l.via = l.group === l.group_original ? l.via_original : null;
       }
       const own = lines.filter((l) => l.group === target);
       for (const l of own) {
+        const dl = byProduct.get(l.product_id);
         l.order = qty.get(l.product_id) ?? 0;
+        // the price chosen for this order travels with the draft
+        if (dl?.cost_usd != null) l.cost_usd = Number(dl.cost_usd);
+        l.stamp = stampOf(dl);
         l.next_order = false;
         recompute(l);
       }
@@ -785,26 +948,55 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       if (!own.length) {
         // the supplier needs nothing today: its card is not on the screen, say so here (review 2026-11-27)
         draftsPanel.insertAdjacentHTML("afterbegin", `<p class="form-error">${escapeHtml(t("ps_draft_no_card"))}</p>`);
+        draftsPanel.hidden = false; // also when the draft was opened from the Purchases page (the panel starts closed)
         render();
         return;
       }
       draftsPanel.hidden = true;
       draftsChip.setAttribute("aria-expanded", "false");
       urgentOnly = false; // the whole draft is shown, not only its urgent rows
-      render();
       const supplier = own[0]?.group ?? d.supplier;
+      startLive(supplier, d);
+      render();
       cardMessage(supplier, `${t("ps_draft_opened").replace("{date}", shortDate(String(d.updated_at).slice(0, 10)))}${missing ? ` ${t("ps_draft_missing").replace("{n}", missing)}` : ""}`);
       cardOf(supplier)?.scrollIntoView({ block: "start" });
+  }
+  // "Continue" on a supplier's card, and "Changes" of an open draft
+  body.addEventListener("click", async (e) => {
+    const cont = e.target.closest("[data-draft-open]");
+    const changes = e.target.closest("[data-draft-changes]");
+    if (cont) {
+      cont.disabled = true;
+      await openDraft(cont.dataset.draftOpen);
+    } else if (changes) {
+      const dr = drafts.find((x) => x.id === Number(changes.dataset.draftChanges));
+      (await import("./purchases/draftChangesSheet.js")).openDraftChangesSheet({ draftId: Number(changes.dataset.draftChanges), supplier: dr?.supplier ?? "", meId });
+    }
+  });
+  draftsPanel.addEventListener("click", async (e) => {
+    const openBtn = e.target.closest("[data-draft-open]");
+    const delBtn = e.target.closest("[data-draft-delete]");
+    if (openBtn) {
+      await openDraft(openBtn.dataset.draftOpen);
     } else if (delBtn) {
       delBtn.disabled = true;
       try {
+        const gone = drafts.find((x) => x.id === Number(delBtn.dataset.draftDelete));
         await api.deleteSuggestionDraft(Number(delBtn.dataset.draftDelete));
         drafts = drafts.filter((x) => x.id !== Number(delBtn.dataset.draftDelete));
         paintDrafts();
+        // its card stops sharing (the quantities stay on the screen)
+        if (gone && liveOf(gone.supplier)?.sync.draft.id === gone.id) {
+          liveOf(gone.supplier).sync.stop();
+          live.delete(keyOf(gone.supplier));
+        }
+        render();
       } catch (err) {
         delBtn.disabled = false;
         draftsPanel.insertAdjacentHTML("afterbegin", `<p class="form-error">${escapeHtml(err.message)}</p>`);
       }
     }
   });
+  // opened from the Purchases page's Drafts list: that draft at once
+  if (what.draft) await openDraft(what.draft);
 }

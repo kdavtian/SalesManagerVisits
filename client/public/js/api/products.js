@@ -36,6 +36,10 @@ export const productsApi = {
   // drafts of the smart suggestions, one per supplier (owner 2026-11-27)
   listSuggestionDrafts: () => request("/purchases/suggestion-drafts", { fresh: true }),
   saveSuggestionDraft: (data) => json("/purchases/suggestion-drafts", "POST", data),
+  // a shared draft (owner 2026-12-10): read (since = the version held: { unchanged } while nobody changed it), change lines, history
+  getSuggestionDraft: (id, since = null) => request(`/purchases/suggestion-drafts/${id}${since != null ? `?since=${since}` : ""}`, { fresh: true }),
+  changeSuggestionDraftLines: (id, data) => json(`/purchases/suggestion-drafts/${id}/lines`, "PATCH", data),
+  listSuggestionDraftChanges: (id) => request(`/purchases/suggestion-drafts/${id}/changes`, { fresh: true }),
   deleteSuggestionDraft: (id) => request(`/purchases/suggestion-drafts/${id}`, { method: "DELETE" }),
   getPurchasesStatus: () => request("/purchases/status", { fresh: true }),
   getPurchaseHistory: (ids, exclude = {}) => request(`/purchases/product-history?${new URLSearchParams({ ids: ids.join(","), ...(exclude.no && exclude.date ? { exclude_no: exclude.no, exclude_date: exclude.date } : {}) }).toString()}`, { fresh: true }),

@@ -131,8 +131,9 @@ export function canCorrectOrders(role) {
 }
 
 // Purchases (supplier invoices, owner 2026-11-07): see and type them -- costs are in them, so the cost-seeing management and the accountant.
+// The sales director too (owner, 2026-12-10: "ceo or admin and sales director work on purchases orders together"; full Purchases).
 export function canManagePurchases(role) {
-  return role === "admin" || role === "ceo" || role === "operations_director" || role === "accountant";
+  return role === "admin" || role === "ceo" || role === "operations_director" || role === "sales_director" || role === "accountant";
 }
 
 // Receive a purchase (Purchases P5, owner 2026-11-20: "Warehouse + office"): count what came. The warehouse manager does it on a screen
