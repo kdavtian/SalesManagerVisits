@@ -7,19 +7,10 @@
 //    (Mon-Sat 09:00-18:00 Yerevan), so nobody gets a task at night.
 //    (A receiving DIFFERENCE already gives the accountants a task with every line: purchases.js receivePurchase.)
 //
-// 2. SUPPLIER SCORECARD, last 12 months, per supplier (supplier names compared the way the Purchases list compares them):
-//    - deliveries tracked = purchases received in the app that had an expected date (they went through Ordered / On the way);
-//    - on time %          = received on or before the expected date;
-//    - average lead days  = received day − the day the purchase was entered;
-//    - with differences % = received purchases where some line's counted pieces differ from the invoice;
-//    - price change %     = per product bought on at least two days from the supplier in the 12 months: (last day's price − first day's
-//                           price) / first day's price, a day's price being the average of its lines weighted by the pieces; the products
-//                           weighted by the pieces bought; app purchases received and the Excel Purchase_IN (an Excel invoice the app holds
-//                           received is counted once).
+// (The supplier scorecard that was here is products/supplierScorecard.js since 2026-12-10.)
 import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
 import { canManagePurchases } from "../shared/roles.js";
-import { SQL_SUPPLIER_KEY } from "./purchases.js";
 import { isWarehouseWorkingTime } from "../orders/stalePackedReminder.js";
 
 const fmtDay = (day) => `${day.slice(8, 10)}.${day.slice(5, 7)}.${day.slice(0, 4)}`;
@@ -100,66 +91,4 @@ export async function checkLatePurchases(now = new Date(), { db = pool, force = 
     }
   }
   return made;
-}
-
-/** The scorecard of every supplier of the last 12 months: { [supplier key]: { name, tracked, on_time_pct, avg_lead_days, received, diff_pct, price_change_pct } }. */
-export async function supplierScorecard(db = pool) {
-  const [{ rows: delivery }, { rows: prices }] = await Promise.all([
-    db.query(
-      `WITH rec AS (
-         SELECT ${SQL_SUPPLIER_KEY("s.name")} AS sk, min(s.name) OVER (PARTITION BY ${SQL_SUPPLIER_KEY("s.name")}) AS name, i.id, i.expected_date,
-                (i.arrived_at AT TIME ZONE 'Asia/Yerevan')::date AS arrived_day, (i.created_at AT TIME ZONE 'Asia/Yerevan')::date AS entered_day,
-                EXISTS (SELECT 1 FROM purchase_lines l WHERE l.invoice_id = i.id AND l.received_qty IS NOT NULL AND abs(l.received_qty - l.qty) > 0.0005) AS differs,
-                EXISTS (SELECT 1 FROM purchase_lines l WHERE l.invoice_id = i.id AND l.received_qty IS NOT NULL) AS counted
-           FROM purchase_invoices i JOIN suppliers s ON s.id = i.supplier_id
-          WHERE i.status = 'arrived' AND i.arrived_at IS NOT NULL AND i.arrived_at > now() - interval '365 days')
-       SELECT sk, min(name) AS name,
-              count(*) FILTER (WHERE expected_date IS NOT NULL)::int AS tracked,
-              count(*) FILTER (WHERE expected_date IS NOT NULL AND arrived_day <= expected_date)::int AS on_time,
-              avg(arrived_day - entered_day) FILTER (WHERE expected_date IS NOT NULL)::float8 AS avg_lead_days,
-              count(*) FILTER (WHERE counted)::int AS received,
-              count(*) FILTER (WHERE counted AND differs)::int AS differing
-         FROM rec GROUP BY sk`
-    ),
-    db.query(
-      `WITH lines AS (
-         SELECT ${SQL_SUPPLIER_KEY("s.name")} AS sk, l.product_id::text AS pk, i.invoice_date AS d, l.cost_usd::float8 AS c, l.qty::float8 AS q
-           FROM purchase_lines l JOIN purchase_invoices i ON i.id = l.invoice_id JOIN suppliers s ON s.id = i.supplier_id
-          WHERE i.status = 'arrived' AND l.product_id IS NOT NULL AND l.cost_usd > 0 AND l.qty > 0 AND i.invoice_date > CURRENT_DATE - 365
-         UNION ALL
-         SELECT ${SQL_SUPPLIER_KEY("e.supplier")}, COALESCE(p.id::text, 'erp:' || e.erp_product_id), e.invoice_date, e.cost_usd::float8, e.qty::float8
-           FROM erp_purchase_lines e LEFT JOIN products p ON p.erp_product_id = e.erp_product_id
-          WHERE e.erp_product_id IS NOT NULL AND e.cost_usd > 0 AND e.qty > 0 AND e.invoice_date > CURRENT_DATE - 365
-            AND NOT EXISTS (SELECT 1 FROM purchase_invoices x WHERE x.status = 'arrived' AND x.invoice_date = e.invoice_date
-                             AND lower(regexp_replace(trim(x.invoice_no), '\\s+', ' ', 'g')) = lower(regexp_replace(trim(e.invoice_no), '\\s+', ' ', 'g')))
-       ), daily AS (
-         -- one price a day per product: the average of that day's lines, weighted by the pieces
-         SELECT sk, pk, d, sum(c * q) / sum(q) AS c, sum(q) AS q FROM lines GROUP BY sk, pk, d
-       ), per AS (
-         SELECT sk, pk, (array_agg(c ORDER BY d))[1] AS first_c, (array_agg(c ORDER BY d DESC))[1] AS last_c, sum(q) AS q, count(*) AS days
-           FROM daily GROUP BY sk, pk
-       )
-       SELECT sk, (sum(q * (last_c - first_c) / first_c) / nullif(sum(q), 0) * 100)::float8 AS price_change_pct, count(*)::int AS products
-         FROM per WHERE days >= 2 AND first_c > 0 GROUP BY sk`
-    ),
-  ]);
-  const out = {};
-  for (const r of delivery) {
-    out[r.sk] = {
-      name: r.name,
-      tracked: r.tracked,
-      on_time_pct: r.tracked ? Math.round((r.on_time / r.tracked) * 100) : null,
-      avg_lead_days: r.avg_lead_days == null ? null : Math.round(r.avg_lead_days),
-      received: r.received,
-      diff_pct: r.received ? Math.round((r.differing / r.received) * 100) : null,
-      price_change_pct: null,
-      price_products: 0,
-    };
-  }
-  for (const r of prices) {
-    out[r.sk] ??= { name: r.sk, tracked: 0, on_time_pct: null, avg_lead_days: null, received: 0, diff_pct: null, price_change_pct: null, price_products: 0 };
-    out[r.sk].price_change_pct = r.price_change_pct == null ? null : Math.round(r.price_change_pct * 10) / 10;
-    out[r.sk].price_products = r.products;
-  }
-  return out;
 }

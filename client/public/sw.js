@@ -310,6 +310,7 @@ const APP_SHELL = [
   "/js/shared/purchaseSuggestion.js",
   "/js/views/purchases/form.js",
   "/js/views/purchases/importSheet.js",
+  "/js/views/purchases/scorecardSheet.js",
   "/js/potential.js",
   "/js/volumePotential.js",
   "/js/potentialFilterSheet.js",

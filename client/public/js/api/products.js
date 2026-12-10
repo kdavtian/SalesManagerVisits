@@ -26,7 +26,7 @@ export const productsApi = {
     const qs = q.toString();
     return request(`/purchases/suggestions${qs ? `?${qs}` : ""}`, { fresh: true });
   },
-  getSupplierScorecard: () => request("/purchases/scorecard", { fresh: true }),
+  getSupplierScorecard: (months) => request(`/purchases/scorecard${months ? `?months=${Number(months)}` : ""}`, { fresh: true }),
   // drafts of the smart suggestions, one per supplier (owner 2026-11-27)
   listSuggestionDrafts: () => request("/purchases/suggestion-drafts", { fresh: true }),
   saveSuggestionDraft: (data) => json("/purchases/suggestion-drafts", "POST", data),
