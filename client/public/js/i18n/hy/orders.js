@@ -59,6 +59,7 @@ export const hyOrders = {
     warehouse_reorder_critical: "Կրիտիկական",
     warehouse_reorder_low: "Քիչ է",
     warehouse_reorder_days: "օրվա պաշար",
+    warehouse_reorder_with_coming: "դրանց հետ՝ {days} օրվա պաշար",
     warehouse_reorder_stock: "Պահեստում",
     warehouse_free_stock: "Ազատ",
     warehouse_excel_short: "Excel",

@@ -233,7 +233,9 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     // row 2 (owner 2026-11-26): "Առկա 4 հատ • 23 օր → 43 հատ • 143 օր" -- after receiving = what is left on the arrival day (the free stock
     // minus the sales of the delivery days) + the order, and how long that lasts from the arrival day
     const days = (n) => (n != null ? ` • ${whole(n)} ${d}` : "");
-    const now = `<span class="${out ? "ps-out" : ""}">${t("ps_have")} ${whole(l.stock_now)} ${pcs}${days(l.days_now)}</span>`;
+    // with the goods already ordered / on the way (owner 2026-12-10; shared rule days_with_coming, display only)
+    const withComing = l.days_with_coming != null ? ` ${t("ps_with_coming").replace("{days}", `${whole(l.days_with_coming)} ${d}`)}` : "";
+    const now = `<span class="${out ? "ps-out" : ""}">${t("ps_have")} ${whole(l.stock_now)} ${pcs}${days(l.days_now)}${withComing}</span>`;
     const after = l.order ? ` <span aria-hidden="true">→</span><span class="visually-hidden">${t("ps_after")}</span> ${whole(l.after_receiving)} ${pcs}${days(l.days_after_receiving)}` : "";
     // row 3: the order in pieces x the last price of a piece
     const price = `${whole(l.order)} ${pcs}${l.cost_usd != null ? ` x ${usdPiece(l.cost_usd)}` : ""}`;
@@ -258,6 +260,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           until ? `${t("ps_lasts_until")} ${until}` : "",
         ].filter(Boolean).join(" · ")}</p>
         ${whyHtml(l)}
+        ${l.stockout_weeks > 0 ? `<p class="muted ps-stockout">${escapeHtml(t(l.stockout_guessed > 0 ? "ps_why_stockout_est" : "ps_why_stockout").replace("{n}", whole(l.stockout_weeks)))}</p>` : ""}
         ${l.lost_before_arrival > 0 ? `<p class="ps-lost">${escapeHtml(t("ps_lost").replace("{pcs}", whole(l.lost_before_arrival)).replace("{days}", whole(l.lost_days)))}${l.price_amd ? ` ≈ ${whole(l.lost_before_arrival * l.price_amd)} ֏` : ""}</p>` : ""}
         <div class="ps-detail-actions">
           ${l.order !== l.suggested ? `<button type="button" class="ps-reset" data-reset="${l.product_id}">${t("ps_suggested")}: ${l.suggested} ${pcs}</button>` : ""}

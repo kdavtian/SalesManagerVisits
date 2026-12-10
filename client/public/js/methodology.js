@@ -11,7 +11,7 @@ export const METHODS = {
   stock_days: {
     title: "meth_stock_title",
     intro: "meth_stock_intro",
-    steps: ["meth_stock_1", "meth_stock_2", "meth_stock_3", "meth_stock_4", "meth_stock_5", "meth_stock_6", "meth_stock_7"],
+    steps: ["meth_stock_1", "meth_stock_2", "meth_stock_3", "meth_stock_4", "meth_stock_5", "meth_stock_6", "meth_stock_7", "meth_stock_8"],
     notes: ["meth_stock_status", "meth_stock_source"],
   },
 };

@@ -59,6 +59,7 @@ export const enOrders = {
     warehouse_reorder_critical: "Critical",
     warehouse_reorder_low: "Low",
     warehouse_reorder_days: "days left",
+    warehouse_reorder_with_coming: "with them {days} days left",
     warehouse_reorder_stock: "In stock",
     warehouse_free_stock: "Free",
     warehouse_excel_short: "Excel",
