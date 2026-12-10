@@ -6,6 +6,7 @@ import ExcelJS from "exceljs";
 import multer from "multer";
 import { pool, runLongWork } from "../../db/pool.js";
 import { requireAuth, requireProductManager } from "../../middleware/auth.js";
+import { sameProduct, insertProduct } from "../productCreate.js";
 import { seesProductCosts } from "../../shared/roles.js";
 import { displayNetCost } from "../../orders/discountPolicy.js";
 import { getEffectiveProductPricing } from "../pricingService.js";
@@ -355,25 +356,13 @@ productsRouter.post("/", async (req, res) => {
   if (silver !== null && (!Number.isFinite(silver) || silver < 0)) return res.status(400).json({ error: "silver_price_amd must be a non-negative number" });
   const sizeL = size_l !== undefined && size_l !== null && size_l !== "" ? Number(size_l) : null;
   if (sizeL !== null && (!Number.isFinite(sizeL) || sizeL <= 0)) return res.status(400).json({ error: "size_l must be a positive number" });
-  // The same brand + name + size already in the catalog (owner, 2026-11-07: one product, not two): said back with the existing one, saved
-  // only when the person confirms it is a different product (allow_duplicate). Same comparison as the Excel sync's claim step.
+  // the same brand + name + size already in the catalog: said back, saved only when confirmed (products/productCreate.js)
   if (allow_duplicate !== true) {
-    const { rows: same } = await pool.query(
-      `SELECT id, name, brand, unit FROM products
-        WHERE lower(regexp_replace(trim(name), '\\s+', ' ', 'g')) = lower(regexp_replace(trim($1), '\\s+', ' ', 'g'))
-          AND lower(regexp_replace(trim(coalesce(brand, '')), '\\s+', ' ', 'g')) = lower(regexp_replace(trim(coalesce($2, '')), '\\s+', ' ', 'g'))
-          AND lower(regexp_replace(trim(coalesce(unit, '')), '\\s+', '', 'g')) = lower(regexp_replace(trim(coalesce($3, '')), '\\s+', '', 'g'))
-        LIMIT 1`,
-      [String(name), brand || null, unit || null]
-    );
-    if (same[0]) return res.status(409).json({ error: "This product is already in the catalog", code: "duplicate", existing: same[0] });
+    const same = await sameProduct({ name, brand, unit });
+    if (same) return res.status(409).json({ error: "This product is already in the catalog", code: "duplicate", existing: same });
   }
-  const { rows } = await pool.query(
-    `INSERT INTO products (name, sku, brand, unit, unit_price_amd, bronze_price_amd, retail_price_amd, net_cost_amd, silver_price_amd, family, hc_code, size_l)
-     VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
-    [String(name).trim(), sku || null, brand ? String(brand).trim() : null, unit || null, price, retail, netCost, silver, family ? String(family).trim() : null, hc_code ? String(hc_code).trim() : null, sizeL]
-  );
-  res.status(201).json(rows[0]);
+  const row = await insertProduct({ name, sku, brand, unit, price, retail, netCost, silver, family, hcCode: hc_code, sizeL });
+  res.status(201).json(row);
 });
 
 const EDITABLE_FIELDS = [

@@ -10,12 +10,13 @@ import { uploadDirPath } from "../../shared/upload.js";
 import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { canManagePurchases, canDeletePurchases } from "../../shared/roles.js";
+import { canManagePurchases, canDeletePurchases, canManageProducts } from "../../shared/roles.js";
 import { pool, runLongWork } from "../../db/pool.js";
 import { savePurchase, listPurchases, getPurchase, listSuppliers, getExcelInvoice, excelStatus, productHistory, applyExcelPurchases, PurchaseError, invoiceFacts, logPurchase, exportPurchaseRows } from "../purchases.js";
 import { parsePurchaseWorkbook } from "../purchaseExcel.js";
 import { buildPurchaseSuggestions } from "../purchaseSuggestionsData.js";
 import { buildSupplierScorecard } from "../supplierScorecard.js";
+import { addSupplierProduct, SupplierProductError } from "../supplierProducts.js";
 import { cleanDraft, listDrafts, saveDraft, deleteDraft, DraftError } from "../suggestionDrafts.js";
 
 export const purchasesRouter = Router();
@@ -205,6 +206,20 @@ purchasesRouter.post("/suppliers", async (req, res) => {
     [name.slice(0, 120), req.body?.brands ? String(req.body.brands).slice(0, 200) : null]
   );
   res.status(201).json(rows[0]);
+});
+
+// New purchase > "+ Product": an existing product put on a supplier's list, or a brand-new one created there (products/supplierProducts.js).
+// Creating a product is a product manager's right too (the same roles today; both are checked).
+purchasesRouter.post("/supplier-products", async (req, res) => {
+  if (!canManageProducts(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  try {
+    const product = await addSupplierProduct(req.body);
+    res.status(req.body?.product_id != null ? 200 : 201).json(product);
+  } catch (err) {
+    if (err instanceof SupplierProductError && err.code === "duplicate") return res.status(409).json({ error: err.message, code: "duplicate", existing: err.existing });
+    if (err instanceof SupplierProductError) return res.status(err.code === "not_found" ? 404 : 400).json({ error: err.message });
+    throw err;
+  }
 });
 
 // The supplier scorecard over a chosen period (?months=3..36, default 12): delivery, receiving, price, volume, lead advice

@@ -4,6 +4,7 @@
 // An invoice is matched app <-> Excel by its number (case and spaces ignored) and date; it "matches" when the packs and the USD total agree.
 import { pool } from "../db/pool.js";
 import { APP_STOCK_SQL } from "../orders/appStock.js";
+import { priceMissingTasks } from "./supplierProducts.js";
 
 const USD_TOLERANCE = 0.05; // rounding in the workbook's own SUM column
 const lineKey = (l) => (l.product_id ? `p${l.product_id}` : `n${String(l.product_name ?? "").trim().toLowerCase()}`);
@@ -149,6 +150,8 @@ export async function savePurchase(body, userId, id = null, db = pool) {
     }
     const after = await invoiceFacts(client, invoiceId);
     await logPurchase(client, { invoiceId, action: id ? "update" : "create", userId, facts: after, details: id ? changesOf(before, after) : { after: totalsOf(after) } });
+    // arrived now with a product that has no selling price yet (a new one from New purchase): a task to set it (supplierProducts.js)
+    if (becomesArrived) await priceMissingTasks(client, invoiceId);
     await client.query("COMMIT");
     return invoiceId;
   } catch (err) {
@@ -270,6 +273,7 @@ export async function receivePurchase(id, body, user, db = pool) {
         if (note) await client.query("INSERT INTO task_items (task_id, text, sort_order) VALUES ($1, $2, $3)", [t.id, `Նշում՝ ${note}`.slice(0, 300), differences.length]);
       }
     }
+    await priceMissingTasks(client, id);
     await client.query("COMMIT");
     return { differences };
   } catch (err) {
