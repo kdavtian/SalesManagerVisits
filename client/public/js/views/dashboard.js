@@ -8,7 +8,7 @@ import { seesHomeKpis, homeShowsCompanyData, homeShowsCompanyDashboard } from ".
 import { t, getLang } from "../i18n.js";
 import { icons } from "../icons.js";
 import { applyVaghinakBadge } from "../vaghinak.js";
-import { applyPaymentBadge, applyUnrecordedBadge, applyWarehouseBadge, applyDeliveryBadge, applyAccountingBadge, applyRequestBadge } from "../badges.js";
+import { applyPaymentBadge, applyUnrecordedBadge, applyWarehouseBadge, applyDeliveryBadge, applyAccountingBadge, applyRequestBadge, applyPurchasePriceBadge } from "../badges.js";
 import { QUICK_ACTIONS, QUICK_ACTION_ROUTE, visibleQuickActionIds, orderHomeTiles } from "../quickActions.js";
 import { loadWithCache } from "../listCache.js";
 import { renderHomeKpis, wantsKpis } from "./homeKpis.js";
@@ -33,7 +33,8 @@ const QUICK_ACTION_ICON = {
   qa_warehouse: () =>
     `<span class="quick-action-icon quick-action-icon-warehouse">${icons.box}<span class="nav-badge count-badge" id="qa-warehouse-badge" hidden></span></span>`,
   qa_cashflow: () => `<span class="quick-action-icon quick-action-icon-debt">${icons.wallet}</span>`,
-  qa_purchases: () => `<span class="quick-action-icon quick-action-icon-warehouse">${icons.purchase}</span>`,
+  qa_purchases: () =>
+    `<span class="quick-action-icon quick-action-icon-warehouse">${icons.purchase}<span class="nav-badge count-badge" id="qa-purchases-badge" data-badge="purchase-prices" hidden></span></span>`,
   qa_returns: () => `<span class="quick-action-icon quick-action-icon-debt">${icons.undo}</span>`,
   qa_staff: () => `<span class="quick-action-icon quick-action-icon-team">${icons.person}</span>`,
   qa_stock_count: () => `<span class="quick-action-icon quick-action-icon-warehouse">${icons.clipboardCheck}</span>`,
@@ -399,6 +400,7 @@ export async function renderDashboard(root, navigate) {
   applyDeliveryBadge();
   applyAccountingBadge();
   applyRequestBadge();
+  applyPurchasePriceBadge();
   applyVaghinakBadge();
 
   const progressCard = container.querySelector("#progress-card");
