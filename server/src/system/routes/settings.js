@@ -30,7 +30,10 @@ import { ROLES } from "../../shared/roles.js";
 import { pool } from "../../db/pool.js";
 import { buildAdminCounts } from "../adminCounts.js";
 import { getPlanSkipRecentVisitDays, setPlanSkipRecentVisitDays } from "../../utils/planSkipRecent.js";
-import { getDemandSettings, setDemandSettings, DEMAND_LEAD_TIME_RANGE, DEMAND_SERVICE_LEVEL_RANGE, DEMAND_COVER_DAYS_RANGE } from "../../products/demandSettings.js";
+import {
+  getDemandSettings, setDemandSettings, DEMAND_LEAD_TIME_RANGE, DEMAND_SERVICE_LEVEL_RANGE, DEMAND_COVER_DAYS_RANGE,
+  getTruckSettings, setTruckSettings, TRUCK_CAPACITY_RANGE, TRUCK_PALLET_RANGE, TRUCK_HINT_RANGE,
+} from "../../products/demandSettings.js";
 import { getDocumentTexts, setDocumentTexts, DOCUMENT_TEXT_DEFAULTS, getVisitFrequencyByType, setVisitFrequencyByType, recomputeDefaultVisitFrequencies } from "../../shared/documentTexts.js";
 
 export const settingsRouter = Router();
@@ -58,6 +61,7 @@ settingsRouter.get("/", async (req, res) => {
     orderConfirmTelegram,
     usageAnalytics,
     demandSettings,
+    truckSettings,
   ] = await Promise.all([
     getCheckinRadiusMeters(),
     getCheckinAllowanceEnabled(),
@@ -78,6 +82,7 @@ settingsRouter.get("/", async (req, res) => {
     getOrderConfirmTelegram(),
     getUsageEnabled(),
     getDemandSettings(),
+    getTruckSettings(),
   ]);
   res.json({
     checkin_radius_meters: checkinRadiusMeters,
@@ -88,6 +93,11 @@ settingsRouter.get("/", async (req, res) => {
     demand_lead_time_days: demandSettings.leadTimeDays,
     demand_cover_days: demandSettings.coverDays,
     demand_service_level_pct: demandSettings.serviceLevelPct,
+    // Fill the truck on the purchase suggestion cards (products/demandSettings.js getTruckSettings, migration 243)
+    truck_fill_enabled: truckSettings.enabled,
+    truck_capacity_kg: truckSettings.capacityKg,
+    truck_pallet_kg: truckSettings.palletKg,
+    truck_hint_below_pct: truckSettings.hintBelowPct,
     // a new customer joins its rep's route plan on the day that holds its area (field/autoRoutePlan.js, ON by default)
     auto_route_plan_new_customers: autoRoutePlan,
     // one route for cash (money/cashRoute.js, OFF by default): ON = the accountant may again approve cash that was never handed over
@@ -206,6 +216,31 @@ settingsRouter.patch("/", requireAdmin, async (req, res) => {
     result.demand_lead_time_days = saved.leadTimeDays;
     result.demand_cover_days = saved.coverDays;
     result.demand_service_level_pct = saved.serviceLevelPct;
+  }
+
+  const truckKeys = ["truck_fill_enabled", "truck_capacity_kg", "truck_pallet_kg", "truck_hint_below_pct"];
+  if (truckKeys.some((k) => req.body?.[k] !== undefined)) {
+    const b = req.body;
+    if (b.truck_fill_enabled !== undefined && typeof b.truck_fill_enabled !== "boolean") {
+      return res.status(400).json({ error: "truck_fill_enabled must be a boolean" });
+    }
+    const whole = (key, [min, max]) => {
+      if (b[key] === undefined || b[key] === null) return { value: null };
+      // a number or a number written as text; never true / "" (which Number() would read as 1 / 0; review 2026-12-10)
+      const raw = b[key];
+      const n = typeof raw === "number" || (typeof raw === "string" && raw.trim() !== "") ? Number(raw) : NaN;
+      return Number.isInteger(n) && n >= min && n <= max ? { value: n } : { error: `${key} must be a whole number between ${min} and ${max}` };
+    };
+    const capacity = whole("truck_capacity_kg", TRUCK_CAPACITY_RANGE);
+    const pallet = whole("truck_pallet_kg", TRUCK_PALLET_RANGE);
+    const hint = whole("truck_hint_below_pct", TRUCK_HINT_RANGE);
+    const bad = capacity.error ?? pallet.error ?? hint.error;
+    if (bad) return res.status(400).json({ error: bad });
+    const saved = await setTruckSettings({ enabled: b.truck_fill_enabled, capacityKg: capacity.value, palletKg: pallet.value, hintBelowPct: hint.value });
+    result.truck_fill_enabled = saved.enabled;
+    result.truck_capacity_kg = saved.capacityKg;
+    result.truck_pallet_kg = saved.palletKg;
+    result.truck_hint_below_pct = saved.hintBelowPct;
   }
 
   if (req.body?.incentive_message !== undefined) {

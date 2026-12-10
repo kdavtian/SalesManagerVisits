@@ -9,10 +9,10 @@
 import { pool } from "../db/pool.js";
 import { stockFigureCtes, STOCK_FIGURE_JOINS, STOCK_FIGURE_COLUMNS } from "../orders/appStock.js";
 import { computeDemandForecast } from "./demandModel.js";
-import { getDemandSettings } from "./demandSettings.js";
+import { getDemandSettings, getTruckSettings } from "./demandSettings.js";
 import { loadDemandInputs } from "./demandInputs.js";
 import { incomingLotsByProduct, productHistory } from "./purchases.js";
-import { orderStep, purchaseLine, sizeLiters } from "./purchaseSuggestion.js";
+import { orderStep, purchaseLine, sizeLiters, pieceKg } from "./purchaseSuggestion.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -31,7 +31,7 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
        SELECT product_id, SUM(qty) FILTER (WHERE order_date >= $1::date - 90) AS qty_90d, MAX(order_date) AS last_sale_date
        FROM erp_order_lines WHERE product_id IS NOT NULL GROUP BY product_id
      )
-     SELECT p.id, p.erp_product_id, p.sku, p.name, COALESCE(NULLIF(p.silver_price_amd, 0), NULLIF(p.unit_price_amd, 0)) AS price_amd, p.brand, p.family, p.unit, p.size_l, p.items_per_pack, p.pack_cost_usd, p.stock_qty, p.created_at,
+     SELECT p.id, p.erp_product_id, p.sku, p.name, COALESCE(NULLIF(p.silver_price_amd, 0), NULLIF(p.unit_price_amd, 0)) AS price_amd, p.brand, p.family, p.unit, p.size_l, p.items_per_pack, p.pack_netto_kg, p.pack_cost_usd, p.stock_qty, p.created_at,
             d.qty_90d, d.last_sale_date, ${STOCK_FIGURE_COLUMNS}
      FROM products p ${STOCK_FIGURE_JOINS} LEFT JOIN demand d ON d.product_id = p.erp_product_id
      WHERE p.active AND p.stock_qty IS NOT NULL`,
@@ -40,8 +40,8 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
   // customers' wishes of the last 180 days (owner 2026-11-26, plan step 10; orders/productWishes.js): a catalog product they still wait for
   // (not back in stock yet) is bought on top; a product we do not carry at all is a "new product" candidate on the screen
   const WISH_DAYS = 180;
-  const [demand, settings, incoming, { rows: transporters }, { rows: wishRows }, { rows: candidateRows }] = await Promise.all([
-    loadDemandInputs(db, today), getDemandSettings(db), incomingLotsByProduct(db),
+  const [demand, settings, truck, incoming, { rows: transporters }, { rows: wishRows }, { rows: candidateRows }] = await Promise.all([
+    loadDemandInputs(db, today), getDemandSettings(db), getTruckSettings(db), incomingLotsByProduct(db),
     db.query("SELECT name, goods_from FROM suppliers WHERE goods_from IS NOT NULL AND trim(goods_from) <> ''"),
     db.query(
       `SELECT product_id, SUM(quantity)::int AS qty, COUNT(DISTINCT customer_id)::int AS customers
@@ -85,6 +85,7 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
     const wished = free > 0 ? null : wishes.get(row.id);
     if (!all && !(daily > 0) && !wished) continue;
     const step = orderStep(row);
+    const weight = pieceKg(row);
     const line = purchaseLine({ stockNow: free, comingLots: lots, wanted: row.submitted_qty, daily, leadTimeDays: lead, coverDays: cover, safetyStock: forecast.safetyStock ?? 0, stepPieces: step.stepPieces, trend: forecast.trend, wished: wished?.qty ?? 0 });
     if (!all && !(line.suggested > 0)) continue;
     lines.push({
@@ -96,6 +97,8 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
       // never bought yet (cost_usd below)
       excel_piece_usd: Number(row.pack_cost_usd) > 0 && Number(row.items_per_pack) > 0 ? Number(row.pack_cost_usd) / Number(row.items_per_pack) : null,
       liters_per_piece: sizeLiters(row), kind: step.kind, pack_size: step.packSize, step_pieces: step.stepPieces, pack_size_guessed: step.packSizeGuessed,
+      // the weight of a piece (Excel Pack Netto kg / Items per Pack, else litres x 0.9 flagged as estimated; owner 2026-12-10, idea 3)
+      kg_per_piece: weight.kg, kg_estimated: weight.estimated,
       stock_now: Math.max(0, Math.round(free)), coming: Math.round(coming), wanted: row.submitted_qty, daily_demand: Math.round(daily * 100) / 100,
       // the exact inputs: the phone recomputes a line after − / + from these, so it agrees with this suggestion to the piece (review 2026-11-25)
       // wish_qty: the wish as asked (line.wished is what is left of it after the goods on the way; Codex review 2026-11-27)
@@ -149,22 +152,29 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
   return {
     today, lead_time_days: lead, cover_days: cover, settings_lead_days: settings.leadTimeDays, settings_cover_days: settings.coverDays,
     arrival_date: addDays(today, lead), suppliers,
+    // Fill the truck (App configuration; demandSettings.js getTruckSettings): the cards show how full a truck each order makes
+    truck: { enabled: truck.enabled, capacity_kg: truck.capacityKg, pallet_kg: truck.palletKg, hint_below_pct: truck.hintBelowPct },
     // products we do not carry that customers asked for (not orderable here; for the assortment decision)
     new_candidates: candidateRows.map((r) => ({ name: r.name, qty: r.qty, customers: r.customers, last_day: r.last_day })),
   };
 }
 
-/** Pieces, litres and dollars (at the last price; products never bought have none) of a supplier's lines. */
+/** Pieces, litres, kilograms and dollars (at the last price; products never bought have none) of a supplier's lines. kg_estimated = the
+ * ordered products whose weight is litres x 0.9 (no Excel weight). */
 export function supplierTotals(list) {
   let pieces = 0;
   let liters = 0;
   let usd = 0;
   let unpriced = 0;
+  let kg = 0;
+  let kgEstimated = 0;
   for (const l of list) {
+    if (l.kg_per_piece) kg += l.kg_per_piece * l.order;
+    if (l.order > 0 && l.kg_estimated) kgEstimated += 1;
     pieces += l.order;
     if (l.liters_per_piece) liters += l.liters_per_piece * l.order;
     if (l.cost_usd != null) usd += l.cost_usd * l.order;
     else if (l.order > 0) unpriced += 1;
   }
-  return { products: list.filter((l) => l.order > 0).length, pieces, liters: Math.round(liters * 10) / 10, usd: round2(usd), unpriced };
+  return { products: list.filter((l) => l.order > 0).length, pieces, liters: Math.round(liters * 10) / 10, usd: round2(usd), unpriced, kg: Math.round(kg * 10) / 10, kg_estimated: kgEstimated };
 }

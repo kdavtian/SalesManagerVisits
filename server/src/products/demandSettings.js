@@ -44,3 +44,35 @@ export async function setDemandSettings({ leadTimeDays, serviceLevelPct, coverDa
   );
   return getDemandSettings(db);
 }
+
+// Fill the truck (owner, 2026-12-10, idea 3; migration 243): the purchase suggestion cards show the order's weight and how full a truck it
+// makes. On/Off, the truck capacity (kg), a pallet's weight (kg; 0 = pallets not shown) and the "room left" threshold (% of a truck).
+export const TRUCK_CAPACITY_RANGE = [100, 100000];
+export const TRUCK_PALLET_RANGE = [0, 5000];
+export const TRUCK_HINT_RANGE = [1, 100];
+export const TRUCK_DEFAULTS = { enabled: true, capacityKg: 20000, palletKg: 800, hintBelowPct: 80 };
+
+export async function getTruckSettings(db = pool) {
+  const { rows } = await db.query("SELECT truck_fill_enabled, truck_capacity_kg, truck_pallet_kg, truck_hint_below_pct FROM app_settings WHERE id = 1");
+  const r = rows[0] ?? {};
+  return {
+    enabled: r.truck_fill_enabled ?? TRUCK_DEFAULTS.enabled,
+    capacityKg: r.truck_capacity_kg ?? TRUCK_DEFAULTS.capacityKg,
+    palletKg: r.truck_pallet_kg ?? TRUCK_DEFAULTS.palletKg,
+    hintBelowPct: r.truck_hint_below_pct ?? TRUCK_DEFAULTS.hintBelowPct,
+  };
+}
+
+/** Only the values given change (null / undefined = keep). The caller validates the ranges. */
+export async function setTruckSettings({ enabled, capacityKg, palletKg, hintBelowPct }, db = pool) {
+  await db.query(
+    `INSERT INTO app_settings (id, truck_fill_enabled, truck_capacity_kg, truck_pallet_kg, truck_hint_below_pct)
+     VALUES (1, COALESCE($1, true), COALESCE($2, 20000), COALESCE($3, 800), COALESCE($4, 80))
+     ON CONFLICT (id) DO UPDATE SET truck_fill_enabled = COALESCE($1, app_settings.truck_fill_enabled),
+                                    truck_capacity_kg = COALESCE($2, app_settings.truck_capacity_kg),
+                                    truck_pallet_kg = COALESCE($3, app_settings.truck_pallet_kg),
+                                    truck_hint_below_pct = COALESCE($4, app_settings.truck_hint_below_pct)`,
+    [enabled ?? null, capacityKg ?? null, palletKg ?? null, hintBelowPct ?? null]
+  );
+  return getTruckSettings(db);
+}
