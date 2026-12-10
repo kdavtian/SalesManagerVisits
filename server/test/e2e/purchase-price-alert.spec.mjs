@@ -26,6 +26,11 @@ test("@smoke @iphone purchase price change: the invoice is marked, the card show
       ([name, pid, no]) => import("/js/api.js").then(({ api }) => api.savePurchase(null, { invoice_no: no, invoice_date: new Date().toISOString().slice(0, 10), supplier_name: name, usd_rate: 385, status: "arrived", lines: [{ product_id: pid, qty: 10, cost_usd: 1.8 }] })),
       [supplier, product.id, `${tag}-2`]
     );
+    // the Home Purchases tile shows the open changes (owner 2026-12-10, idea 1)
+    await page.goto("/#/dashboard");
+    await page.reload(); // the badges come with the app's start (and its 60 s poll), as every Home tile's
+    await expect(page.locator("#qa-purchases-badge")).toHaveText(/^[1-9]\d*\+?$/, { timeout: 15000 });
+    await page.goto("/#/purchases");
     await page.reload();
     // the invoice row is marked, and the button above the list opens the open changes
     const row = page.locator(".pu-row", { hasText: supplier }).filter({ hasText: `${tag}-2` });

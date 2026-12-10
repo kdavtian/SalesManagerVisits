@@ -45,6 +45,7 @@ function persistBadgeCounts() {
         planApprovals: planApprovalBadgeCount,
         editRequests: editRequestBadgeCount,
         requests: requestBadgeCount,
+        purchasePrices: purchasePriceBadgeCount,
       })
     );
   } catch {
@@ -400,6 +401,21 @@ export function applyRequestBadge() {
   }
 }
 
+// Open supplier price changes (the Home Purchases tile and the sidebar's Purchases; owner 2026-12-10), from the combined /api/badges poll;
+// Purchases fires "purchase-prices-changed" after Apply / Keep so the count follows at once.
+let purchasePriceBadgeCount = 0;
+export function applyPurchasePriceBadge() {
+  for (const el of document.querySelectorAll('[data-badge="purchase-prices"]')) {
+    if (purchasePriceBadgeCount > 0) {
+      el.textContent = purchasePriceBadgeCount > 99 ? "99+" : String(purchasePriceBadgeCount);
+      el.hidden = false;
+    } else {
+      el.hidden = true;
+    }
+  }
+}
+window.addEventListener("purchase-prices-changed", () => refreshAllBadgesFromServer({ force: true }));
+
 window.addEventListener("plans-changed", refreshPlanApprovalBadge);
 window.addEventListener("edit-requests-changed", refreshEditRequestBadge);
 
@@ -417,6 +433,7 @@ export function restoreCachedBadgeCounts() {
   planApprovalBadgeCount = cachedBadgeCounts.planApprovals ?? 0;
   editRequestBadgeCount = cachedBadgeCounts.editRequests ?? 0;
   requestBadgeCount = cachedBadgeCounts.requests ?? 0;
+  purchasePriceBadgeCount = cachedBadgeCounts.purchasePrices ?? 0;
 }
 
 // Not more often than every few seconds, however many triggers (focus, visibility, pageshow, online, a screen refresh)
@@ -443,6 +460,7 @@ export async function refreshAllBadgesFromServer({ force = false } = {}) {
   planApprovalBadgeCount = counts.planApprovals;
   editRequestBadgeCount = counts.editRequests;
   requestBadgeCount = counts.requests ?? 0;
+  purchasePriceBadgeCount = counts.purchasePrices ?? 0; // an older server answers without it: no badge
   applyOrderBadge();
   applyPaymentBadge();
   applyUnrecordedBadge();
@@ -453,5 +471,6 @@ export async function refreshAllBadgesFromServer({ force = false } = {}) {
   applyNotificationBadge();
   applyPlanApprovalBadge();
   applyRequestBadge();
+  applyPurchasePriceBadge();
   persistBadgeCounts();
 }
