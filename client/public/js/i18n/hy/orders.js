@@ -260,6 +260,7 @@ export const hyOrders = {
     wish_btn: "Ցանկալի",
     wish_wished: "✓ Ցանկալի",
     wish_new_btn: "Չունեցած ապրանք",
+    oc_new_product: "Նոր ապրանք",
     reserved_by_orders_prefix: "արդեն այլ պատվերներում՝ ",
     submitted_shortage: "{n} հատ արդեն ուղարկված պատվերներում է․ դրանց հաստատումից հետո կարող է մնալ միայն {left}։",
     submitted_shortage_see: "Տեսնել պատվերները",

@@ -260,6 +260,7 @@ export const enOrders = {
     wish_btn: "Wish",
     wish_wished: "✓ Wished",
     wish_new_btn: "Product we don't have",
+    oc_new_product: "New product",
     reserved_by_orders_prefix: "already in other orders: ",
     submitted_shortage: "{n} pcs are already in submitted orders: only {left} may be left when they are confirmed.",
     submitted_shortage_see: "See orders",

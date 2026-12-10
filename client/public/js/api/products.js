@@ -10,6 +10,9 @@ export const productsApi = {
   getProductSyncDiagnostics: () => request("/products/sync-diagnostics"),
   getProductDuplicates: () => request("/products/duplicates"),
   createProduct: (data) => json("/products", "POST", data),
+  // the product card form (owner 2026-12-10): suppliers to pick, and the landing cost from the purchase price while it is typed
+  listCardSuppliers: () => request("/products/card-suppliers"),
+  productCardPreview: (data) => json("/products/card-preview", "POST", data),
   // Purchases (server/src/products/routes/purchases.js)
   listPurchases: (params = {}) => request(`/purchases?${new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString()}`, { fresh: true }),
   getPurchase: (id) => request(`/purchases/${id}`, { fresh: true }),

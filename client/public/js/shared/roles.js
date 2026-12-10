@@ -166,6 +166,11 @@ export function canPauseErpSync(role) {
 export function canManageProducts(role) {
   return role === "admin" || role === "ceo" || role === "operations_director" || role === "accountant";
 }
+// Add a new product (the product card form), also from the New order page (owner, 2026-12-10: "sales director, accountants, ceo and
+// above"): the product managers and the sales director. Editing an existing product stays canManageProducts.
+export function canAddProducts(role) {
+  return canManageProducts(role) || role === "sales_director";
+}
 
 // The warehouse manager works with quantities, not money (owner, 2026-11-03): no order amounts, no bronze / silver / gold prices (retail
 // prices only). The server removes those fields from his answers (middleware/roleRedaction.js); the screens hide the labels.

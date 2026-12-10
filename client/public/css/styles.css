@@ -8320,6 +8320,17 @@ button.pd-stock-line { cursor: pointer; }
   margin-left: auto;
   flex: 0 0 auto;
 }
+/* New product from New order (owner 2026-12-10): beside "Product we don't have", icon + word */
+.oc-product-new {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.oc-product-new svg {
+  width: 16px;
+  height: 16px;
+}
 .oc-wish-btn {
   min-height: 36px;
   color: var(--accent);
@@ -10728,6 +10739,11 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
 .pa-two > label { min-width: 0; }
 @media (max-width: 340px) { .pa-two { grid-template-columns: 1fr; } }
 .pa-note { font-size: 0.82rem; margin: 6px 0; }
+/* the product card form's sections and the calculated landing / net cost (owner 2026-12-10) */
+.pa-section { font-size: 0.95rem; margin: 14px 0 4px; }
+.pa-figures { margin: 4px 0 8px; }
+.pa-figures .pd-row, .pa-volume { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
+.pa-figures .pd-amount, .pa-volume .pd-amount { font-variant-numeric: tabular-nums; text-align: right; }
 
 /* The Map could not load its files (owner, 2026-11-07): a centred message and a normal-sized button, not a tall thin one */
 .map-view.map-load-error {
