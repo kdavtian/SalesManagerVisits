@@ -35,7 +35,8 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
             p.purchase_supplier, to_char(p.purchase_supplier_at AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS purchase_supplier_day,
             d.qty_90d, d.last_sale_date, ${STOCK_FIGURE_COLUMNS}
      FROM products p ${STOCK_FIGURE_JOINS} LEFT JOIN demand d ON d.product_id = p.erp_product_id
-     WHERE p.active AND p.stock_qty IS NOT NULL`,
+     -- a product with no stock figure is listed only when it was put on a supplier's list (New purchase "+ Product"): counted as none
+     WHERE p.active AND (p.stock_qty IS NOT NULL OR p.purchase_supplier IS NOT NULL)`,
     [today]
   );
   // customers' wishes of the last 180 days (owner 2026-11-26, plan step 10; orders/productWishes.js): a catalog product they still wait for

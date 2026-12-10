@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createProduct, loginAs, apiRequest, trackProduct } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { outOfStockProducts } from "../../src/orders/orderStock.js";
+import { freeStockSql } from "../../src/orders/appStock.js";
 
 const stamp = Date.now();
 const SUPPLIER = `ITEST-SP Castrol ${stamp}`;
@@ -81,10 +82,11 @@ test("the same brand, name and size: said back; saved as another only when confi
 });
 
 test("an existing product put on a supplier's list; a purchase received later from another supplier takes it back", async () => {
-  const p = await createProduct({ name: `ITEST-SP Existing ${stamp}` }); // made without a stock figure
+  const p = await createProduct({ name: `ITEST-SP Existing ${stamp}` }); // made without a stock figure (sold by staff today)
   const res = await add({ supplier: SUPPLIER, product_id: p.id });
   assert.equal(res.status, 200, JSON.stringify(res.data));
-  assert.equal(Number(res.data.stock_qty), 0, "no stock figure = none on the shelf");
+  assert.equal(res.data.stock_qty, null, "its stock is left as it is (review 2026-12-10)");
+  assert.deepEqual(await outOfStockProducts([{ product_id: p.id, quantity: 1 }]), [], "still orderable by staff");
   assert.equal((await builderLine(SUPPLIER, p.id))?.card, SUPPLIER);
   assert.equal((await add({ supplier: SUPPLIER, product_id: 999999999 })).status, 404);
   // received from another supplier with a later invoice date: that supplier again
@@ -121,6 +123,12 @@ test("on arrival, a product with no selling price gives the accountant a task (o
   const after = await tasks();
   assert.equal(after.length, 1);
   assert.ok(after[0].includes(unpriced.name), after[0]);
+  // arrived = free stock now, but without a selling price no order can take it (never sold at 0 AMD); once priced, it can
+  assert.equal((await pool.query(`SELECT (${freeStockSql("NULL")})::int AS free FROM products p WHERE id = $1`, [unpriced.id])).rows[0].free > 0, true);
+  assert.deepEqual((await outOfStockProducts([{ product_id: unpriced.id, quantity: 1 }])).map((x) => x.id), [unpriced.id]);
+  await pool.query("UPDATE products SET bronze_price_amd = 9000, unit_price_amd = 9000 WHERE id = $1", [unpriced.id]);
+  assert.deepEqual(await outOfStockProducts([{ product_id: unpriced.id, quantity: 1 }]), []);
+  await pool.query("UPDATE products SET bronze_price_amd = 0, unit_price_amd = 0 WHERE id = $1", [unpriced.id]);
   // a second arrival of the same product while the task is open: no second task
   const id2 = await order();
   await apiRequest(`/api/purchase-receiving/${id2}/receive`, { method: "POST", cookie: cookies.accountant, body: { lines: [] } });

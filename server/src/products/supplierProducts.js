@@ -5,7 +5,8 @@
 //    (known empty: no rep can put it in an order before it arrives -- an unknown stock would pass for staff, orders/orderStock.js), and the
 //    selling prices OPTIONAL (owner 2026-12-10: "prices can be optional; a rep cannot sell it because stock will be 0 at that time").
 // The selling price is still needed once the goods ARRIVE (then the stock is no longer 0): receiving a purchase with a product that has no
-// selling price gives the accountants a task "Set the selling price" (priceMissingTasks below), else the CEO / admin.
+// selling price gives the accountants a task "Set the selling price" (priceMissingTasks below), else the CEO / admin; and until it has one,
+// no order can take it (orders/orderStock.js: an app-made product without a selling price is not available, review 2026-12-10).
 import { pool } from "../db/pool.js";
 import { sameProduct, insertProduct } from "./productCreate.js";
 
@@ -36,9 +37,8 @@ export async function addSupplierProduct(body, db = pool) {
     const id = Number(body.product_id);
     if (!Number.isInteger(id) || id <= 0 || id > 2147483647) throw new SupplierProductError("product_id must be a product");
     const { rows: [p] } = await db.query(
-      // no stock figure at all (made by the Price list's "+", never in the Excel) = none on the shelf: 0, so it shows on the New purchase
-      // list (it lists products with a stock figure) and nobody sells it before it arrives
-      "UPDATE products SET purchase_supplier = $2, purchase_supplier_at = now(), stock_qty = COALESCE(stock_qty, 0), updated_at = now() WHERE id = $1 RETURNING *",
+      // its stock stays as it is (an unknown stock is sold by staff today; review 2026-12-10): the New purchase list shows it anyway
+      "UPDATE products SET purchase_supplier = $2, purchase_supplier_at = now(), updated_at = now() WHERE id = $1 RETURNING *",
       [id, supplier]
     );
     if (!p) throw new SupplierProductError("Product not found", { code: "not_found" });
@@ -79,7 +79,7 @@ export async function addSupplierProduct(body, db = pool) {
 export async function priceMissingTasks(client, invoiceId) {
   const { rows: missing } = await client.query(
     `SELECT DISTINCT p.id, p.name, p.brand, p.unit FROM purchase_lines l JOIN products p ON p.id = l.product_id
-      WHERE l.invoice_id = $1 AND COALESCE(NULLIF(p.bronze_price_amd, 0), NULLIF(p.unit_price_amd, 0)) IS NULL
+      WHERE l.invoice_id = $1 AND COALESCE(NULLIF(p.bronze_price_amd, 0), NULLIF(p.unit_price_amd, 0), NULLIF(p.silver_price_amd, 0)) IS NULL
         AND p.family IS DISTINCT FROM 'Merch'
       ORDER BY p.name`,
     [invoiceId]
