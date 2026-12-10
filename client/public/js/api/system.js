@@ -42,6 +42,7 @@ export const systemApi = {
   listRequests: () => request("/requests", { fresh: true }),
   getRequest: (kind, id) => request(`/requests/${kind}/${id}`, { fresh: true }),
   retailDifferences: () => request("/settings/retail-differences", { fresh: true }),
+  tierPriceDifferences: () => request("/settings/tier-price-differences", { fresh: true }),
   getSettings: () => request("/settings"),
   updateSettings: async (data) => {
     const result = await json("/settings", "PATCH", data);

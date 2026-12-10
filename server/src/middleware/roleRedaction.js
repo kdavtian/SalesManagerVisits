@@ -13,6 +13,8 @@ const ORDER_MONEY = [
 const TIER_PRICES = [
   "bronze_price_amd", "silver_price_amd", "gold_price_amd", "promo_price_amd", "effective_standard_amd", "effective_special_amd",
   "landing_cost_amd", "net_cost_amd", "net_cost_workbook_amd", "pack_cost_usd", "landing_workbook_amd", "special_price_amd", "wholesale_price_amd",
+  // Excel's own base / tier prices kept beside the app's (migration 246, "Tier prices from Excel")
+  "erp_unit_price_amd", "erp_bronze_price_amd", "erp_silver_price_amd", "erp_gold_price_amd",
 ];
 
 export function keysToHide(role) {

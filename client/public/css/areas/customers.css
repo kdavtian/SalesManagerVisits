@@ -2397,6 +2397,11 @@
 .retail-diff { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; max-height: 60vh; overflow-y: auto; }
 .retail-diff li { display: flex; justify-content: space-between; gap: 12px; }
 .retail-diff li b { flex: none; text-align: right; font-variant-numeric: tabular-nums; }
+/* Tier prices from Excel: one block per product, its differing prices under the name; "Turn off" under the list. */
+.tier-diff > li.tier-diff-product { flex-direction: column; justify-content: flex-start; gap: 4px; }
+.tier-diff > li.tier-diff-product > span { font-weight: 600; }
+.tier-diff-prices { max-height: none; overflow: visible; margin: 0; gap: 2px; padding-left: 12px; }
+.tier-diff-off { width: 100%; margin-top: 12px; }
 /* Landing-cost rates in App configuration: a collapsed section with grouped number fields. */
 .lr-details > summary {
   cursor: pointer;

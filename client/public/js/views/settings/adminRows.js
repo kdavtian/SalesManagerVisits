@@ -48,6 +48,7 @@ export function wireAdminRows(ctx) {
       }
     };
     const retailToggle = ctx.root.querySelector("#toggle-retail-excel");
+    const tierToggle = ctx.root.querySelector("#toggle-tier-excel");
     const planSkipForm = ctx.root.querySelector("#plan-skip-form");
     const planSkipInput = planSkipForm.querySelector('input[name="days"]');
     const planSkipSuccess = ctx.root.querySelector("#plan-skip-success");
@@ -103,6 +104,7 @@ export function wireAdminRows(ctx) {
       landingRateInput.value = s.landing_usd_rate ?? 366;
       paintLandingRates(s.landing_rates, s.landing_rate_defaults);
       retailToggle.setAttribute("aria-checked", String(s.retail_from_excel === true));
+      tierToggle.setAttribute("aria-checked", String(s.tier_prices_from_excel !== false));
       askKadCapInput.value = s.ask_kad_monthly_cap_usd ?? 20;
       aiCheckToggle.setAttribute("aria-checked", String(Boolean(s.ai_blank_check_enabled)));
       autoPlanToggle?.setAttribute("aria-checked", String(s.auto_route_plan_new_customers !== false));
@@ -369,6 +371,68 @@ export function wireAdminRows(ctx) {
           .map((p) => `<li><span>${escapeHtml([p.brand, p.name, p.unit].filter(Boolean).join(" "))}</span><b>${formatAmd(p.app_retail)} → ${formatAmd(p.excel_retail)}</b></li>`)
           .join("");
         openInfoPopup(`<h3>${t("retail_diff_title")}</h3>${rows ? `<ul class="retail-diff">${rows}</ul>` : `<p>${t("retail_diff_none")}</p>`}`);
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    // Tier prices from Excel (base + Bronze / Silver / Gold): turning it off first lists where app and Excel differ, with "Turn off" in the
+    // list (the owner sees what stops following Excel); turning it on applies Excel's prices at once, like the retail switch.
+    const openTierDiff = async ({ withTurnOff }) => {
+      const { products } = await api.tierPriceDifferences();
+      const prices = [
+        ["unit", t("tier_price_base")],
+        ["bronze", t("tier_bronze")],
+        ["silver", t("tier_silver")],
+        ["gold", t("tier_gold")],
+      ];
+      const rows = products
+        .map((p) => {
+          const lines = prices
+            .filter(([k]) => p[`excel_${k}`] !== null && p[`app_${k}`] !== p[`excel_${k}`])
+            .map(([k, label]) => `<li><span>${escapeHtml(label)}</span><b>${p[`app_${k}`] === null ? "—" : formatAmd(p[`app_${k}`])} → ${formatAmd(p[`excel_${k}`])}</b></li>`)
+            .join("");
+          return `<li class="tier-diff-product"><span>${escapeHtml([p.brand, p.name, p.unit].filter(Boolean).join(" "))}</span><ul class="retail-diff tier-diff-prices">${lines}</ul></li>`;
+        })
+        .join("");
+      const overlay = openInfoPopup(
+        `<h3>${t("tier_diff_title")}</h3>${rows ? `<ul class="retail-diff tier-diff">${rows}</ul>` : `<p>${t("tier_diff_none")}</p>`}` +
+          (withTurnOff ? `<button type="button" class="btn btn-primary tier-diff-off" id="tier-diff-off">${t("tier_off_btn")}</button>` : "")
+      );
+      overlay.querySelector("#tier-diff-off")?.addEventListener("click", async (e) => {
+        e.currentTarget.disabled = true;
+        try {
+          const result = await api.updateSettings({ tier_prices_from_excel: false });
+          tierToggle.setAttribute("aria-checked", String(result.tier_prices_from_excel));
+          overlay.remove();
+        } catch (err) {
+          alert(err.message);
+          e.currentTarget.disabled = false;
+        }
+      });
+    };
+    tierToggle.addEventListener("click", async () => {
+      const turningOn = tierToggle.getAttribute("aria-checked") !== "true";
+      tierToggle.disabled = true;
+      try {
+        if (turningOn) {
+          const result = await api.updateSettings({ tier_prices_from_excel: true });
+          tierToggle.setAttribute("aria-checked", String(result.tier_prices_from_excel));
+        } else {
+          await openTierDiff({ withTurnOff: true });
+        }
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        tierToggle.disabled = false;
+      }
+    });
+    ctx.root.querySelector("#tier-diff-btn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await openTierDiff({ withTurnOff: false });
       } catch (err) {
         alert(err.message);
       } finally {

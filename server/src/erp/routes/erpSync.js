@@ -26,6 +26,7 @@ import { refreshOrderRhythm } from "../../orders/orderRhythm.js";
 import { applyCashLedger } from "../../money/cashflow.js";
 import { snapshotTierPrices, logTierPriceChanges } from "../../products/priceSyncLog.js";
 import { applyLandingCosts, applyExcelRetail, getLandingSettings } from "../../products/landingCalc.js";
+import { getTierPricesFromExcel } from "../../products/tierFromExcel.js";
 import { syncProductsAndWholesaleCustomersToPlatform } from "../platformSync.js";
 import { pendingBoardPost, markBoardPosted } from "../../money/payments2/board.js";
 import {
@@ -372,6 +373,7 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
     // overwritten out from under them.
     if (prodErpIds.length) {
       const pricesBefore = await snapshotTierPrices(client, prodErpIds);
+      const tierFromExcel = await getTierPricesFromExcel(client);
       // A product can already exist here with erp_product_id still NULL --
       // created by hand in the admin Product edit sheet, or by the Excel
       // pricelist import (see productImport.js), both of which predate
@@ -426,15 +428,30 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
          WHERE NOT (erp_product_id = ANY($13::text[]))
          ON CONFLICT (erp_product_id) DO UPDATE SET
            name = EXCLUDED.name, brand = EXCLUDED.brand, unit = EXCLUDED.unit,
-           unit_price_amd = EXCLUDED.unit_price_amd, family = EXCLUDED.family,
-           bronze_price_amd = EXCLUDED.bronze_price_amd, silver_price_amd = EXCLUDED.silver_price_amd,
-           gold_price_amd = EXCLUDED.gold_price_amd, stock_qty = COALESCE(EXCLUDED.stock_qty, products.stock_qty),
+           -- the four prices only while "Tier prices from Excel" is on ($14, tierFromExcel.js); a NEW product (the INSERT) always takes them
+           unit_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.unit_price_amd ELSE products.unit_price_amd END, family = EXCLUDED.family,
+           bronze_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.bronze_price_amd ELSE products.bronze_price_amd END,
+           silver_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.silver_price_amd ELSE products.silver_price_amd END,
+           gold_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.gold_price_amd ELSE products.gold_price_amd END, stock_qty = COALESCE(EXCLUDED.stock_qty, products.stock_qty),
            net_cost_amd = COALESCE(EXCLUDED.net_cost_amd, products.net_cost_amd),
            -- stock_changed_at: only when this sync really changes the quantity (migration 223; the step below sees no change once this one wrote it)
            stock_changed_at = CASE WHEN EXCLUDED.stock_qty IS NOT NULL AND EXCLUDED.stock_qty IS DISTINCT FROM products.stock_qty THEN now() ELSE products.stock_changed_at END,
            synced_at = now(), updated_at = now()
          WHERE products.manually_edited_at IS NULL`,
-        [prodErpIds, prodNames, prodBrands, prodUnits, prodPrices, prodFamilies, prodBronzePrices, prodSilverPrices, prodGoldPrices, prodStockQtys, prodLandingCosts, prodNetCosts, prodErpIds.filter((_, i) => prodActives[i] === false)]
+        [prodErpIds, prodNames, prodBrands, prodUnits, prodPrices, prodFamilies, prodBronzePrices, prodSilverPrices, prodGoldPrices, prodStockQtys, prodLandingCosts, prodNetCosts, prodErpIds.filter((_, i) => prodActives[i] === false), tierFromExcel]
+      );
+      // Excel's own prices are always kept (erp_*_price_amd), whichever source is in charge: the switch lists the differences from them and
+      // applies them when it is turned on again. A blank sheet value never wipes a stored one.
+      await client.query(
+        `UPDATE products p SET
+           erp_unit_price_amd = COALESCE(t.unit_price_amd, p.erp_unit_price_amd),
+           erp_bronze_price_amd = COALESCE(t.bronze_price_amd, p.erp_bronze_price_amd),
+           erp_silver_price_amd = COALESCE(t.silver_price_amd, p.erp_silver_price_amd),
+           erp_gold_price_amd = COALESCE(t.gold_price_amd, p.erp_gold_price_amd)
+         FROM unnest($1::text[], $2::numeric[], $3::numeric[], $4::numeric[], $5::numeric[])
+           AS t(erp_product_id, unit_price_amd, bronze_price_amd, silver_price_amd, gold_price_amd)
+         WHERE p.erp_product_id = t.erp_product_id AND t.unit_price_amd > 0`,
+        [prodErpIds, prodPrices, prodBronzePrices, prodSilverPrices, prodGoldPrices]
       );
       // landing_cost_amd specifically is never exposed on any product edit
       // form (see migration 064 -- "read-only in the app: ... only ever
@@ -477,19 +494,20 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
       // touched by hand -- otherwise one unrelated manual edit freezes its
       // prices forever (reported: prices/LC/NC not updating). Name, brand,
       // family and stock stay gated by manually_edited_at above. A blank
-      // sheet value never wipes an existing price.
+      // sheet value never wipes an existing price. The four prices only
+      // while "Tier prices from Excel" is on ($8); net cost and family always.
       await client.query(
         `UPDATE products p SET
-           unit_price_amd = COALESCE(t.unit_price_amd, p.unit_price_amd),
-           bronze_price_amd = COALESCE(t.bronze_price_amd, p.bronze_price_amd),
-           silver_price_amd = COALESCE(t.silver_price_amd, p.silver_price_amd),
-           gold_price_amd = COALESCE(t.gold_price_amd, p.gold_price_amd),
+           unit_price_amd = CASE WHEN $8::boolean THEN COALESCE(t.unit_price_amd, p.unit_price_amd) ELSE p.unit_price_amd END,
+           bronze_price_amd = CASE WHEN $8::boolean THEN COALESCE(t.bronze_price_amd, p.bronze_price_amd) ELSE p.bronze_price_amd END,
+           silver_price_amd = CASE WHEN $8::boolean THEN COALESCE(t.silver_price_amd, p.silver_price_amd) ELSE p.silver_price_amd END,
+           gold_price_amd = CASE WHEN $8::boolean THEN COALESCE(t.gold_price_amd, p.gold_price_amd) ELSE p.gold_price_amd END,
            net_cost_amd = COALESCE(t.net_cost_amd, p.net_cost_amd),
            family = COALESCE(t.family, p.family)
          FROM unnest($1::text[], $2::numeric[], $3::numeric[], $4::numeric[], $5::numeric[], $6::numeric[], $7::text[])
            AS t(erp_product_id, unit_price_amd, bronze_price_amd, silver_price_amd, gold_price_amd, net_cost_amd, family)
          WHERE p.erp_product_id = t.erp_product_id AND p.manually_edited_at IS NOT NULL AND t.unit_price_amd > 0`,
-        [prodErpIds, prodPrices, prodBronzePrices, prodSilverPrices, prodGoldPrices, prodNetCosts, prodFamilies]
+        [prodErpIds, prodPrices, prodBronzePrices, prodSilverPrices, prodGoldPrices, prodNetCosts, prodFamilies, tierFromExcel]
       );
       // STOCK follows the workbook for EVERY product (owner, 2026-11-05: stock count problem). It sat in the gated upsert above, so one hand
       // edit of a product (a price from the pricelist import or builder, a name, a photo-less fix) froze its stock for good: the app kept
