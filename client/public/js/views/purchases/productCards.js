@@ -36,6 +36,8 @@ export function familyCardHtml(family, ctx) {
   const both = (l, p) => (liters ? `<strong>${whole(l)} L</strong> <span class="muted">${whole(p)} ${pcs}</span>` : `<strong>${whole(p)} ${pcs}</strong>`);
   const days = (n) => (n != null ? `${whole(n)} ${d}` : "—");
   const perKey = `pc_per_${ctx.per}`;
+  // an answer cached from before this view existed has no months: the blocks are left out, never shown as zeros
+  const hasMonths = (ctx.months ?? []).length > 0;
   const cell = (label, value, extra = "") => `<div class="pc-cell ${extra}"><dt>${escapeHtml(label)}</dt><dd>${value}</dd></div>`;
   const max = Math.max(1, ...f.months.map((m) => (liters ? m.liters : m.pcs)));
   const monthsHtml = f.months
@@ -45,10 +47,6 @@ export function familyCardHtml(family, ctx) {
     })
     .join("");
   const sizesHtml = family.lines.map((l) => sizeRowHtml(l, ctx)).join("");
-  const landingNote = [
-    f.landingEstimated ? t("pc_landing_est") : "",
-    f.noLanding ? t("pc_landing_missing").replace("{n}", f.noLanding) : "",
-  ].filter(Boolean).join(" · ");
   return `<article class="pc-card ${f.urgent ? "pc-urgent" : ""}" data-family="${escapeHtml(family.key)}">
     <header class="pc-head">
       <div class="pc-title">
@@ -62,19 +60,44 @@ export function familyCardHtml(family, ctx) {
       ${cell(t("ps_after"), `${both(f.afterLiters, f.afterPcs)}<span class="pc-days">${days(f.daysAfter)}</span>`)}
       ${cell(`${t("pc_avg")}, ${t(perKey)}`, both(salesPer(f.dailyLiters, ctx.per), salesPer(f.dailyPcs, ctx.per)))}
       ${cell(t("ps_coming"), f.comingPcs ? both(f.comingLiters, f.comingPcs) : "—")}
-      ${cell(t("pc_sold_12m"), both(f.soldLiters, f.soldPcs))}
-      ${cell(t("pc_bought_12m"), both(f.boughtLiters, f.boughtPcs))}
+      ${hasMonths ? cell(t("pc_sold_12m"), both(f.soldLiters, f.soldPcs)) : ""}
+      ${hasMonths ? cell(t("pc_bought_12m"), both(f.boughtLiters, f.boughtPcs)) : ""}
     </dl>
-    <div class="pc-months-wrap">
+    <div class="pc-months-wrap"${hasMonths ? "" : " hidden"}>
       <p class="pc-months-title muted">${escapeHtml(t(liters ? "pc_months_l" : "pc_months_pcs"))}</p>
       <div class="pc-months" role="img" aria-label="${escapeHtml(f.months.map((m, i) => `${monthLabel(ctx.months[i] ?? "")}: ${whole(liters ? m.liters : m.pcs)}`).join(", "))}">${monthsHtml}</div>
     </div>
     <div class="pc-sizes">${sizesHtml}</div>
-    <footer class="pc-total">
-      <div><span class="muted">${escapeHtml(t("pc_order"))}</span><strong>${whole(f.orderPcs)} ${pcs}${liters ? ` · ${whole(f.orderLiters)} L` : ""} · ${usd(f.usd)}</strong>${f.unpriced ? `<span class="muted">${f.unpriced} ${escapeHtml(t("ps_unpriced"))}</span>` : ""}</div>
-      <div><span class="muted">${escapeHtml(t("pc_landing"))}</span><strong>${f.orderPcs && f.landingAmd ? `${f.landingEstimated ? "≈ " : ""}${amd(f.landingAmd)}` : "—"}</strong>${landingNote && f.orderPcs ? `<span class="muted">${escapeHtml(landingNote)}</span>` : ""}</div>
-    </footer>
+    <footer class="pc-total">${familyTotalHtml(family, ctx, f)}</footer>
   </article>`;
+}
+
+/** The card's bottom lines: the order (pieces, litres, dollars) and its cost with customs. Also redrawn alone when a price is typed. */
+export function familyTotalHtml(family, ctx, figures = null) {
+  const pcs = t("warehouse_pcs_suffix");
+  const f = figures ?? familyFigures(family, ctx.landing);
+  const liters = family.lines.some((l) => Number(l.liters_per_piece) > 0);
+  const landingNote = [
+    f.landingEstimated ? t("pc_landing_est") : "",
+    f.noLanding ? t("pc_landing_missing").replace("{n}", f.noLanding) : "",
+  ].filter(Boolean).join(" · ");
+  return `
+      <div><span class="muted">${escapeHtml(t("pc_order"))}</span><strong>${whole(f.orderPcs)} ${pcs}${liters ? ` · ${whole(f.orderLiters)} L` : ""} · ${usd(f.usd)}</strong>${f.unpriced ? `<span class="muted">${f.unpriced} ${escapeHtml(t("ps_unpriced"))}</span>` : ""}</div>
+      <div><span class="muted">${escapeHtml(t("pc_landing"))}</span><strong>${f.orderPcs && f.landingAmd ? `${f.landingEstimated ? "≈ " : ""}${amd(f.landingAmd)}` : "—"}</strong>${landingNote && f.orderPcs ? `<span class="muted">${escapeHtml(landingNote)}</span>` : ""}</div>`;
+}
+
+/** A size's order in words: pieces (when counted in boxes), litres, dollars, cost with customs. Also redrawn alone when a price is typed. */
+export function sizeMoneyHtml(l, ctx) {
+  const pcs = t("warehouse_pcs_suffix");
+  const lf = lineFigures(l, ctx.landing);
+  const boxes = l.kind === "pack" && l.pack_size > 1;
+  const money = [
+    boxes && l.order ? `${whole(l.order)} ${pcs}` : "",
+    lf.orderLiters ? `${whole(lf.orderLiters)} L` : "",
+    lf.usd != null ? usd(lf.usd) : "",
+    lf.landingAmd != null && l.order ? `${lf.landingEstimated ? "≈ " : ""}${amd(lf.landingAmd)}` : "",
+  ].filter(Boolean).join(" · ");
+  return money || "—";
 }
 
 function sizeRowHtml(l, ctx) {
@@ -88,14 +111,8 @@ function sizeRowHtml(l, ctx) {
   const boxes = l.kind === "pack" && l.pack_size > 1;
   const qty = boxes ? `${num(l.order / l.pack_size)} ${t("ps_boxes")}` : `${whole(l.order)} ${pcs}`;
   const avg = `${num(salesPer(l.daily_raw ?? l.daily_demand, ctx.per))} ${pcs}`;
-  const months = (l.months_qty ?? []).map((q) => whole(q)).join(" · ");
+  const months = (ctx.months ?? []).length ? (l.months_qty ?? []).map((q) => whole(q)).join(" · ") : "";
   const flags = ctx.flagsOf ? ctx.flagsOf(l) : "";
-  const money = [
-    boxes && l.order ? `${whole(l.order)} ${pcs}` : "",
-    lf.orderLiters ? `${whole(lf.orderLiters)} L` : "",
-    lf.usd != null ? usd(lf.usd) : "",
-    lf.landingAmd != null && l.order ? `${lf.landingEstimated ? "≈ " : ""}${amd(lf.landingAmd)}` : "",
-  ].filter(Boolean).join(" · ");
   return `<div class="pc-size ${l.order || ctx.builder ? "" : "pc-size-off"}" data-line="${l.product_id}">
     <div class="pc-size-head">
       <span class="inventory-row-size-chip">${escapeHtml(size)}</span>
@@ -109,7 +126,7 @@ function sizeRowHtml(l, ctx) {
     ${l.last_bought ? `<p class="pc-size-last muted">${escapeHtml(t("pc_last_bought").replace("{date}", shortDate(l.last_bought)))}</p>` : ""}
     <div class="pc-size-order">
       <label class="pc-price"><span class="muted">${escapeHtml(t("pc_price"))}</span>
-        <input type="number" inputmode="decimal" min="0" step="any" data-price="${l.product_id}" value="${l.cost_usd != null ? Number(l.cost_usd) : ""}" placeholder="0.00" aria-label="${escapeHtml(`${t("pc_price")}: ${l.name}`)}">
+        <input type="number" inputmode="decimal" min="0" step="any" data-price="${l.product_id}" value="${l.cost_usd != null ? Math.round(Number(l.cost_usd) * 10000) / 10000 : ""}" placeholder="0.00" aria-label="${escapeHtml(`${t("pc_price")}: ${l.name}`)}">
       </label>
       <div class="ps-order pc-stepper">
         <button type="button" class="ps-step" data-minus="${l.product_id}" aria-label="${escapeHtml(t("ps_less"))}" ${l.order ? "" : "disabled"}>−</button>
@@ -118,7 +135,7 @@ function sizeRowHtml(l, ctx) {
       </div>
     </div>
     <div class="pc-size-foot">
-      <span class="pc-size-money">${money || "—"}</span>
+      <span class="pc-size-money">${sizeMoneyHtml(l, ctx)}</span>
       ${l.order !== l.suggested && l.suggested > 0 ? `<button type="button" class="ps-reset" data-reset="${l.product_id}">${escapeHtml(t("pc_suggest").replace("{n}", `${whole(l.suggested)} ${pcs}`))}</button>` : ""}
     </div>
   </div>`;

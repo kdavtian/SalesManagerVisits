@@ -18,7 +18,7 @@ import { purchaseLine, fitToBudget, truckLoad, fillTruck } from "../shared/purch
 import { state } from "../state.js";
 import { createLiveDraft } from "./purchases/liveDraft.js";
 import { nameWithoutSize, groupFamilies, familyKey } from "../shared/purchaseFamily.js";
-import { familyCardHtml } from "./purchases/productCards.js";
+import { familyCardHtml, familyTotalHtml, sizeMoneyHtml } from "./purchases/productCards.js";
 
 // dollars as the owner writes them: 4,500$ (whole) and 12.7$ (a piece's price, up to 2 decimals)
 const usd = (n) => `${Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}$`;
@@ -403,18 +403,19 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   const cardCtx = () => ({ months: data.months ?? [], landing: data.landing ?? null, per, builder, flagsOf: flagsHtml });
   // a supplier card's products: rows, or one card per product with its sizes
   function linesHtml(list) {
-    const shown = [...list].filter((l) => !urgentOnly || isUrgent(l)).sort(SORTS[sortBy]);
-    if (viewMode !== "cards") return shown.map(lineHtml).join("");
+    if (viewMode !== "cards") return [...list].filter((l) => !urgentOnly || isUrgent(l)).sort(SORTS[sortBy]).map(lineHtml).join("");
+    // a card is the WHOLE product: "urgent only" shows the products with an urgent size, each with all its sizes (review 2026-12-10)
     const ctx = cardCtx();
-    return groupFamilies(shown).map((fam) => familyCardHtml(fam, ctx)).join("");
+    return familiesOf(list).map((fam) => familyCardHtml(fam, ctx)).join("");
   }
+  const familiesOf = (list) => groupFamilies([...list].sort(SORTS[sortBy])).filter((fam) => !urgentOnly || fam.lines.some(isUrgent));
   // − / + redraws only that line and its card's totals (the whole list was rebuilt on every tap)
   function redrawLine(l) {
     if (viewMode === "cards") {
       // the product's card as a whole: its totals, months and after-receiving figures all hang on the size that changed
       const key = familyKey(l);
       const el = [...body.querySelectorAll("[data-family]")].find((x) => x.dataset.family === key);
-      const fam = groupFamilies(lines.filter((x) => x.group === l.group && (!urgentOnly || isUrgent(x)))).find((x) => x.key === key);
+      const fam = groupFamilies(lines.filter((x) => x.group === l.group)).find((x) => x.key === key);
       if (el && fam) {
         // a price being typed in this card (the other person's change of another size just came in) keeps its text and the cursor
         const typing = el.contains(document.activeElement) && document.activeElement.matches("[data-price]") ? document.activeElement : null;
@@ -432,13 +433,30 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       const el = body.querySelector(`[data-line="${l.product_id}"]`);
       if (el) el.outerHTML = lineHtml(l);
     }
-    const card = [...body.querySelectorAll(".ps-supplier")].find((c) => c.dataset.group === l.group);
+    redrawSupplierTotals(l.group);
+  }
+  function redrawSupplierTotals(group) {
+    const card = [...body.querySelectorAll(".ps-supplier")].find((c) => c.dataset.group === group);
     if (!card) return;
-    const tot = totals(lines.filter((x) => x.group === l.group));
+    const tot = totals(lines.filter((x) => x.group === group));
     card.querySelector(".ps-totals").innerHTML = totalsHtml(tot);
-    paintTruck(card, l.group, tot);
+    paintTruck(card, group, tot);
     card.querySelector(".ps-create").disabled = !tot.products;
     paintBudget();
+  }
+  // a price typed on a product card: only the numbers that hang on it are rewritten -- the card itself stays, so the field tapped next
+  // (the next size's price, − / +) is still there when the tap lands (review 2026-12-10)
+  function redrawPrice(l) {
+    const key = familyKey(l);
+    const el = [...body.querySelectorAll("[data-family]")].find((x) => x.dataset.family === key);
+    const fam = groupFamilies(lines.filter((x) => x.group === l.group)).find((x) => x.key === key);
+    if (el && fam) {
+      const ctx = cardCtx();
+      const money = el.querySelector(`[data-line="${l.product_id}"] .pc-size-money`);
+      if (money) money.innerHTML = sizeMoneyHtml(l, ctx);
+      el.querySelector(".pc-total").innerHTML = familyTotalHtml(fam, ctx);
+    }
+    redrawSupplierTotals(l.group);
   }
   // the truck line, the "!" note and the room row of one card, written only when they change (rule 41: the rows stay, nothing else moves)
   function paintTruck(card, g, tot) {
@@ -650,8 +668,9 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           l.next_order = false;
           recompute(l);
           redrawLine(l);
-          body.querySelector(`[data-line="${l.product_id}"]`)?.classList.add("ps-line-remote");
         }
+        // marked once every changed line is drawn (two sizes of one product redraw the same card)
+        for (const dl of changed) body.querySelector(`[data-line="${Number(dl.product_id)}"]`)?.classList.add("ps-line-remote");
         paintLive(group);
       },
     });
@@ -708,7 +727,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       touch(l);
       redrawLine(l);
       // focus stays on the button pressed; − at 0 is disabled, so focus goes to + (review 2026-11-26)
-      body.querySelector(`[data-line="${l.product_id}"] ${plus || (minus && !l.order) ? "[data-plus]" : reset ? "[data-toggle]" : "[data-minus]"}`)?.focus();
+      body.querySelector(`[data-line="${l.product_id}"] ${plus || (minus && !l.order) ? "[data-plus]" : reset ? "[data-toggle], [data-plus]" : "[data-minus]"}`)?.focus();
       return;
     }
     if (create) {
@@ -893,9 +912,12 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       input.value = l.cost_usd != null ? Number(l.cost_usd) : "";
       return;
     }
-    l.cost_usd = Math.round(v * 10000) / 10000;
+    const price = Math.round(v * 10000) / 10000;
+    // the same price again is no change: nothing is sent and the line keeps who changed it last
+    if (l.cost_usd != null && Math.round(Number(l.cost_usd) * 10000) / 10000 === price) return;
+    l.cost_usd = price;
     touch(l);
-    redrawLine(l);
+    redrawPrice(l);
   });
   body.addEventListener("click", (e) => {
     const ai = e.target.closest("[data-ai-fill]");

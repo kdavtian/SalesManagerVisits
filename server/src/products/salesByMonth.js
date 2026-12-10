@@ -1,7 +1,8 @@
 // Sales by calendar month, for the product-by-product purchase cards (owner, 2026-12-10: "exact sales volumes for last 6 closed months
 // (by month)", "total in and out quantities"). From the Excel order lines, keyed by the ERP product id, like the demand model's weeks
 // (demandInputs.js). A CLOSED month is a whole calendar month before the month of `today` (Yerevan): the running month is never in it,
-// so a half month never reads as a weak one.
+// so a half month never reads as a weak one. "Today" is the Excel's own today -- the newest order date it holds -- as in demandInputs.js:
+// while the upload lags a few days over a month's end, that month is not closed yet (it would read as a weak month; review 2026-12-10).
 export const CLOSED_MONTHS = 6;
 
 /** The last `count` closed months before `today` ("YYYY-MM-DD"), oldest first: ["2026-06", ..., "2026-11"]. */
@@ -21,19 +22,25 @@ export function closedMonths(today, count = CLOSED_MONTHS) {
  * sold12m = the pieces sold in the 365 days up to today (returns, written as negative lines, lower it).
  */
 export async function loadSalesByMonth(db, today, count = CLOSED_MONTHS) {
-  const months = closedMonths(today, count);
+  const { rows: [clock] } = await db.query(
+    "SELECT to_char(LEAST($1::date, COALESCE(max(order_date), $1::date)) + 1, 'YYYY-MM-DD') AS next_day FROM erp_order_lines WHERE order_date <= $1::date",
+    [today]
+  );
+  // the day after the newest sale: a month whose last day holds sales counts as closed
+  const anchor = clock?.next_day ?? today;
+  const months = closedMonths(anchor, count);
   const [{ rows: monthly }, { rows: yearly }] = await Promise.all([
     db.query(
       `SELECT product_id, to_char(order_date, 'YYYY-MM') AS ym, SUM(qty)::float8 AS qty
          FROM erp_order_lines
-        WHERE product_id IS NOT NULL AND order_date >= $1::date AND order_date < date_trunc('month', $2::date)
+        WHERE product_id IS NOT NULL AND order_date >= $1::date AND order_date < $2::date
         GROUP BY product_id, ym`,
-      [`${months[0]}-01`, today]
+      [`${months[0]}-01`, `${anchor.slice(0, 7)}-01`]
     ),
     db.query(
       `SELECT product_id, SUM(qty)::float8 AS qty FROM erp_order_lines
-        WHERE product_id IS NOT NULL AND order_date > $1::date - 365 AND order_date <= $1::date GROUP BY product_id`,
-      [today]
+        WHERE product_id IS NOT NULL AND order_date >= $1::date - 365 AND order_date < $1::date GROUP BY product_id`,
+      [anchor]
     ),
   ]);
   const at = new Map(months.map((m, i) => [m, i]));

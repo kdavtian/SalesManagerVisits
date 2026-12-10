@@ -58,7 +58,9 @@ test("@smoke purchases, product by product: sizes in one card, months, price typ
     const pieces = Number((await row.locator(".pc-size-money").textContent()).match(/([\d,]+) pcs/)[1].replace(/,/g, ""));
     expect(pieces).toBeGreaterThan(0);
     await row.locator("[data-price]").fill("4");
-    await row.locator("[data-price]").blur();
+    // the next size's price is tapped straight away: the tap lands (the card is not rebuilt under the finger) and the first price is taken
+    await page.locator(`.pc-size[data-line="${four.id}"] [data-price]`).click();
+    await expect(page.locator(`.pc-size[data-line="${four.id}"] [data-price]`)).toBeFocused();
     await expect(page.locator(`.pc-size[data-line="${one.id}"] .pc-size-money`)).toContainText(`${(pieces * 4).toLocaleString("en-US")}$`);
     const total = page.locator(".pc-card", { hasText: `${tag} Edge 5W-30` }).locator(".pc-total");
     await expect(total).toContainText("Cost with customs");
