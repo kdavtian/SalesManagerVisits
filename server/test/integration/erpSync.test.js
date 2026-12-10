@@ -592,7 +592,7 @@ test("POST /api/erp-sync: Tier prices from Excel -- on = Excel writes them (also
     (await pool.query("SELECT id, name, unit_price_amd, bronze_price_amd, silver_price_amd, gold_price_amd, erp_unit_price_amd, erp_bronze_price_amd, erp_silver_price_amd, erp_gold_price_amd, stock_qty, net_cost_amd FROM products WHERE erp_product_id = $1", [id])).rows[0];
   const prices = (p) => [p.unit_price_amd, p.bronze_price_amd, p.silver_price_amd, p.gold_price_amd].map(Number);
   try {
-    // default ON (migration 246): today's behaviour, Excel writes the prices, also of a product edited by hand
+    // default ON (migration 247): today's behaviour, Excel writes the prices, also of a product edited by hand
     assert.equal((await apiRequest("/api/settings", { cookie })).data.tier_prices_from_excel, saved.tier_prices_from_excel);
     await apiRequest("/api/settings", { method: "PATCH", cookie, body: { tier_prices_from_excel: true } });
     await send([product(erpId, 10000), product(edited, 20000)]);

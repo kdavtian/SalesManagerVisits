@@ -1,4 +1,4 @@
-// Tier prices from Excel (owner, 2026-12-10, migration 246): who is the source of a product's base price (unit_price_amd) and its
+// Tier prices from Excel (owner, 2026-12-10, migration 247): who is the source of a product's base price (unit_price_amd) and its
 // Bronze / Silver / Gold prices. ON (default, the behaviour before the switch) = every Excel upload writes them; OFF = the app is the
 // source and an upload leaves an existing product's four prices alone (a new product still starts from Excel's). Excel's values are
 // always kept in products.erp_*_price_amd, so the switch can show where the two differ before it is turned off, and turning it on again

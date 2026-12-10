@@ -1,4 +1,4 @@
-// Tier prices from Excel (migration 246): turning the switch off first lists where the app's and Excel's prices differ, with "Turn off"
+// Tier prices from Excel (migration 247): turning the switch off first lists where the app's and Excel's prices differ, with "Turn off"
 // in the list; turning it on again is one tap. SHOTS_DIR=<dir> also saves Armenian screenshots at 390 and 320 px (for the owner).
 import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 
