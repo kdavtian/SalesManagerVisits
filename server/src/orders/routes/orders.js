@@ -31,7 +31,7 @@ import { compareProducts } from "../../../../client/public/js/productSort.js";
 import { evaluateCredit } from "../creditLimit.js";
 import { debtHoldInfo } from "../../money/debtAge.js";
 import { autoCompleteReorderTasks } from "../../team/taskAutoComplete.js";
-import { yerevanToday } from "../../utils/yerevanDate.js";
+import { yerevanToday, yerevanDateOf } from "../../utils/yerevanDate.js";
 import { decidesOwnDiscount, orderCostCheck, decideDiscountApproval, canApproveDiscountRole, AUTO_APPROVE_PCT } from "../discountPolicy.js";
 import { bullets } from "../../utils/bullets.js";
 import { notifyApproversOf, notifyDecisionOf } from "../../system/requests/notify.js";
@@ -1649,19 +1649,83 @@ ordersRouter.get("/:id/erp-candidates", async (req, res) => {
   if (!order) return res.status(404).json({ error: "Order not found" });
   if (!order.erp_customer_id) return res.json([]);
   const { rows: candidates } = await pool.query(
-    `SELECT l.order_id AS erp_order_id, MIN(l.order_date) AS order_date, ROUND(SUM(l.revenue_amd)) AS total_amd,
+    `SELECT l.order_id AS erp_order_id, to_char(MIN(l.order_date), 'YYYY-MM-DD') AS order_date, ROUND(SUM(l.revenue_amd)) AS total_amd,
             ABS(ROUND(SUM(l.revenue_amd)) - ROUND($2::numeric)) AS diff_amd
      FROM erp_order_lines l
      WHERE l.erp_customer_id = $1
        AND NOT EXISTS (SELECT 1 FROM orders x WHERE x.erp_matched_order_id = l.order_id)
      GROUP BY l.order_id
      HAVING MIN(l.order_date) >= (($3::timestamptz AT TIME ZONE 'Asia/Yerevan')::date - 30)
-     ORDER BY diff_amd ASC, MIN(l.order_date) DESC
-     LIMIT 20`,
+     ORDER BY diff_amd ASC, MIN(l.order_date) DESC`,
     [order.erp_customer_id, order.total_amd, order.created_at]
   );
-  res.json(candidates.map((c) => ({ ...c, total_amd: Number(c.total_amd), diff_amd: Number(c.diff_amd) })));
+  // Same products and quantities (owner, 2026-12-11, order 26120302: the rep typed Royal Coolant, the accountant Antifreeze; once the order
+  // was corrected to the Excel's products nothing offered the link, as the total still differed by the prices). An Excel order whose
+  // product codes and quantities equal the app order's is a twin whatever its prices. The sheet SUGGESTS one only when the pairing is
+  // unique both ways, like the automatic match (erpAutoMatch.js): this order has one twin, and no other unlinked app order of the customer
+  // is a twin of it too (the same weekly order placed twice must not be linked to the wrong week).
+  const { rows: others } = await pool.query(
+    `SELECT o.id, o.total_amd::float8 AS total_amd, to_char(o.created_at AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS day
+     FROM orders o JOIN customers c ON c.id = o.customer_id
+     WHERE c.erp_customer_id = $1 AND o.id <> $2 AND o.erp_matched_order_id IS NULL AND o.cancelled_at IS NULL
+       AND o.status IN ('confirmed', 'packed_stock_out', 'delivered', 'recorded')
+       AND o.created_at >= $3::timestamptz - interval '60 days'`,
+    [order.erp_customer_id, order.id, order.created_at]
+  );
+  const appKeys = await orderProductKeys([order.id, ...others.map((o) => o.id)]);
+  const appKey = appKeys.get(order.id) ?? null;
+  const erpKeys = new Map();
+  if (candidates.length) {
+    const { rows: erpItems } = await pool.query(
+      `SELECT order_id, lower(trim(product_id)) AS pid, SUM(qty)::float8 AS qty FROM erp_order_lines
+       WHERE erp_customer_id = $1 AND order_id = ANY($2::text[]) AND (qty > 0 OR qty IS NULL) GROUP BY 1, 2`,
+      [order.erp_customer_id, candidates.map((c) => c.erp_order_id)]
+    );
+    const byOrder = new Map();
+    for (const r of erpItems) byOrder.set(r.order_id, [...(byOrder.get(r.order_id) ?? []), r]);
+    for (const [id, items] of byOrder) erpKeys.set(id, items.some((r) => !r.pid || r.qty == null) ? null : productsKey(items));
+  }
+  const day = (iso, n) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+  // the automatic match's window: the Excel order dated from the day before the app order to two weeks after it
+  const inWindow = (createdDay, erpDay) => erpDay >= day(createdDay, -1) && erpDay <= day(createdDay, 14);
+  const isTwin = (total, key, c) => Math.abs(Math.round(Number(total)) - Number(c.total_amd)) <= 1 || (key != null && erpKeys.get(c.erp_order_id) === key);
+  const ownDay = yerevanDateOf(order.created_at);
+  const out = candidates.map((c) => {
+    const diff = Number(c.diff_amd);
+    const sameProducts = appKey != null && erpKeys.get(c.erp_order_id) === appKey;
+    const matches = diff <= 1 || sameProducts;
+    const ambiguous = matches && others.some((o) => inWindow(o.day, c.order_date) && isTwin(o.total_amd, appKeys.get(o.id) ?? null, c));
+    return { ...c, total_amd: Number(c.total_amd), diff_amd: diff, same_products: sameProducts, matches, ambiguous, in_window: inWindow(ownDay, c.order_date) };
+  });
+  const sure = out.filter((c) => c.matches && !c.ambiguous && c.in_window);
+  for (const c of out) c.suggest = sure.length === 1 && sure[0] === c;
+  // the twins first (same total or same products), then the closest totals as before; the 20 nearest are listed
+  out.sort((a, b) => Number(b.matches) - Number(a.matches));
+  res.json(out.slice(0, 20));
 });
+
+// order id -> its products key (null when a line has no Excel product code)
+async function orderProductKeys(orderIds) {
+  const { rows } = await pool.query(
+    `SELECT oi.order_id, lower(trim(p.erp_product_id)) AS pid, SUM(oi.quantity)::float8 AS qty
+     FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ANY($1::int[]) GROUP BY 1, 2`,
+    [orderIds]
+  );
+  const byOrder = new Map();
+  for (const r of rows) byOrder.set(r.order_id, [...(byOrder.get(r.order_id) ?? []), r]);
+  const keys = new Map();
+  for (const [id, items] of byOrder) keys.set(id, items.some((r) => !r.pid) ? null : productsKey(items));
+  return keys;
+}
+
+// "pid:qty|pid:qty" sorted, for comparing an app order's products with an Excel order's
+function productsKey(items) {
+  return items
+    .filter((r) => Number(r.qty) > 0)
+    .map((r) => `${r.pid}:${Number(r.qty)}`)
+    .sort()
+    .join("|");
+}
 
 ordersRouter.post("/:id/link-erp", async (req, res) => {
   if (!canMarkDeliveredWithoutRoute(req.user.role)) return res.status(403).json({ error: "Not allowed" });
