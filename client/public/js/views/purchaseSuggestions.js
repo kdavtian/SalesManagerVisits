@@ -62,6 +62,9 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       <div class="segmented ps-per" id="ps-per" role="group" aria-label="${t("pc_per_label")}" hidden>
         ${["day", "month", "year"].map((k) => `<button type="button" class="chip" data-per="${k}">${t(`pc_per_${k}`)}</button>`).join("")}
       </div>
+      <div class="segmented ps-together" id="ps-group" role="group" aria-label="${t("pc_group_label")}" hidden>
+        ${["apart", "all"].map((k) => `<button type="button" class="chip" data-group-mode="${k}">${t(`pc_group_${k}`)}</button>`).join("")}
+      </div>
       <div id="ps-body"><p class="loading-state" role="status">${t("loading")}</p></div>
     </div>`;
   root.querySelector("#back-btn").addEventListener("click", () => navigate.goBack("#/purchases"));
@@ -374,6 +377,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   // Remembered on this phone, as the sort is; "sales per day / month / year" is the cards' own setting.
   const VIEW_KEY = "fieldvisits_ps_view";
   const PER_KEY = "fieldvisits_ps_per";
+  const GROUP_KEY = "fieldvisits_ps_group";
   const remembered = (key, allowed, fallback) => {
     try {
       const v = localStorage.getItem(key);
@@ -384,16 +388,21 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   };
   let viewMode = remembered(VIEW_KEY, ["list", "cards"], "list");
   let per = remembered(PER_KEY, ["day", "month", "year"], "month");
+  // product cards per supplier (as before) or one card per product across all suppliers (owner 2026-12-11)
+  let groupMode = remembered(GROUP_KEY, ["apart", "all"], "apart");
+  const across = () => viewMode === "cards" && groupMode === "all";
   const viewBar = root.querySelector("#ps-view");
   const perBar = root.querySelector("#ps-per");
+  const groupBar = root.querySelector("#ps-group");
   const paintView = () => {
-    for (const [bar, attr, value] of [[viewBar, "view", viewMode], [perBar, "per", per]]) {
+    for (const [bar, attr, key, value] of [[viewBar, "view", "view", viewMode], [perBar, "per", "per", per], [groupBar, "group-mode", "groupMode", groupMode]]) {
       bar.querySelectorAll(`[data-${attr}]`).forEach((b) => {
-        b.classList.toggle("chip-active", b.dataset[attr] === value);
-        b.setAttribute("aria-pressed", String(b.dataset[attr] === value));
+        b.classList.toggle("chip-active", b.dataset[key] === value);
+        b.setAttribute("aria-pressed", String(b.dataset[key] === value));
       });
     }
     perBar.hidden = viewMode !== "cards";
+    groupBar.hidden = viewMode !== "cards";
     body.classList.toggle("ps-body-cards", viewMode === "cards");
   };
   const choose = (key, value) => {
@@ -419,23 +428,44 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     paintView();
     render();
   });
+  groupBar.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-group-mode]");
+    if (!b || b.dataset.groupMode === groupMode) return;
+    groupMode = b.dataset.groupMode;
+    choose(GROUP_KEY, groupMode);
+    paintView();
+    render();
+  });
   paintView();
-  const cardCtx = () => ({ months: data.months ?? [], landing: data.landing ?? null, per, builder, flagsOf: flagsHtml, whyOf: cardWhyHtml });
-  // a supplier card's products: rows, or one card per product with its sizes
+  const cardCtx = () => ({
+    months: data.months ?? [], landing: data.landing ?? null, per, builder, flagsOf: flagsHtml, whyOf: cardWhyHtml,
+    across: across(), supplierName: (g) => g || t("ps_no_supplier"),
+  });
+  // a supplier card's products: rows, or one card per product with its sizes; with all suppliers together the products are above the
+  // supplier cards, which keep only their heads (totals, truck, Create, Share, the shared draft)
   function linesHtml(list) {
+    if (across()) return "";
     if (viewMode !== "cards") return [...list].filter((l) => !urgentOnly || isUrgent(l)).sort(SORTS[sortBy]).map(lineHtml).join("");
     // a card is the WHOLE product: "urgent only" shows the products with an urgent size, each with all its sizes (review 2026-12-10)
     const ctx = cardCtx();
     return familiesOf(list).map((fam) => familyCardHtml(fam, ctx)).join("");
   }
-  const familiesOf = (list) => groupFamilies([...list].sort(SORTS[sortBy])).filter((fam) => !urgentOnly || fam.lines.some(isUrgent));
+  // the suppliers of the sizes on the product cards of all suppliers together
+  const shownGroups = () => new Set(familiesOf(lines).flatMap((fam) => fam.lines.map((l) => l.group)));
+  const familiesOf = (list) => groupFamilies([...list].sort(SORTS[sortBy]), { across: across() }).filter((fam) => !urgentOnly || fam.lines.some(isUrgent));
+  // the family (product card) a line belongs to, and its element on the screen
+  function familyOf(l) {
+    const opts = { across: across() };
+    const key = familyKey(l, opts);
+    const el = [...body.querySelectorAll("[data-family]")].find((x) => x.dataset.family === key);
+    const fam = groupFamilies(opts.across ? lines : lines.filter((x) => x.group === l.group), opts).find((x) => x.key === key);
+    return { el, fam };
+  }
   // − / + redraws only that line and its card's totals (the whole list was rebuilt on every tap)
   function redrawLine(l) {
     if (viewMode === "cards") {
       // the product's card as a whole: its totals, months and after-receiving figures all hang on the size that changed
-      const key = familyKey(l);
-      const el = [...body.querySelectorAll("[data-family]")].find((x) => x.dataset.family === key);
-      const fam = groupFamilies(lines.filter((x) => x.group === l.group)).find((x) => x.key === key);
+      const { el, fam } = familyOf(l);
       if (el && fam) {
         // a price being typed in this card (the other person's change of another size just came in) keeps its text and the cursor
         const typing = el.contains(document.activeElement) && document.activeElement.matches("[data-price]") ? document.activeElement : null;
@@ -467,9 +497,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   // a price typed on a product card: only the numbers that hang on it are rewritten -- the card itself stays, so the field tapped next
   // (the next size's price, − / +) is still there when the tap lands (review 2026-12-10)
   function redrawPrice(l) {
-    const key = familyKey(l);
-    const el = [...body.querySelectorAll("[data-family]")].find((x) => x.dataset.family === key);
-    const fam = groupFamilies(lines.filter((x) => x.group === l.group)).find((x) => x.key === key);
+    const { el, fam } = familyOf(l);
     if (el && fam) {
       const ctx = cardCtx();
       const money = el.querySelector(`[data-line="${l.product_id}"] .pc-size-money`);
@@ -587,17 +615,24 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     }
     // the server's supplier order (by money) stays; a card a line was moved to comes after them, "no supplier" last (review 2026-11-26)
     const rank = new Map(data.suppliers.map((s, i) => [s.supplier, i]));
+    const shown = across() && urgentOnly ? shownGroups() : null;
     const order = [...groups.entries()]
       .map(([g, list]) => ({ g, list, tot: totals(list) }))
       // "urgent only": a supplier with no urgent product is left out (its card would be empty; review 2026-11-27)
-      .filter(({ list }) => !urgentOnly || list.some(isUrgent))
+      // all suppliers together: a supplier selling any size of a product on the screen stays (its size can be changed there; review 2026-12-11)
+      .filter(({ g, list }) => !urgentOnly || list.some(isUrgent) || shown?.has(g))
       .sort((a, b) => (a.g ? 0 : 1) - (b.g ? 0 : 1) || (rank.get(a.g) ?? 1e6) - (rank.get(b.g) ?? 1e6));
     if (!order.length) {
       // the wished, not-carried products show even when nothing needs ordering (Codex review 2026-11-27)
       body.innerHTML = `<p class="empty-state">${t(builder ? "pn_none" : "ps_none")}</p>${builder ? "" : candidatesHtml()}`;
       return;
     }
-    body.innerHTML = order
+    // all suppliers together: every product once, then the supplier cards (their heads) to create each supplier's purchase
+    const allHtml = across()
+      ? `<section class="card ps-all">${familiesOf(lines).map((fam) => familyCardHtml(fam, cardCtx())).join("")}</section>
+         <h2 class="ps-orders-title">${escapeHtml(t("pc_orders_by_supplier"))}</h2>`
+      : "";
+    body.innerHTML = allHtml + order
       .map(
         ({ g, list, tot }, k) => `<section class="card ps-supplier" data-group="${escapeHtml(g)}">
           <div class="ps-supplier-head">

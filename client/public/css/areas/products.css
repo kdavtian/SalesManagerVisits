@@ -471,7 +471,7 @@
 .ps-supplier { margin: 0 0 14px; padding: 0 12px 4px; }
 /* a supplier card is a long list scrolled with the finger on it: the shared .card pressed look (grey, shrink) must not show while
    scrolling (owner screenshot 2026-11-27); only its own buttons react to a tap */
-.ps-supplier:active, .ps-candidates:active { transform: none; opacity: 1; background: var(--bg-card); }
+.ps-supplier:active, .ps-candidates:active, .ps-all:active { transform: none; opacity: 1; background: var(--bg-card); }
 .ps-row, .ps-step, .ps-create { -webkit-tap-highlight-color: transparent; }
 .ps-supplier-head { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 -12px; padding: 10px 12px 8px; background: var(--bg-card); border-bottom: 1px solid var(--border); border-radius: var(--radius, 14px) var(--radius, 14px) 0 0; }
 .ps-supplier-title { flex: 1 1 170px; min-width: 0; }
@@ -666,7 +666,7 @@
 .ps-change-other { border-left: 3px solid var(--info, #3182ce); padding-left: 8px; }
 
 /* Purchases > What to order, product by product (owner 2026-12-10): large cards, a product's sizes together */
-.ps-view-mode, .ps-per { margin-top: 8px; }
+.ps-view-mode, .ps-per, .ps-together { margin-top: 8px; }
 /* a large card needs the screen: the supplier's head scrolls away with its cards instead of staying pinned over them */
 .ps-body-cards .ps-supplier-head { position: static; }
 .pc-card { border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin: 12px 0; background: var(--bg-card); display: grid; gap: 12px; }
@@ -716,3 +716,8 @@
 .pc-why[open] > summary::after { transform: rotate(90deg); }
 .pc-why-body { padding: 6px 10px 2px; border-radius: 10px; background: var(--bg); }
 .pc-why-body .ps-rate { margin: 0; font-size: 0.78rem; }
+/* all suppliers together (owner 2026-12-11): who sells the product, the supplier of a size when they differ, the orders under the products */
+.pc-suppliers { margin: 2px 0 0; font-size: 0.8rem; overflow-wrap: anywhere; }
+.pc-size-supplier { padding: 1px 8px; border-radius: 999px; background: var(--bg); font-size: 0.75rem; overflow-wrap: anywhere; }
+.ps-all { display: grid; gap: 12px; }
+.ps-orders-title { margin: 18px 4px 8px; font-size: 1rem; }

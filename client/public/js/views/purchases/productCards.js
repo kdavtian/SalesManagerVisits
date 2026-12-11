@@ -26,7 +26,8 @@ export function monthLabel(ym) {
 
 /**
  * @param {object} family  { key, brand, name, lines } (shared/purchaseFamily.js groupFamilies)
- * @param {object} ctx     { months, landing, per: 'day'|'month'|'year', builder, flagsOf: (line) => html, whyOf: (line) => html }
+ * @param {object} ctx     { months, landing, per: 'day'|'month'|'year', builder, flagsOf: (line) => html, whyOf: (line) => html,
+ *                          across: true when the card joins the sizes of every supplier, supplierName: (group) => text }
  */
 export function familyCardHtml(family, ctx) {
   const pcs = t("warehouse_pcs_suffix");
@@ -47,12 +48,16 @@ export function familyCardHtml(family, ctx) {
       return `<div class="pc-month"><span class="pc-month-val">${whole(v)}</span><span class="pc-bar" style="height:${Math.max(2, Math.round((v / max) * 44))}px"></span><span class="pc-month-name">${escapeHtml(monthLabel(ctx.months[i] ?? ""))}</span></div>`;
     })
     .join("");
-  const sizesHtml = family.lines.map((l) => sizeRowHtml(l, ctx)).join("");
+  // all suppliers together: who sells this product under its name, and on each size when they differ
+  const sups = ctx.across ? [...new Set(family.lines.map((l) => l.group ?? ""))] : [];
+  const supName = (g) => (ctx.supplierName ? ctx.supplierName(g) : g);
+  const sizesHtml = family.lines.map((l) => sizeRowHtml(l, ctx, sups.length > 1 ? supName(l.group ?? "") : "")).join("");
   return `<article class="pc-card ${f.urgent ? "pc-urgent" : ""}" data-family="${escapeHtml(family.key)}">
     <header class="pc-head">
       <div class="pc-title">
         ${family.brand ? `<span class="pc-brand">${escapeHtml(family.brand)}</span>` : ""}
         <h3>${escapeHtml(family.name)}</h3>
+        ${sups.length ? `<p class="pc-suppliers muted">${escapeHtml(sups.map(supName).join(" · "))}</p>` : ""}
       </div>
       ${f.urgent ? `<span class="badge badge-danger">${escapeHtml(t("pc_urgent"))}</span>` : ""}
     </header>
@@ -101,7 +106,7 @@ export function sizeMoneyHtml(l, ctx) {
   return money || "—";
 }
 
-function sizeRowHtml(l, ctx) {
+function sizeRowHtml(l, ctx, supplier = "") {
   const pcs = t("warehouse_pcs_suffix");
   const d = t("ps_d");
   const lf = lineFigures(l, ctx.landing);
@@ -117,6 +122,7 @@ function sizeRowHtml(l, ctx) {
   return `<div class="pc-size ${l.order || ctx.builder ? "" : "pc-size-off"}" data-line="${l.product_id}">
     <div class="pc-size-head">
       <span class="inventory-row-size-chip">${escapeHtml(size)}</span>
+      ${supplier ? `<span class="pc-size-supplier">${escapeHtml(supplier)}</span>` : ""}
       <span class="pc-size-stock ${out ? "ps-out" : ""}">${escapeHtml(t("ps_have"))} ${whole(l.stock_now)} ${pcs}${stockL}${days(l.days_now)}</span>
     </div>
     ${flags ? `<div class="ps-flags">${flags}</div>` : ""}
