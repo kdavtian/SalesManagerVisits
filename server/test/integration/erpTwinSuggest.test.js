@@ -95,6 +95,19 @@ test("the suggested twin stays in the list of 20 though 20 older same-total orde
   }
 });
 
+test("an Excel line with an unknown quantity: products alone are no proof, the order is not a twin (Codex review of #774)", async () => {
+  // the same product twice in the Excel, once with qty 3 and once unknown: SUM would hide the unknown and claim 3 units
+  await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, product_id, qty, revenue_amd) VALUES ($1, 'X-TWIN', CURRENT_DATE, $2, NULL, 0)", [ERP, P1]);
+  try {
+    const r = await apiRequest(`/api/orders/${order}/erp-candidates`, { cookie });
+    const twin = r.data.find((c) => c.erp_order_id === "X-TWIN");
+    assert.equal(twin.same_products, false);
+    assert.equal(twin.suggest, false);
+  } finally {
+    await pool.query("DELETE FROM erp_order_lines WHERE erp_customer_id = $1 AND order_id = 'X-TWIN' AND qty IS NULL", [ERP]);
+  }
+});
+
 test("linking the twin records the order", async () => {
   const linked = await apiRequest(`/api/orders/${order}/link-erp`, { method: "POST", cookie, body: { erp_order_id: "X-TWIN" } });
   assert.equal(linked.status, 200, JSON.stringify(linked.data));

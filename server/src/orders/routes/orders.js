@@ -1677,7 +1677,7 @@ ordersRouter.get("/:id/erp-candidates", async (req, res) => {
   const erpKeys = new Map();
   if (candidates.length) {
     const { rows: erpItems } = await pool.query(
-      `SELECT order_id, lower(trim(product_id)) AS pid, SUM(qty)::float8 AS qty FROM erp_order_lines
+      `SELECT order_id, lower(trim(product_id)) AS pid, CASE WHEN bool_or(qty IS NULL) THEN NULL ELSE SUM(qty)::float8 END AS qty FROM erp_order_lines
        WHERE erp_customer_id = $1 AND order_id = ANY($2::text[]) AND (qty > 0 OR qty IS NULL) GROUP BY 1, 2`,
       [order.erp_customer_id, candidates.map((c) => c.erp_order_id)]
     );
