@@ -450,6 +450,8 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     const ctx = cardCtx();
     return familiesOf(list).map((fam) => familyCardHtml(fam, ctx)).join("");
   }
+  // the suppliers of the sizes on the product cards of all suppliers together
+  const shownGroups = () => new Set(familiesOf(lines).flatMap((fam) => fam.lines.map((l) => l.group)));
   const familiesOf = (list) => groupFamilies([...list].sort(SORTS[sortBy]), { across: across() }).filter((fam) => !urgentOnly || fam.lines.some(isUrgent));
   // the family (product card) a line belongs to, and its element on the screen
   function familyOf(l) {
@@ -613,10 +615,12 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     }
     // the server's supplier order (by money) stays; a card a line was moved to comes after them, "no supplier" last (review 2026-11-26)
     const rank = new Map(data.suppliers.map((s, i) => [s.supplier, i]));
+    const shown = across() && urgentOnly ? shownGroups() : null;
     const order = [...groups.entries()]
       .map(([g, list]) => ({ g, list, tot: totals(list) }))
       // "urgent only": a supplier with no urgent product is left out (its card would be empty; review 2026-11-27)
-      .filter(({ list }) => !urgentOnly || list.some(isUrgent))
+      // all suppliers together: a supplier selling any size of a product on the screen stays (its size can be changed there; review 2026-12-11)
+      .filter(({ g, list }) => !urgentOnly || list.some(isUrgent) || shown?.has(g))
       .sort((a, b) => (a.g ? 0 : 1) - (b.g ? 0 : 1) || (rank.get(a.g) ?? 1e6) - (rank.get(b.g) ?? 1e6));
     if (!order.length) {
       // the wished, not-carried products show even when nothing needs ordering (Codex review 2026-11-27)

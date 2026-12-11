@@ -13,6 +13,7 @@ test("@smoke purchases, product cards with all suppliers together: one card, eac
     pool.query("UPDATE products SET erp_product_id = $2, unit = $3, items_per_pack = $4, pack_netto_kg = $5, size_l = $6, stock_qty = 10, brand = 'Castrol', created_at = now() - interval '2 years' WHERE id = $1", [p.id, erp, unit, items, kg, size]);
   await set(one, `${tag}-1`, "1L", 12, 10.8, 1);
   await set(four, `${tag}-4`, "4L", 4, 14.4, 4);
+  await pool.query("UPDATE products SET stock_qty = 60 WHERE id = $1", [four.id]); // the 4 L lasts past the arrival (not urgent, still to order), the 1 L does not
   for (let w = 0; w < 30; w += 1) {
     await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, product_id, qty, revenue_amd) VALUES ($1, $2, CURRENT_DATE - $3::int, $4, 12, 1)", [tag, `${tag}-a${w}`, w * 7 + 1, `${tag}-1`]);
     await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, product_id, qty, revenue_amd) VALUES ($1, $2, CURRENT_DATE - $3::int, $4, 8, 1)", [tag, `${tag}-b${w}`, w * 7 + 1, `${tag}-4`]);
@@ -59,6 +60,14 @@ test("@smoke purchases, product cards with all suppliers together: one card, eac
     await expect(headB.locator(".ps-totals")).not.toHaveText(totalsB);
     await expect(headA.locator(".ps-totals")).toHaveText(totalsA);
     await card.screenshot({ path: `${shots}/purchase-cards-all-390.png` });
+    // "only urgent": the product stays whole (its 1 L is urgent) and the South card, whose 4 L is on it, stays to be ordered (review 2026-12-11)
+    await expect(card.locator(`.pc-size[data-line="${four.id}"] .badge-danger`)).toHaveCount(0); // South has nothing urgent
+    await expect(card.locator(`.pc-size[data-line="${one.id}"] .badge-danger`)).toHaveCount(1);
+    await page.locator("#ps-urgent").click();
+    await expect(cards).toHaveCount(1);
+    await expect(card.locator(".pc-size")).toHaveCount(2);
+    await expect(headB.locator("[data-create]")).toBeVisible();
+    await page.locator("#ps-urgent").click();
     // remembered; Armenian at 320 px has no sideways scroll
     await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
     await page.setViewportSize({ width: 320, height: 700 });
