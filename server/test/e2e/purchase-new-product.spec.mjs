@@ -20,7 +20,7 @@ test("@smoke Purchases: New product from New purchase joins the supplier's list;
     await page.goto(`/#/purchases/suggestions?supplier=${encodeURIComponent(supplier)}&all=1`);
     const knownLine = page.locator(`.ps-line[data-line="${known.id}"]`);
     await expect(knownLine).toBeVisible({ timeout: 15000 });
-    await knownLine.locator("[data-plus]").click(); // something already typed must survive the new product
+    await knownLine.locator("[data-add]").click(); // something already typed must survive the new product
     const typed = await knownLine.locator(".ps-qty strong").textContent();
     const btn = page.locator(`.ps-supplier [data-new-product]`);
     await expect(btn).toBeVisible();
@@ -41,7 +41,7 @@ test("@smoke Purchases: New product from New purchase joins the supplier's list;
     expect(made.supplier_id).toBe(s.id);
     const newLine = page.locator(`.ps-line[data-line="${made.id}"]`);
     await expect(newLine).toBeVisible({ timeout: 15000 });
-    await expect(newLine.locator(".ps-qty strong")).toHaveText(/^0 /);
+    await expect(newLine.locator("[data-add]")).toBeVisible(); // at 0: the Add button
     await expect(knownLine.locator(".ps-qty strong")).toHaveText(typed);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/new-product-in-list.png` });
 

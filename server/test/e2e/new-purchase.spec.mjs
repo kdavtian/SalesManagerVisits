@@ -33,8 +33,11 @@ test("@smoke new purchase: choose the supplier, all its products at 0, AI fills,
     // every product of the supplier, also the one needing nothing, all at 0
     const lineA = page.locator(`.ps-line[data-line="${needs.id}"]`);
     const lineB = page.locator(`.ps-line[data-line="${calm.id}"]`);
-    await expect(lineA.locator(".ps-qty strong")).toHaveText("0 boxes");
-    await expect(lineB.locator(".ps-qty strong")).toHaveText("0 boxes");
+    // a line at 0 has one Add button and no − / + (owner 2026-12-11: "not distinguishable which products are chosen")
+    await expect(lineA.locator("[data-add]")).toHaveText("+ Add");
+    await expect(lineB.locator("[data-add]")).toBeVisible();
+    await expect(lineA.locator("[data-minus]")).toHaveCount(0);
+    await expect(page.locator("#ps-chosen")).toBeHidden();
     // AI fills the smart quantities; the calm product stays 0
     const card = page.locator(".ps-supplier", { hasText: supplier });
     await card.locator("[data-ai-fill]").click();
@@ -42,9 +45,31 @@ test("@smoke new purchase: choose the supplier, all its products at 0, AI fills,
     const filled = await lineA.locator(".ps-qty strong").textContent();
     const boxes = Number(filled.match(/^(\d+) boxes/)[1]);
     expect(boxes).toBeGreaterThan(0);
-    await expect(lineB.locator(".ps-qty strong")).toHaveText("0 boxes");
-    // the owner changes a quantity: + on the calm product
-    await lineB.locator("[data-plus]").click();
+    await expect(lineA).toHaveClass(/ps-chosen/);
+    await expect(lineB).not.toHaveClass(/ps-chosen/);
+    await expect(lineB.locator("[data-add]")).toBeVisible();
+    // the owner adds the calm product: nothing suggested, so Add puts in one step; the line turns chosen with − / +
+    await lineB.locator("[data-add]").click();
+    await expect(lineB.locator(".ps-qty strong")).toHaveText("5 boxes");
+    await expect(lineB).toHaveClass(/ps-chosen/);
+    await expect(lineB.locator("[data-plus]")).toBeFocused();
+    // "Chosen (2)" shows only the chosen lines; − back to 0 keeps the row on the screen with Add until the next redraw
+    const chosen = page.locator("#ps-chosen");
+    await expect(chosen).toHaveText("Chosen (2)");
+    await lineB.locator("[data-minus]").click();
+    await expect(lineB.locator("[data-add]")).toBeFocused();
+    await expect(chosen).toHaveText("Chosen (1)");
+    await chosen.click();
+    await expect(chosen).toHaveAttribute("aria-pressed", "true");
+    await expect(lineA).toBeVisible();
+    await expect(lineB).toHaveCount(0);
+    // the last chosen line back to 0 with the chip on: the chip goes and the whole list is back (review 2026-12-11)
+    for (let i = 0; i < 50 && (await lineA.locator("[data-minus]").count()); i += 1) await lineA.locator("[data-minus]").click();
+    await expect(chosen).toBeHidden();
+    await expect(lineB.locator("[data-add]")).toBeVisible();
+    await lineA.locator("[data-add]").click();
+    await expect(lineA.locator(".ps-qty strong")).toHaveText(filled);
+    await lineB.locator("[data-add]").click();
     await expect(lineB.locator(".ps-qty strong")).toHaveText("5 boxes");
     // save as draft works here too
     await card.locator("[data-share-menu]").click();

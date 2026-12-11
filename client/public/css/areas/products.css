@@ -508,6 +508,13 @@
 .ps-order { display: flex; align-items: center; gap: 4px; }
 .ps-step { flex: none; width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font-size: 1.2rem; font-weight: 700; }
 .ps-step:disabled { opacity: 0.4; }
+/* a line with a quantity stands out, a line at 0 has one Add button (owner 2026-12-11: "not distinguishable which products are chosen") */
+.ps-add { flex: none; width: 172px; min-height: 44px; border-radius: 12px; border: 1px solid var(--accent); background: var(--bg-card); color: var(--accent); font: inherit; font-weight: 600; font-size: 0.9rem; -webkit-tap-highlight-color: transparent; }
+.ps-add:active { background: var(--bg-card-pressed); }
+.ps-line.ps-chosen, .pc-size.pc-size-chosen { box-shadow: inset 4px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.ps-line.ps-chosen { padding-left: 10px; padding-right: 6px; margin: 0 -6px; border-radius: 6px; }
+.pc-size.pc-size-chosen { padding-left: 10px; padding-right: 6px; padding-bottom: 8px; border-radius: 6px; }
+.ps-chosen .ps-qty strong, .pc-size-chosen .ps-qty strong { color: var(--accent); }
 .ps-qty { min-width: 76px; display: flex; flex-direction: column; align-items: center; text-align: center; font-variant-numeric: tabular-nums; line-height: 1.2; }
 .ps-qty strong { font-size: 0.92rem; white-space: nowrap; }
 .ps-qty .muted { font-size: 0.7rem; white-space: nowrap; }
