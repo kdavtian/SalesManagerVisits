@@ -1190,8 +1190,9 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
           productCatalog = [];
         }
         catalogLoading = false;
-        renderBrandChips();
       }
+      // every open: a fresh catalog may have landed while the panel was hidden (onFresh skips hidden panels)
+      renderBrandChips();
       renderResults();
       searchEl.focus({ preventScroll: true });
     });

@@ -29,13 +29,18 @@ test("correction sheet: Save fits, the note clears the X, sizes go small to big"
     await page.goto(`/#/orders?open=${order.id}`);
     await page.reload();
     const sheet = page.locator(".order-detail-sheet");
+    // the second open answers from the phone's saved catalog; the fresh one lands before "+ Add product" is tapped (Codex review of #775)
+    const fresh = page.waitForResponse((r) => /\/api\/products(\?|$)/.test(r.url()));
     await sheet.locator('[data-action="correct-order"]').click({ timeout: 15000 });
+    await fresh;
+    await page.waitForTimeout(300);
     const save = sheet.locator("#edit-order-save");
     await expect(save).toBeVisible();
     expect(await fits(save), `Save label fits its button at ${width}`).toBe(true);
     expect(await textHits(sheet.locator(".oc-correct-note"), await box(sheet.locator(".sheet-close-x").first())), `note clear of the X at ${width}`).toBe(false);
     await sheet.locator("#edit-add-product-btn").click();
     await sheet.locator("#edit-add-product-search").fill(tag);
+    expect(await sheet.locator(".edit-brand-chip").count(), `brand chips shown at ${width}`).toBeGreaterThan(1);
     const rows = sheet.locator("#edit-add-product-results [data-add-product-id]");
     await expect(rows).toHaveCount(2, { timeout: 15000 });
     expect(await rows.evaluateAll((els) => els.map((e) => Number(e.dataset.addProductId)))).toEqual([small.id, big.id]);
