@@ -828,13 +828,18 @@ customersRouter.get("/:id", async (req, res) => {
        -- showing "-" here even though they do have order history, just
        -- not within that window.
        (SELECT MAX(eol.order_date) FROM erp_order_lines eol WHERE eol.erp_customer_id = c.erp_customer_id) AS erp_last_order_date,
-       -- The last day this customer paid and how much (the Cashflow ledger's "Oil order" rows, Excel's own record of every payment): the card shows it
-       -- where "Last visit" means nothing -- customers that are never visited (owner, 2026-10-27).
+       -- The customer's newest payment, the same row that tops their "Payments received" sheet (owner, 2026-12-11: the card said
+       -- 1,000,000 while the sheet said 500,000 because the card summed the Cashflow module's ledger, where a hand-typed or bank row can
+       -- repeat an Excel one): the newest Excel "Oil order" line (erp_cashflow_lines), or a payment recorded in the app after it.
        (SELECT json_build_object('date', x.d, 'amount_amd', x.amt) FROM (
-          SELECT e.entry_date::text AS d, SUM(e.amount_amd)::float8 AS amt
-          FROM cash_entries e JOIN cash_categories cc ON cc.id = e.category_id
-          WHERE e.erp_customer_id = c.erp_customer_id AND lower(cc.name) = 'oil order' AND e.amount > 0
-          GROUP BY e.entry_date ORDER BY e.entry_date DESC LIMIT 1) x) AS last_payment,
+          SELECT u.d, u.amt FROM (
+            SELECT l.cashflow_date AS k, to_char(l.cashflow_date, 'YYYY-MM-DD') AS d, l.amount_amd::float8 AS amt, 1 AS src, l.cashflow_date::timestamptz AS ts, l.id
+            FROM erp_cashflow_lines l WHERE l.erp_customer_id = c.erp_customer_id AND l.amount_amd > 0
+            UNION ALL
+            SELECT (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD'), p.amount_amd::float8, 0, p.payment_date, p.id
+            FROM payments p WHERE p.customer_id = c.id AND p.status IN ('pending', 'approved')
+              AND (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date > COALESCE((SELECT MAX(l2.cashflow_date) FROM erp_cashflow_lines l2 WHERE l2.erp_customer_id = c.erp_customer_id), '-infinity'::date)
+          ) u ORDER BY u.k DESC, u.src DESC, u.ts DESC, u.id DESC LIMIT 1) x) AS last_payment, -- two app payments on one day: the later one, as the sheet orders them
        -- the card's "Today" line (owner, 2026-12-07, plan G): the usual gap between orders and the days since the last one
        -- (customer_order_rhythm, rebuilt by every ERP sync), and the usual size of an order day over the last year (4+ order days = the
        -- rhythm's 3 gaps; never the company's own stock account 10000, which the rhythm skips too)
@@ -907,6 +912,22 @@ customersRouter.get("/:id", async (req, res) => {
   }
 
   // Credit from approved returns that Excel does not show yet (see orderReturns.js): provisional, like estimated_debt_amd.
+  // Orders placed in the app that the Excel does not have yet (owner, 2026-12-11: "everything related to a customer is visible on his
+  // card"): the card's "Last order" and "Sales this month" tiles count them until the ERP sync links them to their Excel order. Not a
+  // draft, a cancelled one, one created from the Excel, or a "recorded" one (recorded means the accountant has it in the Excel already).
+  customer.app_orders_not_in_excel = seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id)
+    ? (
+        await pool.query(
+          `SELECT id, order_code, status, total_amd::float8 AS total_amd, to_char(created_at AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS order_date
+           FROM orders
+           WHERE customer_id = $1 AND erp_matched_order_id IS NULL AND cancelled_at IS NULL AND NOT COALESCE(delivered_from_erp, false)
+             AND status IN ('submitted', 'confirmed', 'packed_stock_out', 'delivered')
+           ORDER BY created_at DESC`, // no cap: the tiles sum these (a capped list under-counted a busy month)
+          [customer.id]
+        )
+      ).rows
+    : [];
+
   customer.pending_return_credit = seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id) ? await pendingCreditFor(customer.id) : null;
 
   await applyPlannedOverdue([customer]);

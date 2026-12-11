@@ -208,7 +208,10 @@ export function historyReasonText(reason) {
 
 function orderTimelineHtml(history, currentStatus) {
   if (!history?.length) return "";
-  const lastIdx = history.map((h) => h.new_status).lastIndexOf(currentStatus);
+  // A row whose status did not change (a discount approved, a hand link to Excel) is an event, not a step: it is titled by its own
+  // note, so the timeline no longer shows "Sent" twice (owner, 2026-12-11).
+  const isEvent = (h) => h.old_status != null && h.old_status === h.new_status && Boolean(historyReasonText(h.reason));
+  const lastIdx = history.map((h) => (isEvent(h) ? null : h.new_status)).lastIndexOf(currentStatus);
   return `
     <h3 class="list-group-heading">${t("order_timeline_title")}</h3>
     <div class="order-timeline">
@@ -218,11 +221,12 @@ function orderTimelineHtml(history, currentStatus) {
           // An order cancelled in the app (a cancellation request, server orderReturns.js) is "Cancelled" too.
           const meta = h.new_status === "draft" && /by the customer \(KAD OS\)|^Cancelled \(request #/.test(h.reason ?? "") ? CANCELLED_META : STATUS_META[h.new_status];
           const hint = idx === lastIdx && WAITING_HINT[currentStatus] ? `<span class="order-step-hint">${t(WAITING_HINT[currentStatus])}</span>` : "";
-          const label = meta ? t(meta.key) : escapeHtml(h.new_status);
-          const note = historyReasonText(h.reason);
+          const event = isEvent(h);
+          const label = event ? escapeHtml(historyReasonText(h.reason)) : meta ? t(meta.key) : escapeHtml(h.new_status);
+          const note = event ? "" : historyReasonText(h.reason);
           return `
         <div class="order-timeline-step">
-          <span class="order-timeline-dot ${meta ? meta.cls : "badge-neutral"}"></span>
+          <span class="order-timeline-dot ${event ? "badge-neutral" : meta ? meta.cls : "badge-neutral"}"></span>
           <div class="order-timeline-body">
             <strong>${label}</strong>
             <span class="order-line-meta">${formatDateTime(h.changed_at)}${h.changed_by_name ? ` · ${escapeHtml(h.changed_by_name)}` : ""}${note ? ` · ${escapeHtml(note)}` : ""}</span>

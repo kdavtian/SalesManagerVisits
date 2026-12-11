@@ -3326,6 +3326,17 @@ label.checkbox-row input[type="checkbox"] {
   background: var(--bg-card-pressed);
 }
 
+/* an app order's status badge gets its own line under the date and code: the long Armenian statuses ("Փաթեթավորված և դուրս գրված") were
+   cut in the middle column on a 320 px phone (the card's orders sheet and the All orders page alike) */
+.app-order-row {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.app-order-row .app-order-status {
+  grid-column: 1 / -1;
+  margin-top: -4px;
+}
+
 .erp-order-subtotal-row {
   cursor: default;
   border-top: 2px solid var(--border);

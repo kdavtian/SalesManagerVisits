@@ -5,7 +5,9 @@ import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
 
 export function renderErpCard(customer, erpOrders) {
-  if (!customer.erp_synced_at) return customer.erp_customer_id && customer.erp_last_order_date ? renderErpOrdersOnlyCard(customer, erpOrders) : "";
+  if (!customer.erp_synced_at) {
+    return (customer.erp_customer_id && customer.erp_last_order_date) || appOrdersOf(customer).length ? renderErpOrdersOnlyCard(customer, erpOrders) : "";
+  }
 
   // Release 3c (owner, 2026-11-02: "everywhere, show the gap"): the live debt (Excel + the app's orders - the app's payments the Excel does
   // not have yet) is the number; the Excel figure and the gap are under it.
@@ -39,15 +41,14 @@ export function renderErpCard(customer, erpOrders) {
     const d = parseDateOnly(value);
     return d ? formatDayMonth(d, { year: true }) : null;
   };
-  const lastOrderDate = customer.erp_last_order_date
-    ? dayMonthYear(customer.erp_last_order_date)
-    : orders[0]
-      ? dayMonthYear(orders[0].order_date)
-      : null;
+  const app = appOrderFacts(customer, customer.erp_last_order_date ?? orders[0]?.order_date ?? null);
+  const lastOrderDate = dayMonthYear(app.lastOrderDay);
 
   return statTilesHtml({
     customer,
-    salesThisMonth,
+    salesThisMonth: salesThisMonth + app.salesThisMonth,
+    salesSub: app.salesSub,
+    lastOrderSub: app.lastOrderSub,
     debtText: isDataError ? t("erp_debt_unknown") : formatAmd(debt),
     // Red only while some unpaid invoice is past its due date (FIFO, credit term deducted -- the
     // same rule as the chip, the reports and the tasks), or the data is broken. A 0 balance is fine.
@@ -95,7 +96,7 @@ function liveGapText(live) {
 // the customer's orders, Outstanding debt -> payments received, Last order ->
 // that order's details, Last visit -> that visit's details (handlers are
 // attached in renderCustomerDetail through data-stat).
-export function statTilesHtml({ customer, salesThisMonth, debtText, debtDanger, debtSub = "", debtLine = "", lastOrderDate }) {
+export function statTilesHtml({ customer, salesThisMonth, debtText, debtDanger, debtSub = "", debtLine = "", lastOrderDate, salesSub = "", lastOrderSub = "" }) {
   const tile = (stat, icon, value, label, { danger = false, sub = "", disabled = false, line = "", cls = "" } = {}) => `
       <button type="button" class="detail-stat-tile detail-stat-tile-btn ${cls} ${danger ? "detail-stat-danger" : ""}" data-stat="${stat}" ${disabled ? "disabled" : ""}>
         <span class="detail-stat-icon">${icon}</span>
@@ -108,8 +109,8 @@ export function statTilesHtml({ customer, salesThisMonth, debtText, debtDanger, 
   return `
     <div class="detail-stat-grid">
       ${tile("debt", icons.payment, debtText, t("outstanding_debt"), { cls: "detail-stat-tile-debt", danger: debtDanger, sub: [debtSub, lastPaymentLine(customer)].filter(Boolean).join("<br />"), line: debtLine })}
-      ${tile("sales", icons.cart, formatAmd(salesThisMonth), t("sales_this_month"))}
-      ${tile("last-order", icons.box, lastOrderDate ? escapeHtml(lastOrderDate) : "—", t("last_order"), { disabled: !lastOrderDate })}
+      ${tile("sales", icons.cart, formatAmd(salesThisMonth), t("sales_this_month"), { sub: salesSub })}
+      ${tile("last-order", icons.box, lastOrderDate ? escapeHtml(lastOrderDate) : "—", t("last_order"), { disabled: !lastOrderDate, sub: lastOrderSub })}
       ${
         // A customer that is never visited (10001, 10002 ...: KF/CAS/CVO/PCO/OEM channels): "Last visit" means nothing there, so the tile shows
         // the last payment, date and amount, and opens the payments (owner, 2026-10-27).
@@ -153,6 +154,46 @@ export function renderErpOrdersOnlyCard(customer, erpOrders) {
       return d && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
     })
     .reduce((sum, o) => sum + Number(o.total_amd), 0);
-  const lastOrderDate = parseDateOnly(customer.erp_last_order_date) ? formatDayMonth(parseDateOnly(customer.erp_last_order_date), { year: true }) : null;
-  return statTilesHtml({ customer, salesThisMonth, debtText: formatAmd(0), debtDanger: false, debtSub: returnCreditText(customer), lastOrderDate });
+  const app = appOrderFacts(customer, customer.erp_last_order_date ?? null);
+  const d = parseDateOnly(app.lastOrderDay);
+  const lastOrderDate = d ? formatDayMonth(d, { year: true }) : null;
+  return statTilesHtml({
+    customer,
+    salesThisMonth: salesThisMonth + app.salesThisMonth,
+    salesSub: app.salesSub,
+    lastOrderSub: app.lastOrderSub,
+    // a customer not in the Excel at all (shown here only for its app orders) has no debt figure to give: "—", never a false "0"
+    debtText: customer.erp_customer_id ? formatAmd(0) : "—",
+    debtDanger: false,
+    debtSub: returnCreditText(customer),
+    lastOrderDate,
+  });
+}
+
+// The app's orders the Excel does not have yet (server GET /customers/:id, app_orders_not_in_excel; newest first).
+export const appOrdersOf = (customer) => (Array.isArray(customer.app_orders_not_in_excel) ? customer.app_orders_not_in_excel : []);
+
+// The newest app order when it is newer than the Excel's last order (the "Last order" tile then opens it), else null.
+export function newestAppOrder(customer, excelLastDay) {
+  const newest = appOrdersOf(customer)[0];
+  return newest && (!excelLastDay || newest.order_date > String(excelLastDay).slice(0, 10)) ? newest : null;
+}
+
+// What the app's orders add to the tiles (owner, 2026-12-11: an order placed on the 10th showed "last order 20 Nov, sales this month 0"
+// until the accountant typed it into the Excel): this month's confirmed-or-later orders join the sales, the newest order the last-order
+// date, each with a small "in the app" line so the Excel figure is still readable.
+function appOrderFacts(customer, excelLastDay) {
+  const now = new Date();
+  const thisMonth = appOrdersOf(customer).filter((o) => {
+    const d = parseDateOnly(o.order_date);
+    return o.status !== "submitted" && d && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+  });
+  const sales = thisMonth.reduce((sum, o) => sum + (Number(o.total_amd) || 0), 0);
+  const newest = newestAppOrder(customer, excelLastDay);
+  return {
+    salesThisMonth: sales,
+    salesSub: sales > 0 ? escapeHtml(t("cd_in_app_amount").replace("{amount}", formatAmd(sales))) : "",
+    lastOrderDay: newest ? newest.order_date : excelLastDay,
+    lastOrderSub: newest ? escapeHtml(t("cd_in_app")) : "",
+  };
 }

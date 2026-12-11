@@ -13,7 +13,8 @@ import { seesAmountPapers } from "../../shared/roles.js";
 import { openFileReadySheet } from "../../fileReadySheet.js";
 import { loadWithCache } from "../../listCache.js";
 import { allOrdersSource, orderDetailSource, paymentsSource } from "../../customerCardData.js";
-import { dueChipHtml, partialChipHtml, unpaidRowClass } from "../../debtChip.js";
+import { dueChipHtml, unpaidChipHtml, unpaidRowClass } from "../../debtChip.js";
+import { mountAppOrders } from "./appOrders.js";
 
 // Long lists (payments, orders, photos) paint this many rows first and the rest on "Show more": 1,000 rows at once froze a phone.
 export const FIRST_ROWS = 40;
@@ -131,7 +132,7 @@ export async function openPaymentsReceivedSheet(customer) {
 // The customer's Excel orders as a sheet beside the card (owner, 2026-11-03: the "Sales this month" tile opens a right-hand sheet like the
 // payments do, not a page): newest first, unpaid ones marked, a tap opens the order. Same opening-from-the-saved-copy and "Show more" as
 // the payments sheet; any failure shows its message with a Retry (never a loading line that does not end).
-export async function openOrdersSheet(customer) {
+export async function openOrdersSheet(customer, { navigate } = {}) {
   const overlay = document.createElement("div");
   overlay.className = "sheet-overlay";
   const closeX = `<button type="button" class="icon-btn sheet-close-x" data-action="close-sheet" aria-label="${t("close")}">${icons.close}</button>`;
@@ -144,6 +145,12 @@ export async function openOrdersSheet(customer) {
   const bindClose = () => sheet.querySelectorAll('[data-action="close-sheet"]').forEach((b) => b.addEventListener("click", () => overlay.remove()));
   bindClose();
 
+  // the app's orders the Excel does not have yet, on top (owner, 2026-12-11): one element, filled once and put back after every repaint
+  const appEl = document.createElement("div");
+  appEl.className = "orders-sheet-app";
+  const mountApp = () => mountAppOrders(appEl, customer.id, { navigate, detached: true, onChanged: mountApp }); // a status change repaints it
+  mountApp();
+
   let shown = FIRST_ROWS;
   let lastJson = "";
   const render = (orders) => {
@@ -153,7 +160,7 @@ export async function openOrdersSheet(customer) {
     sheet.innerHTML = `
       ${closeX}
       <h2>${t("all_orders")}</h2>
-      <p class="muted">${escapeHtml(customer.name)}</p>
+      <p class="muted" data-orders-sheet-name>${escapeHtml(customer.name)}</p>
       ${
         orders.length
           ? `<div class="card erp-card payments-received-list">
@@ -166,7 +173,7 @@ export async function openOrdersSheet(customer) {
                     <span class="payments-received-date">${escapeHtml(formatDateDMY(o.order_date))}</span>
                     <span class="orders-sheet-code">${escapeHtml(o.order_id)}</span>
                     <strong class="text-amount">${formatAmd(o.total_amd)}</strong>
-                    ${Number(o.unpaid_amd) > 0 ? `<span class="orders-sheet-chips">${partialChipHtml(o)} ${dueChipHtml(o.due_days)}</span>` : ""}
+                    ${Number(o.unpaid_amd) > 0 ? `<span class="orders-sheet-chips">${unpaidChipHtml(o)} ${dueChipHtml(o.due_days)}</span>` : ""}
                   </button>`
               )}
               ${hidden > 0 ? `<button type="button" class="btn btn-block" data-action="show-more-orders">${t("show_more_n").replace("{n}", hidden)}</button>` : ""}
@@ -176,6 +183,7 @@ export async function openOrdersSheet(customer) {
       }
 `;
     bindClose();
+    sheet.querySelector("[data-orders-sheet-name]")?.after(appEl);
     sheet.querySelector('[data-action="show-more-orders"]')?.addEventListener("click", () => {
       shown = orders.length;
       render(orders);

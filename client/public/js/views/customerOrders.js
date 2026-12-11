@@ -1,10 +1,10 @@
 import { api } from "../api.js";
 import { escapeHtml, formatDateDMY, formatAmd, groupDigits } from "../util.js";
 import { t } from "../i18n.js";
-import { dueChipHtml, unpaidRowClass, partialChipHtml } from "../debtChip.js";
+import { dueChipHtml, unpaidRowClass, unpaidChipHtml } from "../debtChip.js";
 import { loadWithCache } from "../listCache.js";
 import { allOrdersSource } from "../customerCardData.js";
-import { orderStatusMeta, openOrderDetailSheet as openAppOrderSheet } from "../orderDetailSheet.js";
+import { mountAppOrders } from "./customer/appOrders.js";
 
 // The first rows painted before "Show more": a customer can have 1,000+ orders and drawing them all at once froze the page.
 const FIRST_ROWS = 60;
@@ -38,62 +38,8 @@ export async function renderCustomerOrders(root, navigate, customerId) {
 
   const listEl = container.querySelector("#orders-list");
 
-  // Orders placed in the app (drafts too) that Excel does not have yet (owner, 2026-10-27): on top, with their status, so the list is complete
-  // from the moment an order is placed. Once the accountant enters it in Excel it is matched and shows only once, in the Excel list below.
-  const appEl = container.querySelector("#app-orders");
-  api
-    .listOrders({ customer_id: customerId }, { fresh: true })
-    .then((r) => {
-      const open = (r.rows ?? []).filter((o) => !o.erp_matched_order_id && !o.cancelled_at && !o.delivered_from_erp);
-      if (!open.length || !appEl.isConnected) return;
-      // release 3c: a delivered app order is Paid / Partly paid / Unpaid by the live debt (the oldest orders are paid first)
-      api
-        .getAppOrdersPaid(customerId)
-        .then((paid) => {
-          for (const [id, p] of Object.entries(paid.orders ?? {})) {
-            const row = appEl.querySelector(`[data-app-order="${id}"]`);
-            if (!row || row.querySelector(".erp-order-due, .erp-order-partial")) continue;
-            const chip =
-              Number(p.unpaid_amd) <= 0
-                ? `<span class="due-chip due-chip-ok">${t("app_order_paid")}</span>`
-                : Number(p.unpaid_amd) < Number(p.total_amd)
-                  ? `${dueChipHtml(p.due_days)} <span class="muted">${formatAmd(Number(p.unpaid_amd))}</span>`
-                  : dueChipHtml(p.due_days);
-            row.insertAdjacentHTML("beforeend", `<div class="erp-order-due">${chip}</div>`);
-          }
-        })
-        .catch(() => {});
-      appEl.innerHTML = `
-        <div class="sales-heading-with-hint">
-          <h2 class="section-title section-title-tight">${t("app_orders_title")}</h2>
-          <button type="button" class="settings-hint-icon" id="app-orders-hint" aria-label="${t("more_info")}" aria-expanded="false">!</button>
-        </div>
-        <p class="muted app-orders-hint" id="app-orders-hint-text" hidden>${t("app_orders_hint")}</p>
-        <div class="card erp-card">
-          ${open
-            .map((o) => {
-              const meta = orderStatusMeta(o);
-              return `<div class="erp-order-row app-order-row" data-app-order="${o.id}" role="button" tabindex="0">
-                <span>${escapeHtml(formatDateDMY(o.created_at))}</span>
-                <span class="erp-order-id">${escapeHtml(o.order_code || `#${o.id}`)} <span class="badge ${meta.cls}">${t(meta.key)}</span></span>
-                <span>${formatAmd(o.total_amd)}</span>
-              </div>`;
-            })
-            .join("")}
-        </div>`;
-      const hint = appEl.querySelector("#app-orders-hint");
-      hint.addEventListener("click", () => {
-        const open = hint.getAttribute("aria-expanded") === "true";
-        hint.setAttribute("aria-expanded", String(!open));
-        appEl.querySelector("#app-orders-hint-text").hidden = open;
-      });
-      appEl.querySelectorAll("[data-app-order]").forEach((row) => {
-        const go = () => openAppOrderSheet(Number(row.dataset.appOrder), { navigate });
-        row.addEventListener("click", go);
-        row.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), go()));
-      });
-    })
-    .catch(() => {});
+  // Orders placed in the app that Excel does not have yet, on top (views/customer/appOrders.js, shared with the card's orders sheet).
+  mountAppOrders(container.querySelector("#app-orders"), customerId, { navigate });
   const nameEl = container.querySelector("#orders-customer-name");
   customerPromise.then((customer) => {
     nameEl.textContent = customer.name;
@@ -140,7 +86,7 @@ export async function renderCustomerOrders(root, navigate, customerId) {
     const brandsHtml = (list) =>
       (Array.isArray(list) ? list : []).map((b) => `<span class="co-brand">${escapeHtml(b)}</span>`).join("");
     const rowHtml = (o, i) => {
-      const chips = [partialChipHtml(o), Number(o.unpaid_amd) > 0 ? dueChipHtml(o.due_days) : ""].filter(Boolean).join(" ");
+      const chips = [unpaidChipHtml(o), Number(o.unpaid_amd) > 0 ? dueChipHtml(o.due_days) : ""].filter(Boolean).join(" ");
       return `
           <div class="erp-order-row co-row ${unpaidRowClass(o)}" data-order-index="${i}" data-order-id="${escapeHtml(o.order_id)}" role="button" tabindex="0">
             <span class="co-date">${escapeHtml(formatDateDMY(o.order_date))}</span>
