@@ -63,8 +63,12 @@ test("@smoke new purchase: choose the supplier, all its products at 0, AI fills,
     await expect(chosen).toHaveAttribute("aria-pressed", "true");
     await expect(lineA).toBeVisible();
     await expect(lineB).toHaveCount(0);
-    await chosen.click();
+    // the last chosen line back to 0 with the chip on: the chip goes and the whole list is back (review 2026-12-11)
+    for (let i = 0; i < 50 && (await lineA.locator("[data-minus]").count()); i += 1) await lineA.locator("[data-minus]").click();
+    await expect(chosen).toBeHidden();
     await expect(lineB.locator("[data-add]")).toBeVisible();
+    await lineA.locator("[data-add]").click();
+    await expect(lineA.locator(".ps-qty strong")).toHaveText(filled);
     await lineB.locator("[data-add]").click();
     await expect(lineB.locator(".ps-qty strong")).toHaveText("5 boxes");
     // save as draft works here too

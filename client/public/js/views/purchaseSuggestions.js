@@ -461,6 +461,12 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   }
   // − / + redraws only that line and its card's totals (the whole list was rebuilt on every tap)
   function redrawLine(l) {
+    // "Chosen" on: a line hidden by it that gets a quantity (the other person's change in a shared draft) is not on the screen to redraw,
+    // and the last chosen line back at 0 turns the chip off: the whole list is drawn again (review 2026-12-11)
+    if (chosenOnly && (!body.querySelector(`[data-line="${l.product_id}"]`) || !lines.some((x) => x.order > 0))) {
+      render();
+      return;
+    }
     if (viewMode === "cards") {
       // the product's card as a whole: its totals, months and after-receiving figures all hang on the size that changed
       const { el, fam } = familyOf(l);
@@ -1103,8 +1109,9 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       // order needs are full (shared fillTruck; never "too much" for a product). Only the changed rows and the card's totals are redrawn.
       const supplier = fillBtn.dataset.truckFill;
       const own = lines.filter((l) => l.group === supplier);
-      // with "only urgent" on, only the rows on the screen are filled: nothing is added to a row the owner cannot see (review 2026-12-10)
-      const visible = own.filter(rowShown);
+      // with "only urgent" / "Chosen" on, only the rows on the screen are filled: nothing is added to a row the owner cannot see (review
+      // 2026-12-10); a row just set back to 0 is still on the screen
+      const visible = own.filter((l) => rowShown(l) || (chosenOnly && body.querySelector(`[data-line="${l.product_id}"]`)));
       const before = totals(own).kg;
       const { orders, added } = fillTruck(
         visible.map((l) => ({ id: l.product_id, order: l.order, step: l.step_pieces, kg: l.kg_per_piece, daily: l.daily_raw ?? l.daily_demand, afterPieces: (l.stock_at_arrival || 0) + l.order - (l.backlog || 0) - (l.wished || 0) })),
