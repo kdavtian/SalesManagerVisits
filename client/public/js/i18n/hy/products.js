@@ -375,6 +375,7 @@ export const hyProducts = {
     pc_landing_est: "քաշը մոտավոր է",
     pc_landing_missing: "{n}-ը առանց քաշի կամ գնի",
     pc_last_bought: "Վերջին գնումը՝ {date}",
+    pc_why: "Ինչու՞ այսքան",
     pc_suggest: "Առաջարկ՝ {n}",
     pc_urgent: "Շտապ",
     pc_month_names: "Հնվ,Փտվ,Մրտ,Ապր,Մյս,Հնս,Հլս,Օգս,Սեպ,Հոկ,Նոյ,Դեկ",
