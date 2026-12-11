@@ -1,5 +1,10 @@
 import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 
+// No service worker here (the pattern of iphone.spec / orders-idb-hang): this test reloads several times, and in WebKit a reload while the
+// worker's first install is still running starts a second install that waits, which the app rightly shows as "update available" -- its
+// overlay then covered Apply (red e2e (iphone webkit) on main 2026-12-10/11). The worker's update path has its own test (pwa-update.spec).
+test.use({ serviceWorkers: "block" });
+
 // Owner, 2026-12-10: "alert all changes, both up and down". A new purchase invoice with another USD price per piece than the last one paid
 // marks the invoice and adds a "Price changes" button to Purchases; a card shows old -> new price, landing cost, Silver margin before /
 // after and the Silver price that keeps the old margin, applied with two taps (a price-list change never on a stray tap).
