@@ -8,6 +8,7 @@ import { pool, runLongWork } from "../../db/pool.js";
 import { requireAuth, requireProductManager } from "../../middleware/auth.js";
 import { seesProductCosts, canAddProducts } from "../../shared/roles.js";
 import { applyLandingCosts, landingPreview } from "../landingCalc.js";
+import { cleanSku, productWithSku } from "../productSku.js";
 import { displayNetCost } from "../../orders/discountPolicy.js";
 import { getEffectiveProductPricing } from "../pricingService.js";
 import { photoUpload, uploadDirPath } from "../../shared/upload.js";
@@ -299,15 +300,19 @@ productsRouter.post("/", requireProductAdder, async (req, res) => {
   if (silver !== null && (!Number.isFinite(silver) || silver < 0)) return res.status(400).json({ error: "silver_price_amd must be a non-negative number" });
   const sizeL = size_l !== undefined && size_l !== null && size_l !== "" ? Number(size_l) : null;
   if (sizeL !== null && (!Number.isFinite(sizeL) || sizeL <= 0)) return res.status(400).json({ error: "size_l must be a positive number" });
+  const skuVal = cleanSku(sku);
+  if (skuVal === undefined) return res.status(400).json({ error: "sku must be text up to 64 characters" });
+  const skuOwner = await productWithSku(skuVal);
+  if (skuOwner) return res.status(409).json({ error: "Another product has this SKU", code: "sku_taken", existing: skuOwner });
   // The same brand + name + size already in the catalog (owner, 2026-11-07: one product, not two): said back with the existing one, saved
   // only when the person confirms it is a different product (allow_duplicate). Same comparison as the Excel sync's claim step.
   if (allow_duplicate !== true) {
     const { rows: same } = await pool.query(
-      `SELECT id, name, brand, unit FROM products
+      `SELECT id, name, brand, unit, sku, active FROM products
         WHERE lower(regexp_replace(trim(name), '\\s+', ' ', 'g')) = lower(regexp_replace(trim($1), '\\s+', ' ', 'g'))
           AND lower(regexp_replace(trim(coalesce(brand, '')), '\\s+', ' ', 'g')) = lower(regexp_replace(trim(coalesce($2, '')), '\\s+', ' ', 'g'))
           AND lower(regexp_replace(trim(coalesce(unit, '')), '\\s+', '', 'g')) = lower(regexp_replace(trim(coalesce($3, '')), '\\s+', '', 'g'))
-        LIMIT 1`,
+        ORDER BY active DESC, id LIMIT 1`,
       [String(name), brand || null, unit || null]
     );
     if (same[0]) return res.status(409).json({ error: "This product is already in the catalog", code: "duplicate", existing: same[0] });
@@ -316,7 +321,7 @@ productsRouter.post("/", requireProductAdder, async (req, res) => {
     `INSERT INTO products (name, sku, brand, unit, unit_price_amd, bronze_price_amd, retail_price_amd, net_cost_amd, silver_price_amd, family, hc_code, size_l,
                            gold_price_amd, pack_cost_usd, items_per_pack, pack_netto_kg, supplier_id)
      VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING *`,
-    [String(name).trim(), sku || null, brand ? String(brand).trim() : null, unit || null, price, retail, netCost, silver, family ? String(family).trim() : null, hc_code ? String(hc_code).trim() : null, sizeL,
+    [String(name).trim(), skuVal, brand ? String(brand).trim() : null, unit || null, price, retail, netCost, silver, family ? String(family).trim() : null, hc_code ? String(hc_code).trim() : null, sizeL,
      extra.gold_price_amd ?? null, extra.pack_cost_usd ?? null, extra.items_per_pack ?? null, extra.pack_netto_kg ?? null, extra.supplier_id ?? null]
   );
   // the landing cost from the purchase price (exact with the pack figures, else an estimate), as the Excel sync does for its products
@@ -460,7 +465,8 @@ const EDITABLE_FIELDS = [
   "pack_netto_kg",
   "supplier_id",
 ];
-const DETAIL_FIELDS = new Set(["hc_code", "description", "approvals", "specs", "is_commercial", "viscosity"]);
+// sku too: a typed code must not freeze the product's prices against the Excel sync (the sync writes its own code anyway)
+const DETAIL_FIELDS = new Set(["hc_code", "sku", "description", "approvals", "specs", "is_commercial", "viscosity"]);
 const NUMERIC_FIELDS = new Set([
   "unit_price_amd",
   "bronze_price_amd",
@@ -512,6 +518,12 @@ productsRouter.patch("/:id", async (req, res) => {
     if (key === "description" && value !== null && (typeof value !== "string" || value.length > 4000)) {
       return res.status(400).json({ error: "description must be text up to 4000 characters" });
     }
+    if (key === "sku") {
+      const v = cleanSku(value);
+      if (v === undefined) return res.status(400).json({ error: "sku must be text up to 64 characters" });
+      const owner = await productWithSku(v, Number(req.params.id));
+      if (owner) return res.status(409).json({ error: "Another product has this SKU", code: "sku_taken", existing: owner });
+    }
     if (key === "viscosity" && value !== null && String(value).trim() !== "" && !/^\d{1,2}\s*w\s*-?\s*\d{1,3}$/i.test(String(value).trim())) {
       return res.status(400).json({ error: "viscosity must be like 5W-30" });
     }
@@ -523,6 +535,7 @@ productsRouter.patch("/:id", async (req, res) => {
       const m = value && String(value).trim().match(/^(\d{1,2})\s*w\s*-?\s*(\d{1,3})$/i);
       return m ? `${Number(m[1])}W-${Number(m[2])}` : null;
     }
+    if (key === "sku") return cleanSku(value);
     return NUMERIC_FIELDS.has(key) && value !== null ? Number(value) : value;
   });
   values.push(req.params.id);

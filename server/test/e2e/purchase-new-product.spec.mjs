@@ -29,6 +29,7 @@ test("@smoke Purchases: New product from New purchase joins the supplier's list;
     const sheet = page.locator(".product-add-sheet");
     await expect(sheet).toBeVisible();
     await expect(sheet.locator('[name="supplier_id"]')).toHaveValue(String(s.id)); // the supplier is already chosen
+    await sheet.locator('[name="brand_pick"]').selectOption("__new"); // the brand chooser's "+ New brand"
     await sheet.locator('[name="brand"]').fill("Castrol");
     await sheet.locator('[name="name"]').fill(newName);
     await sheet.locator('[name="size"]').fill("4");
@@ -60,6 +61,7 @@ test("@smoke Purchases: New product from New purchase joins the supplier's list;
     await add.click();
     await expect(sheet.locator('[name="name"]')).toHaveValue(second);
     await expect(sheet.locator('[name="supplier_id"]')).toHaveValue(String(s.id));
+    await sheet.locator('[name="brand_pick"]').selectOption("__new"); // the brand chooser's "+ New brand"
     await sheet.locator('[name="brand"]').fill("Castrol");
     await sheet.locator('[name="size"]').fill("1");
     await sheet.locator('[name="bronze"]').fill("6000");
