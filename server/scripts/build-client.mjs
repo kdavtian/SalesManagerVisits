@@ -30,7 +30,7 @@ const TARGET = ["es2022", "safari15", "chrome92"];
 const CLASSIC_SCRIPTS = ["theme-init.js", "perf-mode-init.js", "zoom-lock.js", "browser-check.js", "mapSafeRuntime.js"];
 // Modules the browser tests import by their address (page.evaluate(() => import("/js/..."))): they must exist at that address in the
 // build and share their state with the app's copy (they become entries, so their code sits in the shared chunk the app uses too).
-const TEST_IMPORTED = ["api.js", "i18n.js", "util.js", "orderDetailSheet.js", "statusBarTap.js", "activityDatePicker.js"];
+const TEST_IMPORTED = ["api.js", "i18n.js", "util.js", "orderDetailSheet.js", "statusBarTap.js", "activityDatePicker.js", "productAddSheet.js"];
 // The first screens after boot (the login form or Home): their files are preloaded with the app's own.
 const FIRST_SCREENS = ["js/views/login.js", "js/views/dashboard.js"];
 

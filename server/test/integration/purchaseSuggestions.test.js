@@ -227,6 +227,31 @@ test("suggestions: all products of one supplier for New purchase", async () => {
   assert.equal(calmLine.cost_usd, 9);
 });
 
+// New product right in Purchases (owner 2026-12-11): a product never bought is on the list of the supplier its card names; once bought,
+// its last supplier wins
+test("suggestions: a product never bought is under the supplier on its card; a bought one stays with its last supplier", async () => {
+  const supplier = `ITEST-PS Card ${stamp}`;
+  const other = `ITEST-PS Other ${stamp}`;
+  const { rows: [s] } = await pool.query("INSERT INTO suppliers (name) VALUES ($1) RETURNING id", [supplier]);
+  supplierIds.push(s.id);
+  const fresh = await createProduct({ name: `ITEST-PS Card New ${stamp}` });
+  await pool.query("UPDATE products SET unit = '4L', supplier_id = $2 WHERE id = $1", [fresh.id, s.id]);
+  const nowhere = await createProduct({ name: `ITEST-PS Card None ${stamp}` });
+  const res = await apiRequest(`/api/purchases/suggestions?all=1&supplier=${encodeURIComponent(supplier)}`, { cookie: cookies.admin });
+  assert.equal(res.status, 200);
+  const ids = res.data.suppliers.flatMap((g) => g.lines).map((l) => l.product_id);
+  assert.ok(ids.includes(fresh.id), "the card's supplier");
+  assert.ok(!ids.includes(nowhere.id), "no supplier on the card, never bought: on no supplier's list");
+  assert.equal(res.data.suppliers[0].lines.find((l) => l.product_id === fresh.id).suggested, 0);
+  // bought from another supplier: it moves there
+  await boughtFrom(fresh, other, 5);
+  const after = (await apiRequest(`/api/purchases/suggestions?all=1&supplier=${encodeURIComponent(supplier)}`, { cookie: cookies.admin })).data;
+  assert.ok(!after.suppliers.flatMap((g) => g.lines).some((l) => l.product_id === fresh.id));
+  // the card's supplier list names a transporter's real supplier (New purchase's card picks it)
+  const list = (await apiRequest("/api/products/card-suppliers", { cookie: cookies.admin })).data;
+  assert.ok(list.some((x) => x.id === s.id && "goods_from" in x));
+});
+
 // Fill the truck (owner 2026-12-10, idea 3): the weight of each line and supplier, and the App-configuration settings (On/Off, truck kg,
 // pallet kg, threshold %) the cards read
 test("suggestions: weight per piece and per supplier; the truck settings", async () => {

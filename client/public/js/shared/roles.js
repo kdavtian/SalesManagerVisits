@@ -841,6 +841,12 @@ export function rolesWhere(rule) {
 // --- Screen rules -----------------------------------------------------------------------------------------------------------------------
 // What the app SHOWS to a role where that is narrower or different from what the server allows; each names the server rule it sits under.
 
+// New product right in Purchases (owner 2026-12-11): adding a product (canAddProducts) AND choosing its supplier, which only the roles
+// that see costs do on the card (seesProductCosts); without a supplier the new product would not be on the supplier's list
+export function addsProductsInPurchases(role) {
+  return canAddProducts(role) && seesProductCosts(role);
+}
+
 // Editing an order: these roles approve their own price / discount changes, so the edit screen does not say "needs a director's approval"
 // (the server decides per change: discountPolicy.js canApproveDiscountRole; the sales director approves everything since 2026-11-05).
 export function approvesOwnOrderChanges(role) {

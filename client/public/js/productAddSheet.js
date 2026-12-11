@@ -34,7 +34,8 @@ const categoryOf = (family) => {
   return hit ?? "Engine oil";
 };
 
-/** A new product. `onSaved(product)` runs after it is created. `prefill`: { name } (New order's search text). */
+/** A new product. `onSaved(product)` runs after it is created. `prefill`: { name } (New order's search text), { supplier } (the supplier's
+ * name or the real supplier a transporter carries, from Purchases: chosen on the card when it is in the list). */
 export function openAddProductSheet({ onSaved, prefill = {} } = {}) {
   return openProductCardSheet({ product: null, onSaved, prefill });
 }
@@ -58,7 +59,24 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
   ]);
   const brands = uniqueSorted(catalog.map((p) => p.brand));
   const families = uniqueSorted(catalog.map((p) => p.family));
-  const p = product ?? {};
+  // a new product from Purchases starts with that purchase's supplier: its name, or a transporter whose goods come from it. A supplier
+  // known only from the Excel purchases (or switched off) has no row the card can choose: it is added (or made active again) first, so
+  // the product is never saved without the supplier it was added for (review 2026-12-11)
+  const clean = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+  const wanted = clean(prefill.supplier).toLowerCase();
+  let prefillSupplier = null;
+  if (!product && wanted && costs) {
+    prefillSupplier =
+      (suppliers.find((s) => clean(s.name).toLowerCase() === wanted) ?? suppliers.find((s) => clean(s.goods_from).toLowerCase() === wanted))?.id ?? null;
+    if (!prefillSupplier) {
+      const made = await api.addSupplier(clean(prefill.supplier)).catch(() => null);
+      if (made?.id) {
+        suppliers = [...suppliers.filter((s) => s.id !== made.id), { id: made.id, name: made.name, goods_from: made.goods_from ?? null }];
+        prefillSupplier = made.id;
+      }
+    }
+  }
+  const p = product ?? (prefillSupplier ? { supplier_id: prefillSupplier } : {});
   // the product's own supplier is always a choice, even when it is no longer active or the list did not load: saving the card for
   // another change must not drop it
   const supplierChoices = () =>
