@@ -376,6 +376,7 @@ export const enProducts = {
     pc_landing_est: "weight estimated",
     pc_landing_missing: "{n} without weight or price",
     pc_last_bought: "Last bought {date}",
+    pc_why: "Why this quantity",
     pc_suggest: "Suggested: {n}",
     pc_urgent: "Urgent",
     pc_month_names: "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec",

@@ -2,7 +2,8 @@
 // (1 L, 4 L ... 208 L), each card holding what management needs to decide how much to order: stock in pieces and litres and the days
 // it lasts, goods on the way, average sales (a day / a month / a year), the exact sales of the last 6 closed months, bought and sold in
 // 12 months, what is on the shelf after receiving, the order in dollars and its cost with customs (landing cost). The price of a piece
-// is typed right on the card; − / + change the quantity by one step, as in the list.
+// is typed right on the card; − / + change the quantity by one step, as in the list. Each size folds out "Why this quantity" (the same
+// reasons as the list row's details, owner 2026-12-11).
 // Only markup here: the numbers come from shared/purchaseFamily.js, the screen (views/purchaseSuggestions.js) owns the lines and the taps
 // (the same data-minus / data-plus / data-reset as the list, plus data-price).
 import { t } from "../../i18n.js";
@@ -25,7 +26,7 @@ export function monthLabel(ym) {
 
 /**
  * @param {object} family  { key, brand, name, lines } (shared/purchaseFamily.js groupFamilies)
- * @param {object} ctx     { months, landing, per: 'day'|'month'|'year', builder, flagsOf: (line) => html }
+ * @param {object} ctx     { months, landing, per: 'day'|'month'|'year', builder, flagsOf: (line) => html, whyOf: (line) => html }
  */
 export function familyCardHtml(family, ctx) {
   const pcs = t("warehouse_pcs_suffix");
@@ -138,5 +139,6 @@ function sizeRowHtml(l, ctx) {
       <span class="pc-size-money">${sizeMoneyHtml(l, ctx)}</span>
       ${l.order !== l.suggested && l.suggested > 0 ? `<button type="button" class="ps-reset" data-reset="${l.product_id}">${escapeHtml(t("pc_suggest").replace("{n}", `${whole(l.suggested)} ${pcs}`))}</button>` : ""}
     </div>
+    ${ctx.whyOf ? ctx.whyOf(l) : ""}
   </div>`;
 }

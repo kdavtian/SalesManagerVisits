@@ -711,3 +711,11 @@
 /* room under the last product: the "install the app" banner and the nav bar sit over the bottom of the screen, and the last row's − / +
    must scroll clear of them (iPhone, 2026-12-10) */
 .ps-view { padding-bottom: 96px; }
+/* a card size's folded "Why this quantity" (owner 2026-12-11): the same reasons as the list row's details */
+.pc-why { border-top: 1px dashed var(--border); padding-top: 2px; }
+.pc-why > summary { display: flex; align-items: center; min-height: 44px; color: var(--accent); font-size: 0.85rem; cursor: pointer; list-style: none; }
+.pc-why > summary::-webkit-details-marker { display: none; }
+.pc-why > summary::after { content: "›"; margin-left: 6px; transition: transform 0.15s; }
+.pc-why[open] > summary::after { transform: rotate(90deg); }
+.pc-why-body { padding: 6px 10px 2px; border-radius: 10px; background: var(--bg); }
+.pc-why-body .ps-rate { margin: 0; font-size: 0.78rem; }

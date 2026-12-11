@@ -233,6 +233,30 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     const note = l.rounding === "down_covers" ? t("ps_why_down_covers") : l.rounding === "down_trend" ? t("ps_why_down_trend") : "";
     return `<p class="muted ps-why"><strong>${t("ps_why")}:</strong> ${parts.join(" ")} = ${whole(shownNeed)} ${pcs} → ${whole(steps)} × ${whole(l.step_pieces)} = ${whole(l.suggested)} ${pcs}${note ? `. ${escapeHtml(note)}` : ""}</p>`;
   }
+  // what is left the day the goods come and how long the shelf then lasts ("left on arrival: 12 pcs · lasts until 03.02.27")
+  function arrivalHtml(l) {
+    const until = l.days_after_receiving != null ? shortDate(addDays(data.arrival_date, l.days_after_receiving)) : "";
+    return [`${t("ps_at_arrival")}: ${whole(l.stock_at_arrival)} ${pcs}`, until ? `${t("ps_lasts_until")} ${until}` : ""].filter(Boolean).join(" · ");
+  }
+  // the reasons behind a suggested quantity: the sum, the weeks left out as out of stock, the sales lost before the goods come.
+  // The list row's details and the product card's "Why this quantity" show the same (owner 2026-12-11).
+  function reasonsHtml(l) {
+    return `${whyHtml(l)}
+        ${l.stockout_weeks > 0 ? `<p class="muted ps-stockout">${escapeHtml(t(l.stockout_guessed > 0 ? "ps_why_stockout_est" : "ps_why_stockout").replace("{n}", whole(l.stockout_weeks)))}</p>` : ""}
+        ${l.lost_before_arrival > 0 ? `<p class="ps-lost">${escapeHtml(t("ps_lost").replace("{pcs}", whole(l.lost_before_arrival)).replace("{days}", whole(l.lost_days)))}${l.price_amd ? ` ≈ ${whole(l.lost_before_arrival * l.price_amd)} ֏` : ""}</p>` : ""}`;
+  }
+  // a product card size's folded "Why this quantity": the reasons, what is left on arrival, and the product's own page
+  const whyOpen = new Set(); // the sizes whose "why" is unfolded (kept through − / + and the other person's changes)
+  function cardWhyHtml(l) {
+    return `<details class="pc-why" data-why="${l.product_id}"${whyOpen.has(l.product_id) ? " open" : ""}>
+      <summary>${escapeHtml(t("pc_why"))}</summary>
+      <div class="pc-why-body">
+        <p class="muted ps-rate">${arrivalHtml(l)}</p>
+        ${reasonsHtml(l)}
+        <a class="ps-open" href="#/product/${l.product_id}">${escapeHtml(t("ps_open_product"))}</a>
+      </div>
+    </details>`;
+  }
   // the badges of a line (the list's row and the product card's size row show the same ones)
   function flagsHtml(l) {
     const out = l.stock_now <= 0;
@@ -255,7 +279,6 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     const size = l.unit ? normalizeUnitLabel(l.unit) : "";
     const out = l.stock_now <= 0;
     const flags = flagsHtml(l);
-    const until = l.days_after_receiving != null ? shortDate(addDays(data.arrival_date, l.days_after_receiving)) : "";
     // row 2 (owner 2026-11-26): "Առկա 4 հատ • 23 օր → 43 հատ • 143 օր" -- after receiving = what is left on the arrival day (the free stock
     // minus the sales of the delivery days) + the order, and how long that lasts from the arrival day
     const days = (n) => (n != null ? ` • ${whole(n)} ${d}` : "");
@@ -282,12 +305,9 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
         <p class="muted ps-rate">${[
           `${num(l.daily_demand)} ${pcs} ${t("ps_per_day")}`,
           l.coming ? `${t("ps_coming")}: ${whole(l.coming)} ${pcs}` : "",
-          `${t("ps_at_arrival")}: ${whole(l.stock_at_arrival)} ${pcs}`,
-          until ? `${t("ps_lasts_until")} ${until}` : "",
+          arrivalHtml(l),
         ].filter(Boolean).join(" · ")}</p>
-        ${whyHtml(l)}
-        ${l.stockout_weeks > 0 ? `<p class="muted ps-stockout">${escapeHtml(t(l.stockout_guessed > 0 ? "ps_why_stockout_est" : "ps_why_stockout").replace("{n}", whole(l.stockout_weeks)))}</p>` : ""}
-        ${l.lost_before_arrival > 0 ? `<p class="ps-lost">${escapeHtml(t("ps_lost").replace("{pcs}", whole(l.lost_before_arrival)).replace("{days}", whole(l.lost_days)))}${l.price_amd ? ` ≈ ${whole(l.lost_before_arrival * l.price_amd)} ֏` : ""}</p>` : ""}
+        ${reasonsHtml(l)}
         <div class="ps-detail-actions">
           ${l.order !== l.suggested ? `<button type="button" class="ps-reset" data-reset="${l.product_id}">${t("ps_suggested")}: ${l.suggested} ${pcs}</button>` : ""}
           <a class="ps-open" href="#/product/${l.product_id}">${t("ps_open_product")}</a>
@@ -400,7 +420,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     render();
   });
   paintView();
-  const cardCtx = () => ({ months: data.months ?? [], landing: data.landing ?? null, per, builder, flagsOf: flagsHtml });
+  const cardCtx = () => ({ months: data.months ?? [], landing: data.landing ?? null, per, builder, flagsOf: flagsHtml, whyOf: cardWhyHtml });
   // a supplier card's products: rows, or one card per product with its sizes
   function linesHtml(list) {
     if (viewMode !== "cards") return [...list].filter((l) => !urgentOnly || isUrgent(l)).sort(SORTS[sortBy]).map(lineHtml).join("");
@@ -720,6 +740,18 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   render();
 
   const find = (id) => lines.find((l) => l.product_id === Number(id));
+  // a card size's "Why this quantity" stays unfolded when its card is redrawn (toggle does not bubble: caught on the way down)
+  body.addEventListener(
+    "toggle",
+    (e) => {
+      const why = e.target.closest?.("[data-why]");
+      if (!why) return;
+      const id = Number(why.dataset.why);
+      if (why.open) whyOpen.add(id);
+      else whyOpen.delete(id);
+    },
+    true
+  );
   body.addEventListener("click", async (e) => {
     const toggle = e.target.closest("[data-toggle]");
     const minus = e.target.closest("[data-minus]");

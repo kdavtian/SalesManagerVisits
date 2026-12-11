@@ -67,9 +67,16 @@ test("@smoke purchases, product by product: sizes in one card, months, price typ
     const landing = Number((await total.locator("div").nth(1).locator("strong").textContent()).replace(/[^\d]/g, ""));
     const orderUsd = Number((await total.locator("div").first().locator("strong").textContent()).match(/([\d,]+)\$/)[1].replace(/,/g, ""));
     expect(landing).toBeGreaterThan(orderUsd * 380); // more than the supplier's money in AMD: freight, customs and taxes are in it
+    // "Why this quantity" folds out under the size with the sum behind the suggestion and the product's page
+    const why = page.locator(`.pc-size[data-line="${one.id}"] [data-why]`);
+    await why.locator("summary").click();
+    await expect(why.locator(".ps-why")).toContainText(`= ${pieces.toLocaleString("en-US")} pcs`);
+    await expect(why.locator(`a[href="#/product/${one.id}"]`)).toBeVisible();
     // + adds a step on the card, as in the list
     await page.locator(`.pc-size[data-line="${one.id}"] [data-plus]`).click();
     await expect(page.locator(`.pc-size[data-line="${one.id}"] .pc-size-money`)).toContainText(`${(pieces + 60).toLocaleString("en-US")} pcs`);
+    // ... and the card redrawn by + keeps it unfolded
+    await expect(page.locator(`.pc-size[data-line="${one.id}"] [data-why]`)).toHaveAttribute("open", "");
     await page.locator(".pc-card", { hasText: `${tag} Edge 5W-30` }).screenshot({ path: `${shots}/purchase-product-card-390.png` });
     // saved as the shared draft with the typed price; the price typed afterwards saves by itself
     const sup = page.locator(".ps-supplier", { hasText: supplier });
@@ -99,6 +106,10 @@ test("@smoke purchases, product by product: sizes in one card, months, price typ
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const box = await hy.locator("[data-price]").first().boundingBox();
     expect(box.height).toBeGreaterThanOrEqual(44);
+    // the unfolded "why" in Armenian at 320 px: still no sideways scroll
+    await hy.locator("[data-why] summary").first().click();
+    await expect(hy.locator("[data-why] .ps-why").first()).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await hy.screenshot({ path: `${shots}/purchase-product-card-hy-320.png` });
     await page.screenshot({ path: `${shots}/purchase-product-view-hy-320.png` });
   } finally {
