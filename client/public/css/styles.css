@@ -10986,3 +10986,13 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
 .order-detail-head .badge { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
 /* the timeline's who / when / note line wraps (a long Armenian note was cut at the side panel's edge on a computer) */
 .order-detail-sheet .order-timeline .order-line-meta { white-space: normal; text-align: left; overflow-wrap: anywhere; }
+
+/* The order sheet's "matches Excel order N" card (owner, 2026-12-11): the one-tap link and Recorded for an order whose Excel twin is found */
+.erp-twin-card {
+  margin: 8px 0 12px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--success) 45%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--success) 8%, var(--bg-card));
+}
+.erp-twin-card p { margin: 0 0 6px; }

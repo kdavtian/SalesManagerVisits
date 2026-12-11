@@ -440,6 +440,7 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
       ${cancelReasonHtml(order)}
       ${!order.cancelled_at && order.status === "draft" && order.draft_reason ? `<p class="muted order-cancel-reason">${t("draft_reason_label")}${labelColon()}${escapeHtml(order.draft_reason)}</p>` : ""}
       <div id="order-returns-slot"></div>
+      <div id="erp-twin-slot"></div>
       ${correctionsHtml(order)}
       ${orderTimelineHtml(order.history, order.status)}
       </div>
@@ -450,6 +451,46 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
 
     const actionsEl = overlay.querySelector("#order-detail-actions");
     const errorEl = overlay.querySelector("#order-detail-error");
+    // The one Excel order that is this order's twin (the same total, or the same products and quantities whatever the prices; server
+    // GET /orders/:id/erp-candidates), offered as one tap: link it and mark the order Recorded (owner, 2026-12-11, order 26120302: after
+    // its products were corrected to the Excel's, nothing said it now matched). Only a unique twin dated from the day before the order to
+    // two weeks after it; anything else stays with the "Link to Excel" list.
+    const suggestErpTwin = (o) => {
+      const slot = overlay.querySelector("#erp-twin-slot");
+      if (!slot) return;
+      api
+        .getErpCandidates(o.id)
+        .then((rows) => {
+          // the server marks the one sure twin (unique both ways, dated from the day before the order to two weeks after it)
+          const twins = (rows ?? []).filter((r) => r.suggest);
+          if (twins.length !== 1 || !slot.isConnected) return;
+          const twin = twins[0];
+          const why = twin.diff_amd <= 1 ? t("erp_twin_same_total") : t("erp_twin_same_products");
+          slot.innerHTML = `
+            <div class="erp-twin-card" role="note">
+              <p><strong>${escapeHtml(t("erp_twin_title").replace("{id}", String(twin.erp_order_id)))}</strong></p>
+              <p class="muted">${escapeHtml(formatDateDMY(twin.order_date))} · ${formatAmd(twin.total_amd)} · ${escapeHtml(why)}</p>
+              <button type="button" class="btn btn-primary btn-block" data-erp-twin="${escapeHtml(String(twin.erp_order_id))}">${t("erp_twin_link")}</button>
+            </div>`;
+          slot.querySelector("[data-erp-twin]").addEventListener("click", async (e) => {
+            const btn = e.currentTarget;
+            if (!confirm(`${t("erp_link_confirm")} ${btn.dataset.erpTwin}`)) return;
+            btn.disabled = true;
+            try {
+              await api.linkOrderToErp(o.id, btn.dataset.erpTwin);
+              overlay.remove();
+              window.dispatchEvent(new Event("delivery-changed"));
+              notifyOrdersChanged();
+              onChanged?.();
+            } catch (err) {
+              errorEl.textContent = err.message;
+              errorEl.hidden = false;
+              btn.disabled = false;
+            }
+          });
+        })
+        .catch(() => {}); // the suggestion is a shortcut; the "Link to Excel" button stays
+    };
 
     activateCustomerNameLinks(overlay, (hash) => {
       leaveSheetTo(overlay, navigate || ((h) => (location.hash = h)), hash);
@@ -477,6 +518,7 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
     const linkable = order.status === "confirmed" || order.status === "packed_stock_out" || ((order.status === "delivered" || order.status === "recorded") && !order.erp_matched_order_id && !order.cancelled_at && canRecordOrders(state.user.role));
     if (linkable && order.erp_customer_id && canMarkDeliveredWithoutRoute(state.user.role)) {
       buttons.push({ label: t("erp_link_btn"), action: "link-erp", cls: "btn" });
+      suggestErpTwin(order);
     }
     if (order.status === "packed_stock_out" || order.status === "confirmed") {
       // No route/signature required here -- see canMarkDeliveredWithoutRoute

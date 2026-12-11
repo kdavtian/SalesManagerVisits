@@ -14,7 +14,7 @@ export function openErpLinkSheet(order) {
     overlay.innerHTML = `
       <div class="sheet erp-link-sheet" role="dialog" aria-modal="true">
         <h2>${t("erp_link_title")}</h2>
-        <p class="muted">${t("erp_link_hint")}</p><p><strong>${formatAmd(order.total_amd)}}</p>
+        <p class="muted">${t("erp_link_hint")}</p><p><strong>${formatAmd(order.total_amd)}</strong></p>
         <div id="erp-link-list" class="erp-link-list"><p class="muted">${t("loading")}</p></div>
         <p class="form-error" id="erp-link-error" hidden></p>
         <div class="acc-actions"><button type="button" class="btn" id="erp-link-close">${t("cancel")}</button></div>
@@ -41,7 +41,7 @@ export function openErpLinkSheet(order) {
           .map(
             (r) => `
           <button type="button" class="btn erp-link-row" data-id="${escapeHtml(String(r.erp_order_id))}" style="width:100%;min-height:44px;text-align:left;margin-bottom:8px">
-            <strong>${escapeHtml(String(r.erp_order_id))}</strong> · ${formatDateDMY(r.order_date)}
+            <strong>${escapeHtml(String(r.erp_order_id))}</strong> · ${formatDateDMY(r.order_date)}${r.matches ? ` <span class="badge badge-success">${t("erp_link_match")}</span>` : ""}
             <span style="float:right">${formatAmd(r.total_amd)}${r.diff_amd ? ` <span class="muted">(${r.diff_amd > 0 ? "±" : ""}${formatAmd(r.diff_amd)})</span>` : ""}</span>
           </button>`
           )
