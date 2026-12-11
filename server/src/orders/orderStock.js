@@ -8,6 +8,9 @@
 // full-quantity gate is shortStockProducts below, at confirming and at a correction. Unknown stock (no Excel figure) passes for
 // our own staff, as on the order screen, but not for a customer ordering in KAD OS (its catalog never shows such a product).
 // Only what an order ADDS is checked: a product already in the order may keep its quantity (or go down) when the stock ran out later.
+// A product made in the app (no Excel ProductID) that has no selling price yet -- a new one from New purchase, whose prices may wait
+// (owner 2026-12-10) -- is not available either, whatever its stock: once its goods arrive they are free stock, and it must never be sold
+// at 0 AMD (review 2026-12-10). Merchandise may have no price.
 import { pool } from "../db/pool.js";
 import { freeStockSql } from "./appStock.js";
 
@@ -22,12 +25,14 @@ export async function outOfStockProducts(items, { excludeOrderId = null, previou
   const added = [...wanted].filter(([id, qty]) => qty > (previous.get(id) ?? 0)).map(([id]) => id);
   if (!added.length) return [];
   const { rows } = await db.query(
-    `SELECT p.id, p.name, p.unit, p.stock_qty, ${freeStockSql("$2")}::int AS free
+    `SELECT p.id, p.name, p.unit, p.stock_qty, ${freeStockSql("$2")}::int AS free,
+            (p.erp_product_id IS NULL AND p.family IS DISTINCT FROM 'Merch'
+             AND COALESCE(NULLIF(p.bronze_price_amd, 0), NULLIF(p.unit_price_amd, 0), NULLIF(p.silver_price_amd, 0)) IS NULL) AS unpriced
      FROM products p WHERE p.id = ANY($1)`,
     [added, excludeOrderId]
   );
   return rows
-    .filter((p) => (p.stock_qty === null ? strictUnknown : p.free <= 0))
+    .filter((p) => p.unpriced || (p.stock_qty === null ? strictUnknown : p.free <= 0))
     .map((p) => ({ id: p.id, name: p.name, unit: p.unit }));
 }
 

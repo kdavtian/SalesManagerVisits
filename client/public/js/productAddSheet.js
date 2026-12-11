@@ -7,6 +7,9 @@
 // size already in the app is refused (409) unless the person confirms it is a different one.
 // Who: adding = canAddProducts (managers + sales director), editing = canManageProducts. The purchase side (supplier, USD price, landing,
 // net, gold) shows only to the roles that see costs (the server strips it for the rest anyway).
+// For a supplier (New purchase > "+ Product", owner 2026-12-10): the product is made for that supplier's order -- the supplier's price of a
+// piece is asked (with the pieces in a box), the selling prices are optional (the stock starts at 0, so nobody sells it before it arrives;
+// the arrival gives the accountant a task to set them), the brand starts as the supplier when it is one, and the supplier is the card's.
 import { api } from "./api.js";
 import { t } from "./i18n.js";
 import { state } from "./state.js";
@@ -34,9 +37,9 @@ const categoryOf = (family) => {
   return hit ?? "Engine oil";
 };
 
-/** A new product. `onSaved(product)` runs after it is created. `prefill`: { name } (New order's search text). */
-export function openAddProductSheet({ onSaved, prefill = {} } = {}) {
-  return openProductCardSheet({ product: null, onSaved, prefill });
+/** A new product. `onSaved(product)` runs after it is created. `prefill`: { name } (the search text). `supplier`: made for New purchase. */
+export function openAddProductSheet({ onSaved, prefill = {}, supplier = null, name = "" } = {}) {
+  return openProductCardSheet({ product: null, onSaved, prefill: { ...prefill, ...(name ? { name } : {}) }, supplier });
 }
 
 /** Edit a product (product managers). `onSaved(product)` runs after the change is saved. */
@@ -45,7 +48,7 @@ export async function openEditProductSheet(productId, { onSaved } = {}) {
   return openProductCardSheet({ product, onSaved });
 }
 
-async function openProductCardSheet({ product, onSaved, prefill = {} }) {
+async function openProductCardSheet({ product, onSaved, prefill = {}, supplier = null }) {
   const role = state.user?.role;
   const costs = seesProductCosts(role);
   const editing = Boolean(product);
@@ -65,6 +68,8 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     p.supplier_id != null && !suppliers.some((s) => s.id === Number(p.supplier_id))
       ? [...suppliers, { id: Number(p.supplier_id), name: p.supplier_name || `#${p.supplier_id}` }]
       : suppliers;
+  // New purchase: the brand starts as the supplier when the supplier is also a brand (Castrol)
+  const supplierBrand = supplier ? brands.find((b) => b.toLowerCase() === String(supplier).trim().toLowerCase()) ?? "" : "";
   const category = categoryOf(p.family);
   const size = p.size_l != null ? Number(p.size_l) : null;
   const overlay = document.createElement("div");
@@ -72,11 +77,12 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
   overlay.innerHTML = `
     <div class="sheet product-add-sheet">
       <h2>${editing ? t("pa_edit_title") : t("pa_title")}</h2>
+      ${supplier ? `<p class="muted pa-for">${escapeHtml(t("pa_for_supplier").replace("{name}", () => supplier))}</p>` : ""}
       <form id="pa-form" autocomplete="off">
-        <label>${t("brand")}<input name="brand" list="pa-brands" required maxlength="60" value="${escapeHtml(p.brand ?? "")}" /></label>
+        <label>${t("brand")}<input name="brand" list="pa-brands" required maxlength="60" value="${escapeHtml(p.brand ?? supplierBrand)}" /></label>
         <datalist id="pa-brands">${brands.map((b) => `<option value="${escapeHtml(b)}"></option>`).join("")}</datalist>
         ${
-          costs
+          costs && !supplier
             ? `<label>${t("pa_supplier")}
                 <select name="supplier_id"><option value="">${t("pa_supplier_none")}</option>${supplierChoices()
                   .map((s) => `<option value="${s.id}"${Number(p.supplier_id) === s.id ? " selected" : ""}>${escapeHtml(s.name)}</option>`)
@@ -97,10 +103,16 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
           <label>${t("pa_items_per_pack")}<input name="items_per_pack" inputmode="numeric" placeholder="${t("pa_optional")}" value="${shown(p.items_per_pack != null ? Number(p.items_per_pack) : null)}" /></label>
           <label>${t("pa_pack_kg")}<input name="pack_netto_kg" inputmode="decimal" placeholder="${t("pa_optional")}" value="${shown(p.pack_netto_kg != null ? Number(p.pack_netto_kg) : null)}" /></label>
         </div>
+        ${supplier && !costs ? `<label>${t("pa_cost_usd")}<input name="cost_usd" inputmode="decimal" placeholder="12.50" /></label>` : ""}
         ${
           costs
             ? `<h3 class="pa-section">${t("pa_costs")}</h3>
-              <label>${t("pa_pack_cost_usd")}<input name="pack_cost_usd" inputmode="decimal" placeholder="$" value="${shown(p.pack_cost_usd != null ? Number(p.pack_cost_usd) : null)}" /></label>
+              ${
+                // for a supplier the price of a PIECE (as on the purchase); the box's price follows from the pieces in a box
+                supplier
+                  ? `<label>${t("pa_cost_usd")}<input name="cost_usd" inputmode="decimal" placeholder="12.50" /></label>`
+                  : `<label>${t("pa_pack_cost_usd")}<input name="pack_cost_usd" inputmode="decimal" placeholder="$" value="${shown(p.pack_cost_usd != null ? Number(p.pack_cost_usd) : null)}" /></label>`
+              }
               <div class="pa-figures" aria-live="polite">
                 <div class="pd-row"><span class="muted">${t("landing_cost")}</span><span class="pd-amount" id="pa-landing">—</span></div>
                 <div class="pd-row"><span class="muted">${t("net_cost")}</span><span class="pd-amount" id="pa-net">—</span></div>
@@ -111,7 +123,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
         }
         <h3 class="pa-section">${t("product_prices")}</h3>
         <div class="pa-two">
-          <label>${t("tier_bronze")}<input name="bronze" class="amd-input" inputmode="numeric" value="${p.bronze_price_amd != null ? groupDigits(p.bronze_price_amd) : ""}" /></label>
+          <label>${t("tier_bronze")}<input name="bronze" class="amd-input" inputmode="numeric" ${supplier ? `placeholder="${t("pa_optional")}"` : ""} value="${p.bronze_price_amd != null ? groupDigits(p.bronze_price_amd) : ""}" /></label>
           <label>${t("tier_silver")}<input name="silver" class="amd-input" inputmode="numeric" placeholder="${t("pa_silver_hint")}" value="${p.silver_price_amd != null ? groupDigits(p.silver_price_amd) : ""}" /></label>
         </div>
         <div class="pa-two">
@@ -129,7 +141,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
               ? `<label class="pa-photo">${t("pa_photo")}<input type="file" name="photo" accept="image/*" /></label>`
               : ""
         }
-        <p class="muted pa-note">${editing && p.erp_product_id ? t("pa_excel_note") : editing ? "" : t("pa_link_note")}</p>
+        <p class="muted pa-note">${editing && p.erp_product_id ? t("pa_excel_note") : editing ? "" : t(supplier ? "pa_supplier_note" : "pa_link_note")}</p>
         <p class="form-error" id="pa-error" hidden></p>
         <div class="sheet-actions">
           <button type="button" class="btn" id="pa-cancel">${t("cancel")}</button>
@@ -188,6 +200,13 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     // no purchase price: the net cost is typed by hand, as before (Merch, a product bought outside the model)
     netWrap.hidden = Boolean(landing);
   }
+  // the price of a box: typed, or for a supplier the price of a piece x the pieces in a box (one piece when not known)
+  const boxUsd = () => {
+    if (!supplier) return decimal(field("pack_cost_usd")?.value);
+    const piece = decimal(field("cost_usd").value);
+    const items = decimal(field("items_per_pack").value);
+    return piece > 0 ? Math.round(piece * (items > 0 ? items : 1) * 10000) / 10000 : null;
+  };
   function askPreview() {
     if (!costs) return;
     clearTimeout(previewTimer);
@@ -198,7 +217,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
         size_l: decimal(field("size").value),
         items_per_pack: decimal(field("items_per_pack").value),
         pack_netto_kg: decimal(field("pack_netto_kg").value),
-        pack_cost_usd: decimal(field("pack_cost_usd").value),
+        pack_cost_usd: boxUsd(),
         excel: Boolean(p.erp_product_id), // an Excel product gets no estimate (the server keeps the workbook's figure)
       };
       if (!(body.pack_cost_usd > 0)) {
@@ -221,12 +240,12 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     }, 300);
   }
   if (costs) {
-    for (const name of ["brand", "size", "items_per_pack", "pack_netto_kg", "pack_cost_usd"]) field(name).addEventListener("input", askPreview);
+    for (const name of ["brand", "size", "items_per_pack", "pack_netto_kg", supplier ? "cost_usd" : "pack_cost_usd"]) field(name).addEventListener("input", askPreview);
     for (const name of ["bronze", "silver"]) field(name).addEventListener("input", paintNet);
     paintNet();
     if (p.pack_cost_usd) askPreview();
   }
-  (editing ? field("name") : field("brand")).focus();
+  (editing || (supplier && field("brand").value) ? field("name") : field("brand")).focus();
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -235,7 +254,8 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     const bronze = parseAmd(field("bronze").value);
     const items = decimal(field("items_per_pack").value);
     const kg = decimal(field("pack_netto_kg").value);
-    const usd = costs ? decimal(field("pack_cost_usd").value) : null;
+    const usd = costs && !supplier ? decimal(field("pack_cost_usd").value) : null;
+    const pieceUsd = supplier ? decimal(field("cost_usd").value) : null;
     errorEl.hidden = true;
     const fail = (key) => {
       errorEl.textContent = t(key);
@@ -243,8 +263,9 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     };
     // a size is needed for what is sold by the liter; merch (a stand, a cap) has none
     if ((sizeVal === null && cat !== "Merch") || (sizeVal !== null && !(sizeVal > 0))) return fail("pa_size_invalid");
-    if (!(bronze > 0) && cat !== "Merch") return fail("pa_price_invalid");
-    if ((items !== null && !(items > 0 && Number.isInteger(items))) || (kg !== null && !(kg > 0)) || (usd !== null && !(usd >= 0))) return fail("pa_number_invalid");
+    // the selling price is optional for a supplier's new product (owner 2026-12-10): the stock is 0 until it arrives
+    if (!supplier && !(bronze > 0) && cat !== "Merch") return fail("pa_price_invalid");
+    if ((items !== null && !(items > 0 && Number.isInteger(items))) || (kg !== null && !(kg > 0)) || (usd !== null && !(usd >= 0)) || (pieceUsd !== null && !(pieceUsd >= 0))) return fail("pa_number_invalid");
     const payload = {
       brand: field("brand").value.trim(),
       name: field("name").value.trim(),
@@ -262,7 +283,8 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     if (costs) {
       payload.pack_cost_usd = usd || null;
       payload.gold_price_amd = parseAmd(field("gold").value) ?? null;
-      payload.supplier_id = field("supplier_id").value ? Number(field("supplier_id").value) : null;
+      // for a supplier the card's supplier is set by the server (supplierProducts.js); there is no choice on the form
+      if (field("supplier_id")) payload.supplier_id = field("supplier_id").value ? Number(field("supplier_id").value) : null;
       if (!netWrap.hidden) payload.net_cost_amd = parseAmd(field("net_cost_amd").value) ?? null;
     }
     saveBtn.disabled = true;
@@ -283,16 +305,28 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
         if (changes.unit === null && before.unit && sizeVal === null) delete changes.unit;
         if (active !== (p.active !== false)) changes.active = active;
         saved = Object.keys(changes).length ? await api.updateProduct(p.id, changes) : p;
+      } else if (supplier) {
+        // made for this supplier's purchase: stock 0, the supplier's price, on the supplier's New purchase list (supplierProducts.js)
+        saved = await api.addSupplierProduct({
+          supplier,
+          allow_duplicate: confirmDuplicate,
+          product: {
+            brand: payload.brand, name: payload.name, size_l: sizeVal, family: payload.family, hc_code: payload.hc_code,
+            cost_usd: pieceUsd, pack_size: items, pack_netto_kg: kg,
+            bronze_price_amd: bronze ?? null, silver_price_amd: parseAmd(field("silver").value) ?? null, retail_price_amd: payload.retail_price_amd,
+            gold_price_amd: costs ? parseAmd(field("gold").value) ?? null : null,
+          },
+        });
       } else {
         saved = await api.createProduct({ ...payload, allow_duplicate: confirmDuplicate });
-        // the photo goes up right after the product exists (the server keeps it as the main photo)
-        const photo = field("photo")?.files[0];
-        if (photo) {
-          const body = new FormData();
-          body.append("kind", "front");
-          body.append("image", await compressImage(photo, { maxDimension: 1600, quality: 0.82 }).catch(() => photo), "photo.jpg");
-          await api.uploadProductPhoto(saved.id, body).catch(() => showToast(t("pa_photo_failed")));
-        }
+      }
+      // a new product's photo goes up right after it exists (the server keeps it as the main photo)
+      const photo = editing ? null : field("photo")?.files[0];
+      if (photo) {
+        const body = new FormData();
+        body.append("kind", "front");
+        body.append("image", await compressImage(photo, { maxDimension: 1600, quality: 0.82 }).catch(() => photo), "photo.jpg");
+        await api.uploadProductPhoto(saved.id, body).catch(() => showToast(t("pa_photo_failed")));
       }
       close();
       onSaved?.(saved);

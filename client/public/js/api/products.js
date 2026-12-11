@@ -29,6 +29,8 @@ export const productsApi = {
     const qs = q.toString();
     return request(`/purchases/suggestions${qs ? `?${qs}` : ""}`, { fresh: true });
   },
+  // New purchase > "+ Product": { supplier, product_id } or { supplier, product: {...}, allow_duplicate } (owner 2026-12-10)
+  addSupplierProduct: (data) => json("/purchases/supplier-products", "POST", data),
   getSupplierScorecard: (months) => request(`/purchases/scorecard${months ? `?months=${Number(months)}` : ""}`, { fresh: true }),
   // supplier price changes (products/purchasePriceAlerts.js): the open ones, or one invoice's ({ invoice_id } | { invoice_no, date })
   listPriceAlerts: (params = {}) => request(`/purchases/price-alerts?${new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString()}`, { fresh: true }),

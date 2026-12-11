@@ -11,11 +11,12 @@
 // recomputes a line here when its quantity changes, so the screen and the server can never disagree.
 import { api } from "../api.js";
 import { t } from "../i18n.js";
-import { escapeHtml, saveBlob } from "../util.js";
+import { escapeHtml, saveBlob, showToast } from "../util.js";
+import { state } from "../state.js";
+import { canAddProducts } from "../shared/roles.js";
 import { icons } from "../icons.js";
 import { normalizeUnitLabel, compareProducts } from "../productSort.js";
 import { purchaseLine, fitToBudget, truckLoad, fillTruck } from "../shared/purchaseSuggestion.js";
-import { state } from "../state.js";
 import { createLiveDraft } from "./purchases/liveDraft.js";
 import { nameWithoutSize, groupFamilies, familyKey } from "../shared/purchaseFamily.js";
 import { familyCardHtml, familyTotalHtml, sizeMoneyHtml } from "./purchases/productCards.js";
@@ -40,6 +41,8 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   // smartly, which can be changed; can be saved as a draft". The same screen, for one supplier, every product it sells us, all at 0.
   const builder = Boolean(what.all && what.supplier);
   // draft: a shared draft to open at once (the Purchases page's Drafts button; owner 2026-12-10)
+  // "+ Product" makes or links a catalog product: who may add products (owner 2026-12-10: sales director, accountants, CEO and above)
+  const mayAddProducts = canAddProducts(state.user?.role);
   const keep = { ...(builder ? { supplier: what.supplier, all: true } : {}), ...(what.draft ? { draft: what.draft } : {}) };
   root.innerHTML = `
     <div class="detail-view ps-view">
@@ -275,6 +278,8 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       l.next_order ? `<span class="badge badge-neutral">${t(l.order ? "ps_budget_less" : "ps_next_order")}</span>` : "",
       l.too_much ? `<span class="badge badge-warning">${t(l.order <= l.step_pieces ? "ps_too_much_step" : "ps_too_much").replace("{days}", Math.round(l.days_after_receiving))}</span>` : "",
       l.pack_size_guessed ? `<span class="badge badge-neutral">${t("ps_pack_guessed")}</span>` : "",
+      // never bought yet (put on this list with "+ Product", owner 2026-12-10)
+      l.never_bought ? `<span class="badge badge-info">${t("ps_new_product")}</span>` : "",
       l.trend === "up" ? `<span class="badge badge-info">${t("ps_trend_up")}</span>` : l.trend === "down" ? `<span class="badge badge-neutral">${t("ps_trend_down")}</span>` : "",
     ].join("");
   }
@@ -624,7 +629,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       .sort((a, b) => (a.g ? 0 : 1) - (b.g ? 0 : 1) || (rank.get(a.g) ?? 1e6) - (rank.get(b.g) ?? 1e6));
     if (!order.length) {
       // the wished, not-carried products show even when nothing needs ordering (Codex review 2026-11-27)
-      body.innerHTML = `<p class="empty-state">${t(builder ? "pn_none" : "ps_none")}</p>${builder ? "" : candidatesHtml()}`;
+      body.innerHTML = `<p class="empty-state">${t(builder ? "pn_none" : "ps_none")}</p>${builder ? addProductHtml(what.supplier) : candidatesHtml()}`;
       return;
     }
     // all suppliers together: every product once, then the supplier cards (their heads) to create each supplier's purchase
@@ -657,6 +662,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           </div>
           <div class="ps-truck-room"${roomHtml(g, tot) ? "" : " hidden"}>${roomHtml(g, tot)}</div>
           ${linesHtml(list)}
+          ${builder && g ? addProductHtml(g) : ""}
         </section>`
       )
       .join("") + (builder ? "" : candidatesHtml());
@@ -756,6 +762,32 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   };
   document.addEventListener("visibilitychange", onVisible);
 
+  // New purchase (owner 2026-12-10): a product not on the list -- one from the catalog, or a brand-new one -- right from here
+  function addProductHtml(supplier) {
+    return mayAddProducts ? `<button type="button" class="btn btn-block btn-has-icon ps-add-product" data-add-product="${escapeHtml(supplier)}">${icons.plus}<span>${escapeHtml(t("pn_add_product"))}</span></button>` : "";
+  }
+  // the product just put on the supplier's list comes as the server computes it (stock, steps, price), at 0 like every line here
+  async function addLine(productId, supplier) {
+    try {
+      const fresh = await api.getPurchaseSuggestions({ ...what, supplier, all: true });
+      const l = fresh.suppliers.flatMap((g) => g.lines).find((x) => x.product_id === productId);
+      if (!l) throw new Error(t("pn_add_missing"));
+      const group = lines.find((x) => x.group && x.group.toLowerCase() === supplier.toLowerCase())?.group ?? supplier;
+      const line = { ...l, group, group_original: group, urgency_rank: 1e6 };
+      Object.assign(line, recompute({ ...line, order: 0 }), { order: 0 });
+      const at = lines.findIndex((x) => x.product_id === productId);
+      if (at >= 0) lines.splice(at, 1);
+      lines.push(line);
+      if (!data.suppliers.some((g) => g.supplier === group)) data.suppliers.push({ supplier: group, via: [], lines: [] });
+      render();
+      const row = body.querySelector(`[data-line="${productId}"]`);
+      row?.scrollIntoView({ block: "center" });
+      row?.classList.add("ps-line-added");
+      row?.querySelector("[data-plus]")?.focus({ preventScroll: true });
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
   // products we do not carry that customers asked for (owner 2026-11-26, plan step 10): for the assortment decision, not orderable here
   function candidatesHtml() {
     const list = data.new_candidates ?? [];
@@ -793,6 +825,17 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     const plus = e.target.closest("[data-plus]");
     const reset = e.target.closest("[data-reset]");
     const create = e.target.closest("[data-create]");
+    const addProduct = e.target.closest("[data-add-product]");
+    if (addProduct) {
+      const supplier = addProduct.dataset.addProduct;
+      const { openAddToSupplierSheet } = await import("./purchases/addToSupplierSheet.js");
+      openAddToSupplierSheet({
+        supplier,
+        exclude: new Set(lines.filter((l) => String(l.group ?? "").toLowerCase() === supplier.toLowerCase()).map((l) => l.product_id)),
+        onAdded: (id) => addLine(id, supplier),
+      });
+      return;
+    }
     if (toggle) {
       const id = Number(toggle.dataset.toggle);
       if (open.has(id)) open.delete(id);

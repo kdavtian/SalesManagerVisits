@@ -34,9 +34,11 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
        FROM erp_order_lines WHERE product_id IS NOT NULL GROUP BY product_id
      )
      SELECT p.id, p.erp_product_id, p.sku, p.name, COALESCE(NULLIF(p.silver_price_amd, 0), NULLIF(p.unit_price_amd, 0)) AS price_amd, p.brand, p.family, p.unit, p.size_l, p.items_per_pack, p.pack_netto_kg, p.pack_cost_usd, p.stock_qty, p.created_at,
+            p.purchase_supplier, to_char(p.purchase_supplier_at AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS purchase_supplier_day,
             d.qty_90d, d.last_sale_date, ${STOCK_FIGURE_COLUMNS}
      FROM products p ${STOCK_FIGURE_JOINS} LEFT JOIN demand d ON d.product_id = p.erp_product_id
-     WHERE p.active AND p.stock_qty IS NOT NULL`,
+     -- a product with no stock figure is listed only when it was put on a supplier's list (New purchase "+ Product"): counted as none
+     WHERE p.active AND (p.stock_qty IS NOT NULL OR p.purchase_supplier IS NOT NULL)`,
     [today]
   );
   // customers' wishes of the last 180 days (owner 2026-11-26, plan step 10; orders/productWishes.js): a catalog product they still wait for
@@ -115,6 +117,8 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
       safety_stock: forecast.safetyStock ?? 0, trend: forecast.trend, status: forecast.status, wished_customers: wished?.customers ?? 0,
       // weeks left out of the sales history as out of stock (the "why" says so); stockout_guessed of them are estimated, not recorded
       stockout_weeks: forecast.stockoutWeeks ?? 0, stockout_guessed: forecast.stockoutGuessed ?? 0,
+      // the supplier chosen on New purchase ("+ Product", supplierProducts.js), kept until a purchase received after it
+      chosen_supplier: row.purchase_supplier || null, chosen_day: row.purchase_supplier_day || null,
       ...line,
     });
   }
@@ -132,7 +136,12 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
   const viaOf = new Map();
   for (const l of lines) {
     const last = history[l.product_id]?.last ?? null;
-    const written = String(last?.supplier ?? "").replace(/\s+/g, " ").trim();
+    // the supplier chosen on New purchase wins until a purchase received with a later invoice date says otherwise (owner 2026-12-10)
+    const chosen = l.chosen_supplier && (!last || !(last.day > l.chosen_day)) ? l.chosen_supplier : null;
+    const written = String(chosen ?? last?.supplier ?? "").replace(/\s+/g, " ").trim();
+    l.never_bought = !last;
+    delete l.chosen_supplier;
+    delete l.chosen_day;
     const real = goodsFrom.get(written.toLowerCase());
     const raw = real ?? written;
     const key = raw.toLowerCase();
