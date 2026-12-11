@@ -666,7 +666,7 @@
 .ps-change-other { border-left: 3px solid var(--info, #3182ce); padding-left: 8px; }
 
 /* Purchases > What to order, product by product (owner 2026-12-10): large cards, a product's sizes together */
-.ps-view-mode, .ps-per { margin-top: 8px; }
+.ps-view-mode, .ps-per, .ps-together { margin-top: 8px; }
 /* a large card needs the screen: the supplier's head scrolls away with its cards instead of staying pinned over them */
 .ps-body-cards .ps-supplier-head { position: static; }
 .pc-card { border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin: 12px 0; background: var(--bg-card); display: grid; gap: 12px; }
@@ -716,3 +716,8 @@
 .pc-why[open] > summary::after { transform: rotate(90deg); }
 .pc-why-body { padding: 6px 10px 2px; border-radius: 10px; background: var(--bg); }
 .pc-why-body .ps-rate { margin: 0; font-size: 0.78rem; }
+/* all suppliers together (owner 2026-12-11): who sells the product, the supplier of a size when they differ, the orders under the products */
+.pc-suppliers { margin: 2px 0 0; font-size: 0.8rem; overflow-wrap: anywhere; }
+.pc-size-supplier { padding: 1px 8px; border-radius: 999px; background: var(--bg); font-size: 0.75rem; overflow-wrap: anywhere; }
+.ps-all { display: grid; gap: 12px; }
+.ps-orders-title { margin: 18px 4px 8px; font-size: 1rem; }

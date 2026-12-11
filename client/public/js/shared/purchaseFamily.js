@@ -2,7 +2,8 @@
 // so that management can analyze product by product"). The rules of the product-by-product purchase cards, with no screen in them
 // (views/purchases/productCards.js draws; server/test/purchaseFamily.test.js checks):
 //   - a FAMILY = the lines of one supplier card with the same brand and the same name once the size is taken out
-//     ("Edge 5W-30 1L", "Edge 5W-30 4L", "Edge 5W-30 208L" -> "Edge 5W-30"), the sizes smallest first;
+//     ("Edge 5W-30 1L", "Edge 5W-30 4L", "Edge 5W-30 208L" -> "Edge 5W-30"), the sizes smallest first; with "All suppliers together"
+//     the same, across the supplier cards (a drum bought from another supplier joins its bottles);
 //   - litres are what makes sizes comparable: every family number is given in pieces AND litres;
 //   - the landing cost of an order = what it costs on our shelf (supplier price + freight, customs, ecology, excise, import VAT, clearance):
 //     the same model as the Products calculator and the catalogue's Landing Cost (costModel.js landingCost), at the price typed here.
@@ -18,13 +19,15 @@ export function nameWithoutSize(name, unit) {
 }
 
 const norm = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
-export const familyKey = (l) => `${norm(l.group ?? l.supplier)}|${norm(l.brand)}|${norm(nameWithoutSize(l.name, l.unit))}`;
+// `across`: one family for the product whatever supplier each size is bought from ("All suppliers together", owner 2026-12-11);
+// otherwise a supplier's sizes only (each supplier card has its own families)
+export const familyKey = (l, { across = false } = {}) => `${across ? "*" : norm(l.group ?? l.supplier)}|${norm(l.brand)}|${norm(nameWithoutSize(l.name, l.unit))}`;
 
 /** Lines -> families in the order the lines came (a family sits where its first line is), each family's sizes smallest first. */
-export function groupFamilies(list) {
+export function groupFamilies(list, opts = {}) {
   const byKey = new Map();
   for (const l of list) {
-    const key = familyKey(l);
+    const key = familyKey(l, opts);
     if (!byKey.has(key)) byKey.set(key, { key, brand: l.brand ?? "", name: nameWithoutSize(l.name, l.unit), lines: [] });
     byKey.get(key).lines.push(l);
   }

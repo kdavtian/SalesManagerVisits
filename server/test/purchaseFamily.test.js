@@ -21,6 +21,17 @@ test("sizes of one product are one family, smallest first; another product or su
   assert.equal(nameWithoutSize("Oil filter W712", "pcs"), "Oil filter W712");
 });
 
+test("all suppliers together: the sizes of one product join whatever supplier each comes from", () => {
+  const list = [
+    line({ product_id: 1, name: "Edge 5W-30 1L", unit: "1L", liters_per_piece: 1, group: "North" }),
+    line({ product_id: 2, name: "Edge 5W-30 208L", unit: "208L", liters_per_piece: 208, group: "South" }),
+    line({ product_id: 3, name: "Magnatec 10W-40 4L", unit: "4L", liters_per_piece: 4, group: "South" }),
+  ];
+  assert.equal(groupFamilies(list).length, 3, "apart: one family per supplier");
+  const fams = groupFamilies(list, { across: true });
+  assert.deepEqual(fams.map((f) => [f.name, f.lines.map((l) => l.product_id)]), [["Edge 5W-30", [1, 2]], ["Magnatec 10W-40", [3]]]);
+});
+
 test("family numbers: pieces and litres, days left in litres, months added, order money and landing cost", () => {
   const landing = { rate: 400, rates: {} };
   const small = line({ product_id: 1, name: "Edge 5W-30 1L", unit: "1L", liters_per_piece: 1, kg_per_piece: 0.9, stock_now: 100, daily_raw: 2, order: 60, after_receiving: 120, cost_usd: 5, sold_12m: 700, bought_12m: 720, months_qty: [50, 60, 70, 60, 50, 70] });
