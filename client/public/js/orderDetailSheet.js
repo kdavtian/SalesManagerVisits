@@ -956,7 +956,7 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
           renderResults();
         }
       },
-    }).catch(() => []);
+    }).catch(() => null); // failed with nothing saved: the panel asks again when it opens
     let addProductQuery = "";
     // Payment terms (cash / invoice + payment due days) are editable too while the order is still waiting for review.
     let paymentMethod = order.payment_method === "cash" ? "cash" : "invoice";
@@ -1184,11 +1184,10 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
       if (!productCatalog) {
         catalogLoading = true;
         renderResults();
-        try {
-          productCatalog = await catalogReady;
-        } catch {
-          productCatalog = [];
-        }
+        // a prefetch that failed (offline when the sheet opened) is retried now, and again on the next open while it keeps failing
+        let loaded = await catalogReady;
+        if (loaded == null) loaded = await getProductCatalog().catch(() => null);
+        productCatalog = loaded;
         catalogLoading = false;
       }
       // every open: a fresh catalog may have landed while the panel was hidden (onFresh skips hidden panels)

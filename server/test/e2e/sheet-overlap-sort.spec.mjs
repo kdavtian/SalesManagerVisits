@@ -106,3 +106,25 @@ test("a catalog that lands after logout is not served to the next login", async 
   await page.locator('.order-detail-sheet [data-action="correct-order"]').click({ timeout: 15000 });
   await expect.poll(() => productRequests, { message: "B's sheet asks the server for B's catalog" }).toBeGreaterThan(before);
 });
+
+// Codex review of #775: the catalog is asked for when the sheet opens; if that fails with nothing saved (a dropped connection), the
+// "+ Add product" tap asks again instead of showing an empty list for the rest of the sheet.
+test("a failed catalog prefetch is retried when the product panel opens", async ({ page, fixtures }) => {
+  const acc = await fixtures.createUser("accountant");
+  const rep = await fixtures.createUser("sales_manager");
+  const tag = `Zz Retry ${Date.now().toString(36)}`;
+  const product = await fixtures.createProduct({ name: tag, unit: "1L", unit_price_amd: 2000, brand: "Royal" });
+  const customer = await fixtures.createCustomer({ name: "Retry Garage", created_by: rep.id, assigned_manager_id: rep.id });
+  const order = await fixtures.createOrder({ customer_id: customer.id, user_id: rep.id, status: "delivered", total_amd: 2000, product, quantity: 1, payment_method: "invoice" });
+  let calls = 0;
+  await page.route(/\/api\/products(\?|$)/, (route) => (++calls === 1 ? route.abort("internetdisconnected") : route.continue()));
+  await loginViaUi(page, acc.email);
+  await page.evaluate((id) => (location.hash = `#/orders?open=${id}`), order.id);
+  const sheet = page.locator(".order-detail-sheet");
+  await sheet.locator('[data-action="correct-order"]').click({ timeout: 15000 });
+  await expect.poll(() => calls).toBeGreaterThanOrEqual(1);
+  await page.waitForTimeout(300);
+  await sheet.locator("#edit-add-product-btn").click();
+  await sheet.locator("#edit-add-product-search").fill(tag);
+  await expect(sheet.locator("#edit-add-product-results [data-add-product-id]")).toHaveCount(1, { timeout: 15000 });
+});
