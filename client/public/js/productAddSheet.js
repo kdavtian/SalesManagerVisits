@@ -18,7 +18,39 @@ import { CATEGORY_LABEL_KEY } from "./productBrowse.js";
 // the categories a product can be put in (owner, 2026-11-07); stored as the product's family, as the Excel does
 const PA_CATEGORIES = ["Engine oil", "Transmission", "Brake fluid", "Hydraulic", "Antifreeze", "Grease", "EV fluids", "Merch", "Other"];
 
-const uniqueSorted = (values) => [...new Set(values.map((v) => String(v || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+// Names compared without case or extra spaces (owner 2026-12-11: "Castrol and CASTROL are the same"): one entry per name, written the way
+// most products write it.
+const nameKey = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+export function uniqueNames(values) {
+  const byKey = new Map();
+  for (const raw of values) {
+    const v = String(raw ?? "").replace(/\s+/g, " ").trim();
+    if (!v) continue;
+    const spellings = byKey.get(nameKey(v)) ?? new Map();
+    spellings.set(v, (spellings.get(v) ?? 0) + 1);
+    byKey.set(nameKey(v), spellings);
+  }
+  return [...byKey.values()].map((sp) => [...sp.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0]).sort((a, b) => a.localeCompare(b));
+}
+// the families that are categories, not product lines
+const NOT_A_LINE = new Set(["engine oil", "transmission oils", "on"]);
+const NEW = "__new";
+// A chooser of known names (brand, product line) with "+ New ..." that opens a text field (owner 2026-12-11: the phone's own suggestion
+// list showed a different, mixed list each time). The text field `name` holds the value the form saves.
+function pickerHtml(name, label, values, current, { none, newLabel }) {
+  const hit = values.find((v) => nameKey(v) === nameKey(current));
+  const typed = current && !hit;
+  return `<label>${label}
+      <select name="${name}_pick">
+        <option value="">${escapeHtml(none)}</option>
+        ${values.map((v) => `<option value="${escapeHtml(v)}"${v === hit ? " selected" : ""}>${escapeHtml(v)}</option>`).join("")}
+        <option value="${NEW}"${typed ? " selected" : ""}>${escapeHtml(newLabel)}</option>
+      </select>
+    </label>
+    <label class="pa-new-name" data-new-for="${name}"${typed ? "" : " hidden"}>${escapeHtml(newLabel)}
+      <input name="${name}" maxlength="${name === "brand" ? 60 : 40}" value="${escapeHtml(hit ?? current ?? "")}" />
+    </label>`;
+}
 // a decimal typed with a comma or spaces; empty = null
 const decimal = (v) => {
   const text = String(v ?? "").replace(/\s/g, "").replace(",", ".");
@@ -35,7 +67,8 @@ const categoryOf = (family) => {
 };
 
 /** A new product. `onSaved(product)` runs after it is created. `prefill`: { name } (New order's search text), { supplier } (the supplier's
- * name or the real supplier a transporter carries, from Purchases: chosen on the card when it is in the list). */
+ * name or the real supplier a transporter carries, from Purchases: chosen on the card when it is in the list), { sizeOf: product } (another
+ * size of a product, owner 2026-12-11: brand, name, category, line and supplier kept; size, code, pack and prices typed new). */
 export function openAddProductSheet({ onSaved, prefill = {} } = {}) {
   return openProductCardSheet({ product: null, onSaved, prefill });
 }
@@ -57,8 +90,10 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     api.listProducts().then((list) => (catalog = list)).catch(() => {}),
     costs ? api.listCardSuppliers().then((list) => (suppliers = list)).catch(() => {}) : null,
   ]);
-  const brands = uniqueSorted(catalog.map((p) => p.brand));
-  const families = uniqueSorted(catalog.map((p) => p.family));
+  const brands = uniqueNames(catalog.map((x) => x.brand));
+  // the product lines of each brand (engine oil only: every other category is the family itself)
+  const linesOf = (brand) =>
+    uniqueNames(catalog.filter((x) => nameKey(x.brand) === nameKey(brand) && categoryOf(x.family) === "Engine oil" && !NOT_A_LINE.has(nameKey(x.family))).map((x) => x.family));
   // a new product from Purchases starts with that purchase's supplier: its name, or a transporter whose goods come from it. A supplier
   // known only from the Excel purchases (or switched off) has no row the card can choose: it is added (or made active again) first, so
   // the product is never saved without the supplier it was added for (review 2026-12-11)
@@ -76,7 +111,8 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
       }
     }
   }
-  const p = product ?? (prefillSupplier ? { supplier_id: prefillSupplier } : {});
+  const base = prefill.sizeOf;
+  const p = product ?? (base ? { brand: base.brand, name: base.name, family: base.family, supplier_id: costs ? base.supplier_id : null } : prefillSupplier ? { supplier_id: prefillSupplier } : {});
   // the product's own supplier is always a choice, even when it is no longer active or the list did not load: saving the card for
   // another change must not drop it
   const supplierChoices = () =>
@@ -89,10 +125,9 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
   overlay.className = "sheet-overlay";
   overlay.innerHTML = `
     <div class="sheet product-add-sheet">
-      <h2>${editing ? t("pa_edit_title") : t("pa_title")}</h2>
+      <h2>${editing ? t("pa_edit_title") : base ? escapeHtml(t("pa_new_size_title").replace("{name}", base.name ?? "")) : t("pa_title")}</h2>
       <form id="pa-form" autocomplete="off">
-        <label>${t("brand")}<input name="brand" list="pa-brands" required maxlength="60" value="${escapeHtml(p.brand ?? "")}" /></label>
-        <datalist id="pa-brands">${brands.map((b) => `<option value="${escapeHtml(b)}"></option>`).join("")}</datalist>
+        ${pickerHtml("brand", t("brand"), brands, p.brand ?? "", { none: t("pa_choose"), newLabel: t("pa_new_brand") })}
         ${
           costs
             ? `<label>${t("pa_supplier")}
@@ -109,8 +144,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
           </label>
           <label>${t("pa_size_l")}<input name="size" inputmode="decimal" placeholder="4" value="${shown(size)}" /></label>
         </div>
-        <label id="pa-line-wrap">${t("pa_family")}<input name="family" list="pa-families" maxlength="40" placeholder="Edge, Magnatec, GTX…" value="${escapeHtml(category === "Engine oil" && p.family && p.family !== "Engine Oil" ? p.family : "")}" /></label>
-        <datalist id="pa-families">${families.map((f) => `<option value="${escapeHtml(f)}"></option>`).join("")}</datalist>
+        <div id="pa-line-wrap">${pickerHtml("family", t("pa_family"), linesOf(p.brand), category === "Engine oil" && p.family && !NOT_A_LINE.has(nameKey(p.family)) ? p.family : "", { none: t("pa_no_line"), newLabel: t("pa_new_line") })}</div>
         <div class="pa-two">
           <label>${t("pa_items_per_pack")}<input name="items_per_pack" inputmode="numeric" placeholder="${t("pa_optional")}" value="${shown(p.items_per_pack != null ? Number(p.items_per_pack) : null)}" /></label>
           <label>${t("pa_pack_kg")}<input name="pack_netto_kg" inputmode="decimal" placeholder="${t("pa_optional")}" value="${shown(p.pack_netto_kg != null ? Number(p.pack_netto_kg) : null)}" /></label>
@@ -136,7 +170,10 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
           ${costs ? `<label>${t("tier_gold")}<input name="gold" class="amd-input" inputmode="numeric" placeholder="${t("pa_optional")}" value="${p.gold_price_amd != null ? groupDigits(p.gold_price_amd) : ""}" /></label>` : ""}
           <label>${t("price_retail")}<input name="retail" class="amd-input" inputmode="numeric" placeholder="${t("pa_retail_hint")}" value="${p.retail_price_amd != null ? groupDigits(p.retail_price_amd) : ""}" /></label>
         </div>
-        <label>${t("pa_hc_code")}<input name="hc_code" inputmode="numeric" maxlength="20" value="${escapeHtml(p.hc_code ?? "")}" /></label>
+        <div class="pa-two">
+          <label>${t("pa_sku")}<input name="sku" maxlength="64" autocapitalize="characters" spellcheck="false" placeholder="${t("pa_optional")}" value="${escapeHtml(p.sku ?? "")}" /></label>
+          <label>${t("pa_hc_code")}<input name="hc_code" inputmode="numeric" maxlength="20" value="${escapeHtml(p.hc_code ?? "")}" /></label>
+        </div>
         ${
           editing
             ? `<div class="pd-row pa-volume"><span class="muted">${t("pa_monthly_volume")}</span><span class="pd-amount">${volumeText(p)}</span></div>
@@ -178,8 +215,41 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     saveBtn.textContent = t("save");
     errorEl.hidden = true;
   });
+  // the choosers: a known name goes into the saved field; "+ New" shows the field to type one
+  function bindPicker(name, onChange) {
+    const pick = field(`${name}_pick`);
+    const wrap = overlay.querySelector(`[data-new-for="${name}"]`);
+    pick.addEventListener("change", () => {
+      const isNew = pick.value === NEW;
+      wrap.hidden = !isNew;
+      field(name).value = isNew ? "" : pick.value;
+      if (isNew) field(name).focus();
+      field(name).dispatchEvent(new Event("input", { bubbles: true }));
+      onChange?.();
+    });
+  }
+  // a new brand's lines: the chooser is filled again; a line typed or chosen stays when the new brand has it too
+  function refillLines() {
+    const pick = field("family_pick");
+    // a line chosen from the old brand's list and missing from the new one is dropped; a line typed as new stays
+    if (pick.value !== NEW && !linesOf(field("brand").value).some((v) => nameKey(v) === nameKey(field("family").value))) field("family").value = "";
+    const current = field("family").value;
+    const lines = linesOf(field("brand").value);
+    const hit = lines.find((v) => nameKey(v) === nameKey(current));
+    pick.innerHTML = `<option value="">${escapeHtml(t("pa_no_line"))}</option>${lines.map((v) => `<option value="${escapeHtml(v)}"${v === hit ? " selected" : ""}>${escapeHtml(v)}</option>`).join("")}<option value="${NEW}"${current && !hit ? " selected" : ""}>${escapeHtml(t("pa_new_line"))}</option>`;
+    overlay.querySelector('[data-new-for="family"]').hidden = !(current && !hit);
+    if (hit) field("family").value = hit;
+  }
+  bindPicker("brand", refillLines);
+  bindPicker("family");
+  field("brand").addEventListener("change", refillLines);
+
   // the product line only means something for engine oil (Edge, Magnatec...); every other category is the family itself
   const categoryEl = field("category");
+  // what the card opened with: an untouched category and line keep the product's own family, also one the choosers cannot show
+  // ("Transmission oils", "ON" from the workbook; review 2026-12-11)
+  const openedCategory = categoryEl.value;
+  const openedLine = field("family").value;
   const paintCategory = () => {
     overlay.querySelector("#pa-line-wrap").hidden = categoryEl.value !== "Engine oil";
   };
@@ -244,7 +314,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     paintNet();
     if (p.pack_cost_usd) askPreview();
   }
-  (editing ? field("name") : field("brand")).focus();
+  (base ? field("size") : editing || p.brand ? field("name") : field("brand_pick")).focus();
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -262,13 +332,19 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     // a size is needed for what is sold by the liter; merch (a stand, a cap) has none
     if ((sizeVal === null && cat !== "Merch") || (sizeVal !== null && !(sizeVal > 0))) return fail("pa_size_invalid");
     if (!(bronze > 0) && cat !== "Merch") return fail("pa_price_invalid");
+    // a name typed as "+ New" that is already known (another case or spacing) is the known one
+    const known = (list, v) => list.find((x) => nameKey(x) === nameKey(v)) ?? String(v).replace(/\s+/g, " ").trim();
+    const brandVal = known(brands, field("brand").value);
+    if (!brandVal) return fail("pa_brand_missing");
+    const lineVal = field("family").value.trim() ? known(linesOf(brandVal), field("family").value) : "";
     if ((items !== null && !(items > 0 && Number.isInteger(items))) || (kg !== null && !(kg > 0)) || (usd !== null && !(usd >= 0))) return fail("pa_number_invalid");
     const payload = {
-      brand: field("brand").value.trim(),
-      name: field("name").value.trim(),
+      brand: brandVal,
+      name: field("name").value.replace(/\s+/g, " ").trim(),
+      sku: field("sku").value.trim() || null,
       unit: sizeVal ? `${sizeVal}L` : null,
       size_l: sizeVal,
-      family: cat === "Engine oil" ? field("family").value.trim() || "Engine Oil" : cat,
+      family: (editing || base) && p.family && cat === openedCategory && field("family").value === openedLine ? p.family : cat === "Engine oil" ? lineVal || "Engine Oil" : cat,
       unit_price_amd: bronze ?? 0,
       bronze_price_amd: bronze ?? 0,
       silver_price_amd: parseAmd(field("silver").value) ?? bronze ?? 0,
@@ -289,14 +365,16 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
       if (editing) {
         // only what changed, so an untouched price is not written again (price history, the Excel lock)
         const before = {
-          brand: p.brand ?? "", name: p.name ?? "", unit: p.unit ?? null, size_l: p.size_l != null ? Number(p.size_l) : null, family: p.family ?? null,
+          brand: p.brand ?? "", name: p.name ?? "", sku: p.sku ?? null, unit: p.unit ?? null, size_l: p.size_l != null ? Number(p.size_l) : null, family: p.family ?? null,
           unit_price_amd: Number(p.unit_price_amd), bronze_price_amd: p.bronze_price_amd != null ? Number(p.bronze_price_amd) : null,
           silver_price_amd: p.silver_price_amd != null ? Number(p.silver_price_amd) : null, retail_price_amd: p.retail_price_amd != null ? Number(p.retail_price_amd) : null,
           hc_code: p.hc_code ?? null, items_per_pack: p.items_per_pack != null ? Number(p.items_per_pack) : null, pack_netto_kg: p.pack_netto_kg != null ? Number(p.pack_netto_kg) : null,
           pack_cost_usd: p.pack_cost_usd != null ? Number(p.pack_cost_usd) : null, gold_price_amd: p.gold_price_amd != null ? Number(p.gold_price_amd) : null,
           supplier_id: p.supplier_id ?? null, net_cost_amd: p.net_cost_workbook_amd ?? p.net_cost_amd ?? null,
         };
-        const changes = Object.fromEntries(Object.entries(payload).filter(([k, v]) => (v ?? null) !== (before[k] ?? null)));
+        // brand, name and line: another case or spacing is not a change (it would lock the product against the Excel; review 2026-12-11)
+        const sameName = (k, v) => ["brand", "name", "family"].includes(k) && nameKey(v) === nameKey(before[k]);
+        const changes = Object.fromEntries(Object.entries(payload).filter(([k, v]) => (v ?? null) !== (before[k] ?? null) && !sameName(k, v)));
         // the unit follows the size; a product without a size keeps its own unit text
         if (changes.unit === null && before.unit && sizeVal === null) delete changes.unit;
         if (active !== (p.active !== false)) changes.active = active;
@@ -317,14 +395,25 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     } catch (err) {
       saveBtn.disabled = false;
       if (err.body?.code === "duplicate") {
-        // same brand + name + size already there: say which, and let a second tap save it anyway
+        // same brand + name + size already there: say which (its size, code, and that it is switched off -- owner 2026-12-11: the warning
+        // named a product nobody could see), with a link to it, and let a second tap save it anyway
         confirmDuplicate = true;
         saveBtn.textContent = t("pa_save_anyway");
-        errorEl.textContent = t("pa_duplicate").replace("{name}", err.body.existing?.name ?? "");
+        errorEl.innerHTML = `${escapeHtml(t("pa_duplicate").replace("{name}", productLabel(err.body.existing)))} <a href="#/product/${Number(err.body.existing?.id)}" class="pa-open-existing">${escapeHtml(t("pa_open_existing"))}</a>`;
+        errorEl.querySelector(".pa-open-existing").addEventListener("click", close);
+      } else if (err.body?.code === "sku_taken") {
+        errorEl.innerHTML = `${escapeHtml(t("pa_sku_taken").replace("{name}", productLabel(err.body.existing)))} <a href="#/product/${Number(err.body.existing?.id)}" class="pa-open-existing">${escapeHtml(t("pa_open_existing"))}</a>`;
+        errorEl.querySelector(".pa-open-existing").addEventListener("click", close);
       } else errorEl.textContent = err.message;
       errorEl.hidden = false;
     }
   });
+}
+
+/** "Castrol Edge 0W-30 · 4L · SKU 15665F · switched off": enough to recognise a product the warning names */
+function productLabel(x) {
+  if (!x) return "";
+  return [[x.brand, x.name].filter(Boolean).join(" "), x.unit, x.sku ? `SKU ${x.sku}` : "", x.active === false ? t("pa_switched_off") : ""].filter(Boolean).join(" · ");
 }
 
 /** "12 pcs · 48 L a month" (the Excel's sales of the last 90 days / 3) */

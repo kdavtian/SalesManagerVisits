@@ -15,6 +15,7 @@ test("New order: the sales director adds a new product from the search; it lands
   await page.locator("[data-product-new]").click({ timeout: 15000 });
   const sheet = page.locator(".product-add-sheet");
   await expect(sheet.locator('[name="name"]')).toHaveValue(name);
+  await sheet.locator('[name="brand_pick"]').selectOption("__new"); // the brand chooser's "+ New brand"
   await sheet.locator('[name="brand"]').fill("Castrol");
   await sheet.locator('[name="size"]').fill("4");
   await sheet.locator('[name="items_per_pack"]').fill("4");

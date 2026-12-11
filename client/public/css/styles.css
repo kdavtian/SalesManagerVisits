@@ -7175,6 +7175,7 @@ form select,
 .pd-photo-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .pd-title-block h2 { margin: 4px 0 2px; overflow-wrap: anywhere; }
 .pd-title-block .badge { margin-right: 6px; }
+.pd-new-size { margin-top: 8px; min-height: 44px; }
 .pd-card { margin: 12px 0; }
 /* Free stock on the product card: a show/hide switch, the line itself switches pieces <-> liters on tap (views/productDetail.js). */
 .pd-stock-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -10737,6 +10738,8 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
 /* Two fields side by side in a sheet form (New product, New purchase); one under the other on a narrow phone */
 .pa-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .pa-two > label { min-width: 0; }
+.pa-new-name { margin-top: -4px; }
+.pa-open-existing { white-space: nowrap; font-weight: 600; }
 @media (max-width: 340px) { .pa-two { grid-template-columns: 1fr; } }
 .pa-note { font-size: 0.82rem; margin: 6px 0; }
 /* the product card form's sections and the calculated landing / net cost (owner 2026-12-10) */

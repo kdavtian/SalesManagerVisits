@@ -6,12 +6,12 @@ import { api } from "../api.js";
 import { escapeHtml, formatAmd, activateDialog, compressImage } from "../util.js";
 import { t } from "../i18n.js";
 import { state, canManageProducts, seesProductCosts } from "../state.js";
-import { seesTierPrices } from "../shared/roles.js";
+import { canAddProducts, seesTierPrices } from "../shared/roles.js";
 import { icons } from "../icons.js";
 import { openCostCalculator } from "../costCalculator.js";
 import { parseLiters, normalizeUnitLabel } from "../productSort.js";
 import { productMarketSection } from "./market/productCard.js";
-import { openEditProductSheet, volumeText } from "../productAddSheet.js";
+import { openAddProductSheet, openEditProductSheet, volumeText } from "../productAddSheet.js";
 
 const KIND_LABEL = { front: "photo_front", back: "photo_back", other: "photo_other" };
 
@@ -134,6 +134,11 @@ export async function renderProductDetail(root, navigate, productId) {
         <p class="muted">${[p.brand, p.family, p.unit, p.sku].filter(Boolean).map(escapeHtml).join(" · ")}</p>
         ${p.is_commercial ? `<span class="badge badge-info">${t("commercial_oil")}</span>` : ""}
         ${p.active ? "" : `<span class="badge badge-neutral">${t("inactive")}</span>`}
+        ${
+          canAddProducts(state.user?.role)
+            ? `<button type="button" class="btn btn-sm btn-has-icon pd-new-size" id="pd-new-size">${icons.plus}<span>${t("pa_new_size")}</span></button>`
+            : ""
+        }
       </div>
 
       ${stockCardHtml(p)}
@@ -212,6 +217,11 @@ export async function renderProductDetail(root, navigate, productId) {
       container.querySelector("#pd-stock-line")?.focus();
     });
     container.querySelector("#pd-calc-btn")?.addEventListener("click", () => openCostCalculator({ product: p }));
+    // another size of this product (owner 2026-12-11: "Edge 0w30 4L ... same product, different SKU"): a new product with its brand, name,
+    // line and supplier; the new size's page opens after saving
+    container.querySelector("#pd-new-size")?.addEventListener("click", () =>
+      openAddProductSheet({ prefill: { sizeOf: p }, onSaved: (made) => made?.id && (location.hash = `#/product/${made.id}`) })
+    );
     if (manage) {
       container.querySelector("#edit-details-btn")?.addEventListener("click", openEditSheet);
       container.querySelector("#edit-card-btn")?.addEventListener("click", () =>

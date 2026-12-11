@@ -11,6 +11,7 @@ test("@smoke New product: merch without a size, with a category and a photo, app
   await page.goto("/#/pricelist");
   await page.locator("#add-product-btn").click({ timeout: 15000 });
   const sheet = page.locator(".product-add-sheet");
+  await sheet.locator('[name="brand_pick"]').selectOption("__new"); // the brand chooser's "+ New brand"
   await sheet.locator('[name="brand"]').fill("Castrol");
   await sheet.locator('[name="name"]').fill(name);
   await sheet.locator('[name="category"]').selectOption("Merch");

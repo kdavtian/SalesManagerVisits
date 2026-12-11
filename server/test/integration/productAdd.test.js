@@ -137,3 +137,54 @@ test("an Excel product without pieces per box gets no estimated landing cost (th
   const preview = await apiRequest("/api/products/card-preview", { method: "POST", cookie: accCookie, body: { brand, size_l: 1, pack_cost_usd: 60, excel: true } });
   assert.equal(preview.data.landing_cost_amd, null);
 });
+
+// Owner, 2026-12-11: "Allow user to add/edit SKU of products"; adding Edge 0w30 4L warned "already exists" when only the 1L was in sight.
+test("SKU: typed on a new product and in an edit, one product per code (case aside), an edit of it keeps the prices open to the Excel", async () => {
+  const brand = `ISK${Date.now()}`;
+  const code = `SK${Date.now().toString(36)}`;
+  const body = { brand, name: "Edge 0W-30", unit: "1L", size_l: 1, family: "Edge", unit_price_amd: 5000, bronze_price_amd: 5000, sku: `  ${code} ` };
+  const one = await apiRequest("/api/products", { method: "POST", cookie: adminCookie, body });
+  assert.equal(one.status, 201, JSON.stringify(one.data));
+  made.push(one.data.id);
+  assert.equal(one.data.sku, code, "kept as typed, spaces out");
+  // another size of the same product: not a duplicate; the same code (another case) is refused, naming the product that has it
+  const taken = await apiRequest("/api/products", { method: "POST", cookie: adminCookie, body: { ...body, unit: "4L", size_l: 4, sku: code.toLowerCase() } });
+  assert.equal(taken.status, 409, JSON.stringify(taken.data));
+  assert.equal(taken.data.code, "sku_taken");
+  assert.equal(taken.data.existing.id, one.data.id);
+  const four = await apiRequest("/api/products", { method: "POST", cookie: adminCookie, body: { ...body, unit: "4L", size_l: 4, sku: `${code}-4` } });
+  assert.equal(four.status, 201, JSON.stringify(four.data));
+  made.push(four.data.id);
+  assert.equal((await apiRequest("/api/products", { method: "POST", cookie: adminCookie, body: { ...body, sku: "x".repeat(65) } })).status, 400);
+  // edit: its own code again is fine, another product's code is refused, a new code is saved without the manual-edit lock
+  assert.equal((await apiRequest(`/api/products/${four.data.id}`, { method: "PATCH", cookie: adminCookie, body: { sku: `${code}-4` } })).status, 200);
+  const clash = await apiRequest(`/api/products/${four.data.id}`, { method: "PATCH", cookie: adminCookie, body: { sku: code } });
+  assert.equal(clash.status, 409);
+  assert.equal(clash.data.existing.id, one.data.id);
+  const edited = await apiRequest(`/api/products/${four.data.id}`, { method: "PATCH", cookie: adminCookie, body: { sku: ` ${code}-4L ` } });
+  assert.equal(edited.status, 200, JSON.stringify(edited.data));
+  assert.equal(edited.data.sku, `${code}-4L`);
+  assert.equal(edited.data.manually_edited_at, null, "a code edit does not freeze the prices against the Excel");
+  // the sales director adds products but does not edit cards
+  assert.equal((await apiRequest(`/api/products/${four.data.id}`, { method: "PATCH", cookie: sdCookie, body: { sku: "Z1" } })).status, 403);
+});
+
+test("the duplicate warning names the product with its size, code and whether it is switched off", async () => {
+  const brand = `IDW${Date.now()}`;
+  const body = { brand, name: "Edge 0W-30", unit: "4L", size_l: 4, unit_price_amd: 5000, bronze_price_amd: 5000, sku: `DW${Date.now().toString(36)}` };
+  const old = await apiRequest("/api/products", { method: "POST", cookie: adminCookie, body });
+  assert.equal(old.status, 201);
+  made.push(old.data.id);
+  await pool.query("UPDATE products SET active = false WHERE id = $1", [old.data.id]);
+  // the 1L is another product; the same 4L, written CASTROL-style, is the switched-off one
+  const one = await apiRequest("/api/products", { method: "POST", cookie: adminCookie, body: { ...body, unit: "1L", size_l: 1, sku: null } });
+  assert.equal(one.status, 201, JSON.stringify(one.data));
+  made.push(one.data.id);
+  const dup = await apiRequest("/api/products", { method: "POST", cookie: adminCookie, body: { ...body, brand: brand.toUpperCase(), name: "EDGE 0w-30", sku: null } });
+  assert.equal(dup.status, 409, JSON.stringify(dup.data));
+  assert.equal(dup.data.code, "duplicate");
+  assert.equal(dup.data.existing.id, old.data.id);
+  assert.equal(dup.data.existing.active, false);
+  assert.equal(dup.data.existing.sku, body.sku);
+  assert.equal(dup.data.existing.unit, "4L");
+});
