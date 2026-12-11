@@ -843,6 +843,12 @@ export function rolesWhere(rule) {
 
 // Editing an order: these roles approve their own price / discount changes, so the edit screen does not say "needs a director's approval"
 // (the server decides per change: discountPolicy.js canApproveDiscountRole; the sales director approves everything since 2026-11-05).
+// New product right in Purchases (owner 2026-12-11): adding a product (canAddProducts) AND choosing its supplier, which only the roles
+// that see costs do on the card (seesProductCosts); without a supplier the new product would not be on the supplier's list
+export function addsProductsInPurchases(role) {
+  return canAddProducts(role) && seesProductCosts(role);
+}
+
 export function approvesOwnOrderChanges(role) {
   return role === "admin" || role === "ceo" || role === "operations_director" || role === "sales_director";
 }

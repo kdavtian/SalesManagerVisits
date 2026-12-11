@@ -11,11 +11,12 @@
 // recomputes a line here when its quantity changes, so the screen and the server can never disagree.
 import { api } from "../api.js";
 import { t } from "../i18n.js";
-import { escapeHtml, saveBlob } from "../util.js";
+import { escapeHtml, saveBlob, showToast } from "../util.js";
 import { icons } from "../icons.js";
 import { normalizeUnitLabel, compareProducts } from "../productSort.js";
 import { purchaseLine, fitToBudget, truckLoad, fillTruck } from "../shared/purchaseSuggestion.js";
 import { state } from "../state.js";
+import { addsProductsInPurchases } from "../shared/roles.js";
 import { createLiveDraft } from "./purchases/liveDraft.js";
 import { nameWithoutSize, groupFamilies, familyKey } from "../shared/purchaseFamily.js";
 import { familyCardHtml, familyTotalHtml, sizeMoneyHtml } from "./purchases/productCards.js";
@@ -624,7 +625,11 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       .sort((a, b) => (a.g ? 0 : 1) - (b.g ? 0 : 1) || (rank.get(a.g) ?? 1e6) - (rank.get(b.g) ?? 1e6));
     if (!order.length) {
       // the wished, not-carried products show even when nothing needs ordering (Codex review 2026-11-27)
-      body.innerHTML = `<p class="empty-state">${t(builder ? "pn_none" : "ps_none")}</p>${builder ? "" : candidatesHtml()}`;
+      // a supplier with nothing bought yet: its first product can be added right here (owner 2026-12-11)
+      const firstNew = builder && addsProductsInPurchases(state.user.role)
+        ? `<button type="button" class="btn btn-block btn-has-icon ps-new-product" data-new-product="${escapeHtml(what.supplier)}">${icons.plus}<span>${escapeHtml(t("pn_new_product"))}</span></button>`
+        : "";
+      body.innerHTML = `<p class="empty-state">${t(builder ? "pn_none" : "ps_none")}</p>${firstNew}${builder ? "" : candidatesHtml()}`;
       return;
     }
     // all suppliers together: every product once, then the supplier cards (their heads) to create each supplier's purchase
@@ -657,6 +662,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           </div>
           <div class="ps-truck-room"${roomHtml(g, tot) ? "" : " hidden"}>${roomHtml(g, tot)}</div>
           ${linesHtml(list)}
+          ${g && addsProductsInPurchases(state.user.role) ? `<button type="button" class="btn btn-block btn-has-icon ps-new-product" data-new-product="${escapeHtml(g)}">${icons.plus}<span>${escapeHtml(t("pn_new_product"))}</span></button>` : ""}
         </section>`
       )
       .join("") + (builder ? "" : candidatesHtml());
@@ -1004,6 +1010,34 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     redrawPrice(l);
   });
   body.addEventListener("click", (e) => {
+    // New product (owner 2026-12-11): a product we never bought, added as a full product card with this supplier chosen; it joins this card
+    // at 0 pieces, the quantities already typed stay as they are
+    const newBtn = e.target.closest("[data-new-product]");
+    if (newBtn) {
+      const supplier = newBtn.dataset.newProduct;
+      import("../productAddSheet.js").then(({ openAddProductSheet }) =>
+        openAddProductSheet({
+          prefill: { supplier },
+          onSaved: async (saved) => {
+            if (!saved?.id || !body.isConnected) return;
+            try {
+              const fresh = await api.getPurchaseSuggestions({ supplier, all: true, lead_days: lead, cover_days: cover });
+              const line = (fresh.suppliers ?? []).flatMap((s) => s.lines).find((l) => l.product_id === saved.id);
+              if (!line) {
+                showToast(t("pn_new_product_elsewhere"));
+                return;
+              }
+              if (!lines.some((l) => l.product_id === saved.id)) lines.push({ ...line, group: supplier, group_original: supplier, urgency_rank: lines.length });
+              render();
+              showToast(t("pn_new_product_added"));
+            } catch {
+              showToast(t("pn_new_product_elsewhere"));
+            }
+          },
+        })
+      );
+      return;
+    }
     const ai = e.target.closest("[data-ai-fill]");
     if (ai) {
       // the AI fill (owner 2026-11-27): every product of the card gets its smart quantity (the suggestion: sales until the goods come and

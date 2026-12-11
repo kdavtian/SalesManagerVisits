@@ -639,4 +639,9 @@ export const enProducts = {
     ppc_kept: "Price kept",
     ppc_none: "No open price changes",
     ppc_silver_changed: "The Silver price changed after this alert: check it in the product card.",
+    // New product right in Purchases (owner 2026-12-11)
+    pn_new_product: "New product",
+    pn_new_product_named: "New product: «{name}»",
+    pn_new_product_added: "Product added to the list at 0 pcs",
+    pn_new_product_elsewhere: "Product saved, but it is not on this supplier's list: check Supplier on its product card",
 };

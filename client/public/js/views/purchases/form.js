@@ -14,6 +14,8 @@ import { searchProducts } from "../../productSearch.js";
 import { compareProducts, sortedBrands } from "../../productSort.js";
 import { nextInvoiceNo, parseAmount, priceChangePct } from "../../purchaseNumbers.js";
 import { orderStep } from "../../shared/purchaseSuggestion.js";
+import { state } from "../../state.js";
+import { addsProductsInPurchases } from "../../shared/roles.js";
 
 const DRAFT_KEY = "fv_pu_draft";
 const DRAFT_MAX_AGE_MS = 7 * 86400000;
@@ -662,10 +664,30 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
   let found = [];
   let active = 0;
   function paintResults() {
-    resultsEl.innerHTML = found
-      .map((p, k) => `<button type="button" class="pu-result ${k === active ? "pu-result-active" : ""}" role="option" aria-selected="${k === active}" data-pid="${p.id}">${escapeHtml(productLabel(p))}</button>`)
-      .join("");
+    const q = searchEl.value.trim();
+    // a product not in the catalog yet (owner 2026-12-11): added as a full product card, with this purchase's supplier, then put on a line
+    const canNew = q && addsProductsInPurchases(state.user.role);
+    resultsEl.innerHTML =
+      found
+        .map((p, k) => `<button type="button" class="pu-result ${k === active ? "pu-result-active" : ""}" role="option" aria-selected="${k === active}" data-pid="${p.id}">${escapeHtml(productLabel(p))}</button>`)
+        .join("") +
+      (canNew ? `<button type="button" class="pu-result pu-result-new" data-new-product>${icons.plus}<span>${escapeHtml(t("pn_new_product_named").replace("{name}", () => q))}</span></button>` : "");
     resultsEl.querySelectorAll("[data-pid]").forEach((b) => b.addEventListener("click", () => add(Number(b.dataset.pid))));
+    resultsEl.querySelector("[data-new-product]")?.addEventListener("click", async () => {
+      const { openAddProductSheet } = await import("../../productAddSheet.js");
+      const supplier = supplierName === "__new" ? String($("#pu-new-supplier input")?.value || "").trim() : supplierName;
+      openAddProductSheet({
+        prefill: { name: q, supplier },
+        onSaved: (saved) => {
+          if (!saved?.id || !sheet.isConnected) return;
+          if (!byId.has(saved.id)) {
+            products.push(saved);
+            byId.set(saved.id, saved);
+          }
+          add(saved.id);
+        },
+      });
+    });
   }
   function add(id) {
     lines.push({ product_id: id, qty: null, cost_usd: null });

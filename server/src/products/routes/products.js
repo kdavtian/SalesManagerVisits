@@ -247,7 +247,8 @@ const requireCostAdder = (req, res, next) =>
 
 // The suppliers to pick on the card (names only; the Purchases module keeps the rest)
 productsRouter.get("/card-suppliers", requireCostAdder, async (_req, res) => {
-  const { rows } = await pool.query("SELECT id, name FROM suppliers WHERE active ORDER BY lower(name)");
+  // goods_from: a transporter's real supplier, so New purchase's "Castrol" card can choose "Sole Trans" (purchaseSuggestions.js)
+  const { rows } = await pool.query("SELECT id, name, NULLIF(btrim(goods_from), '') AS goods_from FROM suppliers WHERE active ORDER BY lower(name)");
   res.json(rows);
 });
 

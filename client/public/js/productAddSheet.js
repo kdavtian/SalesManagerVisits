@@ -34,7 +34,8 @@ const categoryOf = (family) => {
   return hit ?? "Engine oil";
 };
 
-/** A new product. `onSaved(product)` runs after it is created. `prefill`: { name } (New order's search text). */
+/** A new product. `onSaved(product)` runs after it is created. `prefill`: { name } (New order's search text), { supplier } (the supplier's
+ * name or the real supplier a transporter carries, from Purchases: chosen on the card when it is in the list). */
 export function openAddProductSheet({ onSaved, prefill = {} } = {}) {
   return openProductCardSheet({ product: null, onSaved, prefill });
 }
@@ -58,7 +59,13 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
   ]);
   const brands = uniqueSorted(catalog.map((p) => p.brand));
   const families = uniqueSorted(catalog.map((p) => p.family));
-  const p = product ?? {};
+  // a new product from Purchases starts with that purchase's supplier: its name, or a transporter whose goods come from it
+  const wanted = String(prefill.supplier ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  const prefillSupplier = !product && wanted
+    ? (suppliers.find((s) => s.name.replace(/\s+/g, " ").trim().toLowerCase() === wanted) ??
+        suppliers.find((s) => String(s.goods_from ?? "").replace(/\s+/g, " ").trim().toLowerCase() === wanted))?.id ?? null
+    : null;
+  const p = product ?? (prefillSupplier ? { supplier_id: prefillSupplier } : {});
   // the product's own supplier is always a choice, even when it is no longer active or the list did not load: saving the card for
   // another change must not drop it
   const supplierChoices = () =>

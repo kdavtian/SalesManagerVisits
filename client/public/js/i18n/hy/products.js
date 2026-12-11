@@ -639,4 +639,9 @@ export const hyProducts = {
     ppc_kept: "Գինը թողնվեց",
     ppc_none: "Բաց գնի փոփոխություններ չկան",
     ppc_silver_changed: "Silver գինը փոխվել է այս ծանուցումից հետո․ ստուգեք ապրանքի քարտում։",
+    // New product right in Purchases (owner 2026-12-11)
+    pn_new_product: "Նոր ապրանք",
+    pn_new_product_named: "Նոր ապրանք՝ «{name}»",
+    pn_new_product_added: "Ապրանքն ավելացվեց ցուցակում՝ 0 հատով",
+    pn_new_product_elsewhere: "Ապրանքը պահպանվեց, բայց այս մատակարարի ցուցակում չէ․ ստուգեք «Մատակարար»-ը ապրանքի քարտում",
 };

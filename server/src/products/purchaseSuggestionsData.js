@@ -36,7 +36,7 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
      SELECT p.id, p.erp_product_id, p.sku, p.name, COALESCE(NULLIF(p.silver_price_amd, 0), NULLIF(p.unit_price_amd, 0)) AS price_amd, p.brand, p.family, p.unit, p.size_l, p.items_per_pack, p.pack_netto_kg, p.pack_cost_usd, p.stock_qty, p.created_at,
             d.qty_90d, d.last_sale_date, ${STOCK_FIGURE_COLUMNS}
      FROM products p ${STOCK_FIGURE_JOINS} LEFT JOIN demand d ON d.product_id = p.erp_product_id
-     WHERE p.active AND p.stock_qty IS NOT NULL`,
+     WHERE p.active AND (p.stock_qty IS NOT NULL OR p.erp_product_id IS NULL)`,
     [today]
   );
   // customers' wishes of the last 180 days (owner 2026-11-26, plan step 10; orders/productWishes.js): a catalog product they still wait for
@@ -77,7 +77,9 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
   const wishes = new Map(wishRows.map((r) => [r.product_id, { qty: r.qty, customers: r.customers }]));
   const lines = [];
   for (const row of rows) {
-    const free = Number(row.stock_qty) - row.held_qty + row.back_on_shelf_qty;
+    // a product made in the app and not in the Excel yet has no stock figure: none on the shelf (owner 2026-12-11, New product in
+    // Purchases); an Excel product with a blank stock cell stays out, as before
+    const free = (Number(row.stock_qty) || 0) - row.held_qty + row.back_on_shelf_qty;
     const lots = incoming.get(row.id) ?? [];
     const coming = lots.reduce((a, l) => a + l.qty, 0);
     const forecast = computeDemandForecast({
@@ -125,6 +127,13 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
   const chunks = [];
   for (let i = 0; i < ids.length; i += 100) chunks.push(ids.slice(i, i + 100));
   for (const part of await Promise.all(chunks.map((c) => productHistory(c, {}, db)))) Object.assign(history, part);
+  // a product never bought yet is under the supplier its product card names (products.supplier_id, the card's Supplier; owner 2026-12-11:
+  // a new product added from New purchase is on that supplier's list at once); a product bought before stays with its last supplier
+  const neverBought = ids.filter((id) => !history[id]?.last);
+  const { rows: cardSuppliers } = neverBought.length
+    ? await db.query("SELECT p.id, s.name FROM products p JOIN suppliers s ON s.id = p.supplier_id WHERE p.id = ANY($1)", [neverBought])
+    : { rows: [] };
+  const cardSupplier = new Map(cardSuppliers.map((r) => [r.id, r.name]));
   // one card per supplier however its name was typed ("Total Oil" / "TOTAL OIL "): the first spelling met is shown (review 2026-11-25);
   // a transporter's lines go to the company the goods come from, the transporter kept as `via`
   const bySupplier = new Map();
@@ -132,7 +141,7 @@ export async function buildPurchaseSuggestions(db = pool, today = yerevanToday()
   const viaOf = new Map();
   for (const l of lines) {
     const last = history[l.product_id]?.last ?? null;
-    const written = String(last?.supplier ?? "").replace(/\s+/g, " ").trim();
+    const written = String(last?.supplier ?? cardSupplier.get(l.product_id) ?? "").replace(/\s+/g, " ").trim();
     const real = goodsFrom.get(written.toLowerCase());
     const raw = real ?? written;
     const key = raw.toLowerCase();

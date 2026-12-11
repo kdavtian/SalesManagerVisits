@@ -724,3 +724,8 @@
 .pc-size-supplier { padding: 1px 8px; border-radius: 999px; background: var(--bg); font-size: 0.75rem; overflow-wrap: anywhere; }
 .ps-all { display: grid; gap: 12px; }
 .ps-orders-title { margin: 18px 4px 8px; font-size: 1rem; }
+
+/* New product right in Purchases (owner 2026-12-11): under a supplier's list, and the last row of the purchase form's search results */
+.ps-new-product { margin-top: 10px; min-height: 44px; }
+.pu-result-new { display: flex; align-items: center; gap: 6px; color: var(--accent); font-weight: 600; }
+.pu-result-new svg { width: 18px; height: 18px; flex: none; }
