@@ -17,7 +17,8 @@ import { parsePurchaseWorkbook } from "../purchaseExcel.js";
 import { listPriceAlerts, resolvePriceAlert, invoiceKey, PriceAlertError } from "../purchasePriceAlerts.js";
 import { buildPurchaseSuggestions } from "../purchaseSuggestionsData.js";
 import { buildSupplierScorecard } from "../supplierScorecard.js";
-import { cleanDraft, cleanChanges, listDrafts, getDraft, saveDraft, changeLines, listChanges, deleteDraft, DraftError, DraftConflict } from "../suggestionDrafts.js";
+import { cleanDraft, cleanChanges, listDrafts, getDraft, saveDraft, changeLines, listChanges, deleteDraft, userName, DraftError, DraftConflict } from "../suggestionDrafts.js";
+import { markHere, forgetDraft } from "../draftPresence.js";
 
 export const purchasesRouter = Router();
 purchasesRouter.use(requireAuth);
@@ -233,7 +234,8 @@ purchasesRouter.get("/suggestion-drafts", async (_req, res) => {
 });
 purchasesRouter.post("/suggestion-drafts", async (req, res) => {
   try {
-    res.json(await saveDraft(cleanDraft(req.body), req.user.id));
+    const draft = await saveDraft(cleanDraft(req.body), req.user.id);
+    res.json({ ...draft, here: await markHere(draft.id, req.user, userName) });
   } catch (err) {
     if (err instanceof DraftConflict) return res.status(409).json({ error: err.message, code: "draft_exists" });
     if (err instanceof DraftError) return res.status(400).json({ error: err.message });
@@ -254,7 +256,8 @@ purchasesRouter.get("/suggestion-drafts/:id", async (req, res) => {
   const since = /^\d{1,9}$/.test(String(req.query.since ?? "")) ? Number(req.query.since) : null;
   const draft = await getDraft(id, { since });
   if (!draft) return res.status(404).json({ error: "This draft is gone", code: "draft_gone" });
-  res.json(draft);
+  // the screen asks every 15 s while the draft is open: that is also "I am here"; here = the others who have it open now (owner 2026-12-11)
+  res.json({ ...draft, here: await markHere(id, req.user, userName) });
 });
 purchasesRouter.patch("/suggestion-drafts/:id/lines", async (req, res) => {
   const id = draftId(req, res);
@@ -262,7 +265,7 @@ purchasesRouter.patch("/suggestion-drafts/:id/lines", async (req, res) => {
   try {
     const draft = await changeLines(id, cleanChanges(req.body), req.user.id);
     if (!draft) return res.status(404).json({ error: "This draft is gone", code: "draft_gone" });
-    res.json(draft);
+    res.json({ ...draft, here: await markHere(id, req.user, userName) });
   } catch (err) {
     if (err instanceof DraftError) return res.status(400).json({ error: err.message });
     throw err;
@@ -281,6 +284,7 @@ purchasesRouter.delete("/suggestion-drafts/:id", async (req, res) => {
   if (version != null && (!Number.isInteger(version) || version < 0)) return res.status(400).json({ error: "Bad version" });
   const done = await deleteDraft(id, undefined, { version });
   if (done === "changed") return res.status(409).json({ error: "The draft was changed", code: "draft_changed" });
+  if (done) forgetDraft(id);
   res.status(done ? 204 : 404).end();
 });
 

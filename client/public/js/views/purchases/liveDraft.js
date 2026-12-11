@@ -4,7 +4,8 @@
 //     each other; server: products/suggestionDrafts.js changeLines),
 //   - every POLL_MS the server is asked "anything new since version N?" and the other person's lines are handed back to the screen
 //     (a line this phone is still sending is left alone: its own change is the later one),
-//   - the screen is told the state: saving / saved / offline / gone (the draft was deleted or made into a purchase).
+//   - the screen is told the state: saving / saved / offline / gone (the draft was deleted or made into a purchase),
+//   - and who else has the draft open now (each answer's `here`, owner 2026-12-11; an older server sends none: nobody is shown).
 // No DOM here: the screen draws; this file only keeps the two sides in step.
 export const POLL_MS = 15000;
 export const SEND_AFTER_MS = 700;
@@ -15,10 +16,11 @@ export const SEND_AFTER_MS = 700;
  * @param {object} o.draft          the draft as the server gave it ({ id, version, lines, ... })
  * @param {(lines: object[], draft: object) => void} o.onRemote   the draft's lines that differ from what this phone last knew
  * @param {(state: 'saving'|'saved'|'offline'|'refused'|'gone', draft: object) => void} o.onState
+ * @param {(here: {id: number, name: string}[]) => void} [o.onHere]  the others who have this draft open now, when that list changes
  * @param {() => number|null} [o.total]  the order's dollars as the screen counts them (sent with each change for the Drafts list)
  * @param {() => boolean} [o.alive]      false once the screen is gone (the polling stops by itself)
  */
-export function createLiveDraft({ api, draft, onRemote, onState, total = () => null, alive = () => true, pollMs = POLL_MS, sendAfterMs = SEND_AFTER_MS, timers = globalThis }) {
+export function createLiveDraft({ api, draft, onRemote, onState, onHere = () => {}, total = () => null, alive = () => true, pollMs = POLL_MS, sendAfterMs = SEND_AFTER_MS, timers = globalThis }) {
   let current = draft;
   let known = new Map((draft.lines ?? []).map((l) => [Number(l.product_id), l]));
   const pending = new Map(); // product id -> { qty?, cost_usd? } not sent yet
@@ -26,12 +28,25 @@ export function createLiveDraft({ api, draft, onRemote, onState, total = () => n
   let sendTimer = null;
   let pollTimer = null;
   let stopped = false;
+  const people = (list) => (Array.isArray(list) ? list.filter((p) => p && p.id != null).map((p) => ({ id: Number(p.id), name: String(p.name ?? "") })) : []);
+  let here = people(draft.here);
+
+  // who else is in the draft: told to the screen only when the list changed (every answer carries it, the unchanged ones too)
+  function takeHere(next) {
+    if (!Array.isArray(next?.here)) return;
+    const list = people(next.here);
+    const key = (l) => l.map((p) => `${p.id}:${p.name}`).join("|");
+    if (key(list) === key(here)) return;
+    here = list;
+    onHere(here);
+  }
 
   const differs = (a, b) => Number(a?.qty ?? 0) !== Number(b?.qty ?? 0) || (a?.cost_usd ?? null) !== (b?.cost_usd ?? null) || (a?.at ?? null) !== (b?.at ?? null);
 
   // the server's draft: what changed against what this phone knew goes to the screen, except the lines it is changing itself
   // sent = the lines this answer is the reply to (my own change just saved)
   function take(next, sent = null) {
+    if (!stopped) takeHere(next);
     if (!next || next.unchanged) return;
     // an answer older than what this phone already holds (a check that was on its way while a change was saved) would bring the old
     // quantities back (review 2026-12-10)
@@ -123,7 +138,8 @@ export function createLiveDraft({ api, draft, onRemote, onState, total = () => n
           polling = false;
           return gone();
         }
-        // no signal: the next round tries again
+        // no signal: the next round tries again; who is here is not known any more (not shown as if still true)
+        takeHere({ here: [] });
       }
       polling = false;
     }
@@ -140,6 +156,10 @@ export function createLiveDraft({ api, draft, onRemote, onState, total = () => n
   return {
     get draft() {
       return current;
+    },
+    /** The others who have this draft open now ([{ id, name }], [] when alone or the server does not say). */
+    get here() {
+      return here;
     },
     /** A line changed on this phone: { qty } and / or { cost_usd }. */
     change(productId, what) {

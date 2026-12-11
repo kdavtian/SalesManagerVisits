@@ -3,7 +3,8 @@ import { test, expect, loginViaUi, newIdentityPage, pool } from "./fixtures.mjs"
 // Owner, 2026-12-10: "ceo or admin and sales director work on purchases orders together ... both can work on the same draft and track
 // changes from other user". The CEO saves a supplier's order as a draft; the sales director opens it from the Purchases page's Drafts
 // button; a change by one shows on the other's screen with the name and old -> new, and the Changes list keeps the history.
-test("shared purchase draft: Drafts button, two people on one draft, the other's change and the history", async ({ page, browser, fixtures }) => {
+// Owner, 2026-12-11: each sees who else has the draft open now ("Here now: <name>"), never themself.
+test("shared purchase draft: Drafts button, two people on one draft, who is here now, the other's change and the history @smoke", async ({ page, browser, fixtures }) => {
   test.setTimeout(90000);
   const ceo = await fixtures.createUser("ceo");
   const director = await fixtures.createUser("sales_director");
@@ -48,6 +49,9 @@ test("shared purchase draft: Drafts button, two people on one draft, the other's
     const otherLine = other.locator(`.ps-line[data-line="${oil.id}"]`);
     await expect(otherLine.locator(".ps-qty strong")).toHaveText(`${boxes} boxes`, { timeout: 15000 });
     await expect(other.locator("[data-live]")).toContainText("Shared draft");
+    // the CEO already has it open: the director sees "Here now: <CEO>" on the first answer, and never their own name
+    const otherHere = other.locator("[data-live] [data-live-here]");
+    await expect(otherHere).toHaveText(`Here now: ${ceo.name}`, { timeout: 20000 });
 
     // the director adds a step: saved by itself ...
     await otherLine.locator("[data-plus]").click();
@@ -62,6 +66,7 @@ test("shared purchase draft: Drafts button, two people on one draft, the other's
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await expect(line.locator(".ps-qty strong")).toHaveText(`${boxes + 5} boxes`, { timeout: 20000 });
     await expect(line.locator(".ps-by")).toContainText(`${boxes * 12} → ${(boxes + 5) * 12}`);
+    await expect(card.locator("[data-live-here]")).toHaveText(`Here now: ${director.name}`);
     await page.screenshot({ path: `${shots}/purchase-shared-draft.png` });
 
     // the history
@@ -85,9 +90,15 @@ test("shared purchase draft: Drafts button, two people on one draft, the other's
     await page.locator("#pu-drafts").click();
     await page.locator(".pu-draft", { hasText: supplier }).locator("[data-open]").click();
     await expect(page.locator("[data-live]").first()).toBeVisible({ timeout: 15000 });
+    // the director's screen is still open: the Armenian line names them (asked at once instead of waiting 15 s)
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.locator("[data-live] [data-live-here]")).toHaveText(`Հիմա այստեղ՝ ${director.name}`, { timeout: 20000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.waitForTimeout(400);
     await page.screenshot({ path: `${shots}/purchase-shared-draft-hy-320.png` });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${shots}/purchase-shared-draft-hy-390.png` });
   } finally {
     await context.close();
     await pool.query("DELETE FROM purchase_suggestion_drafts WHERE lower(btrim(supplier)) = lower($1)", [supplier]);

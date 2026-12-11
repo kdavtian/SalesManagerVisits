@@ -656,6 +656,9 @@
 .ps-live-dot.ps-live-saving { background: var(--warning, #b7791f); }
 .ps-live-dot.ps-live-offline { background: var(--danger, #c53030); }
 .ps-live-dot.ps-live-refused { background: var(--danger, #c53030); }
+/* who else has the shared draft open now (owner 2026-12-11) */
+.ps-live-here { flex-basis: 100%; order: -1; display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--accent); overflow-wrap: anywhere; }
+.ps-live-here-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); flex: 0 0 auto; }
 .ps-line-remote { animation: ps-remote 2.4s ease-out 1; }
 @keyframes ps-remote { from { background: rgba(49, 130, 206, 0.22); } to { background: transparent; } }
 @media (prefers-reduced-motion: reduce) { .ps-line-remote { animation: none; } }

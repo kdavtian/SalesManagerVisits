@@ -151,3 +151,41 @@ test("my change answered with another value (the other person was later): that v
   assert.deepEqual(remote.map((l) => [l.product_id, l.qty]), [[1, 180]]);
   sync.stop();
 });
+
+test("who else is in the draft: told when the list changes (unchanged answers too), cleared on no signal, nothing from an older server", async () => {
+  const timers = fakeTimers();
+  const told = [];
+  let answer = { id: 7, version: 1, unchanged: true, here: [{ id: 9, name: "Anna" }] };
+  let fail = false;
+  const api = {
+    changeSuggestionDraftLines: async () => ({ ...draftOf(2, [{ product_id: 1, qty: 80 }]), here: [{ id: 9, name: "Anna" }, { id: 4, name: "Narek" }] }),
+    getSuggestionDraft: async () => {
+      if (fail) throw Object.assign(new Error("offline"), { status: 0 });
+      return answer;
+    },
+  };
+  const sync = createLiveDraft({ api, draft: draftOf(1, [{ product_id: 1, qty: 60 }]), onRemote: () => {}, onState: () => {}, onHere: (h) => told.push(h.map((p) => p.name)), timers, pollMs: 1000, sendAfterMs: 100 });
+  assert.deepEqual(sync.here, [], "nobody before the first answer");
+  await timers.run(1000);
+  assert.deepEqual(told, [["Anna"]]);
+  await timers.run(1000); // the same people: not told again
+  assert.deepEqual(told, [["Anna"]]);
+  sync.change(1, { qty: 80 }); // a change's answer carries it too
+  await timers.run(100);
+  assert.deepEqual(told.at(-1), ["Anna", "Narek"]);
+  fail = true; // no signal: not shown as if still true
+  await timers.run(1000);
+  assert.deepEqual(told.at(-1), []);
+  fail = false;
+  answer = { id: 7, version: 2, unchanged: true }; // an older server says nothing about it: nothing shown, nothing told
+  await timers.run(1000);
+  assert.deepEqual(sync.here, []);
+  assert.equal(told.length, 3);
+  sync.stop();
+});
+
+test("who else is in the draft: the opening answer's list is there at once", () => {
+  const sync = createLiveDraft({ api: {}, draft: { ...draftOf(1, []), here: [{ id: 9, name: "Anna" }, null] }, onRemote: () => {}, onState: () => {}, timers: fakeTimers() });
+  assert.deepEqual(sync.here, [{ id: 9, name: "Anna" }]);
+  sync.stop();
+});
