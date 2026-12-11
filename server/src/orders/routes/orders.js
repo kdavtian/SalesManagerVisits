@@ -1697,8 +1697,10 @@ ordersRouter.get("/:id/erp-candidates", async (req, res) => {
     const ambiguous = matches && others.some((o) => inWindow(o.day, c.order_date) && isTwin(o.total_amd, appKeys.get(o.id) ?? null, c));
     return { ...c, total_amd: Number(c.total_amd), diff_amd: diff, same_products: sameProducts, matches, ambiguous, in_window: inWindow(ownDay, c.order_date) };
   });
-  const sure = out.filter((c) => c.matches && !c.ambiguous && c.in_window);
-  for (const c of out) c.suggest = sure.length === 1 && sure[0] === c;
+  // both ways: this order has exactly one twin in the window (an ambiguous one still counts here: A matching X and Y is not sure of X), and
+  // that one twin is not also another app order's twin (Codex review of #774)
+  const own = out.filter((c) => c.matches && c.in_window);
+  for (const c of out) c.suggest = own.length === 1 && own[0] === c && !c.ambiguous;
   // the twins first (same total or same products), then the closest totals as before; the 20 nearest are listed
   out.sort((a, b) => Number(b.matches) - Number(a.matches));
   res.json(out.slice(0, 20));

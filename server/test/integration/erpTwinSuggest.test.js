@@ -63,6 +63,24 @@ test("the same products ordered twice: the Excel order is not suggested to eithe
   }
 });
 
+test("this order matches X and Y, Y also matches another order: X is not suggested (forward uniqueness, Codex review of #774)", async () => {
+  // Y (13,000) holds this order's products too; app order B totals 13,000 with other products, so Y is B's twin by total
+  await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, product_id, qty, revenue_amd) VALUES ($1, 'X-Y', CURRENT_DATE, $2, 3, 7000), ($1, 'X-Y', CURRENT_DATE, $3, 3, 6000)", [ERP, P1, P2]);
+  const b = trackOrder((await pool.query("INSERT INTO orders (customer_id, user_id, status, total_amd, order_code) VALUES ($1, $2, 'delivered', 13000, $3) RETURNING id", [customer.id, rep.id, `TWB-${ERP}`])).rows[0].id);
+  await pool.query("INSERT INTO order_items (order_id, product_id, product_name, quantity, unit_price_amd, line_total_amd) VALUES ($1, $2, 'a', 1, 13000, 13000)", [b, productIds[0]]);
+  try {
+    const r = await apiRequest(`/api/orders/${order}/erp-candidates`, { cookie });
+    const by = Object.fromEntries(r.data.map((c) => [c.erp_order_id, c]));
+    assert.equal(by["X-TWIN"].matches && !by["X-TWIN"].ambiguous, true);
+    assert.equal(by["X-Y"].ambiguous, true);
+    assert.equal(r.data.some((c) => c.suggest), false, "two possible twins: no suggestion");
+  } finally {
+    await pool.query("DELETE FROM erp_order_lines WHERE order_id = 'X-Y'");
+    await pool.query("DELETE FROM order_items WHERE order_id = $1", [b]);
+    await pool.query("DELETE FROM orders WHERE id = $1", [b]);
+  }
+});
+
 test("linking the twin records the order", async () => {
   const linked = await apiRequest(`/api/orders/${order}/link-erp`, { method: "POST", cookie, body: { erp_order_id: "X-TWIN" } });
   assert.equal(linked.status, 200, JSON.stringify(linked.data));
