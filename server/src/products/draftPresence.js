@@ -29,6 +29,15 @@ function prune(id, now) {
  * `nameOf(userId)` is asked only the first time a person arrives (their name is kept while they stay).
  */
 export async function markHere(id, user, nameOf) {
+  try {
+    return await mark(id, user, nameOf);
+  } catch {
+    // "who is here" is a hint: a failed name lookup never turns a saved change into an error (review 2026-12-11)
+    return [];
+  }
+}
+
+async function mark(id, user, nameOf) {
   const now = clock();
   // the whole list is pruned now and then, so drafts nobody opens again do not stay in memory
   if (drafts.size > 50) for (const key of [...drafts.keys()]) prune(key, now);

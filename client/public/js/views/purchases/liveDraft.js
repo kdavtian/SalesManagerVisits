@@ -46,11 +46,12 @@ export function createLiveDraft({ api, draft, onRemote, onState, onHere = () => 
   // the server's draft: what changed against what this phone knew goes to the screen, except the lines it is changing itself
   // sent = the lines this answer is the reply to (my own change just saved)
   function take(next, sent = null) {
-    if (!stopped) takeHere(next);
-    if (!next || next.unchanged) return;
+    if (!next) return;
     // an answer older than what this phone already holds (a check that was on its way while a change was saved) would bring the old
-    // quantities back (review 2026-12-10)
+    // quantities back (review 2026-12-10) -- and an older "who is here" (review 2026-12-11)
     if (Number(next.version) < Number(current.version)) return;
+    if (!stopped) takeHere(next);
+    if (next.unchanged) return;
     const changed = [];
     const seen = new Set();
     for (const l of next.lines ?? []) {
@@ -139,7 +140,7 @@ export function createLiveDraft({ api, draft, onRemote, onState, onHere = () => 
           return gone();
         }
         // no signal: the next round tries again; who is here is not known any more (not shown as if still true)
-        takeHere({ here: [] });
+        if (!stopped) takeHere({ here: [] });
       }
       polling = false;
     }

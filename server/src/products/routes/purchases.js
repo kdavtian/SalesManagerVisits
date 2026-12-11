@@ -235,7 +235,7 @@ purchasesRouter.get("/suggestion-drafts", async (_req, res) => {
 purchasesRouter.post("/suggestion-drafts", async (req, res) => {
   try {
     const draft = await saveDraft(cleanDraft(req.body), req.user.id);
-    res.json({ ...draft, here: await markHere(draft.id, req.user, userName) });
+    res.json(draft ? { ...draft, here: await markHere(draft.id, req.user, userName) } : draft);
   } catch (err) {
     if (err instanceof DraftConflict) return res.status(409).json({ error: err.message, code: "draft_exists" });
     if (err instanceof DraftError) return res.status(400).json({ error: err.message });

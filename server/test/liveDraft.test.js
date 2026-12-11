@@ -189,3 +189,20 @@ test("who else is in the draft: the opening answer's list is there at once", () 
   assert.deepEqual(sync.here, [{ id: 9, name: "Anna" }]);
   sync.stop();
 });
+
+test("who else is in the draft: an older answer that arrives late does not bring back an older list", async () => {
+  const timers = fakeTimers();
+  const told = [];
+  const api = {
+    changeSuggestionDraftLines: async () => ({ ...draftOf(3, [{ product_id: 1, qty: 80 }]), here: [{ id: 9, name: "Anna" }] }),
+    getSuggestionDraft: async () => ({ id: 7, version: 2, unchanged: true, here: [] }),
+  };
+  const sync = createLiveDraft({ api, draft: draftOf(2, [{ product_id: 1, qty: 60 }]), onRemote: () => {}, onState: () => {}, onHere: (h) => told.push(h.map((p) => p.name)), timers, pollMs: 1000, sendAfterMs: 100 });
+  sync.change(1, { qty: 80 });
+  await timers.run(100);
+  assert.deepEqual(sync.here.map((p) => p.name), ["Anna"]);
+  await timers.run(1000); // the poll answers for version 2, older than the 3 this phone holds
+  assert.deepEqual(sync.here.map((p) => p.name), ["Anna"]);
+  assert.deepEqual(told, [["Anna"]]);
+  sync.stop();
+});

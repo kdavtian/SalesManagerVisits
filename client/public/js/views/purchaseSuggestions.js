@@ -643,6 +643,15 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     el.innerHTML = html;
     el.hidden = !html;
   }
+  // only the "Here now" line is redrawn (a focused Changes button keeps its focus: review 2026-12-11)
+  function paintHere(g) {
+    const el = [...body.querySelectorAll("[data-live]")].find((x) => x.dataset.live === g);
+    const lv = liveOf(g);
+    if (!el || !lv) return;
+    el.querySelector("[data-live-here]")?.remove();
+    const html = hereHtml(lv.sync.here);
+    if (html) el.insertAdjacentHTML("afterbegin", html);
+  }
   /** Opens a draft live on its supplier's card (stops an earlier one of that card). */
   function startLive(group, draft) {
     liveOf(group)?.sync.stop();
@@ -652,7 +661,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       draft,
       total: () => orderUsd(group),
       alive: () => body.isConnected,
-      onHere: () => paintLive(group),
+      onHere: () => paintHere(group),
       onState: (st) => {
         if (st === "gone") {
           // deleted or made into a purchase by the other person: the quantities stay on the screen, only the sharing ends
@@ -1057,7 +1066,8 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           render();
           return;
         }
-        d = cached;
+        // no signal: the copy from the list, without its old "who is here" (not known now: review 2026-12-11)
+        d = cached && { ...cached, here: [] };
       }
       if (!d) return;
       drafts = drafts.map((x) => (x.id === d.id ? d : x));
