@@ -26,9 +26,9 @@ export function unpaidRowClass(order) {
   return order.due_days > 0 ? "unpaid-row unpaid-row-overdue" : "unpaid-row unpaid-row-due";
 }
 
-// How much of an order is still owed when it is only partly paid (null when fully unpaid).
-export function partialChipHtml(order) {
+// How much of an order is still owed, fully or partly unpaid alike (owner, 2026-12-11: a fully unpaid order showed no chip while a
+// partly paid one did, so the worse case looked cleaner).
+export function unpaidChipHtml(order) {
   if (!(Number(order?.unpaid_amd) > 0) || order.due_days == null) return "";
-  if (Number(order.unpaid_amd) >= Number(order.total_amd) - 1) return "";
   return `<span class="due-chip due-chip-amount">${t("debt_unpaid_amount")}${labelColon()}${formatAmd(order.unpaid_amd)}</span>`;
 }

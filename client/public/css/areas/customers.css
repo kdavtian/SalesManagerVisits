@@ -641,6 +641,12 @@
   color: var(--text-dim);
   margin-top: -2px;
 }
+/* the small tiles of a 320 px phone: one Armenian word ("հավելվածում", the app-order line) must fit whole */
+@media (max-width: 360px) {
+  .detail-stat-tile:not(.detail-stat-tile-debt) .detail-stat-sublabel {
+    font-size: 0.6rem;
+  }
+}
 .next-visit-due {
   margin-top: 8px;
 }

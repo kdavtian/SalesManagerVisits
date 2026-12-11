@@ -302,6 +302,8 @@ export const hyCustomers = {
     payments_received_title: "Ստացված վճարումներ",
     payments_received_empty: "Այս հաճախորդից վճարումներ դեռ չեն ստացվել։",
   cd_debt_overdue_line: "Ժամկետանց՝ {amount} · ամենահինը՝ {n} օր",
+  cd_in_app_amount: "հավելվածում՝ {amount}",
+  cd_in_app: "հավելվածում",
   cd_today: "Այսօր",
   cd_today_collect: "Գանձել ժամկետանց պարտքը",
   cd_today_collect_call: "Զանգել ժամկետանց պարտքի համար",

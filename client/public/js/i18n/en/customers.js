@@ -302,6 +302,8 @@ export const enCustomers = {
     payments_received_title: "Payments received",
     payments_received_empty: "No payments received from this customer yet.",
   cd_debt_overdue_line: "Overdue {amount} · oldest {n} days",
+  cd_in_app_amount: "in the app: {amount}",
+  cd_in_app: "in the app",
   cd_today: "Today",
   cd_today_collect: "Collect the overdue debt",
   cd_today_collect_call: "Call about the overdue debt",

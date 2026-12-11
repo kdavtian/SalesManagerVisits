@@ -20,7 +20,7 @@ import { openAccountSettingsSheet } from "./customer/accountSettings.js";
 import { openEditSheet } from "./customer/editSheet.js";
 import { closedBannerHtml, bindClosedBanner } from "./customer/closedBanner.js";
 import { openCustomerFiles } from "./customer/files.js";
-import { renderErpCard } from "./customer/erpCard.js";
+import { renderErpCard, newestAppOrder } from "./customer/erpCard.js";
 import { paintCustomerSignDocs } from "./customer/signDocs.js";
 import { openPaymentsReceivedSheet, openOrdersSheet, openOrderDetailSheet, renderPendingRequest } from "./customer/sheets.js";
 import { attentionStripHtml, bindAttention } from "../customerAttention.js";
@@ -310,7 +310,7 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
     }
   }
   bindAttention(container, {
-    unpaid: () => openOrdersSheet(customer),
+    unpaid: () => openOrdersSheet(customer, { navigate }),
     visit: () => container.querySelector("#checkin-btn")?.click(),
   });
   // the "Today" line starts its action: the payment is taken at the check-in (or asked by phone in a "call" direction), an order on the order screen
@@ -425,6 +425,9 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
   const openLastOrder = async (tile) => {
     tile.disabled = true;
     try {
+      // An order placed in the app after the Excel's last one is the last order (views/customer/erpCard.js counts it the same way).
+      const appNewest = newestAppOrder(customer, customer.erp_last_order_date ?? erpOrders?.[0]?.order_date ?? null);
+      if (appNewest) return void (await import("../orderDetailSheet.js")).openOrderDetailSheet(appNewest.id, { navigate, onChanged: reload });
       // The inline list only covers the last 3 months; the last order can be older.
       const list = erpOrders?.length ? erpOrders : await api.getErpOrders(customerId, "all");
       if (list[0]) openOrderDetailSheet(customerId, list[0].order_id, list[0]);
@@ -446,7 +449,7 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
     const onTap = () => {
       if (stat === "sales") {
         // a sheet beside the card, like the payments (owner, 2026-11-03); the long press on "Last order" still goes to the full page
-        openOrdersSheet(customer);
+        openOrdersSheet(customer, { navigate });
       } else if (stat === "debt" || stat === "last-payment") {
         openPaymentsReceivedSheet(customer);
       } else if (stat === "last-visit" && checkins[0]) {
