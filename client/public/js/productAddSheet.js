@@ -315,6 +315,8 @@ async function openProductCardSheet({ product, onSaved, prefill = {}, supplier =
             cost_usd: pieceUsd, pack_size: items, pack_netto_kg: kg,
             bronze_price_amd: bronze ?? null, silver_price_amd: parseAmd(field("silver").value) ?? null, retail_price_amd: payload.retail_price_amd,
             gold_price_amd: costs ? parseAmd(field("gold").value) ?? null : null,
+            // typed by hand when there is no purchase price to work it out from (Merch)
+            net_cost_amd: costs && !netWrap.hidden ? parseAmd(field("net_cost_amd").value) ?? null : null,
           },
         });
       } else {

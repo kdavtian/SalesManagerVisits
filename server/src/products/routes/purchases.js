@@ -216,7 +216,7 @@ purchasesRouter.post("/suppliers", async (req, res) => {
 purchasesRouter.post("/supplier-products", async (req, res) => {
   if (!canAddProducts(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   try {
-    const product = await addSupplierProduct(req.body);
+    const product = await addSupplierProduct(req.body, undefined, { mayEditProducts: canManageProducts(req.user.role) });
     res.status(req.body?.product_id != null ? 200 : 201).json(product);
   } catch (err) {
     if (err instanceof SupplierProductError && err.code === "duplicate") return res.status(409).json({ error: err.message, code: "duplicate", existing: err.existing });

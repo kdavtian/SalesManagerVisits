@@ -32,7 +32,7 @@ function amount(v, label, { positive = false, int = false } = {}) {
  * cost_usd (a piece), pack_size (pieces in a box), pack_netto_kg, bronze_price_amd, silver_price_amd, gold_price_amd, retail_price_amd,
  * hc_code }, allow_duplicate }. Returns the product row.
  */
-export async function addSupplierProduct(body, db = pool) {
+export async function addSupplierProduct(body, db = pool, { mayEditProducts = true } = {}) {
   const supplier = text(body?.supplier, 120);
   if (!supplier) throw new SupplierProductError("Choose the supplier");
   if (body?.product_id != null) {
@@ -40,11 +40,13 @@ export async function addSupplierProduct(body, db = pool) {
     if (!Number.isInteger(id) || id <= 0 || id > 2147483647) throw new SupplierProductError("product_id must be a product");
     const { rows: [p] } = await db.query(
       // its stock stays as it is (an unknown stock is sold by staff today; review 2026-12-10): the New purchase list shows it anyway
-      // the product card's own supplier (owner 2026-12-10, "Supplier (optional)") is set when the card has none yet
+      // the product card's own supplier (owner 2026-12-10, "Supplier (optional)") is set when the card has none yet -- only by those who
+      // may edit a product (canManageProducts); the sales director only puts it on the purchase list (review 2026-12-11)
       `UPDATE products SET purchase_supplier = $2, purchase_supplier_at = now(), updated_at = now(),
-              supplier_id = COALESCE(supplier_id, (SELECT id FROM suppliers WHERE lower(btrim(name)) = lower(btrim($2)) ORDER BY id LIMIT 1))
-        WHERE id = $1 RETURNING *`,
-      [id, supplier]
+              supplier_id = CASE WHEN $3 THEN COALESCE(supplier_id, (SELECT id FROM suppliers WHERE lower(btrim(name)) = lower(btrim($2)) ORDER BY id LIMIT 1))
+                                 ELSE supplier_id END
+        WHERE id = $1 AND active RETURNING *`,
+      [id, supplier, mayEditProducts]
     );
     if (!p) throw new SupplierProductError("Product not found", { code: "not_found" });
     return p;
@@ -63,32 +65,45 @@ export async function addSupplierProduct(body, db = pool) {
   const retail = amount(p.retail_price_amd, "retail_price_amd");
   const gold = amount(p.gold_price_amd, "gold_price_amd");
   const packKg = amount(p.pack_netto_kg, "pack_netto_kg", { positive: true });
+  // a net cost typed by hand (no purchase price to work it out from: Merch)
+  const netCost = costUsd === null ? amount(p.net_cost_amd, "net_cost_amd") : null;
   const unit = sizeL ? `${sizeL}L` : null;
   if (body?.allow_duplicate !== true) {
     const same = await sameProduct({ name, brand, unit }, db);
     if (same) throw new SupplierProductError("This product is already in the catalog", { code: "duplicate", existing: same });
   }
-  const row = await insertProduct(
+  // one transaction: the product, its landing cost and the answer, or nothing (a retry after a failure is not a "duplicate"; review 2026-12-11)
+  const client = typeof db.connect === "function" ? await db.connect() : db;
+  const own = client !== db;
+  try {
+    if (own) await client.query("BEGIN");
+    const row = await insertProduct(
     // no selling price yet = 0, as a product the Excel sends without one; the arrival task asks for it
-    { name, brand, unit, price: bronze ?? 0, retail: retail ?? bronze ?? 0, silver, family, hcCode: text(p.hc_code, 20) || null, sizeL },
+    { name, brand, unit, price: bronze ?? 0, retail: retail ?? bronze ?? 0, netCost, silver, family, hcCode: text(p.hc_code, 20) || null, sizeL },
     {
       stockQty: 0,
-      // the Excel Products sheet's own pair: Pack Cost USD (a box) and Items per Pack; one piece = one box when the box size is not known
+      // the Excel Products sheet's own pair: Pack Cost USD (a box) and Items per Pack. The box size is never made up: unknown stays empty, so
+      // the landing cost is marked an estimate and the order steps are guessed, as for any product (review 2026-12-11); the price is then
+      // the price of one piece
       packCostUsd: costUsd === null ? null : Math.round(costUsd * (packSize ?? 1) * 10000) / 10000,
-      itemsPerPack: costUsd === null && packSize === null ? null : packSize ?? 1,
+      itemsPerPack: packSize,
       purchaseSupplier: supplier,
       packNettoKg: packKg,
       gold,
     },
-    db
-  );
-  // the landing cost from the supplier's price, as the product card's own create does (landingCalc.js)
-  if (row.pack_cost_usd) {
-    await applyLandingCosts(db, null, { productIds: [row.id] });
-    const { rows: [again] } = await db.query("SELECT * FROM products WHERE id = $1", [row.id]);
+    client
+    );
+    // the landing cost from the supplier's price, as the product card's own create does (landingCalc.js)
+    if (row.pack_cost_usd) await applyLandingCosts(client, null, { productIds: [row.id] });
+    const { rows: [again] } = await client.query("SELECT * FROM products WHERE id = $1", [row.id]);
+    if (own) await client.query("COMMIT");
     return again ?? row;
+  } catch (err) {
+    if (own) await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    if (own) client.release();
   }
-  return row;
 }
 
 /** Inside the arrival's transaction: a task "Set the selling price" per product of the invoice that has none (once while one is open). */
@@ -97,6 +112,8 @@ export async function priceMissingTasks(client, invoiceId) {
     `SELECT DISTINCT p.id, p.name, p.brand, p.unit FROM purchase_lines l JOIN products p ON p.id = l.product_id
       WHERE l.invoice_id = $1 AND COALESCE(NULLIF(p.bronze_price_amd, 0), NULLIF(p.unit_price_amd, 0), NULLIF(p.silver_price_amd, 0)) IS NULL
         AND p.family IS DISTINCT FROM 'Merch'
+        -- only the app-made ones: an Excel product's prices come from the Excel (orders/orderStock.js counts it the same way; review 2026-12-11)
+        AND p.erp_product_id IS NULL
       ORDER BY p.name`,
     [invoiceId]
   );

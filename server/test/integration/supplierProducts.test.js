@@ -89,10 +89,10 @@ test("an existing product put on a supplier's list; a purchase received later fr
   assert.deepEqual(await outOfStockProducts([{ product_id: p.id, quantity: 1 }]), [], "still orderable by staff");
   assert.equal((await builderLine(SUPPLIER, p.id))?.card, SUPPLIER);
   assert.equal((await add({ supplier: SUPPLIER, product_id: 999999999 })).status, 404);
-  // received from another supplier with a later invoice date: that supplier again
+  // received from another supplier after the choice -- even with an invoice dated before it: that supplier again (review 2026-12-11)
   const { rows: [s] } = await pool.query("INSERT INTO suppliers (name) VALUES ($1) RETURNING id", [OTHER]);
   const { rows: [i] } = await pool.query(
-    "INSERT INTO purchase_invoices (invoice_no, invoice_date, supplier_id, usd_rate, status, arrived_at) VALUES ($1, CURRENT_DATE + 1, $2, 400, 'arrived', now()) RETURNING id",
+    "INSERT INTO purchase_invoices (invoice_no, invoice_date, supplier_id, usd_rate, status, arrived_at) VALUES ($1, CURRENT_DATE - 3, $2, 400, 'arrived', now()) RETURNING id",
     [`ITEST-SP-${stamp}`, s.id]
   );
   await pool.query("INSERT INTO purchase_lines (invoice_id, product_id, product_name, qty, cost_usd) VALUES ($1, $2, 'x', 10, 3)", [i.id, p.id]);
@@ -103,13 +103,17 @@ test("an existing product put on a supplier's list; a purchase received later fr
 test("on arrival, a product with no selling price gives the accountant a task (once); a priced one does not", async () => {
   const unpriced = (await add({ supplier: SUPPLIER, product: newProduct() })).data;
   const priced = (await add({ supplier: SUPPLIER, product: newProduct({ bronze_price_amd: 9000 }) })).data;
+  // an Excel product without a price in the app: its price comes from the Excel, no task (review 2026-12-11)
+  const excel = (await add({ supplier: SUPPLIER, product: newProduct() })).data;
+  trackProduct(excel.id);
+  await pool.query("UPDATE products SET erp_product_id = $2 WHERE id = $1", [excel.id, `ITEST-SP-X-${stamp}`]);
   trackProduct(unpriced.id);
   trackProduct(priced.id);
   const order = async () => {
     const created = await apiRequest("/api/purchases", {
       method: "POST",
       cookie: cookies.accountant,
-      body: { status: "ordered", invoice_date: new Date().toISOString().slice(0, 10), supplier_name: SUPPLIER, lines: [{ product_id: unpriced.id, qty: 8, cost_usd: 18.5 }, { product_id: priced.id, qty: 8, cost_usd: 18.5 }] },
+      body: { status: "ordered", invoice_date: new Date().toISOString().slice(0, 10), supplier_name: SUPPLIER, lines: [{ product_id: unpriced.id, qty: 8, cost_usd: 18.5 }, { product_id: priced.id, qty: 8, cost_usd: 18.5 }, { product_id: excel.id, qty: 8, cost_usd: 18.5 }] },
     });
     assert.ok([200, 201].includes(created.status), JSON.stringify(created.data));
     return created.data.id ?? created.data.invoice?.id;
@@ -164,4 +168,40 @@ test("the new product's card: its supplier when that name is a supplier, the box
   await pool.query("UPDATE products SET supplier_id = $2 WHERE id = $1", [other.id, kept.id]);
   assert.equal((await add({ supplier: name, product_id: other.id })).status, 200);
   assert.equal((await pool.query("SELECT supplier_id FROM products WHERE id = $1", [other.id])).rows[0].supplier_id, kept.id);
+});
+
+test("review 2026-12-11: no box size is made up; a hand-typed net cost is kept; the sales director only puts a product on the list", async () => {
+  // a price without the pieces in a box: the box size stays unknown (the landing cost an estimate, the steps guessed), the price one piece's
+  const res = await add({ supplier: SUPPLIER, product: newProduct({ pack_size: null, pack_netto_kg: 10.8 }) });
+  assert.equal(res.status, 201, JSON.stringify(res.data));
+  trackProduct(res.data.id);
+  const { rows: [p] } = await pool.query("SELECT items_per_pack, pack_cost_usd::float8, landing_source FROM products WHERE id = $1", [res.data.id]);
+  assert.equal(p.items_per_pack, null);
+  assert.equal(p.pack_cost_usd, 18.5);
+  assert.notEqual(p.landing_source, "calculated", "not presented as exact");
+  const line = await builderLine(SUPPLIER, res.data.id);
+  assert.equal(line.pack_size_guessed, true);
+  // Merch with no purchase price: the net cost typed by hand is saved
+  const merch = await add({ supplier: SUPPLIER, product: newProduct({ family: "Merch", size_l: null, cost_usd: null, pack_size: null, net_cost_amd: 2500 }) });
+  assert.equal(merch.status, 201, JSON.stringify(merch.data));
+  trackProduct(merch.data.id);
+  assert.equal(Number((await pool.query("SELECT net_cost_amd FROM products WHERE id = $1", [merch.data.id])).rows[0].net_cost_amd), 2500);
+  // linking: the sales director puts it on the list but does not edit the product card (canManageProducts)
+  const name = `ITEST-SP Director ${stamp}`;
+  await pool.query("INSERT INTO suppliers (name) VALUES ($1)", [name]);
+  const other = await createProduct({ name: `ITEST-SP dir-linked ${stamp}` });
+  const linked = await add({ supplier: name, product_id: other.id }, cookies.sales_director);
+  assert.equal(linked.status, 200, JSON.stringify(linked.data));
+  const { rows: [after] } = await pool.query("SELECT purchase_supplier, supplier_id FROM products WHERE id = $1", [other.id]);
+  assert.equal(after.purchase_supplier, name);
+  assert.equal(after.supplier_id, null);
+  // "New" only for what "+ Product" put on a list: a product never bought but never chosen either is not "new"
+  const plain = await createProduct({ name: `ITEST-SP plain ${stamp}` });
+  await pool.query("UPDATE products SET stock_qty = 5 WHERE id = $1", [plain.id]);
+  const all = await apiRequest("/api/purchases/suggestions?all=1", { cookie: cookies.accountant });
+  const plainLine = all.data.suppliers?.flatMap((g) => g.lines).find((l) => l.product_id === plain.id);
+  if (plainLine) assert.equal(plainLine.never_bought, false);
+  // an inactive product cannot be put on a list
+  await pool.query("UPDATE products SET active = false WHERE id = $1", [plain.id]);
+  assert.equal((await add({ supplier: name, product_id: plain.id })).status, 404);
 });
