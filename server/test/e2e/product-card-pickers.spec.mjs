@@ -11,13 +11,14 @@ test("@smoke product card: brand and line choosers list each name once, Another 
   const ids = [];
   const make = async (b, family, unit, size) => {
     const p = await fixtures.createProduct({ name: `${tag} Edge 0W-30` });
-    await pool.query("UPDATE products SET brand = $2, family = $3, unit = $4, size_l = $5 WHERE id = $1", [p.id, b, family, unit, size]);
+    await pool.query("UPDATE products SET brand = $2, family = $3, unit = $4, size_l = $5, unit_price_amd = 5000, bronze_price_amd = 5000, silver_price_amd = 5000 WHERE id = $1", [p.id, b, family, unit, size]);
     ids.push(p.id);
     return p;
   };
   // the same brand and line written two ways, and another brand's line
   const oneL = await make(brand, "Edge", "1L", 1);
-  await make(brand.toUpperCase(), "EDGE", "5L", 5);
+  const fiveL = await make(brand.toUpperCase(), "EDGE", "5L", 5);
+  const gear = await make(brand, "Transmission oils", "1L", 1);
   await make(brand, "Magnatec", "1L", 1);
   await make(`${tag}other`, "GTX", "1L", 1);
   try {
@@ -64,6 +65,21 @@ test("@smoke product card: brand and line choosers list each name once, Another 
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/product-card-duplicate.png` });
     await error.locator(".pa-open-existing").click();
     await expect(sheet).toBeHidden();
+
+    // an edit that only types a code changes only the code: the brand written another way, the line "EDGE" and a workbook family the
+    // choosers cannot show ("Transmission oils") stay, and the product is not locked against the Excel (review 2026-12-11)
+    for (const [prod, sku] of [[fiveL, `${tag}-5`], [gear, `${tag}-G`]]) {
+      await page.goto(`/#/product/${prod.id}`);
+      await page.locator("#edit-card-btn").click();
+      await sheet.locator('[name="sku"]').fill(sku);
+      await sheet.locator("#pa-save").click();
+      await expect(sheet).toBeHidden({ timeout: 15000 });
+    }
+    const { rows: edited } = await pool.query("SELECT id, brand, family, name, sku, manually_edited_at FROM products WHERE id = ANY($1) ORDER BY id", [[fiveL.id, gear.id]]);
+    expect(edited.map((r) => [r.brand, r.family, r.sku, r.manually_edited_at])).toEqual([
+      [brand.toUpperCase(), "EDGE", `${tag}-5`, null],
+      [brand, "Transmission oils", `${tag}-G`, null],
+    ]);
   } finally {
     await pool.query("DELETE FROM products WHERE id = ANY($1)", [ids]);
   }

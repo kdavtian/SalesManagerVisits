@@ -246,6 +246,10 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
 
   // the product line only means something for engine oil (Edge, Magnatec...); every other category is the family itself
   const categoryEl = field("category");
+  // what the card opened with: an untouched category and line keep the product's own family, also one the choosers cannot show
+  // ("Transmission oils", "ON" from the workbook; review 2026-12-11)
+  const openedCategory = categoryEl.value;
+  const openedLine = field("family").value;
   const paintCategory = () => {
     overlay.querySelector("#pa-line-wrap").hidden = categoryEl.value !== "Engine oil";
   };
@@ -340,7 +344,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
       sku: field("sku").value.trim() || null,
       unit: sizeVal ? `${sizeVal}L` : null,
       size_l: sizeVal,
-      family: cat === "Engine oil" ? lineVal || "Engine Oil" : cat,
+      family: (editing || base) && p.family && cat === openedCategory && field("family").value === openedLine ? p.family : cat === "Engine oil" ? lineVal || "Engine Oil" : cat,
       unit_price_amd: bronze ?? 0,
       bronze_price_amd: bronze ?? 0,
       silver_price_amd: parseAmd(field("silver").value) ?? bronze ?? 0,
@@ -368,7 +372,9 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
           pack_cost_usd: p.pack_cost_usd != null ? Number(p.pack_cost_usd) : null, gold_price_amd: p.gold_price_amd != null ? Number(p.gold_price_amd) : null,
           supplier_id: p.supplier_id ?? null, net_cost_amd: p.net_cost_workbook_amd ?? p.net_cost_amd ?? null,
         };
-        const changes = Object.fromEntries(Object.entries(payload).filter(([k, v]) => (v ?? null) !== (before[k] ?? null)));
+        // brand, name and line: another case or spacing is not a change (it would lock the product against the Excel; review 2026-12-11)
+        const sameName = (k, v) => ["brand", "name", "family"].includes(k) && nameKey(v) === nameKey(before[k]);
+        const changes = Object.fromEntries(Object.entries(payload).filter(([k, v]) => (v ?? null) !== (before[k] ?? null) && !sameName(k, v)));
         // the unit follows the size; a product without a size keeps its own unit text
         if (changes.unit === null && before.unit && sizeVal === null) delete changes.unit;
         if (active !== (p.active !== false)) changes.active = active;
