@@ -49,8 +49,20 @@ test("a payment recorded in the app after the Excel's newest line is the last pa
       [customer.id, rep.id]
     )).rows[0].id
   );
-  const card = await apiRequest(`/api/customers/${customer.id}`, { cookie });
+  let card = await apiRequest(`/api/customers/${customer.id}`, { cookie });
   assert.deepEqual(card.data.last_payment, { date: "2026-12-05", amount_amd: 70000 });
+  // an earlier payment of the same day recorded afterwards (a higher id) does not take its place (Codex review of #773)
+  trackPayment(
+    (await pool.query(
+      `INSERT INTO payments (customer_id, customer_name_snapshot, amount_amd, payment_date, sales_manager_id, sales_manager_name_snapshot, status, created_by, current_holder_id)
+       VALUES ($1, 'x', 15000, '2026-12-05T08:00:00+04:00', $2, 'Rep', 'pending', $2, $2) RETURNING id`,
+      [customer.id, rep.id]
+    )).rows[0].id
+  );
+  card = await apiRequest(`/api/customers/${customer.id}`, { cookie });
+  assert.deepEqual(card.data.last_payment, { date: "2026-12-05", amount_amd: 70000 });
+  const sheet = await apiRequest(`/api/customers/${customer.id}/payments-received`, { cookie });
+  assert.equal(sheet.data.rows[0].amount_amd, 70000);
 });
 
 test("app orders the Excel does not have yet reach the card; drafts, recorded and linked ones do not", async () => {

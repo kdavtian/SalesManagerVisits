@@ -833,13 +833,13 @@ customersRouter.get("/:id", async (req, res) => {
        -- repeat an Excel one): the newest Excel "Oil order" line (erp_cashflow_lines), or a payment recorded in the app after it.
        (SELECT json_build_object('date', x.d, 'amount_amd', x.amt) FROM (
           SELECT u.d, u.amt FROM (
-            SELECT l.cashflow_date AS k, to_char(l.cashflow_date, 'YYYY-MM-DD') AS d, l.amount_amd::float8 AS amt, 1 AS src, l.id
+            SELECT l.cashflow_date AS k, to_char(l.cashflow_date, 'YYYY-MM-DD') AS d, l.amount_amd::float8 AS amt, 1 AS src, l.cashflow_date::timestamptz AS ts, l.id
             FROM erp_cashflow_lines l WHERE l.erp_customer_id = c.erp_customer_id AND l.amount_amd > 0
             UNION ALL
-            SELECT (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD'), p.amount_amd::float8, 0, p.id
+            SELECT (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD'), p.amount_amd::float8, 0, p.payment_date, p.id
             FROM payments p WHERE p.customer_id = c.id AND p.status IN ('pending', 'approved')
               AND (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date > COALESCE((SELECT MAX(l2.cashflow_date) FROM erp_cashflow_lines l2 WHERE l2.erp_customer_id = c.erp_customer_id), '-infinity'::date)
-          ) u ORDER BY u.k DESC, u.src DESC, u.id DESC LIMIT 1) x) AS last_payment,
+          ) u ORDER BY u.k DESC, u.src DESC, u.ts DESC, u.id DESC LIMIT 1) x) AS last_payment, -- two app payments on one day: the later one, as the sheet orders them
        -- the card's "Today" line (owner, 2026-12-07, plan G): the usual gap between orders and the days since the last one
        -- (customer_order_rhythm, rebuilt by every ERP sync), and the usual size of an order day over the last year (4+ order days = the
        -- rhythm's 3 gaps; never the company's own stock account 10000, which the rhythm skips too)
@@ -922,7 +922,7 @@ customersRouter.get("/:id", async (req, res) => {
            FROM orders
            WHERE customer_id = $1 AND erp_matched_order_id IS NULL AND cancelled_at IS NULL AND NOT COALESCE(delivered_from_erp, false)
              AND status IN ('submitted', 'confirmed', 'packed_stock_out', 'delivered')
-           ORDER BY created_at DESC LIMIT 20`,
+           ORDER BY created_at DESC`, // no cap: the tiles sum these (a capped list under-counted a busy month)
           [customer.id]
         )
       ).rows
