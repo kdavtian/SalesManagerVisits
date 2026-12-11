@@ -673,10 +673,14 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
         .join("") +
       (canNew ? `<button type="button" class="pu-result pu-result-new" data-new-product>${icons.plus}<span>${escapeHtml(t("pn_new_product_named").replace("{name}", () => q))}</span></button>` : "");
     resultsEl.querySelectorAll("[data-pid]").forEach((b) => b.addEventListener("click", () => add(Number(b.dataset.pid))));
-    resultsEl.querySelector("[data-new-product]")?.addEventListener("click", async () => {
+    resultsEl.querySelector("[data-new-product]")?.addEventListener("click", async (e) => {
+      // one sheet per tap (it opens after its lists load)
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
       const { openAddProductSheet } = await import("../../productAddSheet.js");
       const supplier = supplierName === "__new" ? String($("#pu-new-supplier input")?.value || "").trim() : supplierName;
-      openAddProductSheet({
+      await openAddProductSheet({
         prefill: { name: q, supplier },
         onSaved: (saved) => {
           if (!saved?.id || !sheet.isConnected) return;
@@ -686,6 +690,8 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
           }
           add(saved.id);
         },
+      }).finally(() => {
+        btn.disabled = false;
       });
     });
   }

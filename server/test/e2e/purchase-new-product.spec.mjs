@@ -67,6 +67,20 @@ test("@smoke Purchases: New product from New purchase joins the supplier's list;
     await expect(sheet).toBeHidden({ timeout: 15000 });
     await expect(form.locator(".pu-fl")).toHaveCount(1);
     await expect(form.locator(".pu-fl")).toContainText(second);
+
+    // a supplier known only from the Excel purchases (no supplier row yet): the card adds it and chooses it, never a product without one
+    const excelOnly = `${tag} Excel Only`;
+    await page.evaluate((name) => import("/js/productAddSheet.js").then((m) => m.openAddProductSheet({ prefill: { supplier: name } })), excelOnly).catch(() => {});
+    const { rows: [made2] } = await pool.query("SELECT id FROM suppliers WHERE name = $1", [excelOnly]).then(async (r) => {
+      for (let i = 0; i < 30 && !r.rows.length; i += 1) {
+        await new Promise((res) => setTimeout(res, 200));
+        r = await pool.query("SELECT id FROM suppliers WHERE name = $1", [excelOnly]);
+      }
+      return r;
+    });
+    expect(made2?.id).toBeTruthy();
+    await expect(page.locator(".product-add-sheet").last().locator('[name="supplier_id"]')).toHaveValue(String(made2.id));
+    await pool.query("DELETE FROM suppliers WHERE id = $1", [made2.id]);
   } finally {
     await pool.query("DELETE FROM purchase_invoices WHERE supplier_id = $1", [s.id]);
     await pool.query("DELETE FROM products WHERE name LIKE $1", [`${tag}%`]);

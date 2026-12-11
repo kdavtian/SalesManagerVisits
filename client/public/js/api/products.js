@@ -20,6 +20,8 @@ export const productsApi = {
   savePurchase: (id, data) => json(id ? `/purchases/${id}` : "/purchases", id ? "PUT" : "POST", data),
   deletePurchase: (id) => request(`/purchases/${id}`, { method: "DELETE" }),
   listSuppliers: () => request("/purchases/suppliers", { fresh: true }),
+  // adds a supplier, or makes an existing one active again (the same name, any case): the row the product card can choose
+  addSupplier: (name) => json("/purchases/suppliers", "POST", { name }),
   getPurchaseSuggestions: (what = {}) => {
     const q = new URLSearchParams();
     if (what.lead_days) q.set("lead_days", String(what.lead_days));

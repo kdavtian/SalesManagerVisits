@@ -625,7 +625,8 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       .sort((a, b) => (a.g ? 0 : 1) - (b.g ? 0 : 1) || (rank.get(a.g) ?? 1e6) - (rank.get(b.g) ?? 1e6));
     if (!order.length) {
       // the wished, not-carried products show even when nothing needs ordering (Codex review 2026-11-27)
-      // a supplier with nothing bought yet: its first product can be added right here (owner 2026-12-11)
+      // a supplier whose list is empty (opened from a draft or a link; the supplier chooser lists only suppliers with products): its first
+      // product can be added right here (owner 2026-12-11)
       const firstNew = builder && addsProductsInPurchases(state.user.role)
         ? `<button type="button" class="btn btn-block btn-has-icon ps-new-product" data-new-product="${escapeHtml(what.supplier)}">${icons.plus}<span>${escapeHtml(t("pn_new_product"))}</span></button>`
         : "";
@@ -662,7 +663,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           </div>
           <div class="ps-truck-room"${roomHtml(g, tot) ? "" : " hidden"}>${roomHtml(g, tot)}</div>
           ${linesHtml(list)}
-          ${g && addsProductsInPurchases(state.user.role) ? `<button type="button" class="btn btn-block btn-has-icon ps-new-product" data-new-product="${escapeHtml(g)}">${icons.plus}<span>${escapeHtml(t("pn_new_product"))}</span></button>` : ""}
+          ${builder && g && addsProductsInPurchases(state.user.role) ? `<button type="button" class="btn btn-block btn-has-icon ps-new-product" data-new-product="${escapeHtml(g)}">${icons.plus}<span>${escapeHtml(t("pn_new_product"))}</span></button>` : ""}
         </section>`
       )
       .join("") + (builder ? "" : candidatesHtml());
@@ -1014,6 +1015,9 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     // at 0 pieces, the quantities already typed stay as they are
     const newBtn = e.target.closest("[data-new-product]");
     if (newBtn) {
+      // one sheet per tap: the sheet opens after its lists load, a second tap meanwhile would open another (review 2026-12-11)
+      if (newBtn.dataset.busy) return;
+      newBtn.dataset.busy = "1";
       const supplier = newBtn.dataset.newProduct;
       import("../productAddSheet.js").then(({ openAddProductSheet }) =>
         openAddProductSheet({
@@ -1027,7 +1031,8 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
                 showToast(t("pn_new_product_elsewhere"));
                 return;
               }
-              if (!lines.some((l) => l.product_id === saved.id)) lines.push({ ...line, group: supplier, group_original: supplier, urgency_rank: lines.length });
+              // a new purchase starts at 0, as every line of it does (the suggestion stays for "AI")
+              if (!lines.some((l) => l.product_id === saved.id)) lines.push(Object.assign(recompute({ ...line, order: 0 }), { order: 0, group: supplier, group_original: supplier, urgency_rank: lines.length }));
               render();
               showToast(t("pn_new_product_added"));
             } catch {
@@ -1035,7 +1040,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
             }
           },
         })
-      );
+      ).finally(() => delete newBtn.dataset.busy);
       return;
     }
     const ai = e.target.closest("[data-ai-fill]");
