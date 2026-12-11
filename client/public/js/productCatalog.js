@@ -20,17 +20,30 @@ const CACHE_KEY = "product-catalog";
 // never sees it), and a copy younger than FRESH_MS is answered as it is, without asking the server again on every sheet.
 const FRESH_MS = 2 * 60 * 1000;
 let memo = null; // { userId, at, data }: the newest catalog this session has seen
-const mine = () => (memo && memo.userId === (state.user?.id ?? null) ? memo : null);
-const remember = (data) => {
-  memo = { userId: state.user?.id ?? null, at: Date.now(), data };
+const uid = () => state.user?.id ?? null;
+const mine = () => (memo && memo.userId === uid() ? memo : null);
+// A response belongs to the user who asked and to the cache it was asked in: one that lands after a logout (clearListCache fires
+// fv:cache-cleared) or under another login is not kept (Codex review of #775: user B must never be served user A's redacted catalog).
+let generation = 0;
+if (typeof window !== "undefined") {
+  window.addEventListener("fv:cache-cleared", () => {
+    memo = null;
+    generation += 1;
+  });
+}
+const asker = () => ({ userId: uid(), gen: generation });
+const stillMine = (who) => who.gen === generation && who.userId === uid();
+const remember = (data, who) => {
+  if (stillMine(who)) memo = { userId: who.userId, at: Date.now(), data };
 };
 export function getProductCatalog({ fast = false, onFresh } = {}) {
+  const who = asker();
   if (!fast) {
     let result = null;
     return loadWithCache(CACHE_KEY, () => api.listProducts(), (data) => {
       result = data;
     }).then(() => {
-      remember(result);
+      remember(result, who);
       return result;
     });
   }
@@ -44,9 +57,9 @@ export function getProductCatalog({ fast = false, onFresh } = {}) {
     };
     if (held) answer(held.data);
     loadWithCache(CACHE_KEY, () => api.listProducts(), (data, { stale } = {}) => {
-      if (!stale) remember(data);
+      if (!stale) remember(data, who);
       if (!answered) answer(data);
-      else if (!stale) onFresh?.(data);
+      else if (!stale && stillMine(who)) onFresh?.(data);
     }).catch((err) => {
       if (!answered) reject(err);
     });

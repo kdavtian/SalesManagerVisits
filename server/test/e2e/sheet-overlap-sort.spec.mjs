@@ -1,4 +1,4 @@
-import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
+import { test, expect, loginViaUi, pool, TEST_PASSWORD } from "./fixtures.mjs";
 
 // Owner, 2026-12-11 (iPhone, Armenian): in the order-correction sheet the "Save the changes" label ran out of both sides of its button,
 // the note ran under the X, and same-name products came in any size order ("... Red 5L" before "... Red 1L"); on the special prices
@@ -70,4 +70,39 @@ test("special prices: a row with the below-cost badge keeps the name readable an
     expect(overlaps(await box(row.locator(".order-product-info")), await box(row.locator(".sp-side")))).toBeFalsy();
     await row.screenshot({ path: `test-results/special-price-row-${width}.png` });
   }
+});
+
+// Codex review of #775: the catalog is redacted per role, so a response still on its way when A logs out must not be kept for B (same
+// tab, no reload): B's first correction sheet asks the server for B's own copy.
+test("a catalog that lands after logout is not served to the next login", async ({ page, fixtures }) => {
+  const a = await fixtures.createUser("accountant");
+  const b = await fixtures.createUser("accountant");
+  const rep = await fixtures.createUser("sales_manager");
+  const product = await fixtures.createProduct({ name: `Zz Held ${Date.now().toString(36)}`, unit: "1L", unit_price_amd: 2000, brand: "Royal" });
+  const customer = await fixtures.createCustomer({ name: "Held Garage", created_by: rep.id, assigned_manager_id: rep.id });
+  const order = await fixtures.createOrder({ customer_id: customer.id, user_id: rep.id, status: "delivered", total_amd: 2000, product, quantity: 1, payment_method: "invoice" });
+  let release;
+  const held = new Promise((r) => (release = r));
+  let productRequests = 0;
+  await page.route(/\/api\/products(\?|$)/, async (route) => {
+    productRequests += 1;
+    if (productRequests === 1) await held; // A's request waits until B is signed in
+    await route.continue();
+  });
+  await loginViaUi(page, a.email);
+  await page.evaluate((id) => (location.hash = `#/orders?open=${id}`), order.id);
+  await page.locator('.order-detail-sheet [data-action="correct-order"]').click({ timeout: 15000 });
+  await expect.poll(() => productRequests).toBe(1);
+  await page.evaluate(() => (location.hash = "#/settings"));
+  await page.locator("#settings-logout").click();
+  await page.locator('input[name="email"]').fill(b.email);
+  await page.locator('input[name="password"]').fill(TEST_PASSWORD);
+  await page.locator('button[type="submit"]').click();
+  await expect(page.locator("#top-bar")).toBeVisible({ timeout: 10000 });
+  release();
+  await page.waitForTimeout(500); // A's late answer lands now
+  const before = productRequests;
+  await page.evaluate((id) => (location.hash = `#/orders?open=${id}`), order.id);
+  await page.locator('.order-detail-sheet [data-action="correct-order"]').click({ timeout: 15000 });
+  await expect.poll(() => productRequests, { message: "B's sheet asks the server for B's catalog" }).toBeGreaterThan(before);
 });
