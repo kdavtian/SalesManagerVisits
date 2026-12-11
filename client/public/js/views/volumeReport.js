@@ -9,6 +9,7 @@ import { escapeHtml, openInfoPopup, channelDisplayLabel, regionLabelHy, subregio
 import { icons } from "../icons.js";
 import { openTriStateTreeSheet, buildRegionSubregionTree } from "../regionTree.js";
 import { periodLabel, periodAria } from "../periodButtons.js";
+import { canonicalSpelling, nameKey } from "../shared/nameKey.js";
 
 // Buttons: each of the five flips between the period and the previous one when the selected button is tapped again
 // (periodButtons.js); Last 12 months and the custom range stand alone. [button base, period now, period previous]
@@ -246,14 +247,21 @@ export async function renderVolumeReport(root, navigate) {
       if (state.showCustomer) $("#vol-customer").focus();
     } else if (kind === "products") {
       // Brand -> product line -> product, tri-state: ticking a brand ticks all its products.
+      // brand and line without case or extra spaces, so "Castrol" and "CASTROL" are one branch (owner, 2026-12-11); the server sends
+      // one spelling already, this keeps an older answer right
+      const parts = facets.product.map((p) => String(p.parent || "—|—").split("|"));
+      const brandName = canonicalSpelling(parts.map(([b]) => b));
+      const familyName = canonicalSpelling(parts.map(([, f]) => f));
       const byBrand = new Map();
-      for (const p of facets.product) {
-        const [brand, family] = String(p.parent || "—|—").split("|");
+      facets.product.forEach((p, i) => {
+        const [b, f] = parts[i];
+        const brand = brandName.get(nameKey(b)) ?? b;
+        const family = familyName.get(nameKey(f)) ?? f;
         if (!byBrand.has(brand)) byBrand.set(brand, new Map());
         const fam = byBrand.get(brand);
         if (!fam.has(family)) fam.set(family, []);
         fam.get(family).push(p);
-      }
+      });
       const tree = [...byBrand.entries()].map(([brand, fams], i) => {
         const allIds = [...fams.values()].flat().map((p) => p.key);
         return {

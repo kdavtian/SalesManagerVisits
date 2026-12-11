@@ -5,6 +5,7 @@
 import { t } from "./i18n.js";
 import { escapeHtml, formatAmd, erpLineDiscountRowHtml } from "./util.js";
 import { compareProducts, sortedBrands, FAMILY_PRIORITY } from "./productSort.js";
+import { groupByName } from "./shared/nameKey.js";
 
 const qtyOf = (l) => (Number.isFinite(Number(l.qty)) ? Number(l.qty) : 0);
 const pcs = (n) => `${Number(n).toLocaleString("en-US")} ${t("pcs_short")}`;
@@ -15,12 +16,8 @@ const asProduct = (l) => ({ name: l.product_name || "", brand: l.brand || "", fa
 /** -> { html, totalQty } */
 export function erpOrderLinesHtml(lines, { totalAmd = null } = {}) {
   const other = t("erp_brand_unspecified");
-  const byBrand = new Map();
-  for (const line of lines ?? []) {
-    const brand = line.brand || other;
-    if (!byBrand.has(brand)) byBrand.set(brand, []);
-    byBrand.get(brand).push(line);
-  }
+  // "Castrol" and "CASTROL" lines are one brand group (owner, 2026-12-11)
+  const byBrand = groupByName(lines ?? [], (l) => l.brand, other);
   const brands = sortedBrands([...byBrand.keys()].filter((b) => b !== other).map((brand) => ({ brand })));
   if (byBrand.has(other)) brands.push(other);
   let totalQty = 0;

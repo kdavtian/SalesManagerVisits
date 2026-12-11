@@ -11,6 +11,7 @@ import path from "node:path";
 import PDFDocument from "pdfkit";
 import { compareProducts, parseLiters, BRAND_PRIORITY } from "../../../client/public/js/productSort.js";
 import { formatPhone } from "../shared/phoneFormat.js";
+import { displayNames, nameKey, sameName } from "../shared/nameKey.js";
 import { ASSETS_DIR } from "../shared/paths.js";
 
 const ASSET_DIR = ASSETS_DIR;
@@ -70,10 +71,12 @@ export function modelName(product) {
     .trim();
 }
 
-// Brand sections in priority order (Castrol, Lotos, Orlen, Royal, then the rest).
+// Brand sections in priority order (Castrol, Lotos, Orlen, Royal, then the rest); "CASTROL" ranks as Castrol and keeps its own
+// spelling (owner, 2026-12-11).
 export function brandOrder(brands) {
-  const known = BRAND_PRIORITY.filter((b) => brands.includes(b));
-  const rest = brands.filter((b) => !BRAND_PRIORITY.includes(b)).sort((a, b) => a.localeCompare(b));
+  const rank = (b) => BRAND_PRIORITY.findIndex((x) => sameName(x, b));
+  const known = BRAND_PRIORITY.map((x) => brands.find((b) => sameName(x, b))).filter(Boolean);
+  const rest = brands.filter((b) => rank(b) === -1).sort((a, b) => a.localeCompare(b));
   return [...known, ...rest];
 }
 
@@ -82,7 +85,7 @@ export function groupByModel(products) {
   const sorted = [...products].sort(compareProducts);
   const groups = new Map();
   for (const p of sorted) {
-    const key = `${p.brand || ""}|${modelName(p).toLowerCase()}`;
+    const key = `${nameKey(p.brand)}|${modelName(p).toLowerCase()}`;
     if (!groups.has(key)) groups.set(key, { name: modelName(p), brand: p.brand || "", items: [] });
     groups.get(key).items.push(p);
   }
@@ -113,11 +116,22 @@ function loadImage(cache, uploadDir, imagePath) {
   return buf;
 }
 
+// The brands to print, one per name whatever its case or spacing (owner, 2026-12-11), written the way most products write it. A brand
+// of spaces only stays its own entry and prints in the "other" section, as it did before (review 2026-12-11); a product with no brand at
+// all is not printed, as before.
+export function pdfBrands(list) {
+  const names = displayNames(list.map((p) => p.brand));
+  const blank = list.find((p) => p.brand && !nameKey(p.brand));
+  return blank ? [...names, blank.brand] : names;
+}
+export const ofBrand = (brand) => (p) => (nameKey(brand) ? sameName(p.brand, brand) : Boolean(p.brand) && !nameKey(p.brand));
+
 // Which workbook-style section a (non-commercial) brand belongs to.
 function sectionKeyForBrand(brand) {
-  if (brand === "Castrol") return "castrol";
-  if (brand === "Lotos" || brand === "Orlen") return "lotos";
-  if (brand === "Royal") return "royal";
+  const k = nameKey(brand);
+  if (k === "castrol") return "castrol";
+  if (k === "lotos" || k === "orlen") return "lotos";
+  if (k === "royal") return "royal";
   return "other";
 }
 
@@ -155,7 +169,7 @@ export function buildPricelistPdf({ products, columns, validUntil, includePhotos
   const commercial = includeCommercial && cols.some((c) => c !== "retail") ? products.filter((p) => p.is_commercial) : [];
   const sections = [];
   const byKey = new Map();
-  for (const brand of brandOrder([...new Set(regular.map((p) => p.brand || "").filter(Boolean))])) {
+  for (const brand of brandOrder(pdfBrands(regular))) {
     const key = sectionKeyForBrand(brand);
     if (!byKey.has(key)) {
       const sec = { key, brands: [], products: [] };
@@ -164,10 +178,10 @@ export function buildPricelistPdf({ products, columns, validUntil, includePhotos
     }
     const sec = byKey.get(key);
     sec.brands.push(brand);
-    sec.products.push(...regular.filter((p) => (p.brand || "") === brand));
+    sec.products.push(...regular.filter(ofBrand(brand)));
   }
   if (commercial.length) {
-    const brands = brandOrder([...new Set(commercial.map((p) => p.brand || "").filter(Boolean))]);
+    const brands = brandOrder(pdfBrands(commercial));
     sections.push({ key: "commercial", brands, products: commercial });
   }
 
@@ -420,7 +434,7 @@ export function buildPricelistPdf({ products, columns, validUntil, includePhotos
     for (const brand of sec.brands) {
       // A lone-brand sheet (Castrol, Royal) has no brand band, like the workbook.
       if (sec.brands.length > 1 || isCommercial || sec.key === "other") drawBrandBand(brand);
-      const groups = groupByModel(sec.products.filter((p) => (p.brand || "") === brand));
+      const groups = groupByModel(sec.products.filter(ofBrand(brand)));
       for (const g of groups) (isCommercial ? drawCommercialGroup : drawPassengerGroup)(g);
     }
   });

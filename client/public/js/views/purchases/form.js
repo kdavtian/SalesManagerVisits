@@ -16,6 +16,7 @@ import { nextInvoiceNo, parseAmount, priceChangePct } from "../../purchaseNumber
 import { orderStep } from "../../shared/purchaseSuggestion.js";
 import { state } from "../../state.js";
 import { addsProductsInPurchases } from "../../shared/roles.js";
+import { groupByName } from "../../shared/nameKey.js";
 
 const DRAFT_KEY = "fv_pu_draft";
 const DRAFT_MAX_AGE_MS = 7 * 86400000;
@@ -529,12 +530,8 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
   const litersOfLine = (l) => sizeOf(byId.get(l.product_id)) || Number(l.size_l) || 0;
   let viewOrder = [];
   function brandGroups() {
-    const byBrand = new Map();
-    lines.forEach((l, i) => {
-      const b = brandOf(l);
-      if (!byBrand.has(b)) byBrand.set(b, []);
-      byBrand.get(b).push(i);
-    });
+    // "Castrol" and "CASTROL" are one brand group (owner, 2026-12-11)
+    const byBrand = groupByName(lines.map((_, i) => i), (i) => brandOf(lines[i]), "—");
     const known = sortedBrands([...byBrand.keys()].filter((b) => b !== "—").map((brand) => ({ brand })));
     const order = byBrand.has("—") ? [...known, "—"] : known;
     return order.map((brand) => ({ brand, idx: byBrand.get(brand).sort((a, b) => compareProducts(asProduct(lines[a]), asProduct(lines[b])) || a - b) }));

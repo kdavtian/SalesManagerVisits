@@ -18,6 +18,8 @@ import { normalizeErpText, normalizeErpUnitKey } from "../../erp/erpTransform.js
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { HOLDS_STOCK_SQL, SUBMITTED_SQL, stockFigureCtes, STOCK_FIGURE_JOINS } from "../../orders/appStock.js";
 import { canConfirmOrders, canDeliverOrders, canRecordOrders } from "../../shared/roles.js";
+import { NAME_EQ_SQL } from "../nameKeySql.js";
+import { nameKey } from "../../shared/nameKey.js";
 
 // In-memory (not disk) -- an import workbook is parsed and discarded, never
 // served back, so there's no reason to write it to disk first.
@@ -146,13 +148,14 @@ productsRouter.get("/export/xlsx", async (req, res) => {
       where += ` AND p.id = ANY($${params.length})`;
     }
   } else {
+    // brand and line without case or extra spaces: "CASTROL" exports the "Castrol" products too (owner, 2026-12-11)
     if (brand) {
       params.push(brand);
-      where += ` AND p.brand = $${params.length}`;
+      where += ` AND ${NAME_EQ_SQL("p.brand", `$${params.length}`)}`;
     }
     if (family) {
       params.push(family);
-      where += ` AND p.family = $${params.length}`;
+      where += ` AND ${NAME_EQ_SQL("p.family", `$${params.length}`)}`;
     }
   }
 
@@ -770,13 +773,18 @@ productsRouter.post("/bulk-price-update", async (req, res) => {
     params.push(product_ids.map(Number));
     where += ` AND id = ANY($${params.length})`;
   } else {
+    // the same brand/line whatever its case or spacing (owner, 2026-12-11), as the pricelist screen groups it. A brand or line of spaces
+    // only would match every product without one: refused (review 2026-12-11).
+    if ((brand && !nameKey(brand)) || (family && !nameKey(family))) {
+      return res.status(400).json({ error: "brand and family must not be blank" });
+    }
     if (brand) {
       params.push(brand);
-      where += ` AND brand = $${params.length}`;
+      where += ` AND ${NAME_EQ_SQL("brand", `$${params.length}`)}`;
     }
     if (family) {
       params.push(family);
-      where += ` AND family = $${params.length}`;
+      where += ` AND ${NAME_EQ_SQL("family", `$${params.length}`)}`;
     }
     if (!brand && !family) {
       return res.status(400).json({ error: "Provide product_ids, brand, and/or family to select which products to update" });

@@ -2,10 +2,12 @@
 // choose the fields, export Excel / CSV / PDF"; admin and CEO only). Each source is a fixed FROM clause and a list of fields whose SQL is
 // written HERE: the browser only names fields by key, it never sends SQL (query.js builds the statement from these and parameters).
 //   field: { key, type: text|number|date|bool, expr, label: { en, hy }, join?: name of an extra join it needs, vk?: value label key
+//            nameKey?: a brand / product line, filtered without case or extra spaces (owner, 2026-12-11)
 //            template for the screen (e.g. "order_status_{v}"), agg?: default aggregation for a number }
 //   source: { key, label, from, joins?: { name: sql }, prepare?(db): params for :p0.. placeholders in joins, fields }
 import { liveDebtors } from "../../money/liveDebt.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
+import { NAME_SHOWN_JOIN } from "../../products/nameKeySql.js";
 
 const L = (en, hy) => ({ en, hy });
 const day = (col) => `((${col} AT TIME ZONE 'Asia/Yerevan')::date)`;
@@ -101,13 +103,18 @@ export const SOURCES = [
     label: L("Sales (Excel order lines)", "Վաճառք (Excel-ի պատվերի տողեր)"),
     from: `FROM erp_order_lines l LEFT JOIN customers c ON c.erp_customer_id = l.erp_customer_id ${CUSTOMER_JOIN}
            LEFT JOIN LATERAL (SELECT p.family, p.size_l FROM products p WHERE p.erp_product_id = l.product_id ORDER BY p.id LIMIT 1) pp ON true`,
+    // brand and product line as one spelling each: "Castrol" and "CASTROL" are one row (owner, 2026-12-11)
+    joins: {
+      brandName: NAME_SHOWN_JOIN("lbn", "brand", "l.brand"),
+      familyName: NAME_SHOWN_JOIN("pfn", "family", "pp.family"),
+    },
     fields: [
       { key: "date", type: "date", expr: "l.order_date", label: L("Order date", "Պատվերի ամսաթիվ") },
       { key: "order", type: "text", expr: "l.order_id", label: L("Order", "Պատվեր") },
       { key: "product", type: "text", expr: "l.product_name", label: L("Product", "Ապրանք") },
       { key: "product_id", type: "text", expr: "l.product_id", label: L("Product ID", "Ապրանքի ID") },
-      { key: "brand", type: "text", expr: "l.brand", label: L("Brand", "Ապրանքանիշ") },
-      { key: "family", type: "text", expr: "pp.family", label: L("Product family", "Ապրանքի ընտանիք") },
+      { key: "brand", type: "text", expr: "COALESCE(lbn.shown, l.brand)", join: "brandName", nameKey: true, label: L("Brand", "Ապրանքանիշ") },
+      { key: "family", type: "text", expr: "COALESCE(pfn.shown, pp.family)", join: "familyName", nameKey: true, label: L("Product family", "Ապրանքի ընտանիք") },
       { key: "size", type: "text", expr: "l.size_l", label: L("Pack size", "Տարա") },
       { key: "qty", type: "number", expr: "l.qty", label: L("Quantity", "Քանակ") },
       {
@@ -150,13 +157,14 @@ export const SOURCES = [
     key: "app_order_lines",
     label: L("App order lines", "Հավելվածի պատվերի տողեր"),
     from: `FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN customers c ON c.id = o.customer_id ${CUSTOMER_JOIN} LEFT JOIN users ou ON ou.id = o.user_id`,
+    joins: { brandName: NAME_SHOWN_JOIN("obn", "brand", "oi.brand") }, // one spelling per brand (owner, 2026-12-11)
     fields: [
       { key: "code", type: "text", expr: "o.order_code", label: L("Order", "Պատվեր") },
       { key: "created", type: "date", expr: day("o.created_at"), label: L("Created on", "Ստեղծվել է") },
       { key: "status", type: "text", expr: "o.status", label: L("Order status", "Պատվերի կարգավիճակ"), vk: "order_status_{v}" },
       { key: "made_by", type: "text", expr: "ou.name", label: L("Made by", "Կազմել է") },
       { key: "product", type: "text", expr: "oi.product_name", label: L("Product", "Ապրանք") },
-      { key: "brand", type: "text", expr: "oi.brand", label: L("Brand", "Ապրանքանիշ") },
+      { key: "brand", type: "text", expr: "COALESCE(obn.shown, oi.brand)", join: "brandName", nameKey: true, label: L("Brand", "Ապրանքանիշ") },
       { key: "qty", type: "number", expr: "oi.quantity", label: L("Quantity", "Քանակ") },
       { key: "unit_price", type: "number", expr: "oi.unit_price_amd", label: L("Unit price", "Միավորի գին"), agg: "avg" },
       { key: "list_price", type: "number", expr: "oi.list_price_amd", label: L("List price", "Գնացուցակի գին"), agg: "avg" },
@@ -239,12 +247,14 @@ export const SOURCES = [
     key: "products",
     label: L("Products and stock", "Ապրանքներ և պաշար"),
     from: "FROM products p",
+    // one spelling per brand and line (owner, 2026-12-11)
+    joins: { brandName: NAME_SHOWN_JOIN("pbn", "brand", "p.brand"), familyName: NAME_SHOWN_JOIN("pfn", "family", "p.family") },
     fields: [
       { key: "name", type: "text", expr: "p.name", label: L("Product", "Ապրանք") },
       { key: "sku", type: "text", expr: "p.sku", label: L("SKU", "Կոդ") },
       { key: "erp_id", type: "text", expr: "p.erp_product_id", label: L("Excel product ID", "Excel-ի ապրանքի ID") },
-      { key: "brand", type: "text", expr: "p.brand", label: L("Brand", "Ապրանքանիշ") },
-      { key: "family", type: "text", expr: "p.family", label: L("Family", "Ընտանիք") },
+      { key: "brand", type: "text", expr: "COALESCE(pbn.shown, p.brand)", join: "brandName", nameKey: true, label: L("Brand", "Ապրանքանիշ") },
+      { key: "family", type: "text", expr: "COALESCE(pfn.shown, p.family)", join: "familyName", nameKey: true, label: L("Family", "Ընտանիք") },
       { key: "size", type: "number", expr: "p.size_l", label: L("Pack size (L)", "Տարա (լ)"), agg: "avg" },
       { key: "active", type: "bool", expr: "COALESCE(p.active, false)", label: L("Active", "Ակտիվ") },
       { key: "commercial", type: "bool", expr: "COALESCE(p.is_commercial, false)", label: L("Commercial", "Կոմերցիոն") },

@@ -8,6 +8,7 @@ import { icons } from "../icons.js";
 import { FILTER_ICONS } from "../filterIcons.js";
 import { compareProducts, parseLiters, normalizeUnitLabel, normalizeProductKey } from "../productSort.js";
 import { installInlineClearButton } from "../searchBar.js";
+import { canonicalSpelling, nameKey as nameKeyOf, sameName } from "../shared/nameKey.js";
 
 // "624" -> "624L", "4.5" -> "4.5L" -- compact, no space, matching how a WM
 // reads a shelf tag (as opposed to util.js's own formatLiters-style helpers
@@ -235,7 +236,7 @@ export async function renderWarehouse(root, navigate) {
   // between the two screens -- only the group heading collapses to brand
   // alone here (the Inventory tab additionally splits on family).
   function pickGroupHeadingHtml(r, prevR) {
-    if (prevR && prevR.brand === r.brand) return "";
+    if (prevR && sameName(prevR.brand, r.brand)) return "";
     return `<div class="list-group-heading">${escapeHtml(r.brand || t("warehouse_stock_unknown"))}</div>`;
   }
 
@@ -627,11 +628,12 @@ export async function renderWarehouse(root, navigate) {
     function computeTotals(rows) {
       const brandTotals = new Map();
       const familyTotals = new Map();
+      // brand and family without case or extra spaces: "Castrol" and "CASTROL" are one group (owner, 2026-12-11)
       for (const p of rows) {
-        const bKey = p.brand || "";
+        const bKey = nameKeyOf(p.brand);
         if (!brandTotals.has(bKey)) brandTotals.set(bKey, emptyTotals());
         sumRowIntoTotals(brandTotals.get(bKey), p);
-        const fKey = `${bKey}||${p.family || ""}`;
+        const fKey = `${bKey}||${nameKeyOf(p.family)}`;
         if (!familyTotals.has(fKey)) familyTotals.set(fKey, emptyTotals());
         sumRowIntoTotals(familyTotals.get(fKey), p);
       }
@@ -666,23 +668,26 @@ export async function renderWarehouse(root, navigate) {
       // name (case-insensitive) -- sort order is preserved throughout since
       // compareProducts already groups same brand/family/name runs
       // together, sizes ascending.
+      // Brand and family grouped without case or extra spaces, shown the way most rows write them (owner, 2026-12-11).
+      const brandName = canonicalSpelling(lastRows.map((p) => p.brand));
+      const familyName = canonicalSpelling(lastRows.map((p) => p.family));
       const brands = [];
       const brandByKey = new Map();
       for (const p of lastRows) {
-        const bKey = p.brand || "";
+        const bKey = nameKeyOf(p.brand);
         let brand = brandByKey.get(bKey);
         if (!brand) {
-          brand = { key: bKey, label: p.brand || t("warehouse_stock_unknown"), families: new Map(), familyOrder: [] };
+          brand = { key: bKey, label: brandName.get(bKey) || t("warehouse_stock_unknown"), families: new Map(), familyOrder: [] };
           brandByKey.set(bKey, brand);
           brands.push(brand);
         }
-        const fKey = p.family || "";
+        const fKey = nameKeyOf(p.family);
         let family = brand.families.get(fKey);
         if (!family) {
           // Family-less products (no oil family, or a non-oil item like a
           // filter) get their own collapsible "Other" group instead of
           // rendering flat under the brand with no header at all.
-          family = { key: fKey, label: p.family || t("warehouse_other_family"), groups: new Map(), groupOrder: [] };
+          family = { key: fKey, label: familyName.get(fKey) || t("warehouse_other_family"), groups: new Map(), groupOrder: [] };
           brand.families.set(fKey, family);
           brand.familyOrder.push(fKey);
         }

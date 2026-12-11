@@ -11,6 +11,7 @@ import { kpiProgress } from "../perfCalc.js";
 import { buildRecommendations, buildNeedsAttention } from "../perfRecommendations.js";
 import { channelFromPosition } from "../../customers/salesChannelAutofill.js";
 import { SALES_DIRECTOR_REP_NAME } from "./salesPerformance.js";
+import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
 
 export const teamPerformanceRouter = Router();
 
@@ -980,12 +981,14 @@ teamPerformanceRouter.get("/data-quality", async (req, res) => {
 teamPerformanceRouter.get("/brand-actuals-summary", async (req, res) => {
   if (!seesAllPerformance(req.user.role)) return res.status(403).json({ error: "Not allowed" });
 
+  // "Castrol" and "CASTROL" are one brand (owner, 2026-12-11): one spelling for the whole year, the one most rows use
   const { rows } = await pool.query(
-    `SELECT month, brand, sum(liters)::numeric AS liters
-     FROM perf_actuals_brand_monthly
-     WHERE month >= date_trunc('year', now())
-     GROUP BY month, brand
-     ORDER BY month, brand`
+    `WITH f AS (SELECT * FROM perf_actuals_brand_monthly WHERE month >= date_trunc('year', now())),
+          bc AS (SELECT ${NAME_KEY_SQL("brand")} AS k, ${NAME_DISPLAY_SQL("brand")} AS shown FROM f GROUP BY 1)
+     SELECT f.month, bc.shown AS brand, sum(f.liters)::numeric AS liters
+     FROM f JOIN bc ON bc.k = ${NAME_KEY_SQL("f.brand")}
+     GROUP BY f.month, bc.shown
+     ORDER BY f.month, bc.shown`
   );
   res.json(rows);
 });

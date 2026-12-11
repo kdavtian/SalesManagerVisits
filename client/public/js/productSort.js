@@ -14,6 +14,8 @@
 // filters, etc.) sort as one alphabetical block after every oil, since
 // brand/family/viscosity/spec priority doesn't apply to them.
 
+import { displayNames, nameKey } from "./shared/nameKey.js";
+
 // Trims and collapses internal whitespace runs ("Orlen  5w40" / a trailing
 // or leading space / a tab) to a single space, then lowercases -- for
 // grouping/matching text, never for display (normalizeUnitLabel below is
@@ -66,7 +68,8 @@ function compareTier(list, a, b) {
   const ra = list.findIndex((v) => v.toLowerCase() === (a || "").toLowerCase());
   const rb = list.findIndex((v) => v.toLowerCase() === (b || "").toLowerCase());
   if (ra !== -1 || rb !== -1) return (ra === -1 ? Infinity : ra) - (rb === -1 ? Infinity : rb);
-  return (a || "").localeCompare(b || "");
+  // "SHELL" and "Shell" tie, so their products sort as one block (owner, 2026-12-11)
+  return nameKey(a).localeCompare(nameKey(b));
 }
 
 // Matches "0w20", "0W-20", "0 w 20", etc. inside a product name and
@@ -159,7 +162,9 @@ export function normalizeUnitLabel(unit) {
   return `${liters} L`;
 }
 
+// One entry per brand: "Castrol", "CASTROL" and "castrol " are one brand (owner, 2026-12-11), written the way most products write it.
+// Match a product to an entry with sameName (shared/nameKey.js), not ===.
 export function sortedBrands(products) {
-  const brands = [...new Set(products.map((p) => p.brand).filter(Boolean))];
+  const brands = displayNames(products.map((p) => p.brand));
   return brands.sort((a, b) => compareTier(BRAND_PRIORITY, a, b));
 }

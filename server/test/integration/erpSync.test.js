@@ -704,3 +704,41 @@ test("POST /api/erp-sync: sku syncs from the workbook; a blank later value keeps
     await pool.query("DELETE FROM products WHERE erp_product_id = $1", [erpId]);
   }
 });
+
+// Owner, 2026-12-11 ("Castrol and CASTROL are the same"): a batch with two spellings of a brand for one channel and month made the insert's
+// ON CONFLICT fail ("cannot affect row a second time") and the whole sync roll back. Now they are one row, liters summed, written the way
+// most rows of the batch write the brand.
+test("POST /api/erp-sync: brand_volume with 'Castrol' and 'CASTROL' for one channel and month is one row, liters summed", async () => {
+  const before = (await pool.query("SELECT channel_code, month, brand, liters FROM perf_actuals_brand_monthly")).rows;
+  const channel = `ITEST-BV-${Date.now()}`;
+  try {
+    const res = await syncRequest(
+      {
+        customers: [],
+        brand_volume: [
+          { channel_code: channel, month: "2026-11-01", brand: "Castrol", liters: 10 },
+          { channel_code: channel, month: "2026-11-01", brand: "CASTROL", liters: 5 },
+          { channel_code: channel, month: "2026-11-01", brand: "castrol ", liters: 1.5 },
+          { channel_code: channel, month: "2026-11-01", brand: "Lotos", liters: 2 },
+          { channel_code: channel, month: "2026-10-01", brand: "Castrol", liters: 3 },
+        ],
+      },
+      { "X-Sync-Key": SYNC_KEY, ...BYPASS }
+    );
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    const { rows } = await pool.query(
+      "SELECT to_char(month, 'YYYY-MM') AS month, brand, liters::float8 AS liters FROM perf_actuals_brand_monthly WHERE channel_code = $1 ORDER BY month, brand",
+      [channel]
+    );
+    assert.deepEqual(rows, [
+      { month: "2026-10", brand: "Castrol", liters: 3 },
+      { month: "2026-11", brand: "Castrol", liters: 16.5 },
+      { month: "2026-11", brand: "Lotos", liters: 2 },
+    ]);
+  } finally {
+    await pool.query("TRUNCATE perf_actuals_brand_monthly");
+    for (const r of before) {
+      await pool.query("INSERT INTO perf_actuals_brand_monthly (channel_code, month, brand, liters) VALUES ($1, $2, $3, $4)", [r.channel_code, r.month, r.brand, r.liters]);
+    }
+  }
+});

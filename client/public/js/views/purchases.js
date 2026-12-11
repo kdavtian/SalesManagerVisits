@@ -9,6 +9,7 @@ import { icons } from "../icons.js";
 import { activateDialog, escapeHtml, formatAmd, formatDateDMY, groupDigits, openInfoPopup, showToast, downloadFromUrl } from "../util.js";
 import { state } from "../state.js";
 import { canDeletePurchases, canReceivePurchases } from "../shared/roles.js";
+import { groupByName } from "../shared/nameKey.js";
 import { openReceiveSheet } from "../purchaseReceive.js";
 import { sinceText } from "../purchaseNumbers.js";
 import { openPurchaseForm } from "./purchases/form.js";
@@ -558,12 +559,7 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
     // by brand in the price-list order, each brand's products in the catalogue order, the brand's packs, litres and dollars on its row
     // (owner plan P2, 2026-11-20)
     const grouped = (lines, side) => {
-      const byBrand = new Map();
-      for (const l of lines) {
-        const b = l.brand || "—";
-        if (!byBrand.has(b)) byBrand.set(b, []);
-        byBrand.get(b).push(l);
-      }
+      const byBrand = groupByName(lines, (l) => l.brand, "—"); // "Castrol" and "CASTROL" are one brand row (owner, 2026-12-11)
       const known = sortedBrands([...byBrand.keys()].filter((b) => b !== "—").map((brand) => ({ brand })));
       const order = byBrand.has("—") ? [...known, "—"] : known;
       // the product line (Edge, Magnatec, GTX...) is a word of the name: these lines carry no family of their own

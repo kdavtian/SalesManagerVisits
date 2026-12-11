@@ -12,6 +12,7 @@ import { openCostCalculator } from "../costCalculator.js";
 import { parseLiters, normalizeUnitLabel } from "../productSort.js";
 import { productMarketSection } from "./market/productCard.js";
 import { openAddProductSheet, openEditProductSheet, volumeText } from "../productAddSheet.js";
+import { nameKey } from "../shared/nameKey.js";
 
 const KIND_LABEL = { front: "photo_front", back: "photo_back", other: "photo_other" };
 
@@ -36,7 +37,8 @@ function writePref(key, value) {
 }
 
 // The line starts with the product line ("Edge", "Magnatec"); a family that is only a workbook category says nothing, so the name is used.
-const CATEGORY_FAMILIES = new Set(["Engine Oil", "Transmission", "Hydraulic", "Antifreeze", "Grease", "Other"]);
+// compared without case or extra spaces: "ENGINE OIL" is a category too (owner, 2026-12-11)
+const CATEGORY_FAMILIES = new Set(["Engine Oil", "Transmission", "Hydraulic", "Antifreeze", "Grease", "Other"].map(nameKey));
 
 /** "Edge • 4 L • 23 հատ" or, in liters, "Edge • 4 L • 92 L"; null when the product has no stock on record. */
 function stockLineText(p, unit, pcsSuffix) {
@@ -45,7 +47,7 @@ function stockLineText(p, unit, pcsSuffix) {
   const perUnit = parseLiters(p.unit);
   const qty = unit === "l" && perUnit != null ? `${Math.round(free * perUnit * 10) / 10} L` : `${free} ${pcsSuffix}`;
   // the pack size only for oils ("4 L"): a filter's unit is "pcs", which the quantity already says
-  const label = p.family && !CATEGORY_FAMILIES.has(p.family) ? p.family : p.name;
+  const label = p.family && !CATEGORY_FAMILIES.has(nameKey(p.family)) ? p.family : p.name;
   return [label, perUnit != null ? normalizeUnitLabel(p.unit) : "", qty].filter(Boolean).join(" • ");
 }
 

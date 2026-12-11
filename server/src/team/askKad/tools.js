@@ -6,6 +6,7 @@ import { pool } from "../../db/pool.js";
 import { liveDebtors } from "../../money/liveDebt.js";
 import { customerCode, repCode } from "./anonymize.js";
 import { repVisitSql } from "../../field/visitCount.js";
+import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_DAYS = 366 * 5;
@@ -135,7 +136,8 @@ const RUNNERS = {
     const by = input?.group_by;
     const KEYS = {
       month: "to_char(d, 'YYYY-MM')",
-      brand: "COALESCE(brand, '—')",
+      // one row per brand whatever its case or spacing, shown the way most lines write it (owner, 2026-12-11)
+      brand: `${NAME_KEY_SQL("brand")} AS gk, COALESCE(${NAME_DISPLAY_SQL("brand")}, '—')`,
       channel: "COALESCE(channel, '—')",
       region: "COALESCE(region, '—')",
       customer: "'CUST-' || erp_customer_id",

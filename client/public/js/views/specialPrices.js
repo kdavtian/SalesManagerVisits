@@ -15,6 +15,7 @@ import { NON_ENGINE_CATEGORIES, CATEGORY_LABEL_KEY, productCategory, priceDiffCh
 import { canSetCustomerPrices, state } from "../state.js";
 import { reviewsSpecialPrices } from "../shared/roles.js";
 import { installInlineClearButton } from "../searchBar.js";
+import { sameName } from "../shared/nameKey.js";
 
 const MERCH = "__merch__";
 const REVIEW = "__review__";
@@ -98,7 +99,8 @@ export async function renderSpecialPrices(root, navigate, customerId) {
   const isMerch = (p) => productCategory(p) === "Merch";
   const brands = sortedBrands(products.filter((p) => !isMerch(p)));
   const chipKeys = [...(reviews ? [REVIEW] : []), "special", ...brands, ...(products.some(isMerch) ? [MERCH] : [])];
-  const chipProducts = (key) => products.filter((p) => (key === MERCH ? isMerch(p) : p.brand === key && !isMerch(p)));
+  // a brand chip lists "Castrol" and "CASTROL" alike (owner, 2026-12-11)
+  const chipProducts = (key) => products.filter((p) => (key === MERCH ? isMerch(p) : sameName(p.brand, key) && !isMerch(p)));
   const specialCount = () => products.filter((p) => currentSpecial(p) != null).length;
   function renderChips() {
     const searching = Boolean(searchQuery.trim());

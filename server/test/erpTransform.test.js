@@ -296,6 +296,25 @@ test("transformErpBrandVolume: a well-formed row maps through, liters defaults t
   assert.equal(result.volLiters[0], 0);
 });
 
+// owner, 2026-12-11: "Castrol and CASTROL are the same" -- two spellings of one channel+month+brand made the insert's ON CONFLICT fail
+test("transformErpBrandVolume: two spellings of a brand for one channel and month are one row, liters summed, the most frequent spelling", () => {
+  const result = transformErpBrandVolume([
+    { channel_code: "SM YVN", month: "2026-09-01", brand: "Castrol", liters: 10 },
+    { channel_code: "SM YVN", month: "2026-09-01", brand: "CASTROL", liters: 5 },
+    { channel_code: "SM YVN", month: "2026-09-01", brand: " castrol  ", liters: 1 },
+    { channel_code: "SM YVN", month: "2026-08-01", brand: "Castrol", liters: 4 },
+    { channel_code: "CVO", month: "2026-09-01", brand: "CASTROL", liters: 2 },
+    { channel_code: "SM YVN", month: "2026-09-01", brand: "Lotos" },
+  ]);
+  const rows = result.volChannelCodes.map((c, i) => [c, result.volMonths[i], result.volBrands[i], result.volLiters[i]]);
+  assert.deepEqual(rows, [
+    ["SM YVN", "2026-09-01", "Castrol", 16],
+    ["SM YVN", "2026-08-01", "Castrol", 4],
+    ["CVO", "2026-09-01", "Castrol", 2],
+    ["SM YVN", "2026-09-01", "Lotos", 0],
+  ]);
+});
+
 test("transformErpBrandVolume: missing channel_code, month, or brand drops the row", () => {
   const result = transformErpBrandVolume([
     { month: "2026-09-01", brand: "Castrol" },

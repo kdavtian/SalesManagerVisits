@@ -7,6 +7,10 @@ import { yerevanToday } from "../utils/yerevanDate.js";
 import { getVaghinakSettings } from "../team/vaghinak/settings.js";
 import { createOpsTask, closeOpsTasks, usersWithRole } from "../team/opsTasks.js";
 import { getAppOrderSettings } from "../orders/appOrders.js";
+import { NAME_KEY_SQL } from "../products/nameKeySql.js";
+
+// "Merch", "MERCH" or "merch " are all the Merch line (owner, 2026-12-11: names are not case sensitive)
+const NOT_MERCH_SQL = `${NAME_KEY_SQL("COALESCE(family, '')")} <> 'merch'`;
 
 const YEREVAN_OFFSET_MS = 4 * 60 * 60 * 1000;
 
@@ -339,9 +343,9 @@ export async function dataScorecard(db = pool) {
     check("customers_no_region", "info", "SELECT count(*)::int AS n FROM customers WHERE closed_at IS NULL AND COALESCE(region, '') = '' AND erp_customer_id <> '10000'", null),
     check("customers_no_tin", "info", "SELECT count(*)::int AS n FROM customers WHERE closed_at IS NULL AND COALESCE(tin, '') = '' AND erp_customer_id <> '10000'", null),
     check("price_below_landing", "fix", "SELECT count(*)::int AS n FROM products WHERE active AND landing_cost_amd > 0 AND ((silver_price_amd > 0 AND silver_price_amd < landing_cost_amd) OR (gold_price_amd > 0 AND gold_price_amd < landing_cost_amd))", "SELECT name AS label FROM products WHERE active AND landing_cost_amd > 0 AND ((silver_price_amd > 0 AND silver_price_amd < landing_cost_amd) OR (gold_price_amd > 0 AND gold_price_amd < landing_cost_amd)) ORDER BY name LIMIT 5"),
-    check("landing_no_pack_data", "fix", "SELECT count(*)::int AS n FROM products WHERE active AND COALESCE(family, '') <> 'Merch' AND landing_source IS DISTINCT FROM 'calculated' AND landing_workbook_amd > 0 AND (COALESCE(pack_cost_usd, 0) = 0 OR COALESCE(items_per_pack, 0) = 0 OR COALESCE(pack_netto_kg, 0) = 0)", "SELECT concat_ws(' ', brand, name, unit) AS label FROM products WHERE active AND COALESCE(family, '') <> 'Merch' AND landing_source IS DISTINCT FROM 'calculated' AND landing_workbook_amd > 0 AND (COALESCE(pack_cost_usd, 0) = 0 OR COALESCE(items_per_pack, 0) = 0 OR COALESCE(pack_netto_kg, 0) = 0) ORDER BY brand, name LIMIT 5"),
+    check("landing_no_pack_data", "fix", `SELECT count(*)::int AS n FROM products WHERE active AND ${NOT_MERCH_SQL} AND landing_source IS DISTINCT FROM 'calculated' AND landing_workbook_amd > 0 AND (COALESCE(pack_cost_usd, 0) = 0 OR COALESCE(items_per_pack, 0) = 0 OR COALESCE(pack_netto_kg, 0) = 0)`, `SELECT concat_ws(' ', brand, name, unit) AS label FROM products WHERE active AND ${NOT_MERCH_SQL} AND landing_source IS DISTINCT FROM 'calculated' AND landing_workbook_amd > 0 AND (COALESCE(pack_cost_usd, 0) = 0 OR COALESCE(items_per_pack, 0) = 0 OR COALESCE(pack_netto_kg, 0) = 0) ORDER BY brand, name LIMIT 5`),
     check("landing_pack_outlier", "fix", "SELECT count(*)::int AS n FROM products WHERE active AND landing_source = 'workbook' AND pack_cost_usd > 0 AND items_per_pack > 0 AND pack_netto_kg > 0 AND size_l > 0", "SELECT concat_ws(' ', brand, name, unit) AS label FROM products WHERE active AND landing_source = 'workbook' AND pack_cost_usd > 0 AND items_per_pack > 0 AND pack_netto_kg > 0 AND size_l > 0 ORDER BY brand, name LIMIT 5"),
-    check("products_no_price", "fix", "SELECT count(*)::int AS n FROM products WHERE active AND COALESCE(family, '') <> 'Merch' AND COALESCE(silver_price_amd, 0) = 0 AND COALESCE(bronze_price_amd, 0) = 0", "SELECT name AS label FROM products WHERE active AND COALESCE(family, '') <> 'Merch' AND COALESCE(silver_price_amd, 0) = 0 AND COALESCE(bronze_price_amd, 0) = 0 ORDER BY name LIMIT 5"),
+    check("products_no_price", "fix", `SELECT count(*)::int AS n FROM products WHERE active AND ${NOT_MERCH_SQL} AND COALESCE(silver_price_amd, 0) = 0 AND COALESCE(bronze_price_amd, 0) = 0`, `SELECT name AS label FROM products WHERE active AND ${NOT_MERCH_SQL} AND COALESCE(silver_price_amd, 0) = 0 AND COALESCE(bronze_price_amd, 0) = 0 ORDER BY name LIMIT 5`),
     check("products_test_active", "fix", "SELECT count(*)::int AS n FROM products WHERE active AND (name ILIKE 'test%' OR brand ILIKE 'test%')", "SELECT name AS label FROM products WHERE active AND (name ILIKE 'test%' OR brand ILIKE 'test%') LIMIT 5"),
   ]);
   const excel = await excelStatus(db);

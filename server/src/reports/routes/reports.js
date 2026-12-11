@@ -11,6 +11,7 @@ import { liveDebtMap } from "../../money/liveDebt.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { periodTimestampCondition, periodDateCondition, PERIOD_KEYS } from "../../utils/periodWindows.js";
 import { CASH_IN_HAND_SQL } from "../../money/cashCustody.js";
+import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
 
 export const reportsRouter = Router();
 
@@ -837,21 +838,25 @@ reportsRouter.get("/brand-volume", requireReportAccess("brand_volume"), async (r
   }
   const where = `WHERE ${conditions.join(" AND ") || "TRUE"}`;
 
+  // "Castrol" and "CASTROL" are one brand (owner, 2026-12-11): one row per channel and brand, written the way most rows write it
   const { rows } = await pool.query(
-    `SELECT p.channel_code, sc.name AS channel_name, p.brand, p.liters
-     FROM perf_actuals_brand_monthly p
-     LEFT JOIN sales_channels sc ON sc.code = p.channel_code
-     ${where}
-     ORDER BY p.liters DESC`,
+    `WITH f AS (SELECT p.* FROM perf_actuals_brand_monthly p ${where}),
+          bc AS (SELECT ${NAME_KEY_SQL("brand")} AS k, ${NAME_DISPLAY_SQL("brand")} AS shown FROM f GROUP BY 1)
+     SELECT f.channel_code, sc.name AS channel_name, bc.shown AS brand, sum(f.liters) AS liters
+     FROM f
+     JOIN bc ON bc.k = ${NAME_KEY_SQL("f.brand")}
+     LEFT JOIN sales_channels sc ON sc.code = f.channel_code
+     GROUP BY f.channel_code, sc.name, bc.shown
+     ORDER BY liters DESC`,
     params
   );
 
   const byBrandWhere = where.replace(/p\./g, "");
   const { rows: byBrand } = await pool.query(
-    `SELECT brand, COALESCE(sum(liters), 0) AS total_liters
+    `SELECT ${NAME_DISPLAY_SQL("brand")} AS brand, COALESCE(sum(liters), 0) AS total_liters
      FROM perf_actuals_brand_monthly
      ${byBrandWhere}
-     GROUP BY brand
+     GROUP BY ${NAME_KEY_SQL("brand")}
      ORDER BY total_liters DESC`,
     params
   );
