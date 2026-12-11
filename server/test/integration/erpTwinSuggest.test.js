@@ -81,6 +81,20 @@ test("this order matches X and Y, Y also matches another order: X is not suggest
   }
 });
 
+test("the suggested twin stays in the list of 20 though 20 older same-total orders come before it (Codex review of #774)", async () => {
+  // 20 free Excel orders of 12,000 (the app order's exact total), dated 20-29 days back: matches, outside the window
+  const vals = Array.from({ length: 20 }, (_, i) => `('${ERP}', 'X-OLD${i}', CURRENT_DATE - ${20 + (i % 10)}, 12000)`).join(", ");
+  await pool.query(`INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd) VALUES ${vals}`);
+  try {
+    const r = await apiRequest(`/api/orders/${order}/erp-candidates`, { cookie });
+    assert.equal(r.data.length, 20);
+    assert.equal(r.data[0].erp_order_id, "X-TWIN");
+    assert.equal(r.data[0].suggest, true);
+  } finally {
+    await pool.query("DELETE FROM erp_order_lines WHERE order_id LIKE 'X-OLD%'");
+  }
+});
+
 test("linking the twin records the order", async () => {
   const linked = await apiRequest(`/api/orders/${order}/link-erp`, { method: "POST", cookie, body: { erp_order_id: "X-TWIN" } });
   assert.equal(linked.status, 200, JSON.stringify(linked.data));

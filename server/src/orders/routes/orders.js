@@ -1702,7 +1702,7 @@ ordersRouter.get("/:id/erp-candidates", async (req, res) => {
   const own = out.filter((c) => c.matches && c.in_window);
   for (const c of out) c.suggest = own.length === 1 && own[0] === c && !c.ambiguous;
   // the twins first (same total or same products), then the closest totals as before; the 20 nearest are listed
-  out.sort((a, b) => Number(b.matches) - Number(a.matches));
+  out.sort((a, b) => Number(b.suggest) - Number(a.suggest) || Number(b.matches) - Number(a.matches)); // the suggested one never falls past the 20
   res.json(out.slice(0, 20));
 });
 
