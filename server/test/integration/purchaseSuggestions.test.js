@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createProduct, createCustomer, loginAs, apiRequest } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
+import { setPresenceClock, HERE_MS } from "../../src/products/draftPresence.js";
 
 const stamp = Date.now();
 const erpIds = [];
@@ -412,4 +413,42 @@ test("shared drafts: many changes at the same moment all land (no lost update)",
   assert.deepEqual(after.lines.map((l) => l.qty).sort((x, y) => x - y), [10, 20, 30, 40, 50, 60]);
   assert.equal(after.version, 7);
   await apiRequest(`${url}/${id}`, { method: "DELETE", cookie: cookies.admin });
+});
+
+test("shared drafts: who else is in the draft now -- the others only, gone after a while, not for a rep, not after delete", async () => {
+  const supplier = `ITEST-PS Here ${stamp}`;
+  const p = await createProduct({ name: `ITEST-PS Here A ${stamp}` });
+  const url = "/api/purchases/suggestion-drafts";
+  let now = Date.now();
+  setPresenceClock(() => now);
+  try {
+    const made = await apiRequest(url, { method: "POST", cookie: cookies.ceo, body: { supplier, lines: [{ product_id: p.id, qty: 60 }] } });
+    const id = made.data.id;
+    const ceoName = (await pool.query("SELECT u.id, u.name FROM users u WHERE u.id = $1", [made.data.updated_by])).rows[0];
+    // the CEO opens it: nobody else is there
+    const first = await apiRequest(`${url}/${id}`, { cookie: cookies.ceo });
+    assert.deepEqual(first.data.here, []);
+    // the sales director opens it (an unchanged answer carries it too): sees the CEO, never themself
+    now += 5000;
+    const sd = await apiRequest(`${url}/${id}?since=1`, { cookie: cookies.sales_director });
+    assert.equal(sd.data.unchanged, true);
+    assert.deepEqual(sd.data.here, [{ id: ceoName.id, name: ceoName.name }]);
+    // the CEO's next round (or a change) sees the sales director
+    const ceoBack = await apiRequest(`${url}/${id}/lines`, { method: "PATCH", cookie: cookies.ceo, body: { changes: [{ product_id: p.id, qty: 80 }] } });
+    assert.equal(ceoBack.status, 200);
+    assert.equal(ceoBack.data.here.length, 1);
+    assert.notEqual(ceoBack.data.here[0].id, ceoName.id, "never me");
+    // a rep is refused and leaves no trace
+    assert.equal((await apiRequest(`${url}/${id}?since=1`, { cookie: cookies.sales_manager })).status, 403);
+    // the CEO closed the screen: the sales director still sees them for a while, then not
+    now += HERE_MS - 6000;
+    assert.equal((await apiRequest(`${url}/${id}?since=2`, { cookie: cookies.sales_director })).data.here.length, 1);
+    now += 7000;
+    assert.deepEqual((await apiRequest(`${url}/${id}?since=2`, { cookie: cookies.sales_director })).data.here, []);
+    // a draft that is gone: 404, nobody "here"
+    assert.equal((await apiRequest(`${url}/${id}`, { method: "DELETE", cookie: cookies.ceo })).status, 204);
+    assert.equal((await apiRequest(`${url}/${id}?since=2`, { cookie: cookies.sales_director })).status, 404);
+  } finally {
+    setPresenceClock(null);
+  }
 });

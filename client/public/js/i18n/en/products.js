@@ -343,6 +343,7 @@ export const enProducts = {
     ps_draft_use_existing: "This supplier already has a shared draft. Tap Continue to open it; your changes then save into it.",
     ps_draft_kept: "The purchase is saved. The other person changed this draft meanwhile, so it is kept: check their changes (Changes).",
     ps_live_gone: "This draft was deleted or made into a purchase by someone else. Your quantities stay on the screen.",
+    ps_live_here: "Here now: {names}",
     ps_live_changes: "Changes",
     ps_draft_continue: "Continue",
     ps_draft_exists: "Draft: {who}, {date}",

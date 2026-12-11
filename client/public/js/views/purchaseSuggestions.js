@@ -677,6 +677,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       const who = dr.updated_by_name ? `${dr.updated_by_name}, ${clock(dr.updated_at)}` : clock(dr.updated_at);
       return `<span class="ps-live-dot ps-live-${lv.state}" aria-hidden="true"></span>
         <span class="ps-live-text"><strong>${escapeHtml(t("ps_live_on"))}</strong> · <span data-live-state>${escapeHtml(t(`ps_live_${lv.state}`))}</span>${who ? ` · <span class="muted">${escapeHtml(who)}</span>` : ""}</span>
+        ${hereHtml(lv.sync.here)}
         <button type="button" class="btn btn-sm" data-draft-changes="${dr.id}">${escapeHtml(t("ps_live_changes"))}</button>`;
     }
     const dr = drafts.find((x) => keyOf(x.supplier) === keyOf(g));
@@ -684,12 +685,27 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     return `<span class="ps-live-text muted">${escapeHtml(t("ps_draft_exists").replace("{who}", () => dr.updated_by_name || dr.saved_by || "—").replace("{date}", clock(dr.updated_at)))}</span>
       <button type="button" class="btn btn-sm btn-primary" data-draft-open="${dr.id}">${escapeHtml(t("ps_draft_continue"))}</button>`;
   }
+  // who else has this draft open now (owner 2026-12-11): "Here now: Anna, Narek"; nothing when alone
+  function hereHtml(list) {
+    const names = (list ?? []).map((p) => p.name || "—");
+    if (!names.length) return "";
+    return `<span class="ps-live-here" data-live-here><span class="ps-live-here-dot" aria-hidden="true"></span>${escapeHtml(t("ps_live_here").replace("{names}", () => names.join(", ")))}</span>`;
+  }
   function paintLive(g) {
     const el = [...body.querySelectorAll("[data-live]")].find((x) => x.dataset.live === g);
     if (!el) return;
     const html = liveHtml(g);
     el.innerHTML = html;
     el.hidden = !html;
+  }
+  // only the "Here now" line is redrawn (a focused Changes button keeps its focus: review 2026-12-11)
+  function paintHere(g) {
+    const el = [...body.querySelectorAll("[data-live]")].find((x) => x.dataset.live === g);
+    const lv = liveOf(g);
+    if (!el || !lv) return;
+    el.querySelector("[data-live-here]")?.remove();
+    const html = hereHtml(lv.sync.here);
+    if (html) el.insertAdjacentHTML("afterbegin", html);
   }
   /** Opens a draft live on its supplier's card (stops an earlier one of that card). */
   function startLive(group, draft) {
@@ -700,6 +716,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       draft,
       total: () => orderUsd(group),
       alive: () => body.isConnected,
+      onHere: () => paintHere(group),
       onState: (st) => {
         if (st === "gone") {
           // deleted or made into a purchase by the other person: the quantities stay on the screen, only the sharing ends
@@ -1116,7 +1133,8 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
           render();
           return;
         }
-        d = cached;
+        // no signal: the copy from the list, without its old "who is here" (not known now: review 2026-12-11)
+        d = cached && { ...cached, here: [] };
       }
       if (!d) return;
       drafts = drafts.map((x) => (x.id === d.id ? d : x));

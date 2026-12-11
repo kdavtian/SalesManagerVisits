@@ -249,6 +249,11 @@ export async function changeLines(id, { changes, totalUsd }, userId, db = pool) 
   return found ? getDraft(id, {}, db) : null;
 }
 
+/** A person's name as the drafts show it (who has a draft open now: products/draftPresence.js). */
+export async function userName(userId, db = pool) {
+  return (await db.query("SELECT name FROM users WHERE id = $1", [userId])).rows[0]?.name ?? "";
+}
+
 /** The history of a draft, newest first: [{ id, product_id, product_name, unit, field, old_value, new_value, user_id, user_name, created_at }]. */
 export async function listChanges(id, { limit = 200 } = {}, db = pool) {
   const { rows } = await db.query(
