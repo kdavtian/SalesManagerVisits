@@ -46,6 +46,8 @@ export const PRODUCT_FIELDS_FOR_ALL = [
 // erp_*_price_amd (migration 247): Excel's own base / tier prices beside the app's ("Tier prices from Excel"), management only like Gold
 export const PRODUCT_COST_FIELDS = [
   "gold_price_amd", "landing_cost_amd", "net_cost_amd", "pack_cost_usd", "landing_workbook_amd", "landing_source", "supplier_id",
+  // who we last chose to buy it from on a new purchase (+ Product): who we buy from is hidden like supplier_id
+  "purchase_supplier", "purchase_supplier_at",
   "erp_unit_price_amd", "erp_bronze_price_amd", "erp_silver_price_amd", "erp_gold_price_amd",
 ];
 const ALLOWED_FOR_ALL = new Set(PRODUCT_FIELDS_FOR_ALL);

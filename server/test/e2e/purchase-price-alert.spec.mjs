@@ -1,5 +1,9 @@
 import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 
+// The test reloads the app twice right after its first start: on Safari's engine the service worker was still installing then, and its
+// "update ready" screen covered the Apply button (flaky on iPhone since the test was added). The worker is not what this test checks.
+test.use({ serviceWorkers: "block" });
+
 // Owner, 2026-12-10: "alert all changes, both up and down". A new purchase invoice with another USD price per piece than the last one paid
 // marks the invoice and adds a "Price changes" button to Purchases; a card shows old -> new price, landing cost, Silver margin before /
 // after and the Silver price that keeps the old margin, applied with two taps (a price-list change never on a stray tap).
