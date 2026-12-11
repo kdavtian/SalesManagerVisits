@@ -2715,6 +2715,9 @@ label.checkbox-row input[type="checkbox"] {
   .sheet-grab.sheet-grab-auto { display: none; }
 }
 .sheet-actions:not(:has(*)) { display: none; }
+/* the order edit / correction sheet's Cancel + "Պահպանել փոփոխությունները" (owner, 2026-12-11: the long main label ran out of both
+   sides of a half-width button): each button starts from its own label's width, so the main one gets the room it needs */
+.edit-sheet-footer .sheet-actions .btn { flex: 1 1 auto; }
 .sheet-pinned-x { position: relative; }
 .sheet-close-x.sheet-close-x-pin { position: absolute; top: 16px; right: 16px; float: none; margin: 0; }
 .sheet-pinned-x h2, .sheet-pinned-x .sheet-head { padding-right: 52px; }
@@ -8745,7 +8748,7 @@ button.pd-stock-line { cursor: pointer; }
   text-align: left;
   cursor: pointer;
 }
-.sp-flag { margin-right: 4px; font-size: 11px; }
+.sp-flag { margin-right: 4px; font-size: 11px; white-space: normal; }
 .sp-history-list, .sp-review-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
 .sp-history-item, .sp-review-item { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.2)); }
 .sp-history-item:last-child, .sp-review-item:last-child { border-bottom: 0; }
@@ -8762,9 +8765,13 @@ button.pd-stock-line { cursor: pointer; }
 }
 .sp-side {
   flex: 0 0 auto;
+  max-width: 10rem;
 }
+/* input + its difference chip on one line, the "below cost" badge under them (owner, 2026-12-11: in one line they took ~310 px and left
+   the product name a 25 px column, broken mid-word, with the yellow flag running over the price) */
 .sp-field {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
@@ -8776,6 +8783,11 @@ button.pd-stock-line { cursor: pointer; }
 .sp-chip-slot {
   min-width: 56px;
   text-align: right;
+}
+/* 320 px phone: a narrower price box leaves the product name about half the row */
+@media (max-width: 360px) {
+  .sp-side { max-width: 7.5rem; }
+  .sp-input { width: 6rem; }
 }
 .sp-lists {
   font-size: 0.74rem;
@@ -8829,7 +8841,7 @@ button.pd-stock-line { cursor: pointer; }
 
 /* ===== Operations control ===== */
 .quick-action-icon-ops { background: color-mix(in srgb, var(--success) 55%, var(--accent) 45%); color: #ffffff; }
-.sp-below { margin-left: 6px; font-size: 11px; }
+.sp-below { margin-left: 6px; font-size: 11px; white-space: normal; text-align: right; }
 .ops-view .ops-card { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 .ops-decision { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 52px; padding: 10px 12px; border: 1px solid var(--control-border); border-radius: var(--radius); background: var(--bg-card); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .ops-decision.is-on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg-card)); }
@@ -9178,7 +9190,8 @@ html[data-text-size="xlarge"] { font-size: 130%; }
 /* Edit order: picking products gives the sheet itself a definite height (Safari collapsed the list to nothing when
    the height was only on the inner box), and the terms block steps aside while the product list is open. */
 .sheet.sheet-adding { height: 92vh; height: 92dvh; max-height: 95vh; max-height: 95dvh; }
-.edit-sheet.adding .edit-terms { display: none; }
+.edit-sheet.adding .edit-terms,
+.edit-sheet.adding .oc-correct-reason { display: none; }
 .edit-sheet.adding .edit-sheet-scroll { min-height: 40vh; }
 .edit-terms { margin: 12px 0 4px; }
 .order-terms-line { margin: 6px 0; }
@@ -10271,6 +10284,8 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
 .order-correction-reason { margin: 4px 0 0; font-size: 0.9rem; overflow-wrap: anywhere; }
 .order-correction-total { margin: 2px 0 0; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
 .oc-correct-note { margin: 0 0 8px; font-size: 0.85rem; }
+/* the pinned X sits over the top-right corner: the note under the title keeps clear of it like the title does (owner, 2026-12-11) */
+.sheet-pinned-x .oc-correct-note { padding-right: 52px; }
 .oc-correct-reason { display: block; margin: 6px 0; font-size: 0.85rem; }
 .oc-correct-reason textarea { width: 100%; margin-top: 4px; font: inherit; }
 .blank-actions:has(#blank-sign-btn[hidden]) { grid-template-columns: 1fr; }
