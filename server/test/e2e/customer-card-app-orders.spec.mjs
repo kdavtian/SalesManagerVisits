@@ -23,6 +23,8 @@ test("an app order not in the Excel yet shows on the card's tiles and in its ord
   await expect(sales).toContainText("480,000", { timeout: 15000 });
   await expect(sales.locator(".detail-stat-sublabel")).toContainText("480,000");
   await expect(page.locator('[data-stat="last-order"] .detail-stat-sublabel')).toBeVisible();
+  // not in the Excel at all: no debt figure, never a false "0" (review of #773)
+  await expect(page.locator('[data-stat="debt"] .detail-stat-value')).toHaveText("—");
 
   // the orders sheet lists it on top
   await sales.click();

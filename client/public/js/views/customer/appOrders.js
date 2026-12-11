@@ -19,7 +19,11 @@ export function mountAppOrders(appEl, customerId, { navigate, onChanged, detache
     .listOrders({ customer_id: customerId }, { fresh: true })
     .then(async (r) => {
       const open = appOrdersNotInExcel(r.rows);
-      if (!open.length || (!appEl.isConnected && !detached)) return;
+      if (!appEl.isConnected && !detached) return;
+      if (!open.length) {
+        appEl.innerHTML = ""; // a repaint after the last one was linked or cancelled
+        return;
+      }
       // loaded only when there is an app order to show: the customer card does not pay for the order sheet's code up front
       const { orderStatusMeta, openOrderDetailSheet } = await import("../../orderDetailSheet.js");
       // release 3c: a delivered app order is Paid / Partly paid / Unpaid by the live debt (the oldest orders are paid first)

@@ -148,7 +148,8 @@ export async function openOrdersSheet(customer, { navigate } = {}) {
   // the app's orders the Excel does not have yet, on top (owner, 2026-12-11): one element, filled once and put back after every repaint
   const appEl = document.createElement("div");
   appEl.className = "orders-sheet-app";
-  mountAppOrders(appEl, customer.id, { navigate, detached: true });
+  const mountApp = () => mountAppOrders(appEl, customer.id, { navigate, detached: true, onChanged: mountApp }); // a status change repaints it
+  mountApp();
 
   let shown = FIRST_ROWS;
   let lastJson = "";

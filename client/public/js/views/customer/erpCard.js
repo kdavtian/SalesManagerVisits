@@ -162,7 +162,8 @@ export function renderErpOrdersOnlyCard(customer, erpOrders) {
     salesThisMonth: salesThisMonth + app.salesThisMonth,
     salesSub: app.salesSub,
     lastOrderSub: app.lastOrderSub,
-    debtText: formatAmd(0),
+    // a customer not in the Excel at all (shown here only for its app orders) has no debt figure to give: "—", never a false "0"
+    debtText: customer.erp_customer_id ? formatAmd(0) : "—",
     debtDanger: false,
     debtSub: returnCreditText(customer),
     lastOrderDate,
