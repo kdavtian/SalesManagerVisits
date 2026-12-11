@@ -5,6 +5,8 @@
 // coerced/defaulted, what gets silently dropped -- is unit-testable
 // without a database.
 
+import { canonicalSpelling, nameKey } from "../shared/nameKey.js";
+
 export function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -327,20 +329,26 @@ export function transformErpProducts(products) {
   };
 }
 
-// channel_code, month, and brand are all required.
+// channel_code, month, and brand are all required. "Castrol" and "CASTROL" of one channel and month are one row with the liters summed
+// (owner, 2026-12-11): two spellings in one batch made the insert's ON CONFLICT fail ("cannot affect row a second time") and the whole
+// sync roll back. The brand is written the way most rows of the batch write it.
 export function transformErpBrandVolume(brandVolume) {
-  const volChannelCodes = [];
-  const volMonths = [];
-  const volBrands = [];
-  const volLiters = [];
-
-  for (const v of isPlainArray(brandVolume)) {
-    if (!isPlainObject(v) || !v.channel_code || !v.month || !v.brand) continue;
-    volChannelCodes.push(String(v.channel_code));
-    volMonths.push(v.month);
-    volBrands.push(String(v.brand));
-    volLiters.push(Number.isFinite(v.liters) ? v.liters : 0);
+  const rows = isPlainArray(brandVolume).filter((v) => isPlainObject(v) && v.channel_code && v.month && v.brand);
+  const shown = canonicalSpelling(rows.map((v) => v.brand));
+  const byKey = new Map();
+  for (const v of rows) {
+    const key = JSON.stringify([String(v.channel_code), v.month, nameKey(v.brand)]);
+    const liters = Number.isFinite(v.liters) ? v.liters : 0;
+    const hit = byKey.get(key);
+    if (hit) hit.liters += liters;
+    else byKey.set(key, { channel: String(v.channel_code), month: v.month, brand: shown.get(nameKey(v.brand)) ?? String(v.brand), liters });
   }
 
-  return { volChannelCodes, volMonths, volBrands, volLiters };
+  const all = [...byKey.values()];
+  return {
+    volChannelCodes: all.map((r) => r.channel),
+    volMonths: all.map((r) => r.month),
+    volBrands: all.map((r) => r.brand),
+    volLiters: all.map((r) => r.liters),
+  };
 }

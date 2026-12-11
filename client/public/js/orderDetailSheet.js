@@ -26,6 +26,7 @@ import { returnSummaryHtml, resolutionText } from "./orderReturnSummary.js";
 import { openAccountingDocSheet, accountingDocShort, accountingStatusLabel, ACCOUNTING_STATUS_BADGE } from "./accountingDocSheet.js";
 import { installInlineClearButton } from "./searchBar.js";
 import { notInExcelBadgeHtml, vaghinakCheckedBadgeHtml, isDone } from "./orderFlags.js";
+import { canonicalSpelling, sameName } from "./shared/nameKey.js";
 export { notInExcelBadgeHtml, vaghinakCheckedBadgeHtml };
 
 // v3 5-state machine (see migrations/051_warehouse_delivery_v3.sql):
@@ -1105,7 +1106,7 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
       }
       // Every product of the chosen brand (or all), not a truncated top-30;
       // rows use content-visibility so a long list still scrolls smoothly.
-      const pool = activeBrand ? (productCatalog || []).filter((p) => (p.brand || "") === activeBrand) : productCatalog || [];
+      const pool = activeBrand ? (productCatalog || []).filter((p) => sameName(p.brand, activeBrand)) : productCatalog || [];
       const matches = sortProducts(searchProducts(pool, addProductQuery));
       const qtyInOrder = new Map(lines.map((l) => [l.product_id, l.quantity]));
       resultsEl.innerHTML =
@@ -1126,7 +1127,8 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
     }
 
     function renderBrandChips() {
-      const brands = [...new Set((productCatalog || []).map((p) => p.brand || "").filter(Boolean))];
+      // one chip per brand: "Castrol" and "CASTROL" are one (owner, 2026-12-11)
+      const brands = [...canonicalSpelling((productCatalog || []).map((p) => p.brand)).values()];
       brandChipsEl.innerHTML = [null, ...brands]
         .map((b) => `<button type="button" class="edit-brand-chip" data-brand="${b == null ? "" : escapeHtml(b)}" aria-pressed="${b === activeBrand}">${b == null ? t("all_brands") : escapeHtml(b)}</button>`)
         .join("");

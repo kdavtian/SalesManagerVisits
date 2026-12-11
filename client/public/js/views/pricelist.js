@@ -9,6 +9,7 @@ import { compareProducts, sortedBrands } from "../productSort.js";
 import { NO_GROUP_KEY, openTriStateTreeSheet } from "../regionTree.js";
 import { searchProducts } from "../productSearch.js";
 import { SEARCH_ICONS, addClasses, ensureSelectedCheck, installClearButton, setClass, syncDropdownButton } from "../searchBar.js";
+import { canonicalSpelling, nameKey, sameName } from "../shared/nameKey.js";
 
 // Brand -> Category (family) -> Product, for the pricelist's own filter
 // sheet (Brand>Category>product per the tree-picker's generic {key, name,
@@ -16,16 +17,18 @@ import { SEARCH_ICONS, addClasses, ensureSelectedCheck, installClearButton, setC
 // Brand order follows the same priority list every other product screen
 // uses (productSort.js); a product missing a brand/category falls into a
 // trailing "unbranded"/"uncategorized" bucket rather than being dropped.
+// Brands and categories without case or extra spaces: "Castrol" and "CASTROL" are one branch (owner, 2026-12-11).
 function buildProductTree(products) {
-  const brandKeys = [...sortedBrands(products), ...(products.some((p) => !p.brand) ? [NO_GROUP_KEY] : [])];
+  const brandKeys = [...sortedBrands(products), ...(products.some((p) => !nameKey(p.brand)) ? [NO_GROUP_KEY] : [])];
+  const familyName = canonicalSpelling(products.map((p) => p.family));
 
   return brandKeys.map((brandKey, i) => {
-    const brandProducts = products.filter((p) => (p.brand || NO_GROUP_KEY) === brandKey);
+    const brandProducts = products.filter((p) => (brandKey === NO_GROUP_KEY ? !nameKey(p.brand) : sameName(p.brand, brandKey)));
     const key = `b${i}`;
     const categoryMap = new Map();
     const categoryOrder = [];
     for (const p of brandProducts) {
-      const cKey = p.family || NO_GROUP_KEY;
+      const cKey = familyName.get(nameKey(p.family)) ?? NO_GROUP_KEY;
       if (!categoryMap.has(cKey)) {
         categoryMap.set(cKey, []);
         categoryOrder.push(cKey);
@@ -491,12 +494,12 @@ export async function renderPricelist(root, navigate) {
       ? visibleBrands
           .map((brand) => {
             const brandProducts = sortProducts(
-              filtered.filter((p) => p.brand === brand),
+              filtered.filter((p) => sameName(p.brand, brand)),
               sortBy,
               sortReversed,
               visibleColumns[0]
             );
-            const collapsed = collapsedBrands.has(brand);
+            const collapsed = collapsedBrands.has(nameKey(brand));
             return `
             <button type="button" class="pricelist-brand-toggle" data-toggle-brand="${escapeHtml(brand)}">
               <span>${escapeHtml(brand)}</span>
@@ -513,7 +516,7 @@ export async function renderPricelist(root, navigate) {
 
     catalogEl.querySelectorAll("[data-toggle-brand]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const brand = btn.dataset.toggleBrand;
+        const brand = nameKey(btn.dataset.toggleBrand); // kept by key: the shown spelling can change with the filter
         if (collapsedBrands.has(brand)) collapsedBrands.delete(brand);
         else collapsedBrands.add(brand);
         paint();

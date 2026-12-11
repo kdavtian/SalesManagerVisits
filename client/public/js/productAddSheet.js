@@ -14,24 +14,14 @@ import { canManageProducts, seesProductCosts } from "./shared/roles.js";
 import { netCost } from "./costModel.js";
 import { activateDialog, bindAmdInput, compressImage, escapeHtml, formatAmd, groupDigits, parseAmd, showToast } from "./util.js";
 import { CATEGORY_LABEL_KEY } from "./productBrowse.js";
+import { displayNames, nameKey } from "./shared/nameKey.js";
 
 // the categories a product can be put in (owner, 2026-11-07); stored as the product's family, as the Excel does
 const PA_CATEGORIES = ["Engine oil", "Transmission", "Brake fluid", "Hydraulic", "Antifreeze", "Grease", "EV fluids", "Merch", "Other"];
 
 // Names compared without case or extra spaces (owner 2026-12-11: "Castrol and CASTROL are the same"): one entry per name, written the way
-// most products write it.
-const nameKey = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
-export function uniqueNames(values) {
-  const byKey = new Map();
-  for (const raw of values) {
-    const v = String(raw ?? "").replace(/\s+/g, " ").trim();
-    if (!v) continue;
-    const spellings = byKey.get(nameKey(v)) ?? new Map();
-    spellings.set(v, (spellings.get(v) ?? 0) + 1);
-    byKey.set(nameKey(v), spellings);
-  }
-  return [...byKey.values()].map((sp) => [...sp.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0]).sort((a, b) => a.localeCompare(b));
-}
+// most products write it (shared/nameKey.js, the same rule every brand list uses).
+export const uniqueNames = displayNames;
 // the families that are categories, not product lines
 const NOT_A_LINE = new Set(["engine oil", "transmission oils", "on"]);
 const NEW = "__new";

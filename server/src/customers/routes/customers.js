@@ -38,6 +38,7 @@ import { normalizeIncomingPlaces, recordPlaceReviews, placeNotice } from "../pla
 import { balanceBeforeVisit } from "../../orders/signedActs.js";
 import { getDocumentTexts, signStatement } from "../../shared/documentTexts.js";
 import { closeFrozenDebtTasks } from "../../money/debtCollectionTasks.js";
+import { canonicalSpelling, displayNames, nameKey } from "../../shared/nameKey.js";
 
 export const customersRouter = Router();
 
@@ -1278,6 +1279,7 @@ customersRouter.get("/:id/erp-orders", async (req, res) => {
   res.json(
     rows.map((r) => {
       const { date_key: date, ...row } = r;
+      row.brands = displayNames(row.brands ?? []); // "Castrol" and "CASTROL" on one order are one brand (owner, 2026-12-11)
       const u = unpaid?.byOrder.get(`${r.order_id}|${date}`);
       return u ? { ...row, unpaid_amd: u.unpaid, due_days: u.due_days } : { ...row, unpaid_amd: 0, due_days: null };
     })
@@ -1539,7 +1541,18 @@ customersRouter.get("/:id/ordered-products", async (req, res) => {
      ORDER BY brand, product_name`,
     [req.params.id, customer.erp_customer_id]
   );
-  res.json(rows);
+  // one entry per product whatever the case or spacing of its brand and name, the brand written the way most lines write it (owner,
+  // 2026-12-11: "Castrol and CASTROL are the same")
+  const shown = canonicalSpelling(rows.map((r) => r.brand));
+  const seen = new Set();
+  const out = [];
+  for (const r of rows) {
+    const key = `${nameKey(r.brand)}|${nameKey(r.product_name)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ brand: r.brand == null ? r.brand : (shown.get(nameKey(r.brand)) ?? r.brand), product_name: r.product_name });
+  }
+  res.json(out);
 });
 
 // Upcoming approved plan dates this customer is on -- for the map pin

@@ -9,6 +9,8 @@
 // are kept apart ("pending"), never added into the sold numbers, so nothing is counted twice.
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { nameKey } from "../shared/nameKey.js";
+import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../products/nameKeySql.js";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_ROWS = 300;
@@ -119,9 +121,14 @@ export function buildFilters(query) {
     params.push(v);
     return `$${params.length}`;
   };
-  for (const [param, col] of [["brands", "brand"], ["families", "family"], ["grades", "grade"], ["channels", "channel"], ["tiers", "tier"]]) {
+  for (const [param, col] of [["grades", "grade"], ["channels", "channel"], ["tiers", "tier"]]) {
     const values = list(query[param]);
     if (values.length) conds.push(`COALESCE(${col}, '—') = ANY(${add(values)}::text[])`);
+  }
+  // brand and product line without case or extra spaces (owner, 2026-12-11): a link saved with "CASTROL" still finds "Castrol"
+  for (const [param, col] of [["brands", "brand"], ["families", "family"]]) {
+    const values = list(query[param]).map(nameKey);
+    if (values.length) conds.push(`${NAME_KEY_SQL(`COALESCE(${col}, '—')`)} = ANY(${add(values)}::text[])`);
   }
   const sizes = list(query.sizes).map(Number).filter((n) => Number.isFinite(n));
   if (sizes.length) conds.push(`size_n = ANY(${add(sizes)}::numeric[])`);
@@ -154,8 +161,9 @@ export function buildFilters(query) {
 // --- group-by expressions -------------------------------------------------------------------------------------
 const GROUP_SQL = {
   product: { key: "product_key", label: "product_label", sub: "MAX(brand)" },
-  family: { key: "COALESCE(family, '—')", label: "COALESCE(family, '—')", sub: "MAX(brand)" },
-  brand: { key: "COALESCE(brand, '—')", label: "COALESCE(brand, '—')", sub: "NULL" },
+  // grouped by the key without case or extra spaces (owner, 2026-12-11), keyed and labelled by one spelling of the group
+  family: { key: "COALESCE(family, '—')", label: "COALESCE(family, '—')", sub: "MAX(brand)", group: NAME_KEY_SQL("COALESCE(family, '—')") },
+  brand: { key: "COALESCE(brand, '—')", label: "COALESCE(brand, '—')", sub: "NULL", group: NAME_KEY_SQL("COALESCE(brand, '—')") },
   grade: { key: "COALESCE(grade, '—')", label: "COALESCE(grade, '—')", sub: "NULL" },
   size: { key: "COALESCE(size_txt, '—')", label: "COALESCE(size_txt || ' L', '—')", sub: "NULL" },
   channel: { key: "COALESCE(channel, '—')", label: "COALESCE(channel, '—')", sub: "NULL" },
@@ -228,7 +236,12 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
            LEFT JOIN products p ON lower(p.erp_product_id) = lower(s.product_id)
           WHERE TRUE ${scope}
        )
-       SELECT j.src, j.d, j.order_key, j.erp_customer_id, j.brand, j.family, j.size_n,
+       , bc AS (SELECT ${NAME_KEY_SQL("brand")} AS k, ${NAME_DISPLAY_SQL("brand")} AS shown FROM products WHERE brand IS NOT NULL GROUP BY 1)
+       , fc AS (SELECT ${NAME_KEY_SQL("family")} AS k, ${NAME_DISPLAY_SQL("family")} AS shown FROM products WHERE family IS NOT NULL GROUP BY 1)
+       -- brand and product line written the way most products of the catalogue write them ("Castrol", "CASTROL", "castrol " -> one;
+       -- owner, 2026-12-11); the small products table, not a second pass over the lines (review 2026-12-11). A name no product has keeps
+       -- its own spelling: the breakdowns and facets below still group it by key.
+       SELECT j.src, j.d, j.order_key, j.erp_customer_id, COALESCE(bc.shown, j.brand) AS brand, COALESCE(fc.shown, j.family) AS family, j.size_n,
               COALESCE(j.erp_customer_id, 'c' || j.c_id::text) AS cust_key,
               COALESCE(NULLIF(trim(j.c_name), ''), j.ecd_name, j.erp_customer_id, '—') AS customer_name,
               COALESCE(j.line_channel, j.assigned_sales_rep, j.sales_channel) AS channel,
@@ -238,7 +251,9 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
               regexp_replace(substring(j.product_name from '(\\d{1,2}\\s*[Ww]\\s*-?\\s*\\d{1,3})'), '\\s*[Ww]\\s*-?\\s*', 'W-') AS grade,
               NULLIF(j.size_n, 0)::float8::text AS size_txt,
               COALESCE(j.qty, 0) * j.size_n AS liters
-         FROM j`,
+         FROM j
+         LEFT JOIN bc ON bc.k = ${NAME_KEY_SQL("j.brand")}
+         LEFT JOIN fc ON fc.k = ${NAME_KEY_SQL("j.family")}`,
       scopeUserId ? [winStart, winEnd, scopeUserId] : [winStart, winEnd]
     );
     await client.query(`CREATE TEMP TABLE vl ON COMMIT DROP AS SELECT * FROM vf ${where}`, filterParams);
@@ -265,12 +280,12 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
     const g = GROUP_SQL[groupBy];
     const order = TIME_GROUPS.has(groupBy) ? "key ASC" : "liters DESC, label ASC";
     const { rows: groupRows } = await client.query(
-      `SELECT ${g.key} AS key, MAX(${g.label}) AS label, ${g.sub} AS sub,
+      `SELECT ${g.group ? `MIN(${g.key})` : g.key} AS key, ${g.group ? "MIN" : "MAX"}(${g.label}) AS label, ${g.sub} AS sub,
               ${aggs(inWin(w))}${w.prev ? `,
               COALESCE(sum(liters) FILTER (WHERE ${inWin(w.prev)}), 0) AS prev_liters` : ""}
          FROM vl
         WHERE src = 'erp' AND d BETWEEN '${w.prev && w.prev.from < w.from ? w.prev.from : w.from}' AND '${w.prev && w.prev.to > w.to ? w.prev.to : w.to}'
-        GROUP BY 1
+        GROUP BY ${g.group ?? 1}
        HAVING COALESCE(sum(liters) FILTER (WHERE ${inWin(w)}), 0) <> 0
         ORDER BY ${order}
         LIMIT ${MAX_ROWS}`
@@ -295,8 +310,8 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
 
     // 4) filter options: what really occurs in the last two years (independent of the current filters).
     const { rows: facetRows } = await client.query(
-      `SELECT 'brand' AS kind, COALESCE(brand, '—') AS key, COALESCE(brand, '—') AS label, NULL AS parent, COALESCE(sum(liters), 0) AS liters FROM vf WHERE src = 'erp' GROUP BY 2, 3
-       UNION ALL SELECT 'family', COALESCE(family, '—'), COALESCE(family, '—'), MAX(brand), COALESCE(sum(liters), 0) FROM vf WHERE src = 'erp' GROUP BY 2, 3
+      `SELECT 'brand' AS kind, MIN(COALESCE(brand, '—')) AS key, MIN(COALESCE(brand, '—')) AS label, NULL AS parent, COALESCE(sum(liters), 0) AS liters FROM vf WHERE src = 'erp' GROUP BY ${GROUP_SQL.brand.group}
+       UNION ALL SELECT 'family', MIN(COALESCE(family, '—')), MIN(COALESCE(family, '—')), MAX(brand), COALESCE(sum(liters), 0) FROM vf WHERE src = 'erp' GROUP BY ${GROUP_SQL.family.group}
        UNION ALL SELECT 'grade', COALESCE(grade, '—'), COALESCE(grade, '—'), NULL, COALESCE(sum(liters), 0) FROM vf WHERE src = 'erp' GROUP BY 2, 3
        UNION ALL SELECT 'size', size_txt, size_txt || ' L', NULL, COALESCE(sum(liters), 0) FROM vf WHERE src = 'erp' AND size_n > 0 GROUP BY 2, 3
        UNION ALL SELECT 'channel', COALESCE(channel, '—'), COALESCE(channel, '—'), NULL, COALESCE(sum(liters), 0) FROM vf WHERE src = 'erp' GROUP BY 2, 3

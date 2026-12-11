@@ -18,6 +18,7 @@ import { purchaseLine } from "../../products/purchaseSuggestion.js";
 import { computeDemandForecast } from "../../products/demandModel.js";
 import { getDemandSettings } from "../../products/demandSettings.js";
 import { loadDemandInputs } from "../../products/demandInputs.js";
+import { NAME_DISPLAY_SQL, NAME_EQ_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { displayNetCost } from "../discountPolicy.js";
 import { getAppOrderSettings } from "../appOrders.js";
@@ -61,10 +62,11 @@ warehouseRouter.get("/home", async (req, res) => {
     // and is not in the Excel yet, plus returns and purchases back on the shelf) -- the raw Excel number still counted goods already gone
     pool.query(
       `SELECT x.product_name, x.brand, x.need, x.have, x.orders FROM (
-         SELECT oi.product_name, oi.brand, SUM(oi.quantity)::int AS need, ${APP_STOCK_SQL}::int AS have, COUNT(DISTINCT oi.order_id)::int AS orders
+         SELECT oi.product_name, ${NAME_DISPLAY_SQL("oi.brand")} AS brand, SUM(oi.quantity)::int AS need, ${APP_STOCK_SQL}::int AS have, COUNT(DISTINCT oi.order_id)::int AS orders
          FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN products p ON p.id = oi.product_id
          WHERE o.status = 'confirmed' AND o.cancelled_at IS NULL AND p.stock_qty IS NOT NULL
-         GROUP BY p.id, oi.product_name, oi.brand) x
+         -- "Castrol" and "CASTROL" on two lines of one product are one row (owner, 2026-12-11)
+         GROUP BY p.id, oi.product_name, ${NAME_KEY_SQL("oi.brand")}) x
        WHERE x.need > x.have
        ORDER BY x.need - x.have DESC`
     ),
@@ -101,7 +103,7 @@ warehouseRouter.get("/home", async (req, res) => {
 // right now", not one order at a time.
 warehouseRouter.get("/pick-list", async (req, res) => {
   const { rows } = await pool.query(
-    `SELECT oi.product_id, oi.product_name, oi.brand, pr.unit AS size, pr.family,
+    `SELECT oi.product_id, oi.product_name, ${NAME_DISPLAY_SQL("oi.brand")} AS brand, pr.unit AS size, pr.family,
             SUM(oi.quantity)::int AS total_quantity,
             COUNT(DISTINCT oi.order_id)::int AS order_count,
             -- on the shelf now (appStock.js APP_STOCK_SQL), not the raw Excel number: what the WM can actually pick
@@ -110,8 +112,9 @@ warehouseRouter.get("/pick-list", async (req, res) => {
      JOIN orders o ON o.id = oi.order_id
      LEFT JOIN products pr ON pr.id = oi.product_id
      WHERE o.status = 'confirmed' AND o.cancelled_at IS NULL
-     GROUP BY oi.product_id, oi.product_name, oi.brand, pr.unit, pr.family
-     ORDER BY oi.brand NULLS LAST, oi.product_name`
+     -- brand without case or extra spaces (owner, 2026-12-11): one pick row per product, not one per spelling of its brand
+     GROUP BY oi.product_id, oi.product_name, ${NAME_KEY_SQL("oi.brand")}, pr.unit, pr.family
+     ORDER BY 3 NULLS LAST, oi.product_name`
   );
   res.json(rows);
 });
@@ -189,7 +192,8 @@ warehouseRouter.get("/inventory", async (req, res) => {
   }
   if (brand) {
     params.push(brand);
-    conditions.push(`p.brand = $${params.length}`);
+    // "CASTROL" finds the "Castrol" products too (owner, 2026-12-11)
+    conditions.push(NAME_EQ_SQL("p.brand", `$${params.length}`));
   }
   if (size) {
     // Matched case/whitespace-insensitively, not by exact string: the
@@ -350,7 +354,9 @@ warehouseRouter.get("/reorder-suggestions", async (req, res) => {
 // filter's own option lists don't shrink as a search narrows the results.
 warehouseRouter.get("/inventory/brands", async (req, res) => {
   const { rows } = await pool.query(
-    "SELECT DISTINCT brand FROM products WHERE active AND brand IS NOT NULL ORDER BY brand"
+    // one option per brand whatever its case or spacing, shown the way most products write it (owner, 2026-12-11)
+    `SELECT ${NAME_DISPLAY_SQL("brand")} AS brand FROM products WHERE active AND brand IS NOT NULL
+     GROUP BY ${NAME_KEY_SQL("brand")} ORDER BY 1`
   );
   res.json(rows.map((r) => r.brand));
 });

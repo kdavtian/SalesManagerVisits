@@ -19,6 +19,7 @@ import { NON_ENGINE_CATEGORIES, CATEGORY_LABEL_KEY, productCategory, isAvailable
 import { promoTagHtml } from "../promoTag.js";
 import { installInlineClearButton } from "../searchBar.js";
 import { textMatches } from "../shared/searchKey.js";
+import { canonicalSpelling, nameKey, sameName } from "../shared/nameKey.js";
 
 // Reps often open "Create order" several times a visit (once per checkin);
 // the catalog rarely changes minute to minute, so this reads from the
@@ -375,14 +376,16 @@ export async function renderOrderCreate(root, navigate, customerId, checkinId, o
   // Merch (Castrol Stend and other give-aways) is its own chip at the end, not part of the Castrol brand.
   const MERCH = "__merch__";
   const isMerch = (p) => productCategory(p) === "Merch";
+  // one chip per brand: "Castrol" and "CASTROL" are one brand, its chip lists both (owner, 2026-12-11)
   const brands = sortedBrands(products.filter((p) => !isMerch(p)));
+  const brandName = canonicalSpelling(products.filter((p) => !isMerch(p)).map((p) => p.brand));
   const chipKeys = products.some(isMerch) ? [...brands, MERCH] : brands;
-  const chipProducts = (key) => products.filter((p) => (key === MERCH ? isMerch(p) : p.brand === key && !isMerch(p)));
+  const chipProducts = (key) => products.filter((p) => (key === MERCH ? isMerch(p) : sameName(p.brand, key) && !isMerch(p)));
   function cartCountForChip(key) {
     let n = 0;
     for (const id of cart.keys()) {
       const p = catalogById.get(id);
-      if (p && (key === MERCH ? isMerch(p) : p.brand === key && !isMerch(p))) n++;
+      if (p && (key === MERCH ? isMerch(p) : sameName(p.brand, key) && !isMerch(p))) n++;
     }
     return n;
   }
@@ -770,7 +773,7 @@ export async function renderOrderCreate(root, navigate, customerId, checkinId, o
     const groups = new Map();
     for (const entry of entries) {
       const product = entry.product;
-      const key = !product ? "" : productCategory(product) === "Merch" ? MERCH : product.brand || "";
+      const key = !product ? "" : productCategory(product) === "Merch" ? MERCH : (brandName.get(nameKey(product.brand)) ?? "");
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(entry);
     }

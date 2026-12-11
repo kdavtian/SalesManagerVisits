@@ -2,6 +2,7 @@ import { api } from "../api.js";
 import { escapeHtml, formatAmd, labelColon, formatDateDMY } from "../util.js";
 import { periodLabel, periodKey, periodAria, tapPeriod, periodDates } from "../periodButtons.js";
 import { t } from "../i18n.js";
+import { canonicalSpelling, nameKey } from "../shared/nameKey.js";
 
 // A dependency-free CSS bar chart, same technique as dashboard.js's
 // trendChartHtml -- this app has no charting library, so a handful of
@@ -343,6 +344,8 @@ function renderInventorySection(products) {
   }
   let totalLiters = 0;
   let totalAmd = 0;
+  // "Castrol" and "CASTROL" are one brand row (owner, 2026-12-11), shown the way most products write it
+  const shown = canonicalSpelling(products.map((p) => p.brand));
   const byBrand = new Map();
   for (const p of products) {
     const qty = Number(p.stock_qty) || 0;
@@ -351,7 +354,7 @@ function renderInventorySection(products) {
     const lineAmd = qty * (Number(p.unit_price_amd) || 0);
     totalLiters += lineLiters;
     totalAmd += lineAmd;
-    const brand = p.brand || "—";
+    const brand = shown.get(nameKey(p.brand)) || "—";
     const prev = byBrand.get(brand) || { liters: 0, amd: 0 };
     byBrand.set(brand, { liters: prev.liters + lineLiters, amd: prev.amd + lineAmd });
   }
@@ -395,9 +398,13 @@ function renderBrandVolumeSection(brandActuals) {
       <p class="empty-state">${t("company_dashboard_no_data")}</p>
     `;
   }
+  // one row per brand whatever its case or spacing (owner, 2026-12-11); the server already sends one spelling, this keeps an older
+  // server's answer right too
+  const shownBrand = canonicalSpelling(brandActuals.map((r) => r.brand));
   const byBrand = new Map();
   for (const row of brandActuals) {
-    byBrand.set(row.brand, (byBrand.get(row.brand) || 0) + Number(row.liters));
+    const brand = shownBrand.get(nameKey(row.brand)) ?? row.brand;
+    byBrand.set(brand, (byBrand.get(brand) || 0) + Number(row.liters));
   }
   const brandRows = [...byBrand.entries()].sort((a, b) => b[1] - a[1]);
 

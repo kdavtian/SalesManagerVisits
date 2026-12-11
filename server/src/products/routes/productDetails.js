@@ -18,6 +18,8 @@ import { parsePricelistWorkbook, matchGroupsToProducts } from "../pricelistImpor
 import { applyMatchedGroups } from "../pricelistApply.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { litersOfUnit } from "../../../../client/public/js/costModel.js";
+import { nameKey } from "../../shared/nameKey.js";
+import { NAME_KEY_SQL } from "../nameKeySql.js";
 
 export const productDetailsRouter = Router();
 productDetailsRouter.use(requireAuth);
@@ -209,8 +211,9 @@ productDetailsRouter.post("/pricelist.pdf", async (req, res) => {
   let where = "WHERE p.active";
   const params = [];
   if (Array.isArray(body.brands) && body.brands.length) {
-    params.push(body.brands.map(String));
-    where += ` AND p.brand = ANY($${params.length})`;
+    // a brand picked as "Castrol" prints the "CASTROL" products too (owner, 2026-12-11)
+    params.push(body.brands.map(nameKey));
+    where += ` AND ${NAME_KEY_SQL("p.brand")} = ANY($${params.length})`;
   }
   const products = (await fetchPricedProducts(where, params, req.user.role)).filter((p) =>
     // A product with none of the chosen price tiers set has nothing to print.

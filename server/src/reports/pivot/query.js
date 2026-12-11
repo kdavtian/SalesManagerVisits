@@ -5,6 +5,8 @@
 //           rows: [{ field, bucket? }], cols: [{ field, bucket? }] (at most 2), values: [{ field ("*" = rows), agg }],
 //           fields: [field] (list mode), filters: [{ field, op, value }], sort: { field, dir } (list mode), limit }
 import { SOURCE_BY_KEY } from "./sources.js";
+import { nameKey } from "../../shared/nameKey.js";
+import { NAME_KEY_SQL } from "../../products/nameKeySql.js";
 
 export const AGGS = ["count", "count_distinct", "sum", "avg", "min", "max"];
 export const BUCKETS = ["day", "week", "month", "quarter", "year", "weekday"];
@@ -54,7 +56,8 @@ function filterSql(source, flt, param) {
       const list = (Array.isArray(v) ? v : [v]).map((x) => (x === null ? null : String(x)));
       const vals = list.filter((x) => x !== null);
       const hasNull = list.length !== vals.length;
-      const inSql = vals.length ? `${e}::text = ANY(${param(vals)}::text[])` : "false";
+      // a brand or line matches whatever its case or spacing: a saved view with "CASTROL" still finds "Castrol" (owner, 2026-12-11)
+      const inSql = !vals.length ? "false" : f.nameKey ? `${NAME_KEY_SQL(e)} = ANY(${param(vals.map(nameKey))}::text[])` : `${e}::text = ANY(${param(vals)}::text[])`;
       const cond = hasNull ? `(${inSql} OR ${e} IS NULL)` : inSql;
       return flt.op === "in" ? cond : `NOT COALESCE(${cond}, false)`;
     }
@@ -67,6 +70,7 @@ function filterSql(source, flt, param) {
     case "not_empty":
       return `(${e} IS NOT NULL AND ${e}::text <> '')`;
     case "eq":
+      if (f.nameKey) return `${NAME_KEY_SQL(e)} = ${param(nameKey(v))}`;
       return f.type === "number" ? `${e} = ${param(Number(v))}` : `${e}::text = ${param(String(v))}`;
     case "gte":
     case "lte": {
