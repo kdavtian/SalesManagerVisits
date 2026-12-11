@@ -19,7 +19,7 @@ import { state } from "../state.js";
 import { addsProductsInPurchases } from "../shared/roles.js";
 import { createLiveDraft } from "./purchases/liveDraft.js";
 import { nameWithoutSize, groupFamilies, familyKey } from "../shared/purchaseFamily.js";
-import { familyCardHtml, familyTotalHtml, sizeMoneyHtml } from "./purchases/productCards.js";
+import { familyCardHtml, familyTotalHtml, sizeMoneyHtml, stepperHtml } from "./purchases/productCards.js";
 
 // dollars as the owner writes them: 4,500$ (whole) and 12.7$ (a piece's price, up to 2 decimals)
 const usd = (n) => `${Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}$`;
@@ -107,6 +107,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     </button>
     ${trying ? `<span class="ps-plan-note">${escapeHtml(t("ps_plan_trying"))}</span>` : ""}
     <button type="button" class="ps-plan-chip ps-urgent-chip" id="ps-urgent" aria-pressed="false" hidden></button>
+    <button type="button" class="ps-plan-chip" id="ps-chosen" aria-pressed="false" hidden></button>
     <button type="button" class="ps-plan-chip" id="ps-budget-chip" aria-expanded="false" aria-controls="ps-budget-edit"></button>
     <button type="button" class="ps-plan-chip" id="ps-drafts-chip" aria-expanded="false" aria-controls="ps-drafts-panel" hidden></button>
     <form class="ps-plan-edit ps-budget-edit" id="ps-budget-edit" hidden>
@@ -293,18 +294,14 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     // row 3: the order in pieces x the last price of a piece
     const price = `${whole(l.order)} ${pcs}${l.cost_usd != null ? ` x ${usdPiece(l.cost_usd)}` : ""}`;
     const isOpen = open.has(l.product_id);
-    return `<div class="ps-line ${l.order || builder ? "" : "ps-line-off"}" data-line="${l.product_id}">
+    return `<div class="ps-line ${l.order > 0 ? "ps-chosen" : builder ? "" : "ps-line-off"}" data-line="${l.product_id}">
       <button type="button" class="ps-row" data-toggle="${l.product_id}" aria-expanded="${isOpen}">
         <span class="ps-row-name">${escapeHtml(size ? nameWithoutSize(l.name, l.unit) : l.name)}${size ? ` <span class="inventory-row-size-chip">${escapeHtml(size)}</span>` : ""}</span>
         <span class="ps-row-sub">${now}${after}</span>
         ${flags ? `<span class="ps-flags">${flags}</span>` : ""}
       </button>
       <span class="ps-price">${price}</span>
-      <div class="ps-order">
-        <button type="button" class="ps-step" data-minus="${l.product_id}" aria-label="${t("ps_less")}" ${l.order ? "" : "disabled"}>−</button>
-        <span class="ps-qty" aria-live="polite">${qtyHtml(l)}</span>
-        <button type="button" class="ps-step" data-plus="${l.product_id}" aria-label="${t("ps_more")}">+</button>
-      </div>
+      ${stepperHtml(l, qtyHtml(l))}
       <div class="ps-details" ${isOpen ? "" : "hidden"}>
         <p class="muted ps-rate">${[
           `${num(l.daily_demand)} ${pcs} ${t("ps_per_day")}`,
@@ -446,14 +443,14 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
   // supplier cards, which keep only their heads (totals, truck, Create, Share, the shared draft)
   function linesHtml(list) {
     if (across()) return "";
-    if (viewMode !== "cards") return [...list].filter((l) => !urgentOnly || isUrgent(l)).sort(SORTS[sortBy]).map(lineHtml).join("");
+    if (viewMode !== "cards") return [...list].filter(rowShown).sort(SORTS[sortBy]).map(lineHtml).join("");
     // a card is the WHOLE product: "urgent only" shows the products with an urgent size, each with all its sizes (review 2026-12-10)
     const ctx = cardCtx();
     return familiesOf(list).map((fam) => familyCardHtml(fam, ctx)).join("");
   }
   // the suppliers of the sizes on the product cards of all suppliers together
   const shownGroups = () => new Set(familiesOf(lines).flatMap((fam) => fam.lines.map((l) => l.group)));
-  const familiesOf = (list) => groupFamilies([...list].sort(SORTS[sortBy]), { across: across() }).filter((fam) => !urgentOnly || fam.lines.some(isUrgent));
+  const familiesOf = (list) => groupFamilies([...list].sort(SORTS[sortBy]), { across: across() }).filter((fam) => fam.lines.some(rowShown));
   // the family (product card) a line belongs to, and its element on the screen
   function familyOf(l) {
     const opts = { across: across() };
@@ -485,6 +482,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       if (el) el.outerHTML = lineHtml(l);
     }
     redrawSupplierTotals(l.group);
+    paintChosen();
   }
   function redrawSupplierTotals(group) {
     const card = [...body.querySelectorAll(".ps-supplier")].find((c) => c.dataset.group === group);
@@ -606,8 +604,30 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     paintUrgent();
     render();
   });
+  // "Chosen (N)" (owner 2026-12-11): only the products with a quantity, to check the order before Create. Like "only urgent" it only
+  // hides rows; a row set back to 0 stays on the screen until the next redraw, so it never jumps away under the finger.
+  let chosenOnly = false;
+  const chosenChip = root.querySelector("#ps-chosen");
+  function paintChosen() {
+    const n = lines.filter((l) => l.order > 0).length;
+    if (!n) chosenOnly = false;
+    chosenChip.hidden = !n;
+    chosenChip.textContent = t("ps_only_chosen").replace("{n}", n);
+    chosenChip.classList.toggle("chip-active", chosenOnly);
+    chosenChip.setAttribute("aria-pressed", String(chosenOnly));
+  }
+  chosenChip.addEventListener("click", () => {
+    chosenOnly = !chosenOnly;
+    paintChosen();
+    render();
+  });
+  // a row is on the screen unless a chip hides it
+  function rowShown(l) {
+    return (!urgentOnly || isUrgent(l)) && (!chosenOnly || l.order > 0);
+  }
   function render() {
     paintUrgent();
+    paintChosen();
     paintBudget();
     const groups = new Map();
     for (const l of lines) {
@@ -616,12 +636,12 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     }
     // the server's supplier order (by money) stays; a card a line was moved to comes after them, "no supplier" last (review 2026-11-26)
     const rank = new Map(data.suppliers.map((s, i) => [s.supplier, i]));
-    const shown = across() && urgentOnly ? shownGroups() : null;
+    const shown = across() && (urgentOnly || chosenOnly) ? shownGroups() : null;
     const order = [...groups.entries()]
       .map(([g, list]) => ({ g, list, tot: totals(list) }))
       // "urgent only": a supplier with no urgent product is left out (its card would be empty; review 2026-11-27)
       // all suppliers together: a supplier selling any size of a product on the screen stays (its size can be changed there; review 2026-12-11)
-      .filter(({ g, list }) => !urgentOnly || list.some(isUrgent) || shown?.has(g))
+      .filter(({ g, list }) => list.some(rowShown) || shown?.has(g))
       .sort((a, b) => (a.g ? 0 : 1) - (b.g ? 0 : 1) || (rank.get(a.g) ?? 1e6) - (rank.get(b.g) ?? 1e6));
     if (!order.length) {
       // the wished, not-carried products show even when nothing needs ordering (Codex review 2026-11-27)
@@ -798,6 +818,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
     const toggle = e.target.closest("[data-toggle]");
     const minus = e.target.closest("[data-minus]");
     const plus = e.target.closest("[data-plus]");
+    const add = e.target.closest("[data-add]");
     const reset = e.target.closest("[data-reset]");
     const create = e.target.closest("[data-create]");
     if (toggle) {
@@ -808,17 +829,20 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       toggle.setAttribute("aria-expanded", String(open.has(id)));
       return;
     }
-    if (minus || plus || reset) {
-      const l = find((minus ?? plus ?? reset).dataset.minus ?? (minus ?? plus ?? reset).dataset.plus ?? (minus ?? plus ?? reset).dataset.reset);
+    if (minus || plus || add || reset) {
+      const btn = minus ?? plus ?? add ?? reset;
+      const l = find(btn.dataset.minus ?? btn.dataset.plus ?? btn.dataset.add ?? btn.dataset.reset);
       if (!l) return;
-      l.order = reset ? l.suggested : Math.max(0, l.order + (plus ? l.step_pieces : -l.step_pieces));
+      // Add on a line at 0: the suggested quantity, or one step when nothing is suggested (owner 2026-12-11)
+      l.order = reset ? l.suggested : add ? (l.suggested > 0 ? l.suggested : l.step_pieces) : Math.max(0, l.order + (plus ? l.step_pieces : -l.step_pieces));
       // back to the full suggestion by hand: no longer cut by the budget (review 2026-11-27)
       l.next_order = Boolean(l.next_order) && l.order < l.suggested;
       recompute(l);
       touch(l);
       redrawLine(l);
-      // focus stays on the button pressed; − at 0 is disabled, so focus goes to + (review 2026-11-26)
-      body.querySelector(`[data-line="${l.product_id}"] ${plus || (minus && !l.order) ? "[data-plus]" : reset ? "[data-toggle], [data-plus]" : "[data-minus]"}`)?.focus();
+      // focus stays on the button pressed; a line back at 0 shows Add, a line just added shows + (review 2026-11-26)
+      const again = !l.order ? "[data-add]" : plus || add ? "[data-plus]" : reset ? "[data-toggle], [data-plus]" : "[data-minus]";
+      body.querySelector(`[data-line="${l.product_id}"] ${again}`)?.focus();
       return;
     }
     if (create) {
@@ -1080,7 +1104,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       const supplier = fillBtn.dataset.truckFill;
       const own = lines.filter((l) => l.group === supplier);
       // with "only urgent" on, only the rows on the screen are filled: nothing is added to a row the owner cannot see (review 2026-12-10)
-      const visible = own.filter((l) => !urgentOnly || isUrgent(l));
+      const visible = own.filter(rowShown);
       const before = totals(own).kg;
       const { orders, added } = fillTruck(
         visible.map((l) => ({ id: l.product_id, order: l.order, step: l.step_pieces, kg: l.kg_per_piece, daily: l.daily_raw ?? l.daily_demand, afterPieces: (l.stock_at_arrival || 0) + l.order - (l.backlog || 0) - (l.wished || 0) })),
@@ -1212,6 +1236,7 @@ export async function renderPurchaseSuggestions(root, navigate, what = {}) {
       draftsPanel.hidden = true;
       draftsChip.setAttribute("aria-expanded", "false");
       urgentOnly = false; // the whole draft is shown, not only its urgent rows
+      chosenOnly = false;
       const supplier = own[0]?.group ?? d.supplier;
       startLive(supplier, d);
       render();

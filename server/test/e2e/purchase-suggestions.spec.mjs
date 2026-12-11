@@ -73,7 +73,7 @@ test("@iphone purchase suggestions: a step up recomputes the line, Create purcha
     await page.locator("#ps-budget-chip").click();
     await page.locator('#ps-budget-edit input[name="budget"]').fill("1");
     await page.locator('#ps-budget-edit button[type="submit"]').click();
-    await expect(line.locator(".ps-qty strong")).toHaveText("0 boxes");
+    await expect(line.locator("[data-add]")).toBeVisible();
     await expect(line).toContainText("Next order");
     await expect(page.locator("#ps-budget-chip")).toContainText("Budget 1$");
     await page.locator("#ps-budget-chip").click();

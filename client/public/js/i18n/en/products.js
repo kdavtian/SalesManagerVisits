@@ -307,6 +307,8 @@ export const enProducts = {
     ps_with_coming: "({days} with goods on the way)",
     ps_lost: "Lost before arrival: ~{pcs} pcs ({days} d with an empty shelf)",
     ps_only_urgent: "Urgent only ({n})",
+    ps_only_chosen: "Chosen ({n})",
+    ps_add: "Add",
     ps_budget_chip: "Budget $",
     ps_kg: "kg",
     ps_t: "t",

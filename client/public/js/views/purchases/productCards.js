@@ -5,7 +5,7 @@
 // is typed right on the card; − / + change the quantity by one step, as in the list. Each size folds out "Why this quantity" (the same
 // reasons as the list row's details, owner 2026-12-11).
 // Only markup here: the numbers come from shared/purchaseFamily.js, the screen (views/purchaseSuggestions.js) owns the lines and the taps
-// (the same data-minus / data-plus / data-reset as the list, plus data-price).
+// (the same data-minus / data-plus / data-reset / data-add as the list, plus data-price).
 import { t } from "../../i18n.js";
 import { escapeHtml } from "../../util.js";
 import { normalizeUnitLabel } from "../../productSort.js";
@@ -16,6 +16,24 @@ const num = (n) => Number(n || 0).toLocaleString("en-US", { maximumFractionDigit
 const usd = (n) => `${Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}$`;
 const amd = (n) => `${whole(n)}\u00a0֏`;
 const shortDate = (day) => (day ? `${day.slice(8, 10)}.${day.slice(5, 7)}.${day.slice(2, 4)}` : "");
+
+/**
+ * The quantity control of a line (the list row and the card's size row share it; owner 2026-12-11: "not distinguishable which products
+ * are chosen"): a line at 0 shows one "Add" button (a tap puts in the suggested quantity, else one step), a chosen line shows − qty +.
+ * @param {object} l      the line
+ * @param {string} inner  the quantity's own markup (the list shows boxes and dollars, the card the boxes)
+ * @param {string} cls    extra class of the control
+ */
+export function stepperHtml(l, inner, cls = "") {
+  if (!(l.order > 0)) {
+    return `<div class="ps-order ${cls}"><button type="button" class="ps-add" data-add="${l.product_id}" aria-label="${escapeHtml(`${t("ps_add")}: ${l.name}`)}">+ ${escapeHtml(t("ps_add"))}</button></div>`;
+  }
+  return `<div class="ps-order ${cls}">
+        <button type="button" class="ps-step" data-minus="${l.product_id}" aria-label="${escapeHtml(t("ps_less"))}">−</button>
+        <span class="ps-qty" aria-live="polite">${inner}</span>
+        <button type="button" class="ps-step" data-plus="${l.product_id}" aria-label="${escapeHtml(t("ps_more"))}">+</button>
+      </div>`;
+}
 
 /** "2026-06" -> "Jun" in the app's language (the app's own names: a phone without Armenian month names would show English ones); the
  * year only for January, where the row turns. */
@@ -119,7 +137,7 @@ function sizeRowHtml(l, ctx, supplier = "") {
   const avg = `${num(salesPer(l.daily_raw ?? l.daily_demand, ctx.per))} ${pcs}`;
   const months = (ctx.months ?? []).length ? (l.months_qty ?? []).map((q) => whole(q)).join(" · ") : "";
   const flags = ctx.flagsOf ? ctx.flagsOf(l) : "";
-  return `<div class="pc-size ${l.order || ctx.builder ? "" : "pc-size-off"}" data-line="${l.product_id}">
+  return `<div class="pc-size ${l.order > 0 ? "pc-size-chosen" : ctx.builder ? "" : "pc-size-off"}" data-line="${l.product_id}">
     <div class="pc-size-head">
       <span class="inventory-row-size-chip">${escapeHtml(size)}</span>
       ${supplier ? `<span class="pc-size-supplier">${escapeHtml(supplier)}</span>` : ""}
@@ -135,11 +153,7 @@ function sizeRowHtml(l, ctx, supplier = "") {
       <label class="pc-price"><span class="muted">${escapeHtml(t("pc_price"))}</span>
         <input type="number" inputmode="decimal" min="0" step="any" data-price="${l.product_id}" value="${l.cost_usd != null ? Math.round(Number(l.cost_usd) * 10000) / 10000 : ""}" placeholder="0.00" aria-label="${escapeHtml(`${t("pc_price")}: ${l.name}`)}">
       </label>
-      <div class="ps-order pc-stepper">
-        <button type="button" class="ps-step" data-minus="${l.product_id}" aria-label="${escapeHtml(t("ps_less"))}" ${l.order ? "" : "disabled"}>−</button>
-        <span class="ps-qty" aria-live="polite"><strong>${qty}</strong></span>
-        <button type="button" class="ps-step" data-plus="${l.product_id}" aria-label="${escapeHtml(t("ps_more"))}">+</button>
-      </div>
+      ${stepperHtml(l, `<strong>${qty}</strong>`, "pc-stepper")}
     </div>
     <div class="pc-size-foot">
       <span class="pc-size-money">${sizeMoneyHtml(l, ctx)}</span>

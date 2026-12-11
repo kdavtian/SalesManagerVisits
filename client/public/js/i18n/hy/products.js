@@ -307,6 +307,8 @@ export const hyProducts = {
     ps_with_coming: "(ճանապարհինի հետ՝ {days})",
     ps_lost: "Կկորցնենք մինչև գալը՝ ~{pcs} հատ ({days} օր դատարկ դարակ)",
     ps_only_urgent: "Միայն շտապ ({n})",
+    ps_only_chosen: "Ընտրված ({n})",
+    ps_add: "Ավելացնել",
     ps_budget_chip: "Բյուջե $",
     ps_kg: "կգ",
     ps_t: "տ",
