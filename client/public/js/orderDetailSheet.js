@@ -945,6 +945,18 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
     const selfApproves = approvesOwnOrderChanges(state.user.role);
     let productCatalog = null;
     let catalogLoading = false;
+    // Started with the sheet, not on the "+ Add product" tap, and answered from the copy at hand (productCatalog.js `fast`): the list is
+    // there at once; the server's fresh catalog replaces it quietly when it lands.
+    const catalogReady = getProductCatalog({
+      fast: true,
+      onFresh: (fresh) => {
+        productCatalog = fresh;
+        if (!panelEl.hidden && panelEl.isConnected) {
+          renderBrandChips();
+          renderResults();
+        }
+      },
+    }).catch(() => null); // failed with nothing saved: the panel asks again when it opens
     let addProductQuery = "";
     // Payment terms (cash / invoice + payment due days) are editable too while the order is still waiting for review.
     let paymentMethod = order.payment_method === "cash" ? "cash" : "invoice";
@@ -981,6 +993,10 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
           <span class="oc-due"><input id="edit-due-days" class="oc-field oc-field-days" inputmode="numeric" value="${dueDays}" /> <span class="muted" id="edit-due-unit"></span></span>
         </div>
       </div>
+      ${
+        // the reason sits under the terms, in the scrolling part (owner, 2026-12-11: in the pinned footer it took the room of the lines)
+        correct ? `<label class="oc-correct-reason">${t("ocr_reason")}<textarea id="edit-correct-reason" rows="2" maxlength="1000" placeholder="${t("ocr_reason_hint")}"></textarea></label>` : ""
+      }
       <div id="edit-add-product-panel" hidden>
         <div class="edit-add-toolbar">
           <input type="search" id="edit-add-product-search" placeholder="${t("add_product_search_placeholder")}" aria-label="${t("add_product_search_placeholder")}" autocomplete="off" />
@@ -1002,7 +1018,6 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
       </div>
       ${selfApproves || correct ? "" : `<p class="muted price-change-hint">${t("price_change_hint")}</p>`}
       <p>${t("total")}${labelColon()}<span id="edit-order-total" class="text-amount"></span></p>
-      ${correct ? `<label class="oc-correct-reason">${t("ocr_reason")}<textarea id="edit-correct-reason" rows="2" maxlength="1000" placeholder="${t("ocr_reason_hint")}"></textarea></label>` : ""}
       <p class="form-error" id="order-detail-error" hidden></p>
       <div class="sheet-actions">
         <button type="button" class="btn" id="edit-order-cancel">${t("cancel_edit")}</button>
@@ -1169,14 +1184,14 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
       if (!productCatalog) {
         catalogLoading = true;
         renderResults();
-        try {
-          productCatalog = await getProductCatalog();
-        } catch {
-          productCatalog = [];
-        }
+        // a prefetch that failed (offline when the sheet opened) is retried now, and again on the next open while it keeps failing
+        let loaded = await catalogReady;
+        if (loaded == null) loaded = await getProductCatalog().catch(() => null);
+        productCatalog = loaded;
         catalogLoading = false;
-        renderBrandChips();
       }
+      // every open: a fresh catalog may have landed while the panel was hidden (onFresh skips hidden panels)
+      renderBrandChips();
       renderResults();
       searchEl.focus({ preventScroll: true });
     });
@@ -1238,6 +1253,7 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
       if (correct && reasonEl.value.trim().length < 3) {
         errorEl.textContent = t("ocr_reason_needed");
         errorEl.hidden = false;
+        if (!panelEl.hidden) addBtn.click(); // the reason is folded away while picking products: bring it back first
         reasonEl.focus();
         return;
       }

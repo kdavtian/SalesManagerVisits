@@ -110,10 +110,25 @@ export function parseLiters(unit) {
   return Number.isFinite(n) ? n : null;
 }
 
+// Same size order everywhere: a product with a liter size before one without, then the smaller size first (0.5 L, 1 L, 4 L, 5 L, 208 L).
+function compareSizes(a, b) {
+  const la = parseLiters(a.unit);
+  const lb = parseLiters(b.unit);
+  if (la != null && lb != null && la !== lb) return la - lb;
+  if (la != null && lb == null) return -1;
+  if (la == null && lb != null) return 1;
+  return 0;
+}
+
+// Names compared without case ("Castrol" = "CASTROL", owner 2026-12-11) and with numbers in order ("G12" before "G13").
+const compareNames = (a, b) => (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base", numeric: true });
+
 export function compareProducts(a, b) {
   const va = viscosityOf(a);
   const vb = viscosityOf(b);
-  if (!va && !vb) return (a.name || "").localeCompare(b.name || "");
+  // Antifreeze, coolant, filters...: by name, then size (owner, 2026-12-11: "Coolant Red 5L" came before "Coolant Red 1L" -- same names
+  // returned 0 and kept the server's arbitrary order)
+  if (!va && !vb) return compareNames(a, b) || compareSizes(a, b) || compareTier(BRAND_PRIORITY, a.brand, b.brand);
   if (!va) return 1;
   if (!vb) return -1;
 
@@ -129,13 +144,7 @@ export function compareProducts(a, b) {
   const specCmp = compareTier(SPEC_PRIORITY, parseSpec(a.name), parseSpec(b.name));
   if (specCmp !== 0) return specCmp;
 
-  const la = parseLiters(a.unit);
-  const lb = parseLiters(b.unit);
-  if (la != null && lb != null && la !== lb) return la - lb;
-  if (la != null && lb == null) return -1;
-  if (la == null && lb != null) return 1;
-
-  return (a.name || "").localeCompare(b.name || "");
+  return compareSizes(a, b) || compareNames(a, b);
 }
 
 // Cleans up the ERP-sourced unit string for display: consistent "<n> L"
