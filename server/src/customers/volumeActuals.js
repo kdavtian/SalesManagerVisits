@@ -7,6 +7,7 @@
 // no size) is "unmapped" and listed in Settings for management to decide.
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { DROP, followMerges } from "./volumePotentialLines.js";
 
 // ---- the product -> line rules -----------------------------------------------------------------------------------------------------------
 const PCMO_RANGES = /\b(EDGE|MAGNATEC|GTX)\b/;
@@ -99,13 +100,20 @@ async function readSkuMappings(db) {
         GROUP BY k.sku_key`,
       [addMonths(yerevanToday(), -12)]
     ),
-    db.query("SELECT id, code, unit FROM volume_potential_lines"),
+    db.query("SELECT id, code, unit, deleted_at, merged_into FROM volume_potential_lines"),
     db.query("SELECT sku_key, line_id, not_a_line, litres_per_unit::float8 AS litres_per_unit FROM volume_potential_sku_map"),
   ]);
-  const idOf = new Map(lines.map((l) => [l.code, l.id]));
+  // a merged line's sales (deleted, or switched off with its customers moved) count on the line its customers' litres were moved to
+  // (volumePotentialLines.js retireLine / followMerges); a line deleted with nothing to follow counts nowhere
+  const merged = followMerges(lines);
+  const live = (id) => {
+    const to = merged.get(id);
+    return to == null || to === DROP ? null : to;
+  };
+  const idOf = new Map(lines.map((l) => [l.code, live(l.id)]));
   const codeOf = new Map(lines.map((l) => [l.id, l.code]));
   const kgIds = new Set(lines.filter((l) => l.unit === "kg").map((l) => l.id));
-  const manual = new Map(decided.map((d) => [d.sku_key, d]));
+  const manual = new Map(decided.map((d) => [d.sku_key, d.line_id ? { ...d, line_id: live(d.line_id) } : d]));
   return skus.map((s) => withUnit(s, manual.get(s.sku_key)));
   function withUnit(s, m) {
     const r = place(s, m);

@@ -1,8 +1,9 @@
 import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 
 // Customer volume potential, phase 1 (owner, 2026-11-17): the rep opens the folded "Volume potential" part of the Potential card, fills
-// the editor sheet (total + two product lines), saves; then changes it with no signal: saved on the phone, sent when the signal is back;
-// then the Opportunities report lists the customer.
+// the editor sheet, saves; then changes it with no signal: saved on the phone, sent when the signal is back; then the Opportunities report
+// lists the customer. The sheet as the owner set it on 2026-12-13: boxes, cars a day / a month, vehicles, services, the oil potential
+// (estimated from the cars, faded, until typed), oil types in litres or %.
 test("a rep fills the volume potential, then edits it offline and it syncs @smoke", async ({ page, context, fixtures }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
@@ -17,31 +18,45 @@ test("a rep fills the volume potential, then edits it offline and it syncs @smok
   await page.locator("[data-vp-edit-open]").click();
   const form = page.locator("#vp-form");
   await expect(form).toBeVisible();
-  await form.locator('input[name="cars_per_month"]').fill("120");
-  await form.locator('input[name="total_l"]').fill("100");
-  await form.locator("input.vp-amount").nth(0).fill("40");
-  await form.locator("input.vp-amount").nth(1).fill("20");
-  // 60 of 100: more than 15 % apart -> a soft warning, saving still allowed
-  await expect(form.locator(".vp-sum")).toBeVisible();
-  await page.screenshot({ path: test.info().outputPath("vp-sheet-hy.png") });
+  // boxes with + twice
+  await form.locator('[data-step="1"]').click();
+  await form.locator('[data-step="1"]').click();
+  await expect(form.locator('input[name="bays"]')).toHaveValue("2");
+  // 4 cars a day -> 104 a month; passenger cars -> 520 L a month estimated
+  await form.locator('input[name="cars_day"]').fill("4");
+  await expect(form.locator('input[name="cars_per_month"]')).toHaveValue("104");
+  await form.locator('[data-veh="passenger"]').click();
+  await form.locator('[data-svc="engine_oil"]').click();
+  await expect(form.locator('input[name="total_l"]')).toHaveValue("520");
+  // one oil type at 50 % of the total
+  await form.locator(".vp-type-add").selectOption({ index: 1 });
+  const row = form.locator(".vp-trow").first();
+  await row.locator(".vp-pct").fill("50");
+  await expect(row.locator(".vp-amount")).toHaveValue("260");
+  await page.screenshot({ path: test.info().outputPath("vp-sheet-hy.png"), fullPage: true });
   await form.locator('button[type="submit"]').click();
   await expect(form).toHaveCount(0, { timeout: 10000 });
 
   const saved = async () => (await pool.query("SELECT expected_volume_l::float8 AS l FROM customers WHERE id = $1", [c.id])).rows[0].l;
-  await expect.poll(saved, { timeout: 10000 }).toBe(100);
-  expect((await pool.query("SELECT cars_per_month FROM volume_potential_profiles WHERE customer_id = $1", [c.id])).rows[0].cars_per_month).toBe(120);
+  await expect.poll(saved, { timeout: 10000 }).toBe(520);
+  const { rows: [p] } = await pool.query("SELECT cars_per_month, bays, vehicle_mix, services, oil_estimate_l::float8 AS est FROM volume_potential_profiles WHERE customer_id = $1", [c.id]);
+  expect([p.cars_per_month, p.bays, p.vehicle_mix, p.services, p.est]).toEqual([104, 2, ["passenger"], { engine_oil: { does: true } }, 520]);
+  expect((await pool.query("SELECT amount_month::float8 AS l FROM volume_potential_amounts WHERE customer_id = $1", [c.id])).rows.map((r) => r.l)).toEqual([260]);
 
   // edit with no signal: saved on the phone, sent once back online
   await page.locator("[data-vp-edit-open]").click();
   await expect(form).toBeVisible();
+  await expect(form.locator('input[name="total_l"]')).toHaveClass(/vp-est/);
   await form.locator('input[name="total_l"]').fill("150");
   await context.setOffline(true);
   await form.locator('button[type="submit"]').click();
   await expect(form).toHaveCount(0, { timeout: 10000 });
-  expect(await saved()).toBe(100);
+  expect(await saved()).toBe(520);
   // reopened while the change still waits: the sheet shows the waiting value, not the old one (Codex review), and Cancel keeps it
   await page.locator("[data-vp-edit-open]").click();
   await expect(form.locator('input[name="total_l"]')).toHaveValue("150");
+  await expect(form.locator('input[name="total_l"]')).not.toHaveClass(/vp-est/);
+  await expect(form.locator(".vp-trow")).toHaveCount(1);
   await page.locator("#vp-cancel").click();
   await expect(form).toHaveCount(0);
   await context.setOffline(false);
@@ -51,8 +66,97 @@ test("a rep fills the volume potential, then edits it offline and it syncs @smok
 
   // the Opportunities report lists the customer (the rep's own), with its whole potential still open
   await page.goto("/#/reports?r=volume_opportunities");
-  const row = page.locator(`.opp-row[data-cid="${c.id}"]`);
-  await expect(row).toBeVisible({ timeout: 15000 });
-  await expect(row).toContainText("150");
+  const opp = page.locator(`.opp-row[data-cid="${c.id}"]`);
+  await expect(opp).toBeVisible({ timeout: 15000 });
+  await expect(opp).toContainText("150");
   await page.screenshot({ path: test.info().outputPath("vp-opportunities-hy.png") });
+});
+
+test("the sheet at 320 px in Armenian: sections in the owner's order, day -> month, the estimate faded then typed over, a new oil type", async ({ page, fixtures }) => {
+  // a short screen: the phone with its keyboard open
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+  const rep = await fixtures.createUser("sales_manager");
+  const c = await fixtures.createCustomer({ created_by: rep.id, assigned_manager_id: rep.id, name: "E2E Potential Gyumri" });
+  const typeName = `E2E յուղ ${Date.now()}`;
+  try {
+    await loginViaUi(page, rep.email);
+    await page.goto(`/#/customers/${c.id}`);
+    await page.locator(".vp-head").click();
+    await page.locator("[data-vp-edit-open]").click();
+    const form = page.locator("#vp-form");
+    await expect(form).toBeVisible();
+
+    // top to bottom: boxes, cars, vehicles, services (the eight), oil potential, oil types; no brands / source / confidence / share
+    expect(await form.locator("[data-sec]").evaluateAll((els) => els.map((e) => e.dataset.sec))).toEqual(["bays", "cars", "vehicles", "services", "oil", "types"]);
+    await expect(form.locator("[data-sec=services] .vp-tile")).toHaveCount(8);
+    await expect(form.locator("[data-sec=vehicles] .vp-tile")).toHaveCount(9);
+    await expect(form.locator(".vp-share, [data-radio], [data-chips=brands]")).toHaveCount(0);
+    await expect(form.locator('[data-veh="hybrids"]')).toHaveCount(0);
+    // the boxes' - / + are 44 px targets
+    for (const b of await form.locator(".vp-step").all()) expect((await b.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    // nothing runs off the side of a 320 px screen
+    const sheet = page.locator(".vp-sheet");
+    expect(await sheet.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    // the day and month boxes line up with the oil boxes below (same columns)
+    const x = async (name) => Math.round((await form.locator(`input[name="${name}"]`).boundingBox()).x);
+    expect(await x("cars_day")).toBe(await x("oil_day"));
+    expect(await x("cars_per_month")).toBe(await x("total_l"));
+    // cars are counted: the month box brings up the numeric keypad
+    await expect(form.locator('input[name="cars_per_month"]')).toHaveAttribute("inputmode", "numeric");
+    expect(await form.locator('input[name="cars_per_month"]').evaluate((el) => el.outerHTML.match(/inputmode=/g).length)).toBe(1);
+
+    // a month typed fills the day; 3 cars a day of trucks -> 78 a month x 25 L = 1950 L a month, 75 L a day, faded
+    await form.locator('input[name="cars_per_month"]').fill("78");
+    await expect(form.locator('input[name="cars_day"]')).toHaveValue("3");
+    await form.locator('[data-veh="trucks"]').click();
+    const month = form.locator('input[name="total_l"]');
+    const day = form.locator('input[name="oil_day"]');
+    await expect(month).toHaveValue("1950");
+    await expect(day).toHaveValue("75");
+    await expect(month).toHaveClass(/vp-est/);
+    expect(Number(await month.evaluate((el) => getComputedStyle(el).opacity))).toBeLessThan(1);
+    await expect(form.locator(".vp-est-note")).not.toBeEmpty();
+    // the person types the daily oil: it fills the month, is no longer faded and stops following the cars
+    await day.fill("40");
+    await expect(month).toHaveValue("1040");
+    await expect(month).not.toHaveClass(/vp-est/);
+    await form.locator('[data-veh="passenger"]').click();
+    await form.locator('input[name="cars_per_month"]').fill("200");
+    await expect(month).toHaveValue("1040");
+
+    // Save stays reachable at the bottom while the keyboard-sized screen shows the oil boxes
+    await day.focus();
+    const save = form.locator('button[type="submit"]');
+    const box = await save.boundingBox();
+    expect(box.y + box.height).toBeLessThanOrEqual(480 + 1);
+    // above what a save takes: said on the phone, in Armenian, nothing sent
+    await month.fill("2000000");
+    await save.click();
+    await expect(form).toContainText("1 000 000");
+    await expect(form).toHaveCount(1);
+    await day.fill("40");
+    await expect(month).toHaveValue("1040");
+
+    // a new oil type on the spot: waiting for approval, usable at once
+    await form.locator(".vp-type-add").selectOption("new");
+    await form.locator(".vp-type-new-name").fill(typeName);
+    await form.locator(".vp-type-new-go").click();
+    const row = form.locator(".vp-trow");
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(typeName);
+    await row.locator(".vp-amount").fill("104");
+    await expect(row.locator(".vp-pct")).toHaveValue("10");
+    await page.screenshot({ path: test.info().outputPath("vp-sheet-320-hy.png"), fullPage: true });
+    await save.click();
+    await expect(form).toHaveCount(0, { timeout: 10000 });
+    const { rows } = await pool.query(
+      `SELECT l.status, a.amount_month::float8 AS l, c.expected_volume_l::float8 AS total FROM volume_potential_amounts a
+         JOIN volume_potential_lines l ON l.id = a.line_id JOIN customers c ON c.id = a.customer_id WHERE a.customer_id = $1`,
+      [c.id]
+    );
+    expect(rows).toEqual([{ status: "pending", l: 104, total: 1040 }]);
+  } finally {
+    await pool.query("DELETE FROM volume_potential_lines WHERE name_en = $1", [typeName]);
+  }
 });

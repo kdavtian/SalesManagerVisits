@@ -4,11 +4,12 @@
 import express, { Router } from "express";
 import { requireAuth } from "../../middleware/auth.js";
 import { pool } from "../../db/pool.js";
-import { canManagePotentialAll, canEditCustomerPotential } from "../../shared/roles.js";
+import { canManagePotentialAll, canEditCustomerPotential, canRequestPotentialLine } from "../../shared/roles.js";
 import { canAccessReport } from "../../reports/reports.js";
 import { customerActuals, actualsWindow, walletOf, skuMappings, saveSkuMapping, saveSkuMappingsBulk, clearSkuMappings, kgLineIds } from "../volumeActuals.js";
 import { buildOpportunities } from "../volumeOpportunities.js";
-import { loadVolumePotential, saveVolumePotential, volumePotentialHistory, activeLines, saveLine, VolumePotentialError, SERVICES, VEHICLES, BRANDS } from "../volumePotential.js";
+import { loadVolumePotential, saveVolumePotential, volumePotentialHistory, VolumePotentialError, SERVICES, VEHICLES } from "../volumePotential.js";
+import { activeLines, saveLine, requestLine, approveLine, retireLine } from "../volumePotentialLines.js";
 
 export const volumePotentialRouter = Router();
 volumePotentialRouter.use(requireAuth);
@@ -21,35 +22,91 @@ async function access(req, res) {
   if (canEditCustomerPotential(req.user, c.assigned_manager_id)) return c;
   return res.status(403).json({ error: "Not allowed" }), null;
 }
-const failed = (res, err) => (err instanceof VolumePotentialError ? res.status(err.status).json({ error: err.message }) : null);
+const failed = (res, err) =>
+  err instanceof VolumePotentialError ? res.status(err.status).json({ error: err.message, ...(err.needs_merge ? { needs_merge: true, customers: err.customers } : {}) }) : null;
 
-// The catalogue and the option lists (one request for the sheet). ?all=1 (management) includes switched-off lines.
+// The catalogue and the option lists (one request for the sheet): the lines this person may pick (approved + the ones they added that still
+// wait). ?all=1 (management, Settings) every line not deleted, the waiting ones first, with how many customers have litres on each.
+// `brands: []`: the old sheet (a phone not yet updated) draws a chip per brand and needs the list to be there.
 volumePotentialRouter.get("/lines", async (req, res) => {
   const all = req.query.all === "1" && canManagePotentialAll(req.user.role);
-  res.json({ lines: await activeLines(pool, { all }), services: SERVICES, vehicles: VEHICLES, brands: BRANDS, can_edit_lines: canManagePotentialAll(req.user.role) });
+  res.json({
+    lines: await activeLines(pool, { all, userId: req.user.id }),
+    services: SERVICES,
+    vehicles: VEHICLES,
+    brands: [],
+    can_edit_lines: canManagePotentialAll(req.user.role),
+    can_add_lines: canRequestPotentialLine(req.user.role),
+  });
 });
-volumePotentialRouter.post("/lines", async (req, res) => {
-  if (!canManagePotentialAll(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+const lineIdOf = (req, res) => {
+  const id = Number(req.params.lineId);
+  if (Number.isInteger(id) && id > 0) return id;
+  res.status(400).json({ error: "Bad line" });
+  return null;
+};
+const run = (fn) => async (req, res) => {
   try {
+    await fn(req, res);
+  } catch (err) {
+    if (!failed(res, err)) throw err;
+  }
+};
+const management = (req, res) => (canManagePotentialAll(req.user.role) ? true : (res.status(403).json({ error: "Not allowed" }), false));
+
+volumePotentialRouter.post(
+  "/lines",
+  run(async (req, res) => {
+    if (!management(req, res)) return;
     const r = await saveLine(null, req.body);
     clearSkuMappings();
     res.status(201).json(r);
-  } catch (err) {
-    if (!failed(res, err)) throw err;
-  }
-});
-volumePotentialRouter.put("/lines/:lineId", async (req, res) => {
-  if (!canManagePotentialAll(req.user.role)) return res.status(403).json({ error: "Not allowed" });
-  const lineId = Number(req.params.lineId);
-  if (!Number.isInteger(lineId) || lineId <= 0) return res.status(400).json({ error: "Bad line" });
-  try {
-    const r = await saveLine(lineId, req.body);
+  })
+);
+// POST /lines/request { name } -- a rep adds an oil type on the sheet: usable at once by them, waiting for management in Settings
+volumePotentialRouter.post(
+  "/lines/request",
+  run(async (req, res) => {
+    if (!canRequestPotentialLine(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+    const r = await requestLine(req.body?.name, req.user.id, { approve: canManagePotentialAll(req.user.role) });
+    res.status(r.created ? 201 : 200).json(r);
+  })
+);
+volumePotentialRouter.put(
+  "/lines/:lineId",
+  run(async (req, res) => {
+    if (!management(req, res)) return;
+    const id = lineIdOf(req, res);
+    if (!id) return;
+    const r = await saveLine(id, req.body);
     clearSkuMappings();
     res.json(r);
-  } catch (err) {
-    if (!failed(res, err)) throw err;
-  }
-});
+  })
+);
+volumePotentialRouter.post(
+  "/lines/:lineId/approve",
+  run(async (req, res) => {
+    if (!management(req, res)) return;
+    const id = lineIdOf(req, res);
+    if (!id) return;
+    res.json(await approveLine(id, req.user.id));
+  })
+);
+// POST /lines/:id/retire { into, remove } -- switch off (remove false) or delete (true; also how a waiting line is turned down). With
+// customers' litres on it, `into` is required: they move to that line (409 needs_merge without it).
+volumePotentialRouter.post(
+  "/lines/:lineId/retire",
+  run(async (req, res) => {
+    if (!management(req, res)) return;
+    const id = lineIdOf(req, res);
+    if (!id) return;
+    const into = req.body?.into == null || req.body.into === "" ? null : Number(req.body.into);
+    if (into !== null && !(Number.isInteger(into) && into > 0)) return res.status(400).json({ error: "Bad line" });
+    const r = await retireLine(id, { into, remove: req.body?.remove === true, userId: req.user.id });
+    clearSkuMappings();
+    res.json(r);
+  })
+);
 
 volumePotentialRouter.get("/customers/:id", async (req, res) => {
   const c = await access(req, res);

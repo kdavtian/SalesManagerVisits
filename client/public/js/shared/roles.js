@@ -883,6 +883,11 @@ export function homeShowsCompanyDashboard(role) {
 export function canEditCustomerPotential(user, assignedManagerId) {
   return canManagePotentialAll(user?.role) || (user?.role === "sales_manager" && assignedManagerId != null && assignedManagerId === user.id);
 }
+// A new oil type (product line) added on the volume potential sheet (owner, 2026-12-13): the people who fill the sheet; usable at once by
+// the rep who added it, everyone's after management approve it in Settings (canManagePotentialAll; added by management = approved at once).
+export function canRequestPotentialLine(role) {
+  return canManagePotentialAll(role) || role === "sales_manager";
+}
 
 // A competitor brand a rep added at a check-in becomes everyone's after admin or CEO approve it (owner, 2026-11-19).
 export function canApproveCompetitorBrands(role) {
