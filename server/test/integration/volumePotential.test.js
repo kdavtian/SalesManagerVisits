@@ -484,3 +484,31 @@ test("Codex: a product placed by hand on a line deleted with nothing to move to 
     await pool.query("DELETE FROM volume_potential_lines WHERE id = $1", [x.id]);
   }
 });
+
+test("Codex: a product whose line was merged shows the merged line's potential on its Market card (prices stay on its own line)", async () => {
+  const { productMarket } = await import("../../src/reports/market/productMarket.js");
+  const mk = async (n) => (await apiRequest("/api/volume-potential/lines", { method: "POST", cookie: cookies.director, body: { name_en: `Card ${n} ${Date.now()}`, name_hy: `Քարտ ${n}`, unit: "L", sort_order: 999 } })).data;
+  const a = await mk("A");
+  const b = await mk("B");
+  const c = await createCustomer({ created_by: rep.id, assigned_manager_id: rep.id });
+  const skuKey = `test-card-${a.id}`;
+  await pool.query("INSERT INTO volume_potential_sku_map (sku_key, line_id, litres_per_unit) VALUES ($1, $2, 4)", [skuKey, a.id]);
+  const { rows: [prod] } = await pool.query("INSERT INTO products (name, unit_price_amd, erp_product_id, brand) VALUES ('Card test oil 4L', 1000, $1, 'TestBrand') RETURNING id", [skuKey]);
+  await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, product_id, brand, product_name, size_l, qty) VALUES ('test-card', $1, CURRENT_DATE, $1, 'TestBrand', 'Card test oil', '4', 1)", [skuKey]);
+  try {
+    await save("rep", c, { lines: [{ line_id: a.id, amount: 30 }], all_lines: true });
+    clearSkuMappings();
+    const before = (await productMarket(prod.id)).line;
+    assert.deepEqual([before.code, before.potential_litres], [a.code, 30]);
+    assert.equal((await apiRequest(`/api/volume-potential/lines/${a.id}/retire`, { method: "POST", cookie: cookies.director, body: { remove: true, into: b.id } })).status, 200);
+    clearSkuMappings();
+    const after = (await productMarket(prod.id)).line;
+    assert.deepEqual([after.code, after.potential_litres, after.potential_customers], [a.code, 30, 1]);
+  } finally {
+    await pool.query("DELETE FROM volume_potential_sku_map WHERE sku_key = $1", [skuKey]);
+    await pool.query("DELETE FROM erp_order_lines WHERE order_id = $1", [skuKey]);
+    await pool.query("DELETE FROM products WHERE id = $1", [prod.id]);
+    await pool.query("DELETE FROM volume_potential_amounts WHERE customer_id = $1", [c.id]);
+    await pool.query("DELETE FROM volume_potential_lines WHERE id = ANY($1)", [[a.id, b.id]]);
+  }
+});

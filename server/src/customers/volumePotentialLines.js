@@ -44,6 +44,15 @@ export async function activeLines(db = pool, { all = false, userId = null } = {}
 // Pure: rows { id, deleted_at, merged_into } -> Map line id -> the line its litres and sales count on, or DROP.
 // A line merged into another (deleted, or switched off with its customers moved) follows merged_into to the end; a line deleted with
 // nothing to follow, a chain that ends on a deleted line or a cycle -> DROP. A line switched off without a merge stays itself.
+// the live line a line's customers' litres now sit on (followMerges), by code; null when the line is gone with nothing to follow.
+// For readers of the potential amounts (the product's Market card); price comparisons keep the original line on purpose.
+export async function liveLineIdForCode(db, code) {
+  const { rows } = await db.query("SELECT id, code, deleted_at, merged_into FROM volume_potential_lines");
+  const own = rows.find((r) => r.code === code);
+  if (!own) return null;
+  const to = followMerges(rows).get(own.id);
+  return to == null || to === DROP ? null : to;
+}
 export const DROP = "drop";
 export function followMerges(rows) {
   const byId = new Map(rows.map((r) => [r.id, r]));

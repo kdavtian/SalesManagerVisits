@@ -10,6 +10,7 @@ import { loadPriceEntries } from "./marketPrices.js";
 import { buildIndex, ourProducts, marketLines } from "./priceIndex.js";
 import { freeStockSql } from "../../orders/appStock.js";
 import { canAccessReport } from "../reports.js";
+import { liveLineIdForCode } from "../../customers/volumePotentialLines.js";
 
 export const WISH_DAYS = 90;
 const SALES_MONTHS = 3;
@@ -78,13 +79,18 @@ export async function productMarket(productId, { role = "admin", scopeUserId = n
           [p.erp_product_id, salesEnd, scopeUserId]
         )
       : { rows: [{ qty: 0, customers: 0 }] },
+    // the potential sits on the line the product's line was merged into (litres moved on a merge); prices stay on the product's own line
     mine && seePotential
-      ? db.query(
-          `SELECT COALESCE(sum(a.amount_month), 0)::float8 AS litres, count(DISTINCT a.customer_id)::int AS customers
-           FROM volume_potential_amounts a JOIN volume_potential_lines l ON l.id = a.line_id
-           JOIN customers c ON c.id = a.customer_id AND c.closed_at IS NULL
-           WHERE l.code = $1 AND a.amount_month > 0 AND ($2::int IS NULL OR c.assigned_manager_id = $2)`,
-          [mine.line_code, scopeUserId]
+      ? liveLineIdForCode(db, mine.line_code).then((lineId) =>
+          lineId == null
+            ? { rows: [{ litres: 0, customers: 0 }] }
+            : db.query(
+                `SELECT COALESCE(sum(a.amount_month), 0)::float8 AS litres, count(DISTINCT a.customer_id)::int AS customers
+                 FROM volume_potential_amounts a
+                 JOIN customers c ON c.id = a.customer_id AND c.closed_at IS NULL
+                 WHERE a.line_id = $1 AND a.amount_month > 0 AND ($2::int IS NULL OR c.assigned_manager_id = $2)`,
+                [lineId, scopeUserId]
+              )
         )
       : { rows: [null] },
     mine && seePrices ? Promise.all([loadPriceEntries({ until: now, lineCode: mine.line_code, db }), marketLines(db)]) : null,
