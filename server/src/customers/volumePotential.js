@@ -7,7 +7,7 @@
 // sheet sends them for a few hours after the update: they are accepted and ignored, old services mapped (shared/volumeRules.js).
 import { pool } from "../db/pool.js";
 import { parseCapturedAt } from "../utils/capturedAt.js";
-import { SERVICE_KEYS, VEHICLES, normalizeVehicles, withOldVehicleKeys, normalizeServices, MAX_LITRES, MAX_CARS_MONTH, MAX_BAYS } from "../shared/volumeRules.js";
+import { SERVICE_KEYS, VEHICLES, OLD_VEHICLE_INTO, normalizeVehicles, withOldVehicleKeys, normalizeServices, MAX_LITRES, MAX_CARS_MONTH, MAX_BAYS } from "../shared/volumeRules.js";
 import { DROP, VolumePotentialError, lineResolver } from "./volumePotentialLines.js";
 
 export { VolumePotentialError } from "./volumePotentialLines.js";
@@ -25,6 +25,14 @@ const intOrNull = (v, max, what) => {
   if (!Number.isInteger(n) || n < 0 || n > max) fail(`Bad ${what}`);
   return n;
 };
+const OLD_SPLIT = OLD_VEHICLE_INTO.agri_construction;
+// An old phone sends its one tile for "tractors and/or construction": a record that already holds one of them keeps exactly that one
+// (a tractor-only customer saved from an old phone stays tractor-only; Codex review of #784); otherwise both, as normalizeVehicles maps it.
+export function keepStoredSplit(mix, storedMix = []) {
+  const stored = OLD_SPLIT.filter((k) => storedMix.includes(k));
+  if (!stored.length) return mix;
+  return VEHICLES.filter((k) => (OLD_SPLIT.includes(k) ? stored.includes(k) : mix.includes(k)));
+}
 const pickVehicles = (values) => {
   if (values === undefined || values === null) return [];
   if (!Array.isArray(values)) fail("Bad vehicle");
@@ -76,6 +84,8 @@ export function cleanVolumePotential(b = {}, resolve = new Map()) {
     cars_per_month: intOrNull(b.cars_per_month, MAX_CARS_MONTH, "cars per month"),
     bays: intOrNull(b.bays, MAX_BAYS, "bays"),
     vehicle_mix: pickVehicles(b.vehicle_mix),
+    // an old phone's one "agri / construction" tile (no tractors / construction of its own): the save keeps the split already stored
+    old_agri_tile: Array.isArray(b.vehicle_mix) && b.vehicle_mix.includes("agri_construction") && !b.vehicle_mix.some((k) => OLD_SPLIT.includes(k)),
     services,
     lines,
     // the new sheet sends every oil type row it shows: the customer's lines are replaced as a whole (the old sheet: only the lines it showed)
@@ -160,6 +170,7 @@ export async function saveVolumePotential(customerId, userId, body, db = pool) {
       await client.query("COMMIT");
       return { ...before, superseded: true };
     }
+    if (v.old_agri_tile) v.vehicle_mix = keepStoredSplit(v.vehicle_mix, before.profile?.vehicle_mix ?? []);
     await client.query(
       `INSERT INTO volume_potential_profiles (customer_id, cars_per_month, bays, vehicle_mix, services, oil_estimate_l, updated_by, updated_at, captured_at)
        VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, now(), COALESCE($8::timestamptz, now()))

@@ -533,6 +533,13 @@ test("six vehicle types (owner, 2026-12-14): an old 'agri / construction' is rea
   assert.equal(tr.status, 200, JSON.stringify(tr.data));
   assert.deepEqual(tr.data.profile.vehicle_mix, ["motorcycles", "tractors", "agri_construction"]);
   assert.deepEqual((await pool.query("SELECT vehicle_mix FROM volume_potential_profiles WHERE customer_id = $1", [c.id])).rows[0].vehicle_mix, ["motorcycles", "tractors"]);
+  // ... and an old phone saving that record (it sees one tile, sends ["agri_construction", "motorcycles"]) keeps it tractor-only (Codex, #784)
+  const old = await save("rep", c, { bays: 3, vehicle_mix: ["motorcycles", "agri_construction"], all_lines: true });
+  assert.equal(old.status, 200, JSON.stringify(old.data));
+  assert.deepEqual((await pool.query("SELECT vehicle_mix FROM volume_potential_profiles WHERE customer_id = $1", [c.id])).rows[0].vehicle_mix, ["motorcycles", "tractors"]);
+  // an old phone that unticks it: both go
+  await save("rep", c, { vehicle_mix: ["motorcycles"], all_lines: true });
+  assert.deepEqual((await pool.query("SELECT vehicle_mix FROM volume_potential_profiles WHERE customer_id = $1", [c.id])).rows[0].vehicle_mix, ["motorcycles"]);
   assert.equal((await save("rep", c, { vehicle_mix: ["tractors", "construction", "motorcycles"], all_lines: true })).status, 200);
   assert.equal((await save("rep", c, { vehicle_mix: ["boats"], all_lines: true })).status, 400);
 });
