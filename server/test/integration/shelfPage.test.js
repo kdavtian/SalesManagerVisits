@@ -1,7 +1,7 @@
 // The shop's shelf page (owner, 2026-12-13; server/src/field/shelfPage.js, routes/shelf.js) and the photo type of a check-in photo.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, createProduct, apiRequest, apiFormRequest, loginAs, trackCheckin } from "./helpers.js";
+import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, createProduct, apiRequest, apiFormRequest, loginAs, trackCheckin, testBaseUrl } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 
 let rep;
@@ -18,6 +18,8 @@ function tinyPngBlob() {
   return new Blob([bytes], { type: "image/png" });
 }
 
+// a photo download as the phone does it: the status only (200 = it opens)
+const photoStatus = async (id, cookie) => (await fetch(`${testBaseUrl()}/api/checkins/photos/${id}`, { headers: { Cookie: cookie } })).status;
 async function checkin(cookie, fields, photos = 0, shop = customer) {
   const form = new FormData();
   form.set("customer_id", String(shop.id));
@@ -100,15 +102,24 @@ test("GET /api/shelf/:id: the latest shelf check (products with the catalogue ph
   // a label without a brand matches the name alone; the same name under another brand is not our product
   assert.equal(page.check.products[2].product_id, product.id);
   assert.equal(page.check.products[3].product_id, null);
-  // the history of a rep: his own checks only (the other rep's earlier one is not listed, nor its name)
-  assert.deepEqual(page.history.map((h) => h.id), [latest.id]);
-  assert.ok(!JSON.stringify(page).includes(otherRep.name));
-  // shelf photos only (not "other"), and a rep sees the ones he took (the photo rule of GET /api/checkins/photos/:id)
-  assert.equal(page.photos.length, 1);
-  assert.equal(page.photos[0].checkin_id, latest.id);
-
-  // ... and cannot open it by id
-  assert.equal((await apiRequest(`/api/shelf/${customer.id}?checkin=${older.id}`, { cookie: repCookie })).status, 404);
+  // shelf data belongs to the shop (owner, 2026-12-13): the rep given the shop sees the previous rep's shelf check too, named
+  assert.deepEqual(page.history.map((h) => [h.id, h.user_name]), [[latest.id, rep.name], [older.id, otherRep.name]]);
+  // shelf photos only (not "other"), the previous rep's included, and every one listed also opens for him
+  assert.deepEqual(page.photos.map((p) => p.checkin_id), [latest.id, older.id]);
+  for (const p of page.photos) assert.equal((await photoStatus(p.id, repCookie)), 200, `shelf photo ${p.id}`);
+  // ... and the earlier check opens by id
+  const mineEarlier = await apiRequest(`/api/shelf/${customer.id}?checkin=${older.id}`, { cookie: repCookie });
+  assert.equal(mineEarlier.status, 200);
+  assert.equal(mineEarlier.data.check.user_name, otherRep.name);
+  // the previous rep's other (not shelf) photos stay his: the new rep cannot open them
+  const { rows: [otherPhoto] } = await pool.query("INSERT INTO checkin_photos (checkin_id, photo_path, photo_type) SELECT $1, photo_path, 'other' FROM checkin_photos WHERE checkin_id = $1 LIMIT 1 RETURNING id", [older.id]);
+  try {
+    assert.equal(await photoStatus(otherPhoto.id, repCookie), 403);
+    // and the previous rep, no longer given the shop, cannot open the new rep's shelf photo (he took none of them)
+    assert.equal(await photoStatus(page.photos[0].id, otherCookie), 403);
+  } finally {
+    await pool.query("DELETE FROM checkin_photos WHERE id = $1", [otherPhoto.id]);
+  }
 
   // a director sees every check and every shelf photo, named
   const dir = await apiRequest(`/api/shelf/${customer.id}`, { cookie: directorCookie });
@@ -124,21 +135,26 @@ test("GET /api/shelf/:id: the latest shelf check (products with the catalogue ph
   assert.deepEqual(earlier.data.check.competitors, [{ key: "mobil", packs: [] }]);
 });
 
-test("GET /api/shelf/:id: a rep given a shop sees no other rep's check by id, no names; with none of his own, the latest state unnamed", async () => {
+test("GET /api/shelf/:id: a rep newly given a shop sees its whole shelf history and shelf photos, named", async () => {
   const third = await createUser("sales_manager");
   const thirdCookie = await loginAs(third.email);
   await pool.query("UPDATE customers SET assigned_manager_id = $2 WHERE id = $1", [customer.id, third.id]);
   try {
-    const { rows: others } = await pool.query("SELECT id FROM checkins WHERE customer_id = $1", [customer.id]);
-    for (const { id } of others) assert.equal((await apiRequest(`/api/shelf/${customer.id}?checkin=${id}`, { cookie: thirdCookie })).status, 404);
     const res = await apiRequest(`/api/shelf/${customer.id}`, { cookie: thirdCookie });
     assert.equal(res.status, 200);
-    assert.deepEqual(res.data.history, []);
-    assert.deepEqual(res.data.photos, []);
-    assert.equal(res.data.check.id, null);
-    assert.equal(res.data.check.user_name, null);
-    assert.deepEqual(res.data.check.groups.castrol, ["available"]); // the shop's latest shelf state, as the card's chips show it
-    assert.ok(!JSON.stringify(res.data).includes(rep.name) && !JSON.stringify(res.data).includes(otherRep.name));
+    assert.ok(res.data.history.length >= 2);
+    assert.ok(res.data.check.id != null && res.data.check.user_name);
+    assert.ok(res.data.photos.length >= 2);
+    for (const p of res.data.photos) assert.equal((await photoStatus(p.id, thirdCookie)), 200);
+    for (const h of res.data.history) assert.equal((await apiRequest(`/api/shelf/${customer.id}?checkin=${h.id}`, { cookie: thirdCookie })).status, 200);
+    // the card's Files sheet lists the same shelf photos, and no one else's other photo
+    const files = await apiRequest(`/api/customers/${customer.id}/photos`, { cookie: thirdCookie });
+    assert.equal(files.status, 200);
+    const listed = new Set((files.data.photos ?? files.data).map((p) => p.id));
+    for (const p of res.data.photos) assert.ok(listed.has(p.id), `shelf photo ${p.id} in Files`);
+    const { rows: others } = await pool.query("SELECT cp.id FROM checkin_photos cp JOIN checkins ch ON ch.id = cp.checkin_id WHERE ch.customer_id = $1 AND cp.photo_type IS DISTINCT FROM 'shelf'", [customer.id]);
+    assert.ok(others.length > 0);
+    for (const { id } of others) assert.ok(!listed.has(id), `other photo ${id} not in Files`);
   } finally {
     await pool.query("UPDATE customers SET assigned_manager_id = $2 WHERE id = $1", [customer.id, rep.id]);
   }

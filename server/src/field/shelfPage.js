@@ -3,11 +3,13 @@
 // the latest shelf photos. Rules only; the route is field/routes/shelf.js.
 //
 // A "shelf check" is a visit that recorded the shelf (shelfData.js shelfRecordedSql) or ticked the products it found (available_products).
-// Who may open it: whoever reaches the customer (customers/customerAccess.js, checked by the route); a rep sees his own checks (below). Photos follow the photo rule of
-// GET /api/checkins/photos/:id (the people who see all activity, or the rep who took it), so every photo listed also opens.
+// Who may open it: whoever reaches the customer (customers/customerAccess.js, checked by the route). Shelf data belongs to the shop, not to
+// the rep (owner, 2026-12-13): a rep given a shop sees every shelf check and shelf photo of it, named, the previous rep's included. Other
+// visit photos stay with the rep who took them (mayOpenCheckinPhoto, the rule of GET /api/checkins/photos/:id).
 import { pool } from "../db/pool.js";
 import { shelfRecordedSql } from "./shelfData.js";
 import { seesAllActivity } from "../shared/roles.js";
+import { mayReachCustomerRow } from "../customers/customerAccess.js";
 import { NAME_KEY_SQL } from "../products/nameKeySql.js";
 
 // What a check-in photo shows; an older phone sends no type (NULL, read as "other").
@@ -98,19 +100,15 @@ function checkOf(row) {
  * checkinId: one of the earlier checks; absent = the latest. Returns null when that check is not one of this customer's shelf checks.
  */
 export async function loadShelfPage(user, customerId, checkinId = null, db = pool) {
-  // A rep (no seesAllActivity) sees his OWN checks and photos only, like GET /api/checkins and the check-in spots: the history, ?checkin=
-  // and the photo strip. With no check of his own he sees the shop's latest shelf state unnamed (the state the card's chips already show
-  // him, GET /customers/brand-summary): no visit id, no name. Management sees every check, named.
-  const ownOnly = !seesAllActivity(user.role);
-  const ownSql = ownOnly ? "AND ch.user_id = $2" : "";
-  const params = ownOnly ? [customerId, user.id] : [customerId];
+  // Everyone who reaches the shop (the route checked customerAccess) sees all its shelf checks and shelf photos, named (owner, 2026-12-13).
+  const params = [customerId];
   const COLUMNS = "ch.id, ch.timestamp, u.name AS user_name, ch.brand_status, ch.available_products";
   const FROM = "FROM checkins ch JOIN users u ON u.id = ch.user_id";
   const [{ rows: [customer] }, { rows: history }, { rows: photos }] = await Promise.all([
     db.query("SELECT id, name FROM customers WHERE id = $1", [customerId]),
     db.query(
       `SELECT ${COLUMNS} ${FROM}
-       WHERE ch.customer_id = $1 AND ${shelfCheckSql("ch")} ${ownSql}
+       WHERE ch.customer_id = $1 AND ${shelfCheckSql("ch")}
        ORDER BY ch.timestamp DESC, ch.id DESC
        LIMIT ${HISTORY_LIMIT}`,
       params
@@ -118,7 +116,7 @@ export async function loadShelfPage(user, customerId, checkinId = null, db = poo
     db.query(
       `SELECT cp.id, ch.id AS checkin_id, ch.timestamp, u.name AS user_name
        FROM checkin_photos cp JOIN checkins ch ON ch.id = cp.checkin_id JOIN users u ON u.id = ch.user_id
-       WHERE ch.customer_id = $1 AND cp.photo_type = 'shelf' ${ownSql}
+       WHERE ch.customer_id = $1 AND cp.photo_type = 'shelf'
        ORDER BY ch.timestamp DESC, cp.id
        LIMIT ${PHOTOS_LIMIT}`,
       params
@@ -127,33 +125,34 @@ export async function loadShelfPage(user, customerId, checkinId = null, db = poo
   if (!customer) return null;
 
   let selected = history[0] ?? null;
-  let unnamed = false;
   if (checkinId != null) {
     selected = history.find((h) => h.id === checkinId) ?? null;
     if (!selected) {
-      // an older check than the list holds: still one of this customer's shelf checks (for a rep: one of his own)?
+      // an older check than the list holds: still one of this customer's shelf checks?
       const { rows } = await db.query(
         `SELECT ${COLUMNS} ${FROM}
-         WHERE ch.customer_id = $1 AND ${shelfCheckSql("ch")} ${ownSql} AND ch.id = $${params.length + 1}`,
+         WHERE ch.customer_id = $1 AND ${shelfCheckSql("ch")} AND ch.id = $${params.length + 1}`,
         [...params, checkinId]
       );
       if (!rows[0]) return null;
       selected = rows[0];
     }
-  } else if (!selected && ownOnly) {
-    const { rows } = await db.query(
-      `SELECT ${COLUMNS} ${FROM} WHERE ch.customer_id = $1 AND ${shelfCheckSql("ch")} ORDER BY ch.timestamp DESC, ch.id DESC LIMIT 1`,
-      [customerId]
-    );
-    selected = rows[0] ?? null;
-    unnamed = Boolean(selected);
   }
-  let check = selected ? { ...checkOf(selected), products: await catalogueProducts(selected.available_products ?? [], db) } : null;
-  if (check && unnamed) check = { ...check, id: null, user_name: null }; // another rep's visit: the state only
+  const check = selected ? { ...checkOf(selected), products: await catalogueProducts(selected.available_products ?? [], db) } : null;
   return {
     customer,
     check,
     history: history.map((h) => ({ id: h.id, timestamp: h.timestamp, user_name: h.user_name })),
     photos,
   };
+}
+
+/**
+ * May the user open this check-in photo (GET /api/checkins/photos/:id)? The people who see all activity and the rep who took it; and a
+ * SHELF photo, anyone who reaches the shop now (a rep given the shop sees its shelf history, owner 2026-12-13). Other photos stay private.
+ * row: { user_id, photo_type, assigned_manager_id, checkin_for_all } (the photo's check-in and customer).
+ */
+export function mayOpenCheckinPhoto(user, row) {
+  if (seesAllActivity(user.role) || row.user_id === user.id) return true;
+  return row.photo_type === "shelf" && mayReachCustomerRow(user, row);
 }

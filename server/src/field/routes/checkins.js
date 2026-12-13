@@ -21,7 +21,7 @@ import { autoCompleteCollectionTasks, autoCompleteOrderTasksNoOrder, autoComplet
 import { lockSignedOrders, createSignedActs, createPaymentSlip, saveOwnSignature } from "../../orders/signedActs.js";
 import { scheduleAiCheck } from "../../customers/aiBlankCheck.js";
 import { parseShelfSkipped, SHELF_GROUPS } from "../shelfData.js";
-import { parsePhotoTypes } from "../shelfPage.js";
+import { parsePhotoTypes, mayOpenCheckinPhoto } from "../shelfPage.js";
 import { parseDeliveredOrderIds, deliverableOrders, deliverOrdersAtCheckin, notifyCheckinDelivered, CHECKIN_ORDER_LINKS_SQL } from "../checkinDelivery.js";
 
 // Below this, a payment isn't worth interrupting anyone's Telegram for.
@@ -790,17 +790,16 @@ checkinsRouter.get("/voice-notes/:noteId/audio", async (req, res) => {
 
 checkinsRouter.get("/photos/:photoId", async (req, res) => {
   const { rows } = await pool.query(
-    `SELECT cp.photo_path, ch.user_id
+    `SELECT cp.photo_path, cp.photo_type, ch.user_id, c.assigned_manager_id, c.checkin_for_all
      FROM checkin_photos cp
      JOIN checkins ch ON ch.id = cp.checkin_id
+     LEFT JOIN customers c ON c.id = ch.customer_id
      WHERE cp.id = $1`,
     [req.params.photoId]
   );
   const photo = rows[0];
   if (!photo) return res.status(404).json({ error: "Photo not found" });
-  if (!seesAllActivity(req.user.role) && photo.user_id !== req.user.id) {
-    return res.status(403).json({ error: "Not allowed" });
-  }
+  if (!mayOpenCheckinPhoto(req.user, photo)) return res.status(403).json({ error: "Not allowed" });
 
   // A stored photo never changes (a new one gets a new id), so the phone may keep it for a year: it is downloaded once, not on every
   // open. ?size=thumb sends a small copy for grids; the original is the fallback when none can be made.
