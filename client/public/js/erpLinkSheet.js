@@ -2,7 +2,8 @@
 // (server/src/erp/erpAutoMatch.js) only acts on a unique customer + date + total
 // twin; when the accountant changed the order in Excel it finds none and the
 // order would wait for ever. This sheet lists the free Excel orders of the
-// same customer (closest total first) and links the one the user taps.
+// same customer (in the date window and most alike first) and links the one the user taps; every row says how alike it is
+// (products in common, quantity and total difference; owner, 2026-12-13) so near-identical daily orders can be told apart.
 import { api } from "./api.js";
 import { activateDialog, escapeHtml, formatAmd, formatDateDMY } from "./util.js";
 import { t } from "./i18n.js";
@@ -41,8 +42,9 @@ export function openErpLinkSheet(order) {
           .map(
             (r) => `
           <button type="button" class="btn erp-link-row" data-id="${escapeHtml(String(r.erp_order_id))}" style="width:100%;min-height:44px;text-align:left;margin-bottom:8px">
-            <strong>${escapeHtml(String(r.erp_order_id))}</strong> · ${formatDateDMY(r.order_date)}${r.matches ? ` <span class="badge badge-success">${t("erp_link_match")}</span>` : ""}
-            <span style="float:right">${formatAmd(r.total_amd)}${r.diff_amd ? ` <span class="muted">(${r.diff_amd > 0 ? "±" : ""}${formatAmd(r.diff_amd)})</span>` : ""}</span>
+            <span class="erp-link-main"><strong>${escapeHtml(String(r.erp_order_id))}</strong> · ${formatDateDMY(r.order_date)}${r.matches ? ` <span class="badge badge-success">${t("erp_link_match")}</span>` : r.close ? ` <span class="badge badge-neutral">${t("erp_link_close")}</span>` : ""}</span>
+            <span class="erp-link-amount">${formatAmd(r.total_amd)}${r.diff_amd ? ` <span class="muted">(${r.diff_amd > 0 ? "±" : ""}${formatAmd(r.diff_amd)})</span>` : ""}</span>
+            ${erpMatchFacts(r) ? `<span class="erp-match-facts">${escapeHtml(erpMatchFacts(r))}</span>` : ""}
           </button>`
           )
           .join("");
@@ -67,4 +69,14 @@ export function openErpLinkSheet(order) {
         errorEl.hidden = false;
       });
   });
+}
+
+// "Products: 12 of 12 the same · quantities differ 12% · total differs 0.4%" for one candidate of GET /orders/:id/erp-candidates; empty
+// for a server that does not send the facts yet. Shared by this list and the twin / close-match card on the order's sheet.
+export function erpMatchFacts(r) {
+  if (r?.products_total == null) return "";
+  const qty = r.qty_diff_pct == null ? t("erp_facts_qty_unknown") : r.qty_diff_pct === 0 ? t("erp_facts_qty_same") : t("erp_facts_qty_diff").replace("{pct}", String(r.qty_diff_pct));
+  const parts = [t("erp_facts_products").replace("{same}", String(r.products_same)).replace("{total}", String(r.products_total)), qty];
+  if (r.total_diff_pct != null) parts.push(r.diff_amd <= 1 ? t("erp_facts_total_same") : t("erp_facts_total_diff").replace("{pct}", String(r.total_diff_pct)));
+  return parts.join(" · ");
 }

@@ -11011,3 +11011,15 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
   background: color-mix(in srgb, var(--success) 8%, var(--bg-card));
 }
 .erp-twin-card p { margin: 0 0 6px; }
+/* the Excel order with the same products but other quantities (owner, 2026-12-13): grey, a lead to check, not the green twin */
+.erp-twin-card.erp-close-card {
+  border-color: var(--border);
+  background: var(--bg-card);
+}
+.erp-close-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.erp-also-similar { display: block; width: 100%; text-align: left; margin: 0 0 6px; overflow-wrap: anywhere; }
+.erp-close-actions .btn { flex: 1 1 140px; min-height: 44px; }
+.erp-match-facts { display: block; font-size: 0.85em; color: var(--text-dim); overflow-wrap: anywhere; }
+.erp-link-row { flex-wrap: wrap; justify-content: space-between; text-align: left; }
+.erp-link-row .erp-link-main { flex: 1 1 auto; }
+.erp-link-row .erp-match-facts { flex: 1 0 100%; font-weight: normal; }
