@@ -7,7 +7,7 @@
 // sheet sends them for a few hours after the update: they are accepted and ignored, old services mapped (shared/volumeRules.js).
 import { pool } from "../db/pool.js";
 import { parseCapturedAt } from "../utils/capturedAt.js";
-import { SERVICE_KEYS, VEHICLES, OLD_VEHICLES_REMOVED, normalizeServices, MAX_LITRES, MAX_CARS_MONTH, MAX_BAYS } from "../shared/volumeRules.js";
+import { SERVICE_KEYS, VEHICLES, normalizeVehicles, normalizeServices, MAX_LITRES, MAX_CARS_MONTH, MAX_BAYS } from "../shared/volumeRules.js";
 import { DROP, VolumePotentialError, lineResolver } from "./volumePotentialLines.js";
 
 export { VolumePotentialError } from "./volumePotentialLines.js";
@@ -28,9 +28,10 @@ const intOrNull = (v, max, what) => {
 const pickVehicles = (values) => {
   if (values === undefined || values === null) return [];
   if (!Array.isArray(values)) fail("Bad vehicle");
-  const out = [...new Set(values.map(String))].filter((v) => !OLD_VEHICLES_REMOVED.includes(v));
+  // an old phone's "agri_construction" -> tractors + construction, "hybrids" dropped (shared/volumeRules.js)
+  const out = normalizeVehicles(values);
   if (out.some((v) => !VEHICLES.includes(v))) fail("Unknown vehicle");
-  return VEHICLES.filter((v) => out.includes(v));
+  return out;
 };
 
 // The body of a save -> clean values (throws VolumePotentialError on a bad one). total_l: undefined = leave the monthly need as it is.
@@ -111,7 +112,7 @@ export async function loadVolumePotential(customerId, db = pool) {
   const results = db === pool ? await Promise.all(queries.map((q) => q())) : [await queries[0](), await queries[1](), await queries[2]()];
   const [{ rows: [row] }, { rows: lines }, { rows: [c] }] = results;
   // saved before migration 249 by a server still on the old version: shown the new way
-  const profile = row ? { ...row, services: normalizeServices(row.services).services, vehicle_mix: (row.vehicle_mix ?? []).filter((v) => VEHICLES.includes(v)) } : null;
+  const profile = row ? { ...row, services: normalizeServices(row.services).services, vehicle_mix: normalizeVehicles(row.vehicle_mix ?? []).filter((v) => VEHICLES.includes(v)) } : null;
   const total = c?.total_l ?? null;
   return {
     profile,

@@ -25,15 +25,30 @@ export const OLD_SERVICE_INTO = {
 };
 export const OLD_SERVICES_REMOVED = ["hybrid", "coolant", "brake", "power_steering", "grease", "diesel_truck", "ac", "tyres", "diagnostics"];
 
-// Vehicles: the type (with an icon) and the origin (with a flag); "hybrids" was removed (an old phone may still send it)
-export const VEHICLE_TYPES = ["motorcycles", "passenger", "light_commercial", "trucks", "agri_construction"];
+// Vehicles: the type (with an icon) and the origin (with a flag); "hybrids" was removed (an old phone may still send it).
+// Six types since 2026-12-14 (owner): "agri_construction" became "tractors" and "construction" -- a record or an old phone's save that
+// still has it shows both (nothing silently lost; the rep unticks the one that does not apply). No migration: mapped on read and save.
+export const VEHICLE_TYPES = ["motorcycles", "passenger", "light_commercial", "trucks", "tractors", "construction"];
 export const VEHICLE_ORIGINS = ["european", "asian", "us_market", "evs"];
 export const VEHICLES = [...VEHICLE_TYPES, ...VEHICLE_ORIGINS];
 export const OLD_VEHICLES_REMOVED = ["hybrids"];
+export const OLD_VEHICLE_INTO = { agri_construction: ["tractors", "construction"] };
+
+// Vehicles as sent or saved (old or new keys) -> the new keys in the sheet's order; a removed one dropped. Unknown keys are kept at the
+// end, so a save can refuse them (server/src/customers/volumePotential.js); the reader filters them out.
+export function normalizeVehicles(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set();
+  for (const v of raw.map(String)) {
+    if (OLD_VEHICLES_REMOVED.includes(v)) continue;
+    for (const k of OLD_VEHICLE_INTO[v] ?? [v]) out.add(k);
+  }
+  return [...VEHICLES.filter((k) => out.has(k)), ...[...out].filter((k) => !VEHICLES.includes(k))];
+}
 
 // Litres of oil one service of a vehicle takes. Passenger cars alone: 5 L (owner's example: 4 cars a day -> 20 L a day); several types:
 // the average of the chosen types; none chosen: 5 L.
-export const LITRES_PER_CAR = { motorcycles: 1, passenger: 4.5, light_commercial: 6, trucks: 25, agri_construction: 15 };
+export const LITRES_PER_CAR = { motorcycles: 1, passenger: 4.5, light_commercial: 6, trucks: 25, tractors: 15, construction: 15 };
 export const DEFAULT_LITRES_PER_CAR = 5;
 
 export function litresPerCar(vehicles = []) {

@@ -6,6 +6,8 @@ import {
   WORKING_DAYS_PER_MONTH,
   SERVICE_KEYS,
   VEHICLES,
+  VEHICLE_TYPES,
+  normalizeVehicles,
   carsPerMonthFromDay,
   litresPerMonthFromDay,
   perDayFromMonth,
@@ -39,7 +41,8 @@ test("litres a car: passenger alone 5 L, several types their average, none 5 L; 
   assert.equal(litresPerCar(["passenger", "european", "asian"]), 5, "origins are not types");
   assert.equal(litresPerCar(["light_commercial"]), 6);
   assert.equal(litresPerCar(["trucks"]), 25);
-  assert.equal(litresPerCar(["agri_construction"]), 15);
+  assert.equal(litresPerCar(["tractors"]), 15);
+  assert.equal(litresPerCar(["construction"]), 15);
   assert.equal(litresPerCar(["motorcycles"]), 1);
   assert.equal(litresPerCar(["passenger", "light_commercial"]), 5.25, "(4.5 + 6) / 2");
   assert.equal(litresPerCar(["passenger", "trucks", "motorcycles"]), (4.5 + 25 + 1) / 3);
@@ -85,4 +88,13 @@ test("services: the owner's eight in order; old ones mapped, removed ones and 'd
   assert.deepEqual(r.unknown, ["flying"]);
   assert.deepEqual(normalizeServices(null), { services: {}, unknown: [] });
   assert.deepEqual(normalizeServices(["engine_oil"]).services, {});
+});
+
+test("six vehicle types (owner, 2026-12-14): an old 'agri / construction' becomes tractors AND construction; hybrids dropped", () => {
+  assert.deepEqual(VEHICLE_TYPES, ["motorcycles", "passenger", "light_commercial", "trucks", "tractors", "construction"]);
+  assert.deepEqual(normalizeVehicles(["agri_construction", "passenger", "asian"]), ["passenger", "tractors", "construction", "asian"]);
+  assert.deepEqual(normalizeVehicles(["hybrids", "trucks", "trucks"]), ["trucks"]);
+  assert.deepEqual(normalizeVehicles(["construction", "agri_construction"]), ["tractors", "construction"]);
+  assert.deepEqual(normalizeVehicles(["boats", "passenger"]), ["passenger", "boats"], "unknown kept last so a save can refuse it");
+  assert.deepEqual(normalizeVehicles(null), []);
 });
