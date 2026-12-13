@@ -9,6 +9,7 @@ import { activateDialog, escapeHtml, showToast, groupDigits, formatDateDMY } fro
 import { competitorName } from "./brandChips.js";
 import { loadCompetitorBrands as loadBrands } from "./competitorBrandList.js";
 import { BOTTLE, DRUM, NONE } from "./shelfIcons.js";
+import { loadPotentialCatalogue } from "./potentialCatalogue.js";
 
 const BUTTONS = [
   ["bottle", BOTTLE, "cs_bottle"],
@@ -184,11 +185,8 @@ export async function openCompetitorSheet({ title, packs, linePacks = Object.cre
 
 // ---- a brand's product lines (the Potential lines, grouped) ----------------------------------------------------------------------------
 const GROUP_ORDER = ["pcmo", "hdeo", "transmission", "ev", "coolant", "brake", "grease", "other"];
-let linesCache = null;
-async function loadLines() {
-  if (!linesCache) linesCache = (await api.getPotentialLines()).lines;
-  return linesCache;
-}
+// the signed-in user's own copy (their waiting types included), shared with the volume potential sheet
+const loadLines = async () => (await loadPotentialCatalogue()).lines;
 const lineName = (l) => (getLang() === "hy" ? l.name_hy : l.name_en);
 // under its group heading an engine-oil line is just its grade ("5W-30"): the group already says "passenger car engine oil"
 const shortLineName = (l) => {

@@ -1,33 +1,41 @@
 // Customer volume potential (owner, 2026-11-17): the "Volume potential" part of the combined «Պոտենցիալ» card (potential.js), its edit
-// sheet and its history. The workshop profile, the services it does and its monthly potential per product line (litres; grease in kg). The
-// TOTAL is the customer's whole monthly need (customers.expected_volume_l, the funnel's number): one number, edited here or at check-in.
-// The section is folded and loads its data only when opened (the card itself stays as fast as before); a save without signal waits in
-// the offline queue (offlineQueue.js "volume_potential").
+// sheet and its history. The TOTAL is the customer's whole monthly oil need (customers.expected_volume_l, the funnel's number): one number,
+// edited here or at check-in. The section is folded and loads its data only when opened (the card itself stays as fast as before); a save
+// without signal waits in the offline queue (offlineQueue.js "volume_potential").
+// The sheet (owner, 2026-12-13), top to bottom: boxes (- / +), cars served a day / a month, vehicle types and origins, the eight services,
+// the oil potential a day / a month (estimated from the cars, faded, until typed), the oil types (litres or % of the total; a new type can be
+// added on the spot, waiting for management). The rules (26 working days, litres per car, old services) are shared/volumeRules.js.
 import { api, isNoSignal } from "./api.js";
+import { loadPotentialCatalogue, clearPotentialCatalogue, heldPotentialCatalogue } from "./potentialCatalogue.js";
 import { t, getLang } from "./i18n.js";
 import { icons } from "./icons.js";
 import { activateDialog, escapeHtml, formatDateTime, formatDateDMY, openInfoPopup, showToast, labelColon } from "./util.js";
 import { enqueueVolumePotential, getQueue } from "./offlineQueue.js";
+import {
+  VEHICLE_TYPES,
+  VEHICLE_ORIGINS,
+  SERVICE_KEYS,
+  normalizeServices,
+  carsPerMonthFromDay,
+  litresPerMonthFromDay,
+  perDayFromMonth,
+  estimateMonthlyOil,
+  MAX_BAYS,
+  MAX_CARS_MONTH,
+  MAX_LITRES,
+  litresPerCar,
+  shareOfTotal,
+  litresFromShare,
+} from "./shared/volumeRules.js";
 
 export const VOLUME_STALE_DAYS = 90;
-const SOURCES = ["rep_estimate", "customer_stated", "invoice"];
-const CONFIDENCE = ["low", "med", "high"];
 const GROUP_ORDER = ["pcmo", "hdeo", "transmission", "ev", "coolant", "brake", "grease", "other"];
 const nf = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 1 });
 
-// { lines, services, vehicles, brands }: read again after 10 minutes, or at once after a change in Settings (clearVolumeCatalogue)
-let catalogue = null;
-let catalogueAt = 0;
-async function loadCatalogue() {
-  if (!catalogue || Date.now() - catalogueAt > 10 * 60 * 1000) {
-    catalogue = await api.getPotentialLines();
-    catalogueAt = Date.now();
-  }
-  return catalogue;
-}
-export function clearVolumeCatalogue() {
-  catalogue = null;
-}
+// { lines, services, vehicles, can_add_lines }: read again after 10 minutes, or at once after a change in Settings (clearVolumeCatalogue)
+// the oil-type catalogue: one per-user copy shared with the competitor shelf (potentialCatalogue.js)
+const loadCatalogue = loadPotentialCatalogue;
+export const clearVolumeCatalogue = clearPotentialCatalogue;
 export const volumeAgeDays = (customer, now = Date.now()) => {
   const at = customer.volume_potential_at ? new Date(customer.volume_potential_at).getTime() : NaN;
   return Number.isFinite(at) ? Math.floor((now - at) / 86400000) : null;
@@ -36,7 +44,9 @@ export const volumeIsStale = (customer) => {
   const age = volumeAgeDays(customer);
   return age === null || age >= VOLUME_STALE_DAYS;
 };
-const lineName = (l) => (getLang() === "hy" ? l.name_hy : l.name_en);
+const lineName = (l) => (getLang() === "hy" ? l.name_hy : l.name_en) || l.name_en || l.name_hy || "";
+const VEHICLE_ICON = { motorcycles: "vehMoto", passenger: "vehCar", light_commercial: "vehVan", trucks: "truck", agri_construction: "vehTractor", evs: "vehEv" };
+const VEHICLE_FLAG = { european: "🇪🇺", asian: "🇯🇵", us_market: "🇺🇸" };
 
 // ---- the section on the card ---------------------------------------------------------------------------------------------------------
 // The folded head: the total and a quiet "update" badge when the record is over 90 days old or was never filled; at a check-in an
@@ -107,22 +117,23 @@ function summaryHtml(data, cat, customerId) {
   const p = data.profile;
   const rows = [];
   const row = (label, value) => rows.push(`<div class="vp-row"><span>${escapeHtml(label)}</span><span class="vp-num">${escapeHtml(value)}</span></div>`);
-  row(t("vp_total_short"), data.total_l != null ? `${nf(data.total_l)} ${t("vp_l_month")}` : "—");
+  row(t("vp_total_short"), data.total_l != null ? `${data.total_is_estimate ? "≈ " : ""}${nf(data.total_l)} ${t("vp_l_month")}` : "—");
   const byId = new Map(cat.lines.map((l) => [l.id, l]));
-  const sum = data.lines.reduce((s, l) => s + (byId.get(l.line_id)?.unit === "kg" ? 0 : Number(l.amount)), 0);
+  const lineOf = (l) => byId.get(l.line_id) ?? (l.name_en || l.name_hy ? l : null);
+  const sum = data.lines.reduce((s, l) => s + (lineOf(l)?.unit === "kg" ? 0 : Number(l.amount)), 0);
   if (data.lines.length) row(t("vp_lines_sum"), `${nf(sum)} ${t("vp_l_month")}`);
   const wal = data.wallet;
   if (wal && wal.potential > 0 && data.actuals?.has_erp) {
     row(t("vp_bought_month"), `${nf(wal.actual)} ${t("vp_l_month")}${wal.share_pct != null ? ` · ${wal.share_pct}%` : ""}`);
     row(t("vp_gap_month"), `${nf(wal.gap)} ${t("vp_l_month")}`);
   }
-  if (p?.cars_per_month != null) row(t("vp_cars"), nf(p.cars_per_month));
+  if (p?.cars_per_month != null) row(t("vp_cars"), `${nf(p.cars_per_month)} · ${t("vp_daily").toLowerCase()} ${nf(perDayFromMonth(p.cars_per_month))}`);
   if (p?.bays != null) row(t("vp_bays"), nf(p.bays));
-  const done = Object.entries(p?.services ?? {}).filter(([, v]) => v.does).map(([k]) => t(`vp_svc_${k}`));
+  const done = SERVICE_KEYS.filter((k) => normalizeServices(p?.services).services[k]).map((k) => t(`vp_svc_${k}`));
+  const vehicles = [...VEHICLE_TYPES, ...VEHICLE_ORIGINS].filter((k) => (p?.vehicle_mix ?? []).includes(k)).map((k) => t(`vp_veh_${k}`));
   const lines = data.lines
-    .map((l) => ({ ...l, line: byId.get(l.line_id) }))
+    .map((l) => ({ ...l, line: lineOf(l) }))
     .filter((l) => l.line)
-    .sort((a, b) => a.line.sort_order - b.line.sort_order)
     .map((l) => {
       // phase 2: what they really buy from us on this line (ERP, last 3 whole months) -> share of wallet and the gap; the Castrol range hint
       const w = data.wallet?.lines?.find((x) => x.line_id === l.line_id);
@@ -131,24 +142,26 @@ function summaryHtml(data, cat, customerId) {
       const facts = w
         ? `<div class="vp-line-facts muted">${escapeHtml(t("vp_bought"))} ${nf(w.actual)} ${escapeHtml(unit)} · ${w.share_pct}%${w.gap > 0 ? ` · ${escapeHtml(t("vp_gap"))} ${nf(w.gap)} ${escapeHtml(unit)}` : ""}${l.line.castrol_hint ? ` · ${escapeHtml(l.line.castrol_hint)}` : ""}</div>`
         : "";
-      return `<div class="vp-wline"><div class="vp-row"><span>${escapeHtml(lineName(l.line))}</span><span class="vp-num">${nf(l.amount)} ${escapeHtml(unit)}${l.our_share_pct != null ? ` · ${l.our_share_pct}%` : ""}</span></div>${bar}${facts}</div>`;
+      return `<div class="vp-wline"><div class="vp-row"><span>${escapeHtml(lineName(l.line))}</span><span class="vp-num">${nf(l.amount)} ${escapeHtml(unit)}</span></div>${bar}${facts}</div>`;
     })
     .join("");
-  const brands = (p?.brands ?? []).map((b) => (b === "other" && p.brands_other ? p.brands_other : t(`vp_brand_${b}`))).join(", ");
   return `${waiting ? `<p class="vp-note vp-waiting">${escapeHtml(t("vp_pending_card"))}</p>` : ""}<div class="vp-rows">${rows.join("")}</div>
     ${lines ? `<div class="vp-rows vp-lines">${lines}</div>` : ""}
     ${actualsNote(data)}
+    ${vehicles.length ? `<div class="vp-line-text"><span class="muted">${escapeHtml(t("vp_vehicles"))}${labelColon()}</span>${escapeHtml(vehicles.join(", "))}</div>` : ""}
     ${done.length ? `<div class="vp-line-text"><span class="muted">${escapeHtml(t("vp_services"))}${labelColon()}</span>${escapeHtml(done.join(", "))}</div>` : ""}
-    ${brands ? `<div class="vp-line-text"><span class="muted">${escapeHtml(t("vp_brands"))}${labelColon()}</span>${escapeHtml(brands)}</div>` : ""}
-    ${p ? `<div class="vp-meta muted">${escapeHtml([p.source ? t(`vp_src_${p.source}`) : "", p.confidence ? t(`vp_conf_${p.confidence}`) : "", p.updated_by_name ?? "", formatDateTime(p.updated_at)].filter(Boolean).join(" · "))}</div>` : `<p class="muted">${escapeHtml(t("vp_empty"))}</p>`}
+    ${p ? `<div class="vp-meta muted">${escapeHtml([p.updated_by_name ?? "", formatDateTime(p.updated_at)].filter(Boolean).join(" · "))}</div>` : `<p class="muted">${escapeHtml(t("vp_empty"))}</p>`}
     <div class="vp-actions">
       <button type="button" class="btn btn-primary" data-vp-edit-open>${escapeHtml(t(p ? "vp_edit" : "vp_fill"))}</button>
       ${p ? `<button type="button" class="pl-link" data-vp-history>${escapeHtml(t("pl_history"))}</button>` : ""}
     </div>`;
 }
 
-// The sheet's data from a save waiting in the offline queue (its body, as sent to PUT /customers/:id).
+// The sheet's data from a save waiting in the offline queue (its body, as sent to PUT /customers/:id). A save queued by the sheet before
+// 2026-12-13 sent only the lines it showed: the others stay as the server has them.
 function fromQueued(data, b) {
+  const known = new Map(data.lines.map((l) => [l.line_id, l]));
+  const sent = (b.lines ?? []).map((l) => ({ ...(known.get(l.line_id) ?? heldPotentialCatalogue()?.lines.find((c) => c.id === l.line_id) ?? {}), line_id: l.line_id, amount: l.amount }));
   return {
     ...data,
     pending: true,
@@ -157,22 +170,20 @@ function fromQueued(data, b) {
       cars_per_month: b.cars_per_month ?? null,
       bays: b.bays ?? null,
       vehicle_mix: b.vehicle_mix ?? [],
-      brands: b.brands ?? [],
-      brands_other: b.brands_other ?? "",
-      services: b.services ?? {},
-      source: b.source ?? null,
-      confidence: b.confidence ?? null,
+      services: normalizeServices(b.services).services,
     },
-    lines: [
-      ...(b.lines ?? []),
-      // a switched-off line is not in the sheet and stays on the server as it was
-      ...data.lines.filter((l) => !(b.lines ?? []).some((x) => x.line_id === l.line_id) && !catalogue?.lines.some((c) => c.id === l.line_id)),
-    ],
+    lines: b.all_lines
+      ? sent
+      : [...sent, ...data.lines.filter((l) => !sent.some((x) => x.line_id === l.line_id) && !heldPotentialCatalogue()?.lines.some((c) => c.id === l.line_id))],
     total_l: b.total_l ?? data.total_l,
+    total_is_estimate: b.total_l != null ? b.total_estimated === true : data.total_is_estimate,
   };
 }
 
 // ---- the edit sheet --------------------------------------------------------------------------------------------------------------------
+const numOrNull = (v) => (v === "" || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+const shown = (n) => (n == null ? "" : String(n));
+
 export async function openVolumePotentialSheet(customer, { data = null, onSaved } = {}) {
   let cat;
   try {
@@ -190,80 +201,79 @@ export async function openVolumePotentialSheet(customer, { data = null, onSaved 
   if (pending && !newerOnServer) data = fromQueued(data, pending.body);
   const p = data.profile ?? {};
   // copies, not the loaded objects: Cancel must leave the card's data as it was (Codex review, 2026-11-17)
-  const services = Object.fromEntries(Object.entries(p.services ?? {}).map(([k, v]) => [k, { ...v }]));
+  const services = new Set(Object.keys(normalizeServices(p.services).services));
   const vehicles = new Set(p.vehicle_mix ?? []);
-  const brands = new Set(data.profile ? p.brands ?? [] : data.brands_from_visits ?? []);
-  const amounts = new Map(data.lines.map((l) => [l.line_id, l]));
-  let source = p.source ?? null;
-  let confidence = p.confidence ?? null;
+  // the oil types on the sheet: { line_id, name, unit, pending, amount (L a month), mode: "l" | "pct" (the field typed last) }
+  const lineInfo = new Map([...data.lines.map((l) => [l.line_id, l]), ...cat.lines.map((l) => [l.id, { ...l, line_id: l.id }])]);
+  const rows = data.lines.map((l) => ({ line_id: l.line_id, amount: Number(l.amount), mode: "l" }));
+  // the oil total: typed by a person, or the estimate from the cars (faded, follows the cars) while not typed
+  let oilTyped = data.total_l != null && !data.total_is_estimate;
 
-  const chips = (name, keys, selected, label) =>
-    `<div class="vp-chips" role="group" data-chips="${name}">${keys
-      .map((k) => `<button type="button" class="map-filter-chip${selected.has(k) ? " chip-active" : ""}" data-k="${k}" aria-pressed="${selected.has(k)}">${escapeHtml(t(`${label}${k}`))}</button>`)
-      .join("")}</div>`;
-  const radios = (name, keys, value, label) =>
-    `<div class="vp-chips" role="radiogroup" data-radio="${name}">${keys
-      .map((k) => `<button type="button" class="map-filter-chip${value === k ? " chip-active" : ""}" data-k="${k}" role="radio" aria-checked="${value === k}">${escapeHtml(t(`${label}${k}`))}</button>`)
-      .join("")}</div>`;
-  const serviceRow = (s) => {
-    const v = services[s.key] ?? {};
-    return `<div class="vp-svc" data-svc="${s.key}">
-        <button type="button" class="vp-svc-main${v.does ? " vp-on" : ""}" data-svc-does aria-pressed="${Boolean(v.does)}"><span class="pl-reason-box" aria-hidden="true"></span><span>${escapeHtml(t(`vp_svc_${s.key}`))}</span></button>
-        <div class="vp-svc-extra"${v.does && (s.buys || s.machine) ? "" : " hidden"}>
-          ${s.buys ? `<button type="button" class="map-filter-chip${v.buys === true ? " chip-active" : ""}" data-svc-buys aria-pressed="${v.buys === true}">${escapeHtml(t("vp_buys_from_us"))}</button>` : ""}
-          ${s.machine ? `<button type="button" class="map-filter-chip${v.machine === true ? " chip-active" : ""}" data-svc-machine aria-pressed="${v.machine === true}">${escapeHtml(t("vp_has_machine"))}</button>` : ""}
-        </div>
-      </div>`;
-  };
-  const groups = GROUP_ORDER.map((g) => [g, cat.lines.filter((l) => (GROUP_ORDER.includes(l.group_key) ? l.group_key : "other") === g)]).filter(([, ls]) => ls.length);
-  const lineRow = (l) => {
-    const a = amounts.get(l.id);
-    return `<div class="vp-line" data-line="${l.id}">
-        <span class="vp-line-name">${escapeHtml(lineName(l))}${l.castrol_hint ? `<small class="muted">${escapeHtml(l.castrol_hint)}</small>` : ""}</span>
-        <input class="vp-amount" type="number" inputmode="decimal" min="0" step="any" aria-label="${escapeHtml(`${lineName(l)}, ${l.unit === "kg" ? t("vp_kg_month") : t("vp_l_month")}`)}" placeholder="${escapeHtml(l.unit === "kg" ? t("vp_kg") : t("vp_l"))}" value="${a ? Number(a.amount) : ""}" />
-        <input class="vp-share" type="number" inputmode="numeric" min="0" max="100" step="1" aria-label="${escapeHtml(`${lineName(l)}, ${t("vp_share")}`)}" placeholder="%" value="${a?.our_share_pct ?? ""}" />
-      </div>`;
+  const tile = (group, k, on, label, iconHtml) =>
+    `<button type="button" class="vp-tile${on ? " vp-on" : ""}" data-${group}="${k}" aria-pressed="${on}">${iconHtml ? `<span class="vp-tile-icon" aria-hidden="true">${iconHtml}</span>` : `<span class="pl-reason-box" aria-hidden="true"></span>`}<span class="vp-tile-label">${escapeHtml(label)}</span></button>`;
+  const vehTile = (k) => tile("veh", k, vehicles.has(k), t(`vp_veh_${k}`), VEHICLE_ICON[k] ? icons[VEHICLE_ICON[k]] : `<span class="vp-flag">${VEHICLE_FLAG[k]}</span>`);
+  // whole = a count (cars a month): the numeric keypad, whole steps
+  const pair = (name, label, value, { whole = false } = {}) =>
+    `<label class="vp-field"><span>${escapeHtml(label)}</span><input name="${name}" type="number" inputmode="${whole ? "numeric" : "decimal"}" min="0" step="${whole ? "1" : "any"}" value="${escapeHtml(shown(value))}" /></label>`;
+  const addOptions = () => {
+    const used = new Set(rows.map((r) => r.line_id));
+    const free = cat.lines.filter((l) => !used.has(l.id));
+    const groups = GROUP_ORDER.map((g) => [g, free.filter((l) => (GROUP_ORDER.includes(l.group_key) ? l.group_key : "other") === g)]).filter(([, ls]) => ls.length);
+    return `<option value="">${escapeHtml(t("vp_type_add"))}</option>${groups
+      .map(([g, ls]) => `<optgroup label="${escapeHtml(t(`vp_group_${g}`))}">${ls.map((l) => `<option value="${l.id}">${escapeHtml(lineName(l))}${l.status === "pending" ? ` (${escapeHtml(t("vp_type_pending"))})` : ""}</option>`).join("")}</optgroup>`)
+      .join("")}${cat.can_add_lines ? `<option value="new">${escapeHtml(t("vp_type_new"))}</option>` : ""}`;
   };
 
   const overlay = document.createElement("div");
   overlay.className = "sheet-overlay";
   overlay.innerHTML = `
     <div class="sheet vp-sheet">
-      <div class="vp-sheet-head"><h2>${escapeHtml(t("vp_title"))}</h2><button type="button" class="icon-btn vp-info" data-vp-info aria-label="${escapeHtml(t("vp_info_label"))}">!</button></div>
+      <div class="vp-sheet-head vp-sheet-head-sticky"><h2>${escapeHtml(t("vp_title"))}</h2><button type="button" class="icon-btn vp-info" data-vp-info aria-label="${escapeHtml(t("vp_info_label"))}">!</button>
+        <button type="button" class="icon-btn" data-sheet-x id="vp-x" aria-label="${escapeHtml(t("close"))}">${icons.close}</button></div>
       <p class="muted vp-sheet-sub">${escapeHtml(customer.name ?? "")}</p>
       <form id="vp-form" novalidate>
-        <section class="vp-sec">
-          <h3 class="pl-section-title">${escapeHtml(t("vp_workshop"))}</h3>
-          <div class="vp-grid2">
-            <label>${escapeHtml(t("vp_cars"))}<input name="cars_per_month" type="number" inputmode="numeric" min="0" step="1" value="${p.cars_per_month ?? ""}" /></label>
-            <label>${escapeHtml(t("vp_bays"))}<input name="bays" type="number" inputmode="numeric" min="0" step="1" value="${p.bays ?? ""}" /></label>
+        <section class="vp-sec" data-sec="bays">
+          <h3 class="vp-sec-title" id="vp-bays-t">${escapeHtml(t("vp_bays"))}</h3>
+          <div class="vp-grid2"><div class="vp-stepper">
+            <button type="button" class="vp-step" data-step="-1" aria-label="${escapeHtml(t("vp_less"))}">−</button>
+            <input name="bays" type="number" inputmode="numeric" min="0" max="1000" step="1" aria-labelledby="vp-bays-t" value="${escapeHtml(shown(p.bays))}" />
+            <button type="button" class="vp-step" data-step="1" aria-label="${escapeHtml(t("vp_more"))}">+</button>
+          </div></div>
+        </section>
+        <section class="vp-sec" data-sec="cars">
+          <h3 class="vp-sec-title">${escapeHtml(t("vp_cars_title"))}</h3>
+          <div class="vp-grid2">${pair("cars_day", t("vp_daily"), perDayFromMonth(p.cars_per_month))}${pair("cars_per_month", t("vp_monthly"), p.cars_per_month, { whole: true })}</div>
+          <p class="vp-hint muted">${escapeHtml(t("vp_days_note"))}</p>
+        </section>
+        <section class="vp-sec" data-sec="vehicles">
+          <h3 class="vp-sec-title">${escapeHtml(t("vp_vehicles"))}</h3>
+          <div class="vp-sub muted">${escapeHtml(t("vp_veh_types"))}</div>
+          <div class="vp-tiles vp-veh-tiles" role="group" aria-label="${escapeHtml(t("vp_veh_types"))}">${VEHICLE_TYPES.map(vehTile).join("")}</div>
+          <div class="vp-sub muted">${escapeHtml(t("vp_veh_origin"))}</div>
+          <div class="vp-tiles vp-veh-tiles" role="group" aria-label="${escapeHtml(t("vp_veh_origin"))}">${VEHICLE_ORIGINS.map(vehTile).join("")}</div>
+        </section>
+        <section class="vp-sec" data-sec="services">
+          <h3 class="vp-sec-title">${escapeHtml(t("vp_services"))}</h3>
+          <div class="vp-tiles vp-svc-tiles" role="group" aria-label="${escapeHtml(t("vp_services"))}">${SERVICE_KEYS.map((k) => tile("svc", k, services.has(k), t(`vp_svc_${k}`))).join("")}</div>
+        </section>
+        <section class="vp-sec" data-sec="oil">
+          <h3 class="vp-sec-title">${escapeHtml(t("vp_oil_title"))}</h3>
+          <div class="vp-grid2">${pair("oil_day", t("vp_daily"), perDayFromMonth(data.total_l))}${pair("total_l", t("vp_monthly"), data.total_l)}</div>
+          <p class="vp-hint vp-est-note muted" aria-live="polite"></p>
+        </section>
+        <section class="vp-sec" data-sec="types">
+          <h3 class="vp-sec-title">${escapeHtml(t("vp_types_title"))}</h3>
+          <div class="vp-types"></div>
+          <select class="vp-type-add" aria-label="${escapeHtml(t("vp_type_add"))}"></select>
+          <div class="vp-type-new" hidden>
+            <input class="vp-type-new-name" maxlength="80" placeholder="${escapeHtml(t("vp_type_new_ph"))}" aria-label="${escapeHtml(t("vp_type_new_ph"))}" />
+            <button type="button" class="btn vp-type-new-go">${escapeHtml(t("vp_type_new_add"))}</button>
           </div>
-          <div class="pl-section-title vp-sub">${escapeHtml(t("vp_vehicles"))}</div>
-          ${chips("vehicles", cat.vehicles, vehicles, "vp_veh_")}
-          <div class="pl-section-title vp-sub">${escapeHtml(t("vp_brands"))}${!data.profile && brands.size ? ` <small class="muted">${escapeHtml(t("vp_brands_prefilled"))}</small>` : ""}</div>
-          ${chips("brands", cat.brands, brands, "vp_brand_")}
-          <input name="brands_other" class="vp-other" maxlength="120" placeholder="${escapeHtml(t("vp_brands_other"))}" value="${escapeHtml(p.brands_other ?? "")}"${brands.has("other") ? "" : " hidden"} />
-        </section>
-        <section class="vp-sec">
-          <h3 class="pl-section-title">${escapeHtml(t("vp_services"))}</h3>
-          <div class="vp-svcs">${cat.services.map(serviceRow).join("")}</div>
-        </section>
-        <section class="vp-sec">
-          <h3 class="pl-section-title">${escapeHtml(t("vp_volumes"))}</h3>
-          <label class="vp-total">${escapeHtml(t("vp_total"))}<input name="total_l" type="number" inputmode="decimal" min="0" step="any" value="${data.total_l ?? ""}" /></label>
-          <div class="vp-line vp-line-head muted"><span>${escapeHtml(t("vp_line"))}</span><span>${escapeHtml(t("vp_per_month"))}</span><span>${escapeHtml(t("vp_share_short"))}</span></div>
-          ${groups.map(([g, ls]) => `<div class="vp-group"><div class="vp-group-name">${escapeHtml(t(`vp_group_${g}`))}</div>${ls.map(lineRow).join("")}</div>`).join("")}
           <p class="vp-sum muted" aria-live="polite"></p>
-        </section>
-        <section class="vp-sec">
-          <h3 class="pl-section-title">${escapeHtml(t("vp_source"))}</h3>
-          ${radios("source", SOURCES, source, "vp_src_")}
-          <div class="pl-section-title vp-sub">${escapeHtml(t("vp_confidence"))}</div>
-          ${radios("confidence", CONFIDENCE, confidence, "vp_conf_")}
         </section>
         ${data.pending ? `<p class="vp-note muted">${escapeHtml(t("vp_pending_note"))}</p>` : ""}
         <p class="form-error" id="vp-error" hidden></p>
-        <div class="sheet-actions">
+        <div class="sheet-actions sheet-actions-floating">
           <button type="button" class="btn" id="vp-cancel">${escapeHtml(t("cancel"))}</button>
           <button type="submit" class="btn btn-primary">${escapeHtml(t("pl_save"))}</button>
         </div>
@@ -274,109 +284,199 @@ export async function openVolumePotentialSheet(customer, { data = null, onSaved 
   const close = () => overlay.remove();
   overlay.addEventListener("click", (e) => e.target === overlay && close());
   overlay.querySelector("#vp-cancel").addEventListener("click", close);
+  overlay.querySelector("#vp-x").addEventListener("click", close);
   overlay.querySelector("[data-vp-info]").addEventListener("click", () => openInfoPopup(t("vp_info")));
   const form = overlay.querySelector("#vp-form");
-  const otherEl = form.querySelector('[name="brands_other"]');
+  const field = (name) => form.querySelector(`[name="${name}"]`);
 
-  // chips: multi-select (vehicles, brands) and single choice that can be cleared (source, confidence)
-  form.querySelectorAll("[data-chips]").forEach((group) =>
-    group.addEventListener("click", (e) => {
-      const b = e.target.closest("[data-k]");
-      if (!b) return;
-      const set = group.dataset.chips === "vehicles" ? vehicles : brands;
-      if (set.has(b.dataset.k)) set.delete(b.dataset.k);
-      else set.add(b.dataset.k);
-      b.classList.toggle("chip-active", set.has(b.dataset.k));
-      b.setAttribute("aria-pressed", String(set.has(b.dataset.k)));
-      if (group.dataset.chips === "brands") otherEl.hidden = !brands.has("other");
+  // boxes: - / + (never below 0)
+  form.querySelectorAll("[data-step]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const el = field("bays");
+      el.value = String(Math.max(0, Math.min(1000, (Math.round(Number(el.value)) || 0) + Number(b.dataset.step))));
     })
   );
-  form.querySelectorAll("[data-radio]").forEach((group) =>
-    group.addEventListener("click", (e) => {
-      const b = e.target.closest("[data-k]");
-      if (!b) return;
-      const next = b.classList.contains("chip-active") ? null : b.dataset.k;
-      if (group.dataset.radio === "source") source = next;
-      else confidence = next;
-      group.querySelectorAll("[data-k]").forEach((x) => {
-        x.classList.toggle("chip-active", x.dataset.k === next);
-        x.setAttribute("aria-checked", String(x.dataset.k === next));
-      });
-    })
-  );
-  form.querySelector(".vp-svcs").addEventListener("click", (e) => {
-    const row = e.target.closest("[data-svc]");
-    if (!row) return;
-    const key = row.dataset.svc;
-    const def = cat.services.find((s) => s.key === key);
-    const v = (services[key] ??= { does: false });
-    if (e.target.closest("[data-svc-does]")) {
-      v.does = !v.does;
-      const main = row.querySelector("[data-svc-does]");
-      main.classList.toggle("vp-on", v.does);
-      main.setAttribute("aria-pressed", String(v.does));
-      row.querySelector(".vp-svc-extra").hidden = !(v.does && (def.buys || def.machine));
-    } else if (e.target.closest("[data-svc-buys]")) {
-      v.buys = v.buys === true ? false : true;
-      const b = row.querySelector("[data-svc-buys]");
-      b.classList.toggle("chip-active", v.buys);
-      b.setAttribute("aria-pressed", String(v.buys));
-    } else if (e.target.closest("[data-svc-machine]")) {
-      v.machine = v.machine === true ? false : true;
-      const b = row.querySelector("[data-svc-machine]");
-      b.classList.toggle("chip-active", v.machine);
-      b.setAttribute("aria-pressed", String(v.machine));
+
+  // tiles: vehicles and services, several each
+  form.addEventListener("click", (e) => {
+    const b = e.target.closest(".vp-tile");
+    if (!b) return;
+    const [set, k] = b.dataset.veh ? [vehicles, b.dataset.veh] : [services, b.dataset.svc];
+    if (set.has(k)) set.delete(k);
+    else set.add(k);
+    b.classList.toggle("vp-on", set.has(k));
+    b.setAttribute("aria-pressed", String(set.has(k)));
+    if (b.dataset.veh) paintOil();
+  });
+
+  // the oil total: typed, or estimated from the cars (faded) while the boxes are empty or still show the estimate
+  const estNote = form.querySelector(".vp-est-note");
+  const monthlyOil = () => numOrNull(field("total_l").value);
+  const paintOil = () => {
+    const est = estimateMonthlyOil(field("cars_per_month").value, [...vehicles]);
+    if (!oilTyped) {
+      field("total_l").value = shown(est);
+      field("oil_day").value = shown(perDayFromMonth(est));
+    }
+    const isEst = !oilTyped && est != null;
+    for (const n of ["total_l", "oil_day"]) field(n).classList.toggle("vp-est", isEst);
+    estNote.textContent = isEst ? t("vp_estimated").replace("{l}", nf(litresPerCar([...vehicles]))) : "";
+    paintTypes(false);
+  };
+
+  // the oil types: litres or % of the total, the other one filled
+  const typesEl = form.querySelector(".vp-types");
+  const addSel = form.querySelector(".vp-type-add");
+  const sumEl = form.querySelector(".vp-sum");
+  const unitOf = (id) => lineInfo.get(id)?.unit ?? "L";
+  const rowHtml = (r) => {
+    const l = lineInfo.get(r.line_id) ?? {};
+    const kg = unitOf(r.line_id) === "kg";
+    const name = lineName(l) || `#${r.line_id}`;
+    return `<div class="vp-trow" data-line="${r.line_id}">
+        <div class="vp-trow-head"><span class="vp-trow-name">${escapeHtml(name)}${l.status === "pending" ? ` <small class="muted">${escapeHtml(t("vp_type_pending"))}</small>` : ""}</span>
+          <button type="button" class="icon-btn vp-trow-rm" data-rm aria-label="${escapeHtml(t("vp_type_remove").replace("{name}", name))}">${icons.close}</button></div>
+        <div class="vp-grid2">
+          <label class="vp-field"><span>${escapeHtml(kg ? t("vp_kg_month") : t("vp_l_month"))}</span><input class="vp-amount" type="number" inputmode="decimal" min="0" step="any" value="${escapeHtml(shown(r.amount))}" /></label>
+          <label class="vp-field"><span>${escapeHtml(t("vp_type_pct"))}</span><input class="vp-pct" type="number" inputmode="decimal" min="0" max="100" step="any"${kg ? " disabled" : ""} /></label>
+        </div>
+      </div>`;
+  };
+  // full = draw the rows again (a row added / removed); else only the computed fields are refreshed (the one being typed in is left alone)
+  const paintTypes = (full = true) => {
+    const total = monthlyOil();
+    if (full) {
+      typesEl.innerHTML = rows.map(rowHtml).join("");
+      addSel.innerHTML = addOptions();
+    }
+    for (const r of rows) {
+      const el = typesEl.querySelector(`[data-line="${r.line_id}"]`);
+      if (!el || unitOf(r.line_id) === "kg") continue;
+      if (r.mode === "pct") {
+        r.amount = litresFromShare(r.pct, total);
+        if (document.activeElement !== el.querySelector(".vp-amount")) el.querySelector(".vp-amount").value = shown(r.amount);
+        // a full redraw draws an empty % box: put the typed % back (the litres follow it)
+        if (full || document.activeElement !== el.querySelector(".vp-pct")) el.querySelector(".vp-pct").value = shown(r.pct);
+      } else if (document.activeElement !== el.querySelector(".vp-pct")) el.querySelector(".vp-pct").value = shown(shareOfTotal(r.amount, total));
+    }
+    const sum = rows.reduce((s, r) => s + (unitOf(r.line_id) === "kg" ? 0 : Number(r.amount) || 0), 0);
+    const pct = shareOfTotal(sum, total);
+    // a % typed while there is no oil potential yet: it cannot become litres (and would not be saved) -- say so
+    const needTotal = total == null && rows.some((r) => r.mode === "pct" && r.pct != null);
+    sumEl.textContent = needTotal
+      ? t("vp_type_need_total")
+      : sum ? t(pct != null && pct > 100 ? "vp_types_sum_over" : "vp_types_sum").replace("{sum}", nf(sum)).replace("{pct}", pct ?? "—") : "";
+    sumEl.classList.toggle("vp-warn", needTotal || (pct != null && pct > 100));
+  };
+  typesEl.addEventListener("input", (e) => {
+    const el = e.target.closest("[data-line]");
+    if (!el) return;
+    const r = rows.find((x) => x.line_id === Number(el.dataset.line));
+    if (e.target.classList.contains("vp-pct")) {
+      r.mode = "pct";
+      r.pct = numOrNull(e.target.value);
+    } else {
+      r.mode = "l";
+      r.amount = numOrNull(e.target.value);
+    }
+    paintTypes(false);
+  });
+  typesEl.addEventListener("click", (e) => {
+    if (!e.target.closest("[data-rm]")) return;
+    const id = Number(e.target.closest("[data-line]").dataset.line);
+    rows.splice(rows.findIndex((r) => r.line_id === id), 1);
+    paintTypes();
+  });
+  const newBox = form.querySelector(".vp-type-new");
+  const newName = form.querySelector(".vp-type-new-name");
+  const addRow = (id) => {
+    if (!rows.some((r) => r.line_id === id)) rows.push({ line_id: id, amount: null, mode: "l" });
+    paintTypes();
+    typesEl.querySelector(`[data-line="${id}"] .vp-amount`)?.focus();
+  };
+  addSel.addEventListener("change", () => {
+    const v = addSel.value;
+    addSel.value = "";
+    if (v === "new") {
+      newBox.hidden = false;
+      newName.focus();
+    } else if (v) addRow(Number(v));
+  });
+  const errorEl = overlay.querySelector("#vp-error");
+  const showError = (msg) => {
+    errorEl.textContent = msg;
+    errorEl.hidden = !msg;
+  };
+  // "+ New oil type": usable at once by this rep, waiting for management (server customers/volumePotentialLines.js requestLine)
+  const addNew = async () => {
+    const name = newName.value.trim();
+    if (name.length < 2) return newName.focus();
+    const go = form.querySelector(".vp-type-new-go");
+    go.disabled = true;
+    try {
+      const { line } = await api.requestPotentialLine(name);
+      clearVolumeCatalogue();
+      if (!cat.lines.some((l) => l.id === line.id)) cat.lines.push(line);
+      lineInfo.set(line.id, { ...line, line_id: line.id });
+      newName.value = "";
+      newBox.hidden = true;
+      showError("");
+      addRow(line.id);
+    } catch (err) {
+      showError(isNoSignal(err) ? t("vp_type_offline") : err.message);
+    }
+    go.disabled = false;
+  };
+  form.querySelector(".vp-type-new-go").addEventListener("click", addNew);
+  newName.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addNew();
     }
   });
 
-  // the sum of the lines (litres) against the total: a soft warning above 15 % apart, never a block
-  const sumEl = form.querySelector(".vp-sum");
-  const kgLines = new Set(cat.lines.filter((l) => l.unit === "kg").map((l) => l.id));
-  const paintSum = () => {
-    const total = Number(form.querySelector('[name="total_l"]').value);
-    let sum = 0;
-    form.querySelectorAll("[data-line]").forEach((r) => {
-      if (!kgLines.has(Number(r.dataset.line))) sum += Number(r.querySelector(".vp-amount").value) || 0;
-    });
-    if (!sum) {
-      sumEl.textContent = "";
-      sumEl.classList.remove("vp-warn");
-      return;
-    }
-    const off = total > 0 && Math.abs(sum - total) / total > 0.15;
-    sumEl.textContent = off ? t("vp_sum_warn").replace("{sum}", nf(sum)).replace("{total}", nf(total)) : t("vp_sum").replace("{sum}", nf(sum));
-    sumEl.classList.toggle("vp-warn", off);
-  };
-  form.addEventListener("input", paintSum);
-  paintSum();
+  // day <-> month: typing one fills the other (26 working days)
+  form.addEventListener("input", (e) => {
+    const n = e.target.name;
+    if (n === "cars_day") field("cars_per_month").value = shown(carsPerMonthFromDay(e.target.value));
+    else if (n === "cars_per_month") field("cars_day").value = shown(perDayFromMonth(e.target.value));
+    else if (n === "oil_day" || n === "total_l") {
+      if (n === "oil_day") field("total_l").value = shown(litresPerMonthFromDay(e.target.value));
+      else field("oil_day").value = shown(perDayFromMonth(e.target.value));
+      // typed: no longer the estimate; both boxes emptied: the estimate again
+      oilTyped = e.target.value !== "";
+    } else return;
+    paintOil();
+  });
 
-  const errorEl = overlay.querySelector("#vp-error");
+  paintTypes();
+  paintOil();
+
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const f = new FormData(form);
+    const cars = numOrNull(field("cars_per_month").value);
+    const bays = numOrNull(field("bays").value);
+    const total = monthlyOil();
+    const lines = rows.filter((r) => Number(r.amount) > 0).map((r) => ({ line_id: r.line_id, amount: Math.round(Number(r.amount) * 10) / 10 }));
+    // the server's limits (volumePotential.js), said here in the person's language
+    const inRange = (v, max) => v == null || (v >= 0 && v <= max);
+    const badRow = rows.some((r) => (r.amount != null && !inRange(Number(r.amount), MAX_LITRES)) || (r.mode === "pct" && r.pct != null && !inRange(r.pct, 100)));
+    if (badRow || !inRange(cars, MAX_CARS_MONTH) || !(inRange(bays, MAX_BAYS) && (bays == null || Number.isInteger(bays))) || !inRange(total, MAX_LITRES)) {
+      showError(t("vp_bad_number"));
+      return;
+    }
     const body = {
-      cars_per_month: f.get("cars_per_month") === "" ? null : Number(f.get("cars_per_month")),
-      bays: f.get("bays") === "" ? null : Number(f.get("bays")),
-      vehicle_mix: [...vehicles],
-      brands: [...brands],
-      brands_other: brands.has("other") ? String(f.get("brands_other") ?? "").trim() : "",
-      services,
-      lines: [...form.querySelectorAll("[data-line]")]
-        .map((r) => ({ line_id: Number(r.dataset.line), amount: r.querySelector(".vp-amount").value, our_share_pct: r.querySelector(".vp-share").value }))
-        .filter((l) => l.amount !== "" && Number(l.amount) > 0)
-        .map((l) => ({ line_id: l.line_id, amount: Number(l.amount), our_share_pct: l.our_share_pct === "" ? null : Math.round(Number(l.our_share_pct)) })),
-      total_l: f.get("total_l") === "" ? null : Number(f.get("total_l")),
-      source,
-      confidence,
+      cars_per_month: cars == null ? null : Math.round(cars),
+      bays,
+      vehicle_mix: [...VEHICLE_TYPES, ...VEHICLE_ORIGINS].filter((k) => vehicles.has(k)),
+      services: Object.fromEntries(SERVICE_KEYS.filter((k) => services.has(k)).map((k) => [k, { does: true }])),
+      lines,
+      all_lines: true,
+      total_l: total,
+      total_estimated: !oilTyped && total != null,
       client_ref: crypto.randomUUID(),
       captured_at: new Date().toISOString(),
     };
-    const bad = body.lines.find((l) => l.our_share_pct != null && (l.our_share_pct < 0 || l.our_share_pct > 100));
-    if (bad || (body.cars_per_month != null && !(body.cars_per_month >= 0)) || (body.bays != null && !(body.bays >= 0))) {
-      errorEl.textContent = t("vp_bad_number");
-      errorEl.hidden = false;
-      return;
-    }
     const btn = form.querySelector('button[type="submit"]');
     btn.disabled = true;
     try {
@@ -396,8 +496,7 @@ export async function openVolumePotentialSheet(customer, { data = null, onSaved 
         showToast(t("vp_saved_offline"));
         return;
       }
-      errorEl.textContent = err.message;
-      errorEl.hidden = false;
+      showError(err.message);
       btn.disabled = false;
     }
   });

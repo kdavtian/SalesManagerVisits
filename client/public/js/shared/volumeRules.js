@@ -1,0 +1,97 @@
+// The rules of the customer volume potential sheet (owner, 2026-12-13), one file for the phone and the server
+// (server/src/shared/volumeRules.js re-exports it): the services, the vehicles, the day <-> month conversion (26 working days, Mon-Sat),
+// the oil estimate from the cars served, and the mapping of the services the sheet asked before 2026-12-13 to the new ones.
+
+// Mon-Sat: a month has 26 working days
+// What a save accepts (server/src/customers/volumePotential.js); the sheet checks the same before sending.
+export const MAX_LITRES = 1000000;
+export const MAX_CARS_MONTH = 100000;
+export const MAX_BAYS = 1000;
+export const WORKING_DAYS_PER_MONTH = 26;
+
+// The services, in the sheet's order (stored as { "<key>": { does: true } }; labels i18n vp_svc_<key>)
+export const SERVICE_KEYS = ["engine_oil", "gear_oil", "ev_service", "battery", "filter_service", "engine_repair", "gearbox_repair", "chassis_repair"];
+
+// The services of the old sheet: the ones that are now part of a new service, and the ones removed. An old phone sends them for a few
+// hours after the update; the migration (249) maps what was saved the same way.
+export const OLD_SERVICE_INTO = {
+  gear_manual: "gear_oil",
+  atf_drain: "gear_oil",
+  atf_flush: "gear_oil",
+  dsg_dct: "gear_oil",
+  cvt: "gear_oil",
+  ev_transmission: "ev_service",
+  ev_thermal: "ev_service",
+};
+export const OLD_SERVICES_REMOVED = ["hybrid", "coolant", "brake", "power_steering", "grease", "diesel_truck", "ac", "tyres", "diagnostics"];
+
+// Vehicles: the type (with an icon) and the origin (with a flag); "hybrids" was removed (an old phone may still send it)
+export const VEHICLE_TYPES = ["motorcycles", "passenger", "light_commercial", "trucks", "agri_construction"];
+export const VEHICLE_ORIGINS = ["european", "asian", "us_market", "evs"];
+export const VEHICLES = [...VEHICLE_TYPES, ...VEHICLE_ORIGINS];
+export const OLD_VEHICLES_REMOVED = ["hybrids"];
+
+// Litres of oil one service of a vehicle takes. Passenger cars alone: 5 L (owner's example: 4 cars a day -> 20 L a day); several types:
+// the average of the chosen types; none chosen: 5 L.
+export const LITRES_PER_CAR = { motorcycles: 1, passenger: 4.5, light_commercial: 6, trucks: 25, agri_construction: 15 };
+export const DEFAULT_LITRES_PER_CAR = 5;
+
+export function litresPerCar(vehicles = []) {
+  const types = [...new Set(vehicles)].filter((v) => v in LITRES_PER_CAR);
+  if (!types.length || (types.length === 1 && types[0] === "passenger")) return DEFAULT_LITRES_PER_CAR;
+  return types.reduce((s, v) => s + LITRES_PER_CAR[v], 0) / types.length;
+}
+
+const round1 = (n) => Math.round(n * 10) / 10;
+const num = (v) => (v === null || v === undefined || v === "" ? NaN : Number(v));
+
+// a day's number -> the month's (whole cars, litres to 0.1); a month's -> the day's (0.1). Blank / not a number -> null.
+export function carsPerMonthFromDay(day) {
+  const n = num(day);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * WORKING_DAYS_PER_MONTH) : null;
+}
+export function litresPerMonthFromDay(day) {
+  const n = num(day);
+  return Number.isFinite(n) && n >= 0 ? round1(n * WORKING_DAYS_PER_MONTH) : null;
+}
+export function perDayFromMonth(month) {
+  const n = num(month);
+  return Number.isFinite(n) && n >= 0 ? round1(n / WORKING_DAYS_PER_MONTH) : null;
+}
+
+// The monthly oil potential estimated from the cars served a month and the vehicle types; null without cars
+export function estimateMonthlyOil(carsPerMonth, vehicles = []) {
+  const n = num(carsPerMonth);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(MAX_LITRES, round1(n * litresPerCar(vehicles)));
+}
+
+// One oil type's litres <-> its % of the total (whole %; litres to 0.1). null when it cannot be worked out.
+export function shareOfTotal(litres, total) {
+  const l = num(litres);
+  const t = num(total);
+  return Number.isFinite(l) && Number.isFinite(t) && t > 0 && l >= 0 ? Math.round((l / t) * 100) : null;
+}
+export function litresFromShare(pct, total) {
+  const p = num(pct);
+  const t = num(total);
+  return Number.isFinite(p) && Number.isFinite(t) && t > 0 && p >= 0 ? round1((p * t) / 100) : null;
+}
+
+// Services as sent or saved (old or new keys) -> { "<new key>": { does: true } } for the services done; a removed old service is dropped.
+// Returns { services, unknown: [keys that are neither new nor old] }.
+export function normalizeServices(raw) {
+  const services = {};
+  const unknown = [];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { services, unknown };
+  for (const [key, v] of Object.entries(raw)) {
+    const into = SERVICE_KEYS.includes(key) ? key : OLD_SERVICE_INTO[key];
+    if (!into) {
+      if (!OLD_SERVICES_REMOVED.includes(key)) unknown.push(key);
+      continue;
+    }
+    if (v && typeof v === "object" && v.does === true) services[into] = { does: true };
+  }
+  // the sheet's order
+  return { services: Object.fromEntries(SERVICE_KEYS.filter((k) => services[k]).map((k) => [k, services[k]])), unknown };
+}

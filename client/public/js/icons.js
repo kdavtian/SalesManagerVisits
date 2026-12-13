@@ -58,6 +58,12 @@ export const icons = {
   door: uiSvg(`<path d="M5 21h14M7 21V4l10-1v18"/><circle cx="14" cy="12" r=".7" fill="currentColor" stroke="none"/>`),
   undo: uiSvg(`<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>`),
   truck: uiSvg(`<rect x="1" y="3" width="15" height="13" rx="2"/><path d="M16 8h4l3 3v5h-7z"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>`),
+  // vehicles served (the volume potential sheet, owner 2026-12-13): motorcycle, sedan, a Caddy-like van, tractor, EV bolt; trucks use `truck`
+  vehMoto: uiSvg(`<circle cx="5.5" cy="16" r="3.2"/><circle cx="18.5" cy="16" r="3.2"/><path d="M5.5 16 9.5 10.5h4.5l4.5 5.5"/><path d="M14 10.5 12.4 7H10"/><path d="M15.2 8.2h2.8l1 2"/>`),
+  vehCar: uiSvg(`<path d="M3 16.5v-3.4l1.6-.5 2.3-3.4A2 2 0 0 1 8.6 8.3h6.1a2 2 0 0 1 1.5.7l2.8 3.2 1.6.5a1 1 0 0 1 .7 1v2.8"/><circle cx="7.2" cy="16.5" r="1.9"/><circle cx="16.8" cy="16.5" r="1.9"/><path d="M9.1 16.5h5.8M4.6 12.6h14.8"/>`),
+  vehVan: uiSvg(`<path d="M2.5 16.5V7.8a2 2 0 0 1 2-2h9.7l3.6 4.4 1.9.5a1.3 1.3 0 0 1 1 1.3v4.5"/><path d="M13.6 5.8v4.4h4.2M8.5 5.8v4.4"/><circle cx="6.8" cy="16.5" r="1.9"/><circle cx="17.2" cy="16.5" r="1.9"/><path d="M8.7 16.5h6.6"/>`),
+  vehTractor: uiSvg(`<circle cx="7.5" cy="15.5" r="4"/><circle cx="18.5" cy="17" r="2.5"/><path d="M4.5 11.8V5h6.2l1.5 6.6"/><path d="M11.5 15.5H16"/><path d="M12 11.6h8.5v3.6"/><path d="M15.5 11.6V8"/>`),
+  vehEv: uiSvg(`<path d="M13.2 2.8 5 13.2h6.2l-1.1 8 8.4-10.6h-6.3z"/>`),
   warning: uiSvg(`<path d="M10.3 4.2 2.5 18a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/>`),
   mapWarning: `<svg class="map-chip-svg" viewBox="0 0 24 24" ${stroke} aria-hidden="true" focusable="false"><path d="M10.25 4.35 2.7 17.5a2.2 2.2 0 0 0 1.9 3.3h14.8a2.2 2.2 0 0 0 1.9-3.3L13.75 4.35a2 2 0 0 0-3.5 0Z"/><path d="M12 9v4.25M12 17h.01"/></svg>`,
   // Purchases (a box coming in, lucide "package-plus")

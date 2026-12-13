@@ -7,6 +7,7 @@
 // no size) is "unmapped" and listed in Settings for management to decide.
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { DROP, followMerges } from "./volumePotentialLines.js";
 
 // ---- the product -> line rules -----------------------------------------------------------------------------------------------------------
 const PCMO_RANGES = /\b(EDGE|MAGNATEC|GTX)\b/;
@@ -99,13 +100,28 @@ async function readSkuMappings(db) {
         GROUP BY k.sku_key`,
       [addMonths(yerevanToday(), -12)]
     ),
-    db.query("SELECT id, code, unit FROM volume_potential_lines"),
+    db.query("SELECT id, code, unit, deleted_at, merged_into FROM volume_potential_lines"),
     db.query("SELECT sku_key, line_id, not_a_line, litres_per_unit::float8 AS litres_per_unit FROM volume_potential_sku_map"),
   ]);
-  const idOf = new Map(lines.map((l) => [l.code, l.id]));
+  // a merged line's sales (deleted, or switched off with its customers moved) count on the line its customers' litres were moved to
+  // (volumePotentialLines.js retireLine / followMerges); a line deleted with nothing to follow counts nowhere
+  const merged = followMerges(lines);
+  const live = (id) => {
+    const to = merged.get(id);
+    return to == null || to === DROP ? null : to;
+  };
+  const idOf = new Map(lines.map((l) => [l.code, live(l.id)]));
   const codeOf = new Map(lines.map((l) => [l.id, l.code]));
   const kgIds = new Set(lines.filter((l) => l.unit === "kg").map((l) => l.id));
-  const manual = new Map(decided.map((d) => [d.sku_key, d]));
+  // a manual placement whose line was deleted with nothing to follow stays a decision ("line deleted"): its sales count nowhere until
+  // management places it again; it never falls back to the automatic rules (that would move sales without anyone choosing)
+  const manual = new Map(
+    decided.map((d) => {
+      if (!d.line_id) return [d.sku_key, d];
+      const to = live(d.line_id);
+      return [d.sku_key, to == null ? { ...d, line_id: null, line_deleted: true } : { ...d, line_id: to }];
+    })
+  );
   return skus.map((s) => withUnit(s, manual.get(s.sku_key)));
   function withUnit(s, m) {
     const r = place(s, m);
@@ -115,6 +131,7 @@ async function readSkuMappings(db) {
     const size = m?.litres_per_unit ?? sizeOf(s.size_txt) ?? (s.p_size > 0 ? s.p_size : null);
     const base = { sku_key: s.sku_key, name: s.name, brand: s.brand, family: s.family, size, qty_12m: s.qty_12m, last_sale: s.last_sale, litres_per_unit: size, manual_litres: m?.litres_per_unit ?? null };
     if (m?.not_a_line) return { ...base, line_id: null, line_code: null, status: "not_a_line", reason: "manual" };
+    if (m?.line_deleted) return { ...base, line_id: null, line_code: null, status: "unmapped", reason: "line_deleted" };
     if (m?.line_id) return size ? { ...base, line_id: m.line_id, line_code: codeOf.get(m.line_id), status: "manual", reason: "manual" } : { ...base, line_id: m.line_id, line_code: codeOf.get(m.line_id), status: "unmapped", reason: "no_size" };
     const auto = autoLineCode(s);
     if (auto.reason === "family_not_a_line") return { ...base, line_id: null, line_code: null, status: "not_a_line", reason: auto.reason };

@@ -31,6 +31,10 @@ export const customersApi = {
   savePotentialSku: (key, body) => json(`/volume-potential/skus/${encodeURIComponent(key)}`, "PUT", body),
   getOpportunities: (query = "") => request(`/volume-potential/opportunities${query ? `?${query}` : ""}`, { fresh: true }),
   savePotentialLine: (id, body) => (id ? json(`/volume-potential/lines/${id}`, "PUT", body) : json("/volume-potential/lines", "POST", body)),
+  // a rep adds an oil type on the sheet (waiting for management); management approves, switches off or deletes one, moving its litres
+  requestPotentialLine: (name) => json("/volume-potential/lines/request", "POST", { name }),
+  approvePotentialLine: (id) => json(`/volume-potential/lines/${id}/approve`, "POST", {}),
+  retirePotentialLine: (id, body) => json(`/volume-potential/lines/${id}/retire`, "POST", body),
   resolveCounterfeit: (id, data) => json(`/customers/${id}/counterfeit-resolve`, "POST", data),
   createCustomer: async (data) => {
     const created = await json("/customers", "POST", data);
