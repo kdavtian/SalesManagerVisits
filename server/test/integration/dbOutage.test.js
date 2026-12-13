@@ -78,6 +78,10 @@ test("the database unreachable: 503 db_unavailable at once, then no database cal
     }
     assert.equal(calls, 0);
 
+    // signing out needs no database: it still works during the pause (the phone waits for it before wiping its saved data)
+    const logout = await apiRequest("/api/auth/logout", { cookie, method: "POST", body: {} });
+    assert.equal(logout.status, 204);
+
     // /api/ready keeps really asking the database (the server's self-check and the deploy read it)
     const ready = await fetch(`${testBaseUrl()}/api/ready`);
     assert.equal(ready.status, 503);

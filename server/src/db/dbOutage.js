@@ -70,8 +70,11 @@ export function sendDbUnavailable(res) {
 }
 
 // In front of every /api route that touches the database (app.js, right after /api/ready).
+// Signing out needs no database (it only clears the cookies), and the phone waits for it before it wipes its saved data: always let it through.
+const NEEDS_NO_DATABASE = /^\/+api\/+auth\/+logout\/*$/i;
+
 export function dbOutageGate(req, res, next) {
   // Express routes "/API/x" and "//api/x" too (case-insensitive, repeated slashes): the same here
-  if (dbLooksDown() && /^\/+api\//i.test(req.path)) return sendDbUnavailable(res);
+  if (dbLooksDown() && /^\/+api\//i.test(req.path) && !NEEDS_NO_DATABASE.test(req.path)) return sendDbUnavailable(res);
   next();
 }
