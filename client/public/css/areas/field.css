@@ -594,17 +594,39 @@
 .checkin-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 14px; }
 .checkin-meta #checkin-potential, .checkin-meta .pl-compact { display: contents; }
 .loc-chip {
-  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-height: 44px; max-width: 100%; padding: 4px 12px;
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; max-width: 100%; padding: 4px 12px;
   border-radius: 999px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font-size: 0.8rem; font-weight: 600;
   line-height: 1.25; text-align: left; overflow-wrap: anywhere;
 }
 .loc-chip { color: var(--text-dim); }
 .loc-chip[hidden] { display: none; }
 .loc-chip-ok { color: var(--success); border-color: color-mix(in srgb, var(--success) 45%, var(--border)); background: color-mix(in srgb, var(--success) 9%, var(--bg-card)); }
-.loc-chip-warn { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 55%, var(--border)); background: color-mix(in srgb, var(--warning) 10%, var(--bg-card)); }
-.loc-chip-mark { font-weight: 800; }
-.loc-chip-acc { font-weight: 500; opacity: 0.8; font-size: 0.75rem; }
-#checkin-far { margin-bottom: 14px; }
+.loc-chip-mark { flex: none; font-weight: 800; }
+.loc-chip-text { min-width: 0; }
+/* 320 px: "✓ Տեղադրությունը հաստատված է · 140մ" stays on one line */
+@media (max-width: 359px) { .loc-chip { padding: 4px 10px; font-size: 0.75rem; gap: 5px; } }
+/* far from the customer (owner, 2026-12-13: the case that matters): a full amber card -- icon, title, distance and accuracy -- above the chip row */
+.loc-far-card {
+  display: flex; align-items: flex-start; gap: 12px; margin: 10px 0 12px; padding: 12px 14px; border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--warning) 55%, var(--border)); background: color-mix(in srgb, var(--warning) 12%, var(--bg-card));
+}
+.loc-far-card[hidden] { display: none; }
+.loc-far-icon {
+  display: inline-flex; flex: none; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%;
+  background: var(--warning); color: #ffffff;
+}
+.loc-far-icon svg { width: 20px; height: 20px; }
+:root[data-theme="dark"] .loc-far-icon { color: #0b0d10; }
+.loc-far-body { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.loc-far-title { font-size: 0.95rem; font-weight: 700; color: var(--text); line-height: 1.25; }
+.loc-far-dist { font-size: 0.88rem; font-weight: 600; color: var(--text); }
+.loc-far-acc { font-weight: 500; color: var(--text-dim); }
+.loc-far-rule { font-size: 0.82rem; color: var(--text-dim); }
+.loc-far-map { margin-top: 6px; min-height: 44px; white-space: normal; text-align: left; }
+/* the shelf box holds the two real actions while it shows (they move back under their title once the shelf is filled) */
+.shelf-rule-actions:not(:empty) { margin-top: 10px; }
+.shelf-rule-actions .brand-group-grid { margin-top: 0; }
+.brand-group-btn { min-height: 44px; overflow-wrap: anywhere; }
 
 /* the outcome tiles: 44 px+, a tick badge on the picked one (not the colour alone), a quiet accent + reason on the one that fits today */
 .outcome-chip { position: relative; min-height: 52px; }
@@ -631,6 +653,8 @@
 .bs-warn .bs-icon { color: var(--warning); }
 .bs-chip:has(input:checked) .cs-fill { fill: color-mix(in srgb, currentColor 22%, transparent); }
 .bs-chip.is-disabled .bs-icon { opacity: 0.6; }
+/* the import countries: the flag, in a box the size of the SVG icons (as .vp-flag) */
+.bs-flag { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; font-size: 1.15rem; line-height: 1; }
 .checkin-head { margin-bottom: 12px; }
 /* small phones (SE, mini, 320): with an icon in every answer two columns leave too little for "Ամբողջական" (broken mid-word); one column */
 @media (max-width: 379px) {

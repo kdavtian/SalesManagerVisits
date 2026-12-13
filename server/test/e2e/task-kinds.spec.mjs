@@ -100,7 +100,7 @@ test("check-in with a Make order task open: the 'why no order' sheet appears and
     await context.setGeolocation({ latitude: 40.18, longitude: 44.51 });
     await loginViaUi(page, rep.email);
     await page.goto(`/#/checkin/${customer.id}`);
-    await expect(page.locator("#verify-banner")).toContainText(/±/, { timeout: 15000 });
+    await expect(page.locator("#verify-banner")).toHaveClass(/loc-chip-ok/, { timeout: 15000 });
     await expect(page.locator("#checkin-tasks")).toContainText("Make order why-no-order", { timeout: 10000 });
     await page.locator('label.outcome-chip:has(input[value="follow_up_required"])').click();
     await page.locator("#checkin-submit").click();

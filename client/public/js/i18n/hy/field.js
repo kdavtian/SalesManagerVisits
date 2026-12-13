@@ -278,4 +278,6 @@ export const hyField = {
     ci_hint_order_due: "Պատվերի ժամանակն է",
     ci_hint_order_late: "Պատվերը ուշանում է",
     ci_loc_away: "{d} հեռու",
+    ci_loc_far_title: "Դուք հեռու եք հաճախորդից",
+    ci_loc_far_rule: "Վաճառքի մենեջերը կարող է չեք-ին անել {m} մ-ի սահմաններում։",
 };
