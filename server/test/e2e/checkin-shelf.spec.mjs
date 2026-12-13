@@ -31,6 +31,7 @@ test("@smoke shelf: a reminder at the first visit, required afterwards, 'could n
   await expect(page.locator("#shelf-rule [data-brand-card]")).toHaveCount(2);
   await expect(page.locator("[data-brand-card]")).toHaveCount(2);
   await expect(page.locator(".brands-label [data-brand-card]")).toHaveCount(0);
+  await expect(page.locator(".brands-label")).toBeHidden(); // its title does not sit empty above the box
   const kadBox = await page.locator('#shelf-rule [data-brand-card="kad"]').boundingBox();
   const skipBox = await page.locator("#shelf-skip-btn").boundingBox();
   expect(skipBox.y).toBeGreaterThan(kadBox.y + kadBox.height - 1);
@@ -61,6 +62,7 @@ test("@smoke shelf: a reminder at the first visit, required afterwards, 'could n
   // shelf data in: today's layout, the two buttons back under "Products found at this location"
   await expect(page.locator(".brands-label [data-brand-card]")).toHaveCount(2);
   await expect(page.locator('[data-brand-card="kad"]')).toBeVisible();
+  await expect(page.locator(".brands-label")).toBeVisible();
 });
 
 test("shelf: the required box at 320 px and 390 px, Armenian: the actions inside, the link wraps inside the box, 44 px targets", async ({ page, fixtures }) => {

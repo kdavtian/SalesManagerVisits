@@ -449,6 +449,8 @@ export async function renderCheckin(root, navigate, customerId) {
     const grid = container.querySelector("#brand-group-grid");
     const home = filled ? brandsLabel : shelfActions;
     if (grid.parentElement !== home) home.appendChild(grid);
+    // ... and their title hides meanwhile, so no heading sits empty above the box (review of #785)
+    brandsLabel.hidden = !filled;
     shelfRule.classList.toggle("shelf-rule-required", shelfMode === "required");
     container.querySelector("#shelf-rule-text").textContent =
       shelfMode === "nudge" ? t("shelf_nudge") : customer.shelf_last_at ? t("shelf_required_old").replace("{n}", shelfAgeDays) : t("shelf_required_none");
