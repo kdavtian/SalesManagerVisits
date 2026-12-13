@@ -16,6 +16,8 @@ import { loadReorderProfile, usualOrderHash } from "../reorder.js";
 import { openCompetitorSheet } from "../competitorShelf.js";
 import { openSignaturePad, ensureOwnSignature, clearPendingOwnSignature } from "../signaturePad.js";
 import { customerSignStatement } from "../signStatement.js";
+import { outcomeHints } from "../visitOutcomeHint.js";
+import { BRAND_STATUS_ICONS } from "../shelfIcons.js";
 
 // Order Placed, Revisit, Payment Collected, Assortment check, Products delivered, Other (owner, 2026-10-26: "No order" and
 // "Complaint" were removed and their old records merged into Other). "customer_unavailable" is the stored value of "Products delivered".
@@ -90,17 +92,16 @@ export async function renderCheckin(root, navigate, customerId) {
   const radiusMeters = settings.checkin_radius_meters;
   // Admin can switch the Check-in allowance off in Settings: then nobody is blocked for distance.
   const allowanceOn = settings.checkin_allowance_enabled !== false;
+  // the tiles that fit today's plan (overdue debt, an order to deliver, the reorder rhythm): an accent and a reason, never pre-ticked
+  const hints = outcomeHints(customer);
 
+  // Owner, 2026-12-13: the visit outcome (the reason for the visit) comes first, right under the name; the location and the potential follow
+  // as one row of small chips (the location's full card and the big "Rate now" box were the biggest things on the screen).
   container.innerHTML = `
     <div class="checkin-head">
       <h1>${escapeHtml(customer.name)}</h1>
       <button type="button" class="icon-btn" id="checkin-close-btn" aria-label="${t("close")}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     </div>
-    <div id="checkin-tasks"></div>
-    <div id="checkin-points"></div>
-    <div id="checkin-potential"></div>
-    <div class="gps-status" id="gps-status">${t("getting_location")}</div>
-    <div class="verify-banner" id="verify-banner" hidden></div>
 
     <form id="checkin-form">
       <label class="outcome-label">
@@ -108,10 +109,10 @@ export async function renderCheckin(root, navigate, customerId) {
         <div class="outcome-grid">
           ${OUTCOME_OPTIONS.map(
             (o) => `
-            <label class="outcome-chip">
+            <label class="outcome-chip${hints[o.value] ? " outcome-chip-hint" : ""}">
               <input type="checkbox" name="outcomes" value="${o.value}" />
               <span class="outcome-icon">${o.icon}</span>
-              <span>${t(o.labelKey)}</span>
+              <span class="outcome-text"><span>${t(o.labelKey)}</span>${hints[o.value] ? `<small class="outcome-hint">${escapeHtml(t(`ci_hint_${hints[o.value]}`))}</small>` : ""}</span>
             </label>
           `
           ).join("")}
@@ -169,6 +170,17 @@ export async function renderCheckin(root, navigate, customerId) {
         <button type="button" class="btn btn-block" id="available-products-btn">${t("select_available_products")}</button>
       </label>
 
+      <!-- the location and the potential: one row of chips under the outcome (owner, 2026-12-13); what management asked for here and
+           Vaghinak's talking points follow, no longer between the name and the outcome -->
+      <div class="checkin-meta">
+        <span class="loc-chip" id="verify-banner" role="status" aria-busy="true"><span class="loc-chip-text">${t("getting_location")}</span></span>
+        <div id="checkin-potential"></div>
+      </div>
+      <div class="gps-status" id="gps-status" hidden></div>
+      <div class="verify-banner verify-banner-warning" id="checkin-far" hidden></div>
+      <div id="checkin-tasks"></div>
+      <div id="checkin-points"></div>
+
       <label class="brands-label">
         ${t("products_found")}
         <div class="brand-group-grid" id="brand-group-grid">
@@ -215,6 +227,8 @@ export async function renderCheckin(root, navigate, customerId) {
       </div>
 
       <p class="form-error" id="checkin-error" hidden></p>
+      <!-- why Save is off, next to it (client rule = server rule): too far from the customer; the full explanation + map is up with the location -->
+      <p class="form-error" id="checkin-far-reason" role="status" hidden></p>
       <button type="submit" class="btn btn-primary btn-block" id="checkin-submit" disabled>
         ${t("locating")}
       </button>
@@ -226,6 +240,7 @@ export async function renderCheckin(root, navigate, customerId) {
   const paintPotential = () =>
     renderPotentialCard(potentialSlot, customer, {
       askFresh: true, // at the visit: a level never set or older than 60 days is asked again
+      compact: true, // one row of chips after the outcome; the full card opens with its "more" button
       reload: async () => {
         customer = await api.getCustomer(customerId);
         paintPotential();
@@ -478,8 +493,9 @@ export async function renderCheckin(root, navigate, customerId) {
           ${g.options
             .map(
               (o) => `
-            <label class="brand-chip">
+            <label class="brand-chip${BRAND_STATUS_ICONS[o.value] ? ` bs-chip bs-${BRAND_STATUS_ICONS[o.value].tone}` : ""}">
               <input type="checkbox" value="${o.value}" ${selected[g.key].has(o.value) ? "checked" : ""} />
+              ${BRAND_STATUS_ICONS[o.value] ? `<span class="bs-icon" data-bs-icon="${o.value}">${BRAND_STATUS_ICONS[o.value].svg}</span>` : ""}
               <span>${escapeHtml(t(o.labelKey))}</span>
             </label>
           `
@@ -920,39 +936,45 @@ export async function renderCheckin(root, navigate, customerId) {
   });
 
   let checkinBlocked = false;
+  const farBanner = container.querySelector("#checkin-far");
+  const farReason = container.querySelector("#checkin-far-reason");
+  // The location as one small chip (owner, 2026-12-13): "✓ 140 m away ±30 m" (green, within the check-in radius) or
+  // "! 1.2 km away" (amber); the full sentence is its accessible name. A failed fix keeps the full error box with Retry; too far for a
+  // sales manager keeps the full explanation with the map button (the Save button is blocked, the reason must be readable).
+  function paintLocationChip({ ok, text, accuracyText = "", label = text }) {
+    verifyBanner.className = `loc-chip ${ok === true ? "loc-chip-ok" : ok === false ? "loc-chip-warn" : ""}`;
+    verifyBanner.setAttribute("aria-label", label);
+    verifyBanner.title = label;
+    verifyBanner.innerHTML = `${ok == null ? "" : `<span class="loc-chip-mark" aria-hidden="true">${ok ? "✓" : "!"}</span>`}<span class="loc-chip-text">${escapeHtml(text)}</span>${accuracyText ? `<span class="loc-chip-acc">${escapeHtml(accuracyText)}</span>` : ""}`;
+  }
   async function acquirePosition() {
     position = null;
     checkinBlocked = false;
     submitBtn.disabled = true;
     submitBtn.textContent = t("locating");
-    verifyBanner.hidden = true;
-    gpsStatus.hidden = false;
+    farBanner.hidden = true;
+    farReason.hidden = true;
+    gpsStatus.hidden = true;
     gpsStatus.className = "gps-status";
-    gpsStatus.textContent = t("getting_location");
-    gpsStatus.setAttribute("aria-busy", "true");
+    verifyBanner.hidden = false;
+    paintLocationChip({ ok: null, text: t("getting_location") });
+    verifyBanner.setAttribute("aria-busy", "true");
     try {
       position = await getCurrentPosition({ timeout: 25000, goodAccuracy: 30, refineMs: 10000 });
       const accuracy = Math.round(position.coords.accuracy);
       const unit = getLang() === "hy" ? "մ" : "m";
-      gpsStatus.textContent = `${t("location_captured")} (±${accuracy}${unit} ${t("accuracy")})`;
-      gpsStatus.classList.add("gps-ok");
-      // One banner, not two: the result card below carries the accuracy, so the "location captured" line steps aside
-      // (it stays for "getting location" and for errors).
-      gpsStatus.hidden = true;
       submitBtn.disabled = false;
       submitBtn.textContent = submitLabel();
 
       const distance = haversineMeters(position.coords.latitude, position.coords.longitude, customer.lat, customer.lng);
       const withinRange = distance <= radiusMeters;
-      verifyBanner.hidden = false;
-      verifyBanner.className = `verify-banner ${withinRange ? "verify-banner-success" : "verify-banner-warning"}`;
-      verifyBanner.innerHTML = `
-        <span class="verify-banner-icon">${withinRange ? "✓" : "!"}</span>
-        <div>
-          <strong>${withinRange ? t("location_verified") : t("location_mismatch_away")}</strong>
-          <span class="muted">${t("you_are_from_customer").replace("{d}", formatDistance(distance))} · ±${accuracy}${unit} ${t("accuracy")}</span>
-        </div>
-      `;
+      const accuracyText = `±${accuracy}${unit}`;
+      paintLocationChip({
+        ok: withinRange,
+        text: t("ci_loc_away").replace("{d}", formatDistance(distance)),
+        accuracyText,
+        label: `${withinRange ? t("location_verified") : t("location_mismatch_away")}. ${t("you_are_from_customer").replace("{d}", formatDistance(distance))} · ${accuracyText} ${t("accuracy")}`,
+      });
       // Check-in allowance: a sales manager too far from the pin cannot check in (management can). The pin
       // may be the thing that is wrong, so offer the map with the real spots and "you are here".
       checkinBlocked = allowanceOn && creditedDistanceMeters(distance, position.coords.accuracy) > radiusMeters && state.user?.role === "sales_manager";
@@ -962,18 +984,23 @@ export async function renderCheckin(root, navigate, customerId) {
         api
           .reportFarAttempt({ customer_id: Number(customerId), lat: position.coords.latitude, lng: position.coords.longitude, accuracy_m: Math.round(position.coords.accuracy) })
           .catch(() => {});
-        verifyBanner.innerHTML = `
+        farBanner.hidden = false;
+        farReason.textContent = t("checkin_too_far").replace("{d}", formatDistance(distance)).replace("{m}", String(radiusMeters));
+        farReason.hidden = false;
+        farBanner.innerHTML = `
           <span class="verify-banner-icon">!</span>
           <div>
             <strong>${t("checkin_too_far").replace("{d}", formatDistance(distance)).replace("{m}", String(radiusMeters))}</strong>
             <button type="button" class="btn btn-sm" id="checkin-see-map">${t("checkin_too_far_map")}</button>
           </div>
         `;
-        verifyBanner.querySelector("#checkin-see-map").addEventListener("click", () => {
+        farBanner.querySelector("#checkin-see-map").addEventListener("click", () => {
           navigate(`#/customers/${customerId}/spots?here=${position.coords.latitude.toFixed(6)},${position.coords.longitude.toFixed(6)}`);
         });
       }
     } catch (err) {
+      verifyBanner.hidden = true;
+      gpsStatus.hidden = false;
       gpsStatus.textContent = `${t("location_error")}. ${locationErrorHint(err)} `;
       gpsStatus.classList.add("gps-error");
       const retryBtn = document.createElement("button");
@@ -983,7 +1010,7 @@ export async function renderCheckin(root, navigate, customerId) {
       retryBtn.addEventListener("click", acquirePosition);
       gpsStatus.appendChild(retryBtn);
     } finally {
-      gpsStatus.removeAttribute("aria-busy");
+      verifyBanner.removeAttribute("aria-busy");
     }
   }
 

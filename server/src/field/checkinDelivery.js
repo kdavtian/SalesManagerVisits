@@ -8,6 +8,15 @@ import { DELIVERY_OUTCOME_NOTIFY_ROLES } from "../shared/notificationPreferences
 export const DELIVERABLE_STATUSES = ["confirmed", "packed_stock_out"];
 const MAX_DELIVERED_PER_CHECKIN = 50;
 
+// "Products delivered" fits this visit (owner, 2026-12-13: the check-in highlights that tile): an order of the customer that can be handed
+// over now is packed (out of the warehouse) or on a delivery route of today (Yerevan day), stop not done yet. Alias c = customers; one
+// EXISTS on orders(customer_id), read by GET /customers/:id as `delivery_due`.
+export const DELIVERY_DUE_SQL = `EXISTS (
+  SELECT 1 FROM orders dd WHERE dd.customer_id = c.id AND dd.status IN (${DELIVERABLE_STATUSES.map((s) => `'${s}'`).join(", ")})
+    AND (dd.status = 'packed_stock_out' OR EXISTS (
+      SELECT 1 FROM route_stops rs JOIN delivery_routes dr ON dr.id = rs.route_id
+      WHERE rs.order_id = dd.id AND rs.completed_at IS NULL AND dr.route_date = (now() AT TIME ZONE 'Asia/Yerevan')::date)))`;
+
 // The ids the client sent (a JSON array in the multipart form), cleaned: positive integers, unique, capped.
 export function parseDeliveredOrderIds(raw) {
   if (!raw) return [];

@@ -3688,3 +3688,35 @@ div.pla-item { padding: 12px; }
 .shelf-history-who { font-size: var(--fs-row-meta); color: var(--text-dim); font-weight: 400; overflow-wrap: anywhere; }
 .shelf-history-chev { display: inline-flex; width: 16px; height: 16px; color: var(--text-dim); }
 .shelf-history-chev svg { width: 16px; height: 16px; }
+
+/* ---- Potential as one compact row of chips (check-in, owner 2026-12-13); here, not in field.css, because potential.js also serves the customer card ---- */
+.pl-compact-chip {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-height: 44px; max-width: 100%; padding: 4px 12px;
+  border-radius: 999px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font-size: 0.8rem; font-weight: 600;
+  line-height: 1.25; text-align: left; overflow-wrap: anywhere;
+}
+.pl-compact { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pl-compact-chip { cursor: pointer; }
+.pl-compact-static { cursor: default; }
+.pl-compact-chip .pl-chip { padding: 1px 8px; font-size: 0.78rem; }
+.pl-compact-k { color: var(--text-dim); }
+.pl-compact-v { font-weight: 700; }
+.pl-compact-ask { border-style: dashed; border-color: var(--warning); }
+.pl-compact-due { display: inline-flex; align-items: center; gap: 4px; color: var(--warning); font-weight: 700; }
+.pl-compact-due-mark {
+  display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--warning); color: #ffffff; font-size: 0.7rem; font-weight: 800; flex: none;
+}
+.pl-compact-same svg { width: 16px; height: 16px; flex: none; }
+.pl-compact-more {
+  display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; flex: none; padding: 0;
+  border-radius: 50%; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-dim); cursor: pointer;
+}
+.pl-compact-chev { width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+.pl-compact-more[aria-expanded="true"] .pl-compact-chev { transform: translateY(2px) rotate(-135deg); }
+.pl-compact-details, .pl-compact-flag { flex-basis: 100%; }
+.pl-compact-flag { margin: 0; }
+.pl-compact-details .pl-card { margin: 2px 0 0; }
+/* dark: a dark mark on the bright amber circle (white on #ff9f0a is 2:1) */
+:root[data-theme="dark"] .pl-compact-due-mark { color: #0b0d10; }
+.pl-compact-flag[hidden] { display: none; }

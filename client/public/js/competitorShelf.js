@@ -8,10 +8,8 @@ import { icons } from "./icons.js";
 import { activateDialog, escapeHtml, showToast, groupDigits, formatDateDMY } from "./util.js";
 import { competitorName } from "./brandChips.js";
 import { loadCompetitorBrands as loadBrands } from "./competitorBrandList.js";
+import { BOTTLE, DRUM, NONE } from "./shelfIcons.js";
 
-const BOTTLE = `<svg viewBox="0 0 24 24" class="cs-svg" aria-hidden="true" focusable="false"><path class="cs-fill" d="M10 2.5h4v2.2h-4z"/><path class="cs-fill" d="M9.6 4.7h4.8l.4 1.9c1.6.4 2.4 1.5 2.4 3V20a2 2 0 0 1-2 2H8.8a2 2 0 0 1-2-2V9.6c0-1.5.8-2.6 2.4-3z"/><path class="cs-label" d="M8.6 12.2h6.8v4.6H8.6z"/></svg>`;
-const DRUM = `<svg viewBox="0 0 24 24" class="cs-svg" aria-hidden="true" focusable="false"><path class="cs-fill" d="M5 5.5C5 4.1 8.1 3 12 3s7 1.1 7 2.5v13c0 1.4-3.1 2.5-7 2.5s-7-1.1-7-2.5z"/><path class="cs-line" d="M5 5.5C5 6.9 8.1 8 12 8s7-1.1 7-2.5M5 10.5c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5M5 15.5c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/></svg>`;
-const NONE = `<svg viewBox="0 0 24 24" class="cs-svg" aria-hidden="true" focusable="false"><circle class="cs-fill" cx="12" cy="12" r="8.5"/><path class="cs-line" d="M6 18 18 6"/></svg>`;
 const BUTTONS = [
   ["bottle", BOTTLE, "cs_bottle"],
   ["drum", DRUM, "cs_drum"],

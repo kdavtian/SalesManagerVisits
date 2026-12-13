@@ -273,4 +273,9 @@ export const hyField = {
     collect_choose_outcome: "Ընտրեք՝ ինչպես անցավ",
     ci_points_title: "Վաղինակ՝ ինչ ասել այստեղ",
     ci_points_note: "Առաջարկներ այս շաբաթվա վաճառքի ռազմավարությունից։",
+    ci_hint_debt_overdue: "Ժամկետանց պարտք",
+    ci_hint_delivery_due: "Կա առաքելու պատվեր",
+    ci_hint_order_due: "Պատվերի ժամանակն է",
+    ci_hint_order_late: "Պատվերը ուշանում է",
+    ci_loc_away: "{d} հեռու",
 };
