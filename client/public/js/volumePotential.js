@@ -6,6 +6,7 @@
 // the oil potential a day / a month (estimated from the cars, faded, until typed), the oil types (litres or % of the total; a new type can be
 // added on the spot, waiting for management). The rules (26 working days, litres per car, old services) are shared/volumeRules.js.
 import { api, isNoSignal } from "./api.js";
+import { state } from "./state.js";
 import { t, getLang } from "./i18n.js";
 import { icons } from "./icons.js";
 import { activateDialog, escapeHtml, formatDateTime, formatDateDMY, openInfoPopup, showToast, labelColon } from "./util.js";
@@ -32,14 +33,23 @@ const GROUP_ORDER = ["pcmo", "hdeo", "transmission", "ev", "coolant", "brake", "
 const nf = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 1 });
 
 // { lines, services, vehicles, can_add_lines }: read again after 10 minutes, or at once after a change in Settings (clearVolumeCatalogue)
-let catalogue = null;
-let catalogueAt = 0;
+// It holds the signed-in user's own waiting types, so it belongs to that user: kept per user id, dropped on logout (fv:cache-cleared),
+// and an answer that lands after a logout or under another login is not kept (Codex review of #781; same rule as productCatalog.js).
+let catalogue = null; // { userId, at, data }
+let generation = 0;
+const uid = () => state.user?.id ?? null;
+if (typeof window !== "undefined") {
+  window.addEventListener("fv:cache-cleared", () => {
+    catalogue = null;
+    generation += 1;
+  });
+}
 async function loadCatalogue() {
-  if (!catalogue || Date.now() - catalogueAt > 10 * 60 * 1000) {
-    catalogue = await api.getPotentialLines();
-    catalogueAt = Date.now();
-  }
-  return catalogue;
+  const who = { userId: uid(), gen: generation };
+  if (catalogue && catalogue.userId === who.userId && Date.now() - catalogue.at <= 10 * 60 * 1000) return catalogue.data;
+  const data = await api.getPotentialLines();
+  if (who.gen === generation && who.userId === uid()) catalogue = { userId: who.userId, at: Date.now(), data };
+  return data;
 }
 export function clearVolumeCatalogue() {
   catalogue = null;
@@ -169,7 +179,7 @@ function summaryHtml(data, cat, customerId) {
 // 2026-12-13 sent only the lines it showed: the others stay as the server has them.
 function fromQueued(data, b) {
   const known = new Map(data.lines.map((l) => [l.line_id, l]));
-  const sent = (b.lines ?? []).map((l) => ({ ...(known.get(l.line_id) ?? catalogue?.lines.find((c) => c.id === l.line_id) ?? {}), line_id: l.line_id, amount: l.amount }));
+  const sent = (b.lines ?? []).map((l) => ({ ...(known.get(l.line_id) ?? catalogue?.data.lines.find((c) => c.id === l.line_id) ?? {}), line_id: l.line_id, amount: l.amount }));
   return {
     ...data,
     pending: true,
@@ -182,7 +192,7 @@ function fromQueued(data, b) {
     },
     lines: b.all_lines
       ? sent
-      : [...sent, ...data.lines.filter((l) => !sent.some((x) => x.line_id === l.line_id) && !catalogue?.lines.some((c) => c.id === l.line_id))],
+      : [...sent, ...data.lines.filter((l) => !sent.some((x) => x.line_id === l.line_id) && !catalogue?.data.lines.some((c) => c.id === l.line_id))],
     total_l: b.total_l ?? data.total_l,
     total_is_estimate: b.total_l != null ? b.total_estimated === true : data.total_is_estimate,
   };

@@ -1,4 +1,4 @@
-import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
+import { test, expect, loginViaUi, pool, TEST_PASSWORD } from "./fixtures.mjs";
 
 // Customer volume potential, phase 1 (owner, 2026-11-17): the rep opens the folded "Volume potential" part of the Potential card, fills
 // the editor sheet, saves; then changes it with no signal: saved on the phone, sent when the signal is back; then the Opportunities report
@@ -167,4 +167,36 @@ test("the sheet at 320 px in Armenian: sections in the owner's order, day -> mon
   } finally {
     await pool.query("DELETE FROM volume_potential_lines WHERE name_en = $1", [typeName]);
   }
+});
+
+// Codex review of #781: the oil-type list holds the signed-in rep's own waiting types, so after a logout the next rep on the same phone
+// (same tab, no reload) gets their own list from the server, not the first rep's copy.
+test("the oil-type list is the signed-in rep's own: the next rep on the same phone asks for theirs", async ({ page, fixtures }) => {
+  const a = await fixtures.createUser("sales_manager");
+  const b = await fixtures.createUser("sales_manager");
+  const ca = await fixtures.createCustomer({ created_by: a.id, assigned_manager_id: a.id, name: "E2E VP Shared A" });
+  const cb = await fixtures.createCustomer({ created_by: b.id, assigned_manager_id: b.id, name: "E2E VP Shared B" });
+  let lineRequests = 0;
+  page.on("request", (r) => {
+    if (/\/api\/volume-potential\/lines(\?|$)/.test(r.url()) && r.method() === "GET") lineRequests += 1;
+  });
+  const openSheet = async (c) => {
+    await page.evaluate((id) => (location.hash = `#/customers/${id}`), c.id);
+    await page.locator(".vp-head").click({ timeout: 15000 });
+    await page.locator("[data-vp-edit-open]").click();
+    await expect(page.locator("#vp-form")).toBeVisible();
+  };
+  await loginViaUi(page, a.email);
+  await openSheet(ca);
+  await expect.poll(() => lineRequests).toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => (location.hash = "#/settings"));
+  await page.locator("#settings-logout").click();
+  await page.locator('input[name="email"]').fill(b.email);
+  await page.locator('input[name="password"]').fill(TEST_PASSWORD);
+  await page.locator('button[type="submit"]').click();
+  await expect(page.locator("#top-bar")).toBeVisible({ timeout: 10000 });
+  const before = lineRequests;
+  await openSheet(cb);
+  await expect.poll(() => lineRequests, { message: "B's sheet asks the server for B's own oil types" }).toBeGreaterThan(before);
 });
