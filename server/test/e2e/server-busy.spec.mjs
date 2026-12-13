@@ -25,12 +25,24 @@ test("@smoke server busy: a read answers with its saved copy, the banner says th
   const box = await banner.boundingBox();
   expect(box.x + box.width).toBeLessThanOrEqual(320); // the long Armenian line stays on a 320 px screen
   // a read never saved: the user's-language message, not the server's English sentence
-  // the server answers again: the next read is live and the "server busy" note goes at once
+  // the server answers again: an unrelated read (the badge poll) does not take the note away while the old copy is on screen
   await page.unroute("**/api/customers/**");
+  await page.evaluate(async () => (await import("/js/api.js")).api.getBadgeCounts());
+  await expect(banner).toBeVisible(); // (a hidden banner keeps its text: visibility is what the rep sees)
+  await expect(banner).toContainText(/Server busy|Սերվերը զբաղված է/);
+  // the copied read itself is live again: the note goes at once
   expect(await read(customer.id)).toBe(customer.name);
   await expect(banner).toBeHidden();
   await page.route("**/api/customers/**", (route) =>
     route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "x", code: "db_unavailable" }) })
   );
+  // the note also goes when the user leaves the screen that showed the copy
+  expect(await read(customer.id)).toBe(customer.name); // the saved copy again
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText(/Server busy|Սերվերը զբաղված է/);
+  await page.evaluate(() => {
+    location.hash = "#/tasks";
+  });
+  await expect(banner).toBeHidden();
   expect(await read(987654321)).toMatch(/^ERROR (Server busy\. Try again in a minute\.|Սերվերը զբաղված է։ Փորձեք մեկ րոպեից։)$/);
 });

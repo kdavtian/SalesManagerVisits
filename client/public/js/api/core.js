@@ -151,7 +151,17 @@ function keepOfflineCopy(path, body) {
   }
   import("../listCache.js").then((m) => m.saveOfflineCopy(path, copy)).catch(() => {});
 }
-let serverCopyShown = false;
+// The reads now showing a "server busy" saved copy: the note goes when each of them has been read live again, or the user leaves the screen
+// (an unrelated read that succeeds, e.g. the badge poll every minute, must not take it away while old data is still on screen).
+const serverCopyPaths = new Set();
+function serverCopiesGone() {
+  window.dispatchEvent(new Event("fv:server-back"));
+}
+window.addEventListener("hashchange", () => {
+  if (!serverCopyPaths.size) return;
+  serverCopyPaths.clear();
+  serverCopiesGone();
+});
 // why: "offline" (no answer at all) or "server" (the server answered that it cannot reach its database, db_unavailable): the banner words differ
 async function offlineCopy(path, why = "offline") {
   if (NO_OFFLINE_COPY.test(path)) return undefined;
@@ -239,11 +249,9 @@ export async function doRequest(path, options) {
     if (queueable) clearTimeout(timer);
   }
   if (method === "GET" && res.ok && isJson) keepOfflineCopy(path, body);
-  // the server answers reads again: the "server busy" note goes (no "online" event clears it, the phone's internet never dropped)
-  if (method === "GET" && res.ok && serverCopyShown) {
-    serverCopyShown = false;
-    window.dispatchEvent(new Event("fv:server-back"));
-  }
+  // a read that showed a "server busy" copy is live again: once none is left the note goes (no "online" event clears it, the phone's
+  // internet never dropped)
+  if (method === "GET" && res.ok && serverCopyPaths.delete(path) && !serverCopyPaths.size) serverCopiesGone();
 
   if (!res.ok) {
     // The server is up but cannot reach its database (server/src/db/dbOutage.js; owner, 2026-12-13): a read shows its last saved copy,
@@ -251,7 +259,7 @@ export async function doRequest(path, options) {
     if (res.status === 503 && body?.code === "db_unavailable" && method === "GET" && !options.signal) {
       const copy = await offlineCopy(path, "server");
       if (copy !== undefined) {
-        serverCopyShown = true;
+        serverCopyPaths.add(path);
         return copy;
       }
     }
