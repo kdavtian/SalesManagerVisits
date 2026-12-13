@@ -20,7 +20,7 @@ import { promoTagHtml } from "./promoTag.js";
 import { documentsSectionHtml, bindDocumentRows } from "./accountingFiles.js";
 import { openFileViewer, fileKindLabel } from "./fileViewer.js";
 import { openPrintBlankSheet } from "./orderBlankPrint.js";
-import { openErpLinkSheet } from "./erpLinkSheet.js";
+import { openErpLinkSheet, erpMatchFacts } from "./erpLinkSheet.js";
 import { openReturnSheet } from "./returnSheet.js";
 import { returnSummaryHtml, resolutionText } from "./orderReturnSummary.js";
 import { openAccountingDocSheet, accountingDocShort, accountingStatusLabel, ACCOUNTING_STATUS_BADGE } from "./accountingDocSheet.js";
@@ -456,6 +456,10 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
     // GET /orders/:id/erp-candidates), offered as one tap: link it and mark the order Recorded (owner, 2026-12-11, order 26120302: after
     // its products were corrected to the Excel's, nothing said it now matched). Only a unique twin dated from the day before the order to
     // two weeks after it; anything else stays with the "Link to Excel" list.
+    // With no sure twin, the closest "close match" (the same products, quantities off by at most 15 %; owner, 2026-12-13: the shop buys
+    // the same assortment almost daily) is shown in a grey card: never linked by itself, the same confirm and link, or "Compare all".
+    // Both cards say how alike the orders are (products in common, quantity and total difference); the green one also names the closest
+    // close match ("Also similar: X · quantities differ 12%"), a tap opens the list to compare.
     const suggestErpTwin = (o) => {
       const slot = overlay.querySelector("#erp-twin-slot");
       if (!slot) return;
@@ -464,30 +468,47 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
         .then((rows) => {
           // the server marks the one sure twin (unique both ways, dated from the day before the order to two weeks after it)
           const twins = (rows ?? []).filter((r) => r.suggest);
-          if (twins.length !== 1 || !slot.isConnected) return;
-          const twin = twins[0];
-          const why = twin.diff_amd <= 1 ? t("erp_twin_same_total") : t("erp_twin_same_products");
+          const closest = twins.length ? null : (rows ?? []).find((r) => r.closest && r.close);
+          if ((twins.length !== 1 && !closest) || !slot.isConnected) return;
+          const twin = twins[0] ?? closest;
+          const why = closest ? "" : ` · ${escapeHtml(twin.diff_amd <= 1 ? t("erp_twin_same_total") : t("erp_twin_same_products"))}`;
+          const facts = erpMatchFacts(twin);
+          // next to the green twin: the closest Excel order with the same products and other quantities, one tap to compare in the list
+          const similar = closest ? null : rows.find((r) => r.also_similar && r.close);
+          const similarText = similar ? `${t("erp_also_similar").replace("{id}", String(similar.erp_order_id))} · ${t("erp_facts_qty_diff").replace("{pct}", String(similar.qty_diff_pct))}` : "";
           slot.innerHTML = `
-            <div class="erp-twin-card" role="note">
-              <p><strong>${escapeHtml(t("erp_twin_title").replace("{id}", String(twin.erp_order_id)))}</strong></p>
-              <p class="muted">${escapeHtml(formatDateDMY(twin.order_date))} · ${formatAmd(twin.total_amd)} · ${escapeHtml(why)}</p>
-              <button type="button" class="btn btn-primary btn-block" data-erp-twin="${escapeHtml(String(twin.erp_order_id))}">${t("erp_twin_link")}</button>
+            <div class="erp-twin-card${closest ? " erp-close-card" : ""}" role="note">
+              <p><strong>${escapeHtml(t(closest ? "erp_close_title" : "erp_twin_title").replace("{id}", String(twin.erp_order_id)))}</strong></p>
+              <p class="muted">${escapeHtml(formatDateDMY(twin.order_date))} · ${formatAmd(twin.total_amd)}${why}</p>
+              ${facts ? `<p class="erp-match-facts">${escapeHtml(facts)}</p>` : ""}
+              ${closest ? `<p class="muted">${escapeHtml(t("erp_close_hint"))}</p>` : ""}
+              ${similar ? `<button type="button" class="link-btn erp-also-similar" data-erp-compare>${escapeHtml(similarText)}</button>` : ""}
+              <div class="${closest ? "erp-close-actions" : ""}">
+                <button type="button" class="btn ${closest ? "" : "btn-primary btn-block"}" data-erp-twin="${escapeHtml(String(twin.erp_order_id))}">${t("erp_twin_link")}</button>
+                ${closest ? `<button type="button" class="btn" data-erp-compare>${t("erp_close_compare")}</button>` : ""}
+              </div>
             </div>`;
+          const linked = () => {
+            overlay.remove();
+            window.dispatchEvent(new Event("delivery-changed"));
+            notifyOrdersChanged();
+            onChanged?.();
+          };
           slot.querySelector("[data-erp-twin]").addEventListener("click", async (e) => {
             const btn = e.currentTarget;
             if (!confirm(`${t("erp_link_confirm")} ${btn.dataset.erpTwin}`)) return;
             btn.disabled = true;
             try {
               await api.linkOrderToErp(o.id, btn.dataset.erpTwin);
-              overlay.remove();
-              window.dispatchEvent(new Event("delivery-changed"));
-              notifyOrdersChanged();
-              onChanged?.();
+              linked();
             } catch (err) {
               errorEl.textContent = err.message;
               errorEl.hidden = false;
               btn.disabled = false;
             }
+          });
+          slot.querySelector("[data-erp-compare]")?.addEventListener("click", async () => {
+            if (await openErpLinkSheet(o)) linked();
           });
         })
         .catch(() => {}); // the suggestion is a shortcut; the "Link to Excel" button stays

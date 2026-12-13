@@ -40,6 +40,7 @@ import { CUSTOMER_CLOSED_ERROR } from "../../customers/customerLifecycle.js";
 import { syncOrderPostSoon } from "../orderGroupPost.js";
 import { partnerLinkFor, priceAppOrderLines, promisedDateFor, getAppOrderSettings, firstOverLimit, contactFor } from "../appOrders.js";
 import { nextOrderCode } from "../orderCode.js";
+import { compareErpOrder, isCloseMatch, bestCloseMatch, compareCandidates } from "../erpTwinCompare.js";
 export { formatOrderCode } from "../orderCode.js";
 
 export const ordersRouter = Router();
@@ -1672,9 +1673,10 @@ ordersRouter.get("/:id/erp-candidates", async (req, res) => {
        AND o.created_at >= $3::timestamptz - interval '60 days'`,
     [order.erp_customer_id, order.id, order.created_at]
   );
-  const appKeys = await orderProductKeys([order.id, ...others.map((o) => o.id)]);
+  const { keys: appKeys, items: appItems } = await orderProductKeys([order.id, ...others.map((o) => o.id)]);
   const appKey = appKeys.get(order.id) ?? null;
   const erpKeys = new Map();
+  const erpItemsBy = new Map();
   if (candidates.length) {
     const { rows: erpItems } = await pool.query(
       `SELECT order_id, lower(trim(product_id)) AS pid, CASE WHEN bool_or(qty IS NULL) THEN NULL ELSE SUM(qty)::float8 END AS qty FROM erp_order_lines
@@ -1684,6 +1686,7 @@ ordersRouter.get("/:id/erp-candidates", async (req, res) => {
     const byOrder = new Map();
     for (const r of erpItems) byOrder.set(r.order_id, [...(byOrder.get(r.order_id) ?? []), r]);
     for (const [id, items] of byOrder) erpKeys.set(id, items.some((r) => !r.pid || r.qty == null) ? null : productsKey(items));
+    for (const [id, items] of byOrder) erpItemsBy.set(id, items);
   }
   const day = (iso, n) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
   // the automatic match's window: the Excel order dated from the day before the app order to two weeks after it
@@ -1695,18 +1698,40 @@ ordersRouter.get("/:id/erp-candidates", async (req, res) => {
     const sameProducts = appKey != null && erpKeys.get(c.erp_order_id) === appKey;
     const matches = diff <= 1 || sameProducts;
     const ambiguous = matches && others.some((o) => inWindow(o.day, c.order_date) && isTwin(o.total_amd, appKeys.get(o.id) ?? null, c));
-    return { ...c, total_amd: Number(c.total_amd), diff_amd: diff, same_products: sameProducts, matches, ambiguous, in_window: inWindow(ownDay, c.order_date) };
+    // the facts staff compare (products in common, quantity and total difference) and the "close match" (erpTwinCompare.js): added fields
+    const cmp = compareErpOrder(appItems.get(order.id), erpItemsBy.get(c.erp_order_id), order.total_amd, c.total_amd);
+    const daysApart = Math.abs(Date.parse(`${c.order_date}T00:00:00Z`) - Date.parse(`${ownDay}T00:00:00Z`)) / 86400000;
+    const close = !matches && isCloseMatch(cmp);
+    // both ways for a close match too: not offered when another unlinked app order (dated for it) is its exact twin or a closer close match
+    const taken = close && others.some((o) => {
+      if (!inWindow(o.day, c.order_date)) return false;
+      if (isTwin(o.total_amd, appKeys.get(o.id) ?? null, c)) return true;
+      const theirs = compareErpOrder(appItems.get(o.id), erpItemsBy.get(c.erp_order_id), o.total_amd, c.total_amd);
+      return isCloseMatch(theirs) && theirs.qty_diff_raw < cmp.qty_diff_raw;
+    });
+    return {
+      ...c, total_amd: Number(c.total_amd), diff_amd: diff, same_products: sameProducts, matches, ambiguous, in_window: inWindow(ownDay, c.order_date),
+      ...cmp, close, taken, days_apart: daysApart,
+    };
   });
   // both ways: this order has exactly one twin in the window (an ambiguous one still counts here: A matching X and Y is not sure of X), and
   // that one twin is not also another app order's twin (Codex review of #774)
   const own = out.filter((c) => c.matches && c.in_window);
   for (const c of out) c.suggest = own.length === 1 && own[0] === c && !c.ambiguous;
-  // the twins first (same total or same products), then the closest totals as before; the 20 nearest are listed
-  out.sort((a, b) => Number(b.suggest) - Number(a.suggest) || Number(b.matches) - Number(a.matches)); // the suggested one never falls past the 20
-  res.json(out.slice(0, 20));
+  // with no sure twin, the closest "close match" is offered on the order's sheet (grey, never suggested or linked by itself)
+  // and only when no exact twin is in the window (an ambiguous twin is still a better lead than a close match)
+  const best = bestCloseMatch(out);
+  const twinInWindow = out.some((c) => c.matches && c.in_window);
+  for (const c of out) c.closest = !twinInWindow && c === best;
+  // next to the green twin, the closest close match is named as "also similar" (owner, 2026-12-13: 26111403 was suggested while 26111301
+  // held the same products, 12 % other quantities)
+  const suggested = out.some((c) => c.suggest);
+  for (const c of out) c.also_similar = suggested && c === best;
+  out.sort(compareCandidates); // the suggested or closest one first (it never falls past the 20), then in the window, the twins, the most alike
+  res.json(out.slice(0, 20).map(({ qty_diff_raw, taken, ...c }) => c)); // the raw share and the claim stay inside
 });
 
-// order id -> its products key (null when a line has no Excel product code)
+// order id -> its products key (null when a line has no Excel product code), and its { pid, qty } items
 async function orderProductKeys(orderIds) {
   const { rows } = await pool.query(
     `SELECT oi.order_id, lower(trim(p.erp_product_id)) AS pid, SUM(oi.quantity)::float8 AS qty
@@ -1717,7 +1742,7 @@ async function orderProductKeys(orderIds) {
   for (const r of rows) byOrder.set(r.order_id, [...(byOrder.get(r.order_id) ?? []), r]);
   const keys = new Map();
   for (const [id, items] of byOrder) keys.set(id, items.some((r) => !r.pid) ? null : productsKey(items));
-  return keys;
+  return { keys, items: byOrder };
 }
 
 // "pid:qty|pid:qty" sorted, for comparing an app order's products with an Excel order's
