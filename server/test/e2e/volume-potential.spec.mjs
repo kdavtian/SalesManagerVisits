@@ -28,17 +28,21 @@ test("a rep fills the volume potential, then edits it offline and it syncs @smok
   await form.locator('[data-veh="passenger"]').click();
   await form.locator('[data-svc="engine_oil"]').click();
   await expect(form.locator('input[name="total_l"]')).toHaveValue("520");
-  // one oil type at 50 % of the total
-  await form.locator(".vp-type-add").selectOption({ index: 1 });
-  const row = form.locator(".vp-trow").first();
+  // oil types in five groups (owner, 2026-12-14): "Passenger car oils" opens on a tap, every grade ready to fill; one at 50 % of the total
+  const grp = form.locator('[data-grp="passenger"]');
+  await expect(form.locator("[data-grp]")).toHaveCount(5);
+  await expect(grp.locator(".vp-grp-body")).toBeHidden();
+  await grp.locator(".vp-grp-head").click();
+  const row = grp.locator(".vp-trow[data-line]").first();
+  await expect(row.locator(".vp-trow-name")).toHaveText(/^0W-/); // the grade alone inside its group, not "Մարդատար շարժիչի յուղ 0W-16"
   await row.locator(".vp-pct").fill("50");
   await expect(row.locator(".vp-amount")).toHaveValue("260");
-  // adding and removing another row redraws the list: the typed 50 % stays in its box (Codex, #781)
-  await form.locator(".vp-type-add").selectOption({ index: 1 });
-  await expect(form.locator(".vp-trow")).toHaveCount(2);
-  await expect(row.locator(".vp-pct")).toHaveValue("50");
-  await form.locator(".vp-trow").nth(1).locator("[data-rm]").click();
-  await expect(form.locator(".vp-trow")).toHaveCount(1);
+  await expect(row.locator(".vp-amount")).toHaveClass(/vp-est/); // the box that follows the typed one is faded
+  await expect(grp.locator(".vp-grp-sum")).toContainText("260");
+  // closed and opened again: the typed 50 % and its litres stay
+  await grp.locator(".vp-grp-head").click();
+  await expect(grp.locator(".vp-grp-sum")).toContainText("260");
+  await grp.locator(".vp-grp-head").click();
   await expect(row.locator(".vp-pct")).toHaveValue("50");
   await expect(row.locator(".vp-amount")).toHaveValue("260");
   await page.screenshot({ path: test.info().outputPath("vp-sheet-hy.png"), fullPage: true });
@@ -51,7 +55,8 @@ test("a rep fills the volume potential, then edits it offline and it syncs @smok
   expect([p.cars_per_month, p.bays, p.vehicle_mix, p.services, p.est]).toEqual([104, 2, ["passenger"], { engine_oil: { does: true } }, 520]);
   expect((await pool.query("SELECT amount_month::float8 AS l FROM volume_potential_amounts WHERE customer_id = $1", [c.id])).rows.map((r) => r.l)).toEqual([260]);
 
-  // edit with no signal: saved on the phone, sent once back online
+  // edit with no signal: saved on the phone, sent once back online (after the card has reloaded the saved copy: Edit opens from it)
+  await expect(page.locator(".vp-body")).toContainText("520");
   await page.locator("[data-vp-edit-open]").click();
   await expect(form).toBeVisible();
   await expect(form.locator('input[name="total_l"]')).toHaveClass(/vp-est/);
@@ -64,7 +69,9 @@ test("a rep fills the volume potential, then edits it offline and it syncs @smok
   await page.locator("[data-vp-edit-open]").click();
   await expect(form.locator('input[name="total_l"]')).toHaveValue("150");
   await expect(form.locator('input[name="total_l"]')).not.toHaveClass(/vp-est/);
-  await expect(form.locator(".vp-trow")).toHaveCount(1);
+  // the group holding a value opens by itself
+  await expect(form.locator('[data-grp="passenger"] .vp-grp-body')).toBeVisible();
+  await expect(form.locator('[data-grp="passenger"] .vp-trow[data-line]').first().locator(".vp-amount")).toHaveValue("260");
   await page.locator("#vp-cancel").click();
   await expect(form).toHaveCount(0);
   await context.setOffline(false);
@@ -98,7 +105,26 @@ test("the sheet at 320 px in Armenian: sections in the owner's order, day -> mon
     // top to bottom: boxes, cars, vehicles, services (the eight), oil potential, oil types; no brands / source / confidence / share
     expect(await form.locator("[data-sec]").evaluateAll((els) => els.map((e) => e.dataset.sec))).toEqual(["bays", "cars", "vehicles", "services", "oil", "types"]);
     await expect(form.locator("[data-sec=services] .vp-tile")).toHaveCount(8);
-    await expect(form.locator("[data-sec=vehicles] .vp-tile")).toHaveCount(9);
+    // six vehicle types (owner, 2026-12-14) and four origins, the origins small, on one line
+    await expect(form.locator("[data-sec=vehicles] .vp-tile")).toHaveCount(10);
+    await expect(form.locator('[data-veh="tractors"]')).toHaveCount(1);
+    await expect(form.locator('[data-veh="construction"]')).toHaveCount(1);
+    await expect(form.locator('[data-veh="agri_construction"]')).toHaveCount(0);
+    const originYs = await form.locator(".vp-origin-tiles .vp-tile").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+    expect(new Set(originYs).size).toBe(1);
+    // boxes: the heading and - [ n հատ ] + on one line, the stepper on the right; units inside the boxes, not in the headings
+    const baysTitle = await form.locator("#vp-bays-t").boundingBox();
+    const stepper = await form.locator(".vp-bays-row .vp-stepper").boundingBox();
+    expect(Math.abs(baysTitle.y + baysTitle.height / 2 - (stepper.y + stepper.height / 2))).toBeLessThan(8);
+    const secBox = await form.locator(".vp-bays-row").boundingBox();
+    expect(secBox.x + secBox.width - (stepper.x + stepper.width)).toBeLessThan(2);
+    await expect(form.locator("#vp-bays-t")).toHaveText("Բոքսեր");
+    await expect(form.locator(".vp-bays-row .vp-unit")).toHaveText("հատ");
+    await expect(form.locator('[data-sec="cars"] .vp-unit')).toHaveText(["հատ", "հատ"]);
+    await expect(form.locator('[data-sec="oil"] .vp-unit')).toHaveText(["լ", "լ"]);
+    await expect(form.locator(".vp-sec-title")).not.toContainText(["(հատ)"]);
+    // the info button is an "i", not a "!" that reads like a warning
+    await expect(page.locator("[data-vp-info] svg")).toHaveCount(1);
     await expect(form.locator(".vp-share, [data-radio], [data-chips=brands]")).toHaveCount(0);
     await expect(form.locator('[data-veh="hybrids"]')).toHaveCount(0);
     // the boxes' - / + are 44 px targets
@@ -147,12 +173,13 @@ test("the sheet at 320 px in Armenian: sections in the owner's order, day -> mon
     await expect(month).toHaveValue("1040");
 
     // a new oil type on the spot: waiting for approval, usable at once
-    await form.locator(".vp-type-add").selectOption("new");
+    await form.locator(".vp-type-new-open").click();
     await form.locator(".vp-type-new-name").fill(typeName);
     await form.locator(".vp-type-new-go").click();
-    const row = form.locator(".vp-trow");
+    // it opens in its group, ready to fill
+    const row = form.locator(".vp-trow[data-line]", { hasText: typeName });
     await expect(row).toHaveCount(1);
-    await expect(row).toContainText(typeName);
+    await expect(row).toBeVisible();
     await row.locator(".vp-amount").fill("104");
     await expect(row.locator(".vp-pct")).toHaveValue("10");
     await page.screenshot({ path: test.info().outputPath("vp-sheet-320-hy.png"), fullPage: true });

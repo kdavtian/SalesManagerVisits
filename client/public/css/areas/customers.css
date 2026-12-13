@@ -3597,7 +3597,17 @@ a.cd-funnel-chip::after { content: ""; position: absolute; inset: -10px -4px; } 
 .vp-field input.vp-est { opacity: 0.55; font-style: italic; }
 .vp-stepper { grid-column: 1 / -1; display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 10px; align-items: center; }
 .vp-stepper input { text-align: center; }
-.vp-step { min-width: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); color: var(--text); font: inherit; font-size: 1.3rem; line-height: 1; cursor: pointer; }
+/* boxes: the heading and a compact - [ 2 հատ ] + on one line, on the right (owner, 2026-12-14) */
+.vp-bays-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.vp-bays-row .vp-sec-title { margin: 0; }
+.vp-bays-row .vp-stepper { display: flex; gap: 6px; flex: none; }
+.vp-bays-row .vp-unit-wrap { width: 108px; }
+/* the unit inside the box, after the number ("2 հատ", "10 լ", "50 %") */
+.vp-unit-wrap { position: relative; display: block; min-width: 0; }
+.vp-unit-wrap input { padding-right: 2.1em; }
+.vp-unit-wrap.vp-unit-long input { padding-right: 3.7em; }
+.vp-unit { position: absolute; right: 10px; top: 0; bottom: 0; display: flex; align-items: center; font-size: 0.95rem; color: var(--text-muted); font-style: normal; pointer-events: none; }
+.vp-step { min-width: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); color: var(--text); font: inherit; font-size: 1.15rem; line-height: 1; cursor: pointer; }
 .vp-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .vp-tile { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); color: var(--text); font: inherit; font-size: 0.86rem; text-align: left; cursor: pointer; min-width: 0; }
 .vp-tile-label { overflow-wrap: break-word; min-width: 0; line-height: 1.25; }
@@ -3606,6 +3616,14 @@ a.cd-funnel-chip::after { content: ""; position: absolute; inset: -10px -4px; } 
 .vp-veh-tiles .vp-tile-label { overflow-wrap: normal; word-break: normal; hyphens: manual; }
 /* the services: one per row (long Armenian names read as a list, not three-line tiles) */
 .vp-tiles.vp-svc-tiles { grid-template-columns: minmax(0, 1fr); }
+/* origins: four small chips on one line (owner, 2026-12-14) */
+.vp-tiles.vp-origin-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.vp-origin-tiles .vp-tile { min-height: 48px; padding: 4px 2px; gap: 2px; font-size: 0.7rem; }
+.vp-origin-tiles .vp-tile-icon svg { width: 18px; height: 18px; }
+.vp-origin-tiles .vp-flag { font-size: 1rem; }
+.vp-origin-tiles .vp-tile-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vp-origin-tiles .vp-tile.vp-on { font-weight: 500; }
+@media (max-width: 359px) { .vp-tiles.vp-origin-tiles { gap: 3px; } .vp-origin-tiles .vp-tile { padding: 4px 1px; font-size: 0.58rem; letter-spacing: -0.02em; } }
 .vp-tile-icon { display: flex; flex: none; width: 24px; justify-content: center; }
 .vp-tile-icon svg { width: 22px; height: 22px; }
 .vp-flag { font-size: 1.15rem; line-height: 1; }
@@ -3613,13 +3631,25 @@ a.cd-funnel-chip::after { content: ""; position: absolute; inset: -10px -4px; } 
 .vp-tile.vp-on .vp-tile-icon { color: var(--accent); }
 .vp-on .pl-reason-box { background: var(--accent); border-color: var(--accent); flex: none; }
 .vp-on .pl-reason-box::after { content: "\2713"; }
-.vp-types { display: grid; gap: 8px; }
+.vp-types { display: grid; gap: 6px; }
 /* an oil type: its name and X, then litres | % in the same two columns as the boxes above */
-.vp-trow { padding: 4px 0 10px; border-bottom: 1px dashed var(--border); }
-.vp-trow-head { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
-.vp-trow-name { flex: 1 1 auto; min-width: 0; font-weight: 600; font-size: 0.9rem; overflow-wrap: anywhere; }
-.vp-trow-rm { flex: none; width: 44px; height: 44px; }
-.vp-type-add { width: 100%; min-height: 44px; margin-top: 8px; box-sizing: border-box; }
+/* one oil type: its short name, litres a month, % of the total, on one line (owner, 2026-12-14) */
+.vp-trow { display: grid; grid-template-columns: minmax(0, 1fr) 96px 78px; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px dashed var(--border); }
+.vp-trow:last-child { border-bottom: 0; }
+.vp-trow-cols { padding: 0 0 2px; border-bottom: 0; font-size: 0.72rem; line-height: 1.2; }
+.vp-trow input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+.vp-trow input:disabled { opacity: 0.45; }
+.vp-trow input.vp-est { opacity: 0.55; font-style: italic; }
+/* the five groups of oil types: a tap opens one, its lines ready to fill */
+.vp-grp { border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); }
+.vp-grp-head { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 48px; padding: 8px 12px; background: none; border: 0; font: inherit; font-size: 0.9rem; font-weight: 600; color: inherit; text-align: left; cursor: pointer; }
+.vp-grp-name { flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+.vp-grp-sum { flex: none; font-weight: 400; font-size: 0.8rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.vp-grp-head[aria-expanded="true"] .vp-chev { transform: rotate(-135deg); margin-bottom: 0; }
+.vp-grp-body { padding: 0 12px 8px; }
+.vp-grp-body[hidden] { display: none; }
+.vp-type-new-open { display: inline-flex; align-items: center; min-height: 44px; margin-top: 6px; }
+.vp-trow-name { min-width: 0; font-weight: 600; font-size: 0.9rem; overflow-wrap: break-word; }
 .vp-type-new { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 8px; }
 .vp-type-new[hidden] { display: none; }
 .vp-type-new input { min-height: 44px; min-width: 0; box-sizing: border-box; }

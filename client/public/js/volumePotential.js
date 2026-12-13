@@ -14,6 +14,7 @@ import { enqueueVolumePotential, getQueue } from "./offlineQueue.js";
 import {
   VEHICLE_TYPES,
   VEHICLE_ORIGINS,
+  normalizeVehicles,
   SERVICE_KEYS,
   normalizeServices,
   carsPerMonthFromDay,
@@ -29,7 +30,6 @@ import {
 } from "./shared/volumeRules.js";
 
 export const VOLUME_STALE_DAYS = 90;
-const GROUP_ORDER = ["pcmo", "hdeo", "transmission", "ev", "coolant", "brake", "grease", "other"];
 const nf = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 1 });
 
 // { lines, services, vehicles, can_add_lines }: read again after 10 minutes, or at once after a change in Settings (clearVolumeCatalogue)
@@ -45,7 +45,23 @@ export const volumeIsStale = (customer) => {
   return age === null || age >= VOLUME_STALE_DAYS;
 };
 const lineName = (l) => (getLang() === "hy" ? l.name_hy : l.name_en) || l.name_en || l.name_hy || "";
-const VEHICLE_ICON = { motorcycles: "vehMoto", passenger: "vehCar", light_commercial: "vehVan", trucks: "truck", agri_construction: "vehTractor", evs: "vehEv" };
+const VEHICLE_ICON = { motorcycles: "vehMoto", passenger: "vehCar", light_commercial: "vehVan", trucks: "truck", tractors: "vehTractor", construction: "vehConstruction", evs: "vehEv" };
+// The sheet's oil types in five groups the rep opens one by one (owner, 2026-12-14); the catalogue's own groups (Settings) fold into them
+const DISPLAY_GROUPS = [
+  ["passenger", ["pcmo"]],
+  ["heavy", ["hdeo"]],
+  ["transmission", ["transmission"]],
+  ["ev", ["ev"]],
+  ["other", ["coolant", "brake", "grease", "other"]],
+];
+const displayGroupOf = (groupKey) => (DISPLAY_GROUPS.find(([, keys]) => keys.includes(groupKey)) ?? DISPLAY_GROUPS[DISPLAY_GROUPS.length - 1])[0];
+// Inside its group a line shows without the group's words: "0W-20" under "Passenger car oils", not "Passenger engine oil 0W-20"
+const SHORT_PREFIX = { pcmo: ["Մարդատար շարժիչի յուղ ", "PCMO "], hdeo: ["Ծանր տեխնիկայի յուղ ", "HDEO "] };
+export function shortLineName(l) {
+  const name = lineName(l);
+  for (const prefix of SHORT_PREFIX[l.group_key] ?? []) if (name.startsWith(prefix) && name.length > prefix.length) return name.slice(prefix.length);
+  return name;
+}
 const VEHICLE_FLAG = { european: "🇪🇺", asian: "🇯🇵", us_market: "🇺🇸" };
 
 // ---- the section on the card ---------------------------------------------------------------------------------------------------------
@@ -169,7 +185,7 @@ function fromQueued(data, b) {
       ...(data.profile ?? {}),
       cars_per_month: b.cars_per_month ?? null,
       bays: b.bays ?? null,
-      vehicle_mix: b.vehicle_mix ?? [],
+      vehicle_mix: normalizeVehicles(b.vehicle_mix ?? []),
       services: normalizeServices(b.services).services,
     },
     lines: b.all_lines
@@ -202,47 +218,49 @@ export async function openVolumePotentialSheet(customer, { data = null, onSaved 
   const p = data.profile ?? {};
   // copies, not the loaded objects: Cancel must leave the card's data as it was (Codex review, 2026-11-17)
   const services = new Set(Object.keys(normalizeServices(p.services).services));
-  const vehicles = new Set(p.vehicle_mix ?? []);
-  // the oil types on the sheet: { line_id, name, unit, pending, amount (L a month), mode: "l" | "pct" (the field typed last) }
+  const vehicles = new Set(normalizeVehicles(p.vehicle_mix ?? []));
+  // the oil types on the sheet: every catalogue line, in its group, ready to fill; `rows` holds the ones with a value
+  // { line_id, amount (L a month), pct, mode: "l" | "pct" (the field typed last) }
   const lineInfo = new Map([...data.lines.map((l) => [l.line_id, l]), ...cat.lines.map((l) => [l.id, { ...l, line_id: l.id }])]);
-  const rows = data.lines.map((l) => ({ line_id: l.line_id, amount: Number(l.amount), mode: "l" }));
+  const rows = new Map(data.lines.map((l) => [l.line_id, { line_id: l.line_id, amount: Number(l.amount), pct: null, mode: "l" }]));
+  const linesIn = (g) =>
+    [...lineInfo.values()]
+      .filter((l) => displayGroupOf(l.group_key) === g)
+      .sort((a, b) => (a.sort_order ?? 1e9) - (b.sort_order ?? 1e9) || a.line_id - b.line_id)
+      .map((l) => l.line_id);
+  // a group with a value opens by itself; the others wait for a tap
+  const openGroups = new Set(DISPLAY_GROUPS.map(([g]) => g).filter((g) => linesIn(g).some((id) => Number(rows.get(id)?.amount) > 0)));
   // the oil total: typed by a person, or the estimate from the cars (faded, follows the cars) while not typed
   let oilTyped = data.total_l != null && !data.total_is_estimate;
 
   const tile = (group, k, on, label, iconHtml) =>
     `<button type="button" class="vp-tile${on ? " vp-on" : ""}" data-${group}="${k}" aria-pressed="${on}">${iconHtml ? `<span class="vp-tile-icon" aria-hidden="true">${iconHtml}</span>` : `<span class="pl-reason-box" aria-hidden="true"></span>`}<span class="vp-tile-label">${escapeHtml(label)}</span></button>`;
   const vehTile = (k) => tile("veh", k, vehicles.has(k), t(`vp_veh_${k}`), VEHICLE_ICON[k] ? icons[VEHICLE_ICON[k]] : `<span class="vp-flag">${VEHICLE_FLAG[k]}</span>`);
+  // the unit sits inside the box, after the number (owner, 2026-12-14: "2 հատ", "10 լ"), not in the heading
+  const unitBox = (input, unit) => `<span class="vp-unit-wrap${String(unit).length > 1 ? " vp-unit-long" : ""}">${input}<span class="vp-unit" aria-hidden="true">${escapeHtml(unit)}</span></span>`;
   // whole = a count (cars a month): the numeric keypad, whole steps
-  const pair = (name, label, value, { whole = false } = {}) =>
-    `<label class="vp-field"><span>${escapeHtml(label)}</span><input name="${name}" type="number" inputmode="${whole ? "numeric" : "decimal"}" min="0" step="${whole ? "1" : "any"}" value="${escapeHtml(shown(value))}" /></label>`;
-  const addOptions = () => {
-    const used = new Set(rows.map((r) => r.line_id));
-    const free = cat.lines.filter((l) => !used.has(l.id));
-    const groups = GROUP_ORDER.map((g) => [g, free.filter((l) => (GROUP_ORDER.includes(l.group_key) ? l.group_key : "other") === g)]).filter(([, ls]) => ls.length);
-    return `<option value="">${escapeHtml(t("vp_type_add"))}</option>${groups
-      .map(([g, ls]) => `<optgroup label="${escapeHtml(t(`vp_group_${g}`))}">${ls.map((l) => `<option value="${l.id}">${escapeHtml(lineName(l))}${l.status === "pending" ? ` (${escapeHtml(t("vp_type_pending"))})` : ""}</option>`).join("")}</optgroup>`)
-      .join("")}${cat.can_add_lines ? `<option value="new">${escapeHtml(t("vp_type_new"))}</option>` : ""}`;
-  };
+  const pair = (name, label, value, unit, { whole = false } = {}) =>
+    `<label class="vp-field"><span>${escapeHtml(label)}</span>${unitBox(`<input name="${name}" type="number" inputmode="${whole ? "numeric" : "decimal"}" min="0" step="${whole ? "1" : "any"}" value="${escapeHtml(shown(value))}" aria-label="${escapeHtml(`${label}, ${unit}`)}" />`, unit)}</label>`;
 
   const overlay = document.createElement("div");
   overlay.className = "sheet-overlay";
   overlay.innerHTML = `
     <div class="sheet vp-sheet">
-      <div class="vp-sheet-head vp-sheet-head-sticky"><h2>${escapeHtml(t("vp_title"))}</h2><button type="button" class="icon-btn vp-info" data-vp-info aria-label="${escapeHtml(t("vp_info_label"))}">!</button>
+      <div class="vp-sheet-head vp-sheet-head-sticky"><h2>${escapeHtml(t("vp_title"))}</h2><button type="button" class="icon-btn vp-info" data-vp-info aria-label="${escapeHtml(t("vp_info_label"))}">${icons.info}</button>
         <button type="button" class="icon-btn" data-sheet-x id="vp-x" aria-label="${escapeHtml(t("close"))}">${icons.close}</button></div>
       <p class="muted vp-sheet-sub">${escapeHtml(customer.name ?? "")}</p>
       <form id="vp-form" novalidate>
-        <section class="vp-sec" data-sec="bays">
+        <section class="vp-sec vp-bays-row" data-sec="bays">
           <h3 class="vp-sec-title" id="vp-bays-t">${escapeHtml(t("vp_bays"))}</h3>
-          <div class="vp-grid2"><div class="vp-stepper">
+          <div class="vp-stepper">
             <button type="button" class="vp-step" data-step="-1" aria-label="${escapeHtml(t("vp_less"))}">−</button>
-            <input name="bays" type="number" inputmode="numeric" min="0" max="1000" step="1" aria-labelledby="vp-bays-t" value="${escapeHtml(shown(p.bays))}" />
+            ${unitBox(`<input name="bays" type="number" inputmode="numeric" min="0" max="1000" step="1" aria-labelledby="vp-bays-t" value="${escapeHtml(shown(p.bays))}" />`, t("vp_unit_pcs"))}
             <button type="button" class="vp-step" data-step="1" aria-label="${escapeHtml(t("vp_more"))}">+</button>
-          </div></div>
+          </div>
         </section>
         <section class="vp-sec" data-sec="cars">
           <h3 class="vp-sec-title">${escapeHtml(t("vp_cars_title"))}</h3>
-          <div class="vp-grid2">${pair("cars_day", t("vp_daily"), perDayFromMonth(p.cars_per_month))}${pair("cars_per_month", t("vp_monthly"), p.cars_per_month, { whole: true })}</div>
+          <div class="vp-grid2">${pair("cars_day", t("vp_daily"), perDayFromMonth(p.cars_per_month), t("vp_unit_pcs"))}${pair("cars_per_month", t("vp_monthly"), p.cars_per_month, t("vp_unit_pcs"), { whole: true })}</div>
           <p class="vp-hint muted">${escapeHtml(t("vp_days_note"))}</p>
         </section>
         <section class="vp-sec" data-sec="vehicles">
@@ -250,7 +268,7 @@ export async function openVolumePotentialSheet(customer, { data = null, onSaved 
           <div class="vp-sub muted">${escapeHtml(t("vp_veh_types"))}</div>
           <div class="vp-tiles vp-veh-tiles" role="group" aria-label="${escapeHtml(t("vp_veh_types"))}">${VEHICLE_TYPES.map(vehTile).join("")}</div>
           <div class="vp-sub muted">${escapeHtml(t("vp_veh_origin"))}</div>
-          <div class="vp-tiles vp-veh-tiles" role="group" aria-label="${escapeHtml(t("vp_veh_origin"))}">${VEHICLE_ORIGINS.map(vehTile).join("")}</div>
+          <div class="vp-tiles vp-veh-tiles vp-origin-tiles" role="group" aria-label="${escapeHtml(t("vp_veh_origin"))}">${VEHICLE_ORIGINS.map(vehTile).join("")}</div>
         </section>
         <section class="vp-sec" data-sec="services">
           <h3 class="vp-sec-title">${escapeHtml(t("vp_services"))}</h3>
@@ -258,13 +276,13 @@ export async function openVolumePotentialSheet(customer, { data = null, onSaved 
         </section>
         <section class="vp-sec" data-sec="oil">
           <h3 class="vp-sec-title">${escapeHtml(t("vp_oil_title"))}</h3>
-          <div class="vp-grid2">${pair("oil_day", t("vp_daily"), perDayFromMonth(data.total_l))}${pair("total_l", t("vp_monthly"), data.total_l)}</div>
+          <div class="vp-grid2">${pair("oil_day", t("vp_daily"), perDayFromMonth(data.total_l), t("vp_l"))}${pair("total_l", t("vp_monthly"), data.total_l, t("vp_l"))}</div>
           <p class="vp-hint vp-est-note muted" aria-live="polite"></p>
         </section>
         <section class="vp-sec" data-sec="types">
           <h3 class="vp-sec-title">${escapeHtml(t("vp_types_title"))}</h3>
           <div class="vp-types"></div>
-          <select class="vp-type-add" aria-label="${escapeHtml(t("vp_type_add"))}"></select>
+          ${cat.can_add_lines ? `<button type="button" class="pl-link vp-type-new-open">${escapeHtml(t("vp_type_new"))}</button>` : ""}
           <div class="vp-type-new" hidden>
             <input class="vp-type-new-name" maxlength="80" placeholder="${escapeHtml(t("vp_type_new_ph"))}" aria-label="${escapeHtml(t("vp_type_new_ph"))}" />
             <button type="button" class="btn vp-type-new-go">${escapeHtml(t("vp_type_new_add"))}</button>
@@ -324,45 +342,65 @@ export async function openVolumePotentialSheet(customer, { data = null, onSaved 
     paintTypes(false);
   };
 
-  // the oil types: litres or % of the total, the other one filled
+  // the oil types: five groups that open on a tap, every line of a group ready to fill in litres a month or % of the total; typing one fills
+  // the other (shown faded: it follows the typed one)
   const typesEl = form.querySelector(".vp-types");
-  const addSel = form.querySelector(".vp-type-add");
   const sumEl = form.querySelector(".vp-sum");
   const unitOf = (id) => lineInfo.get(id)?.unit ?? "L";
-  const rowHtml = (r) => {
-    const l = lineInfo.get(r.line_id) ?? {};
-    const kg = unitOf(r.line_id) === "kg";
-    const name = lineName(l) || `#${r.line_id}`;
-    return `<div class="vp-trow" data-line="${r.line_id}">
-        <div class="vp-trow-head"><span class="vp-trow-name">${escapeHtml(name)}${l.status === "pending" ? ` <small class="muted">${escapeHtml(t("vp_type_pending"))}</small>` : ""}</span>
-          <button type="button" class="icon-btn vp-trow-rm" data-rm aria-label="${escapeHtml(t("vp_type_remove").replace("{name}", name))}">${icons.close}</button></div>
-        <div class="vp-grid2">
-          <label class="vp-field"><span>${escapeHtml(kg ? t("vp_kg_month") : t("vp_l_month"))}</span><input class="vp-amount" type="number" inputmode="decimal" min="0" step="any" value="${escapeHtml(shown(r.amount))}" /></label>
-          <label class="vp-field"><span>${escapeHtml(t("vp_type_pct"))}</span><input class="vp-pct" type="number" inputmode="decimal" min="0" max="100" step="any"${kg ? " disabled" : ""} /></label>
+  const rowHtml = (id) => {
+    const l = lineInfo.get(id) ?? {};
+    const r = rows.get(id);
+    const kg = unitOf(id) === "kg";
+    const name = shortLineName(l) || `#${id}`;
+    const full = lineName(l) || name;
+    return `<div class="vp-trow" data-line="${id}">
+        <span class="vp-trow-name">${escapeHtml(name)}${l.status === "pending" ? ` <small class="muted">${escapeHtml(t("vp_type_pending"))}</small>` : ""}</span>
+        ${unitBox(`<input class="vp-amount" type="number" inputmode="decimal" min="0" step="any" value="${escapeHtml(shown(r?.amount))}" aria-label="${escapeHtml(`${full}, ${kg ? t("vp_kg_month") : t("vp_l_month")}`)}" />`, kg ? t("vp_kg") : t("vp_l"))}
+        ${unitBox(`<input class="vp-pct" type="number" inputmode="decimal" min="0" max="100" step="any"${kg ? " disabled" : ""} aria-label="${escapeHtml(`${full}, ${t("vp_type_pct")}`)}" />`, "%")}
+      </div>`;
+  };
+  const groupHtml = ([g]) => {
+    const ids = linesIn(g);
+    if (!ids.length) return "";
+    const open = openGroups.has(g);
+    return `<div class="vp-grp" data-grp="${g}">
+        <button type="button" class="vp-grp-head" aria-expanded="${open}" aria-controls="vp-grp-${g}"><span class="vp-grp-name">${escapeHtml(t(`vp_dgroup_${g}`))}</span><span class="vp-grp-sum muted"></span><span class="vp-chev" aria-hidden="true"></span></button>
+        <div class="vp-grp-body" id="vp-grp-${g}"${open ? "" : " hidden"}>
+          <div class="vp-trow vp-trow-cols muted" aria-hidden="true"><span></span><span>${escapeHtml(t("vp_l_month"))}</span><span>${escapeHtml(t("vp_type_pct"))}</span></div>
+          ${ids.map(rowHtml).join("")}
         </div>
       </div>`;
   };
-  // full = draw the rows again (a row added / removed); else only the computed fields are refreshed (the one being typed in is left alone)
+  // full = draw the groups again (a line added); else only the computed fields and the sums are refreshed (the box being typed in is left alone)
   const paintTypes = (full = true) => {
     const total = monthlyOil();
-    if (full) {
-      typesEl.innerHTML = rows.map(rowHtml).join("");
-      addSel.innerHTML = addOptions();
-    }
-    for (const r of rows) {
+    if (full) typesEl.innerHTML = DISPLAY_GROUPS.map(groupHtml).join("");
+    for (const r of rows.values()) {
       const el = typesEl.querySelector(`[data-line="${r.line_id}"]`);
       if (!el || unitOf(r.line_id) === "kg") continue;
+      const amountEl = el.querySelector(".vp-amount");
+      const pctEl = el.querySelector(".vp-pct");
       if (r.mode === "pct") {
         r.amount = litresFromShare(r.pct, total);
-        if (document.activeElement !== el.querySelector(".vp-amount")) el.querySelector(".vp-amount").value = shown(r.amount);
+        if (document.activeElement !== amountEl) amountEl.value = shown(r.amount);
         // a full redraw draws an empty % box: put the typed % back (the litres follow it)
-        if (full || document.activeElement !== el.querySelector(".vp-pct")) el.querySelector(".vp-pct").value = shown(r.pct);
-      } else if (document.activeElement !== el.querySelector(".vp-pct")) el.querySelector(".vp-pct").value = shown(shareOfTotal(r.amount, total));
+        if (full || document.activeElement !== pctEl) pctEl.value = shown(r.pct);
+      } else if (document.activeElement !== pctEl) pctEl.value = shown(shareOfTotal(r.amount, total));
+      // the box that follows the other one is faded
+      amountEl.classList.toggle("vp-est", r.mode === "pct" && r.amount != null);
+      pctEl.classList.toggle("vp-est", r.mode !== "pct" && pctEl.value !== "");
     }
-    const sum = rows.reduce((s, r) => s + (unitOf(r.line_id) === "kg" ? 0 : Number(r.amount) || 0), 0);
+    // each group's own litres next to its name, so a closed group still says what it holds
+    for (const [g] of DISPLAY_GROUPS) {
+      const head = typesEl.querySelector(`[data-grp="${g}"] .vp-grp-sum`);
+      if (!head) continue;
+      const litres = linesIn(g).reduce((s, id) => s + (unitOf(id) === "kg" ? 0 : Number(rows.get(id)?.amount) || 0), 0);
+      head.textContent = litres ? `${nf(litres)} ${t("vp_l_month")}` : "";
+    }
+    const sum = [...rows.values()].reduce((s, r) => s + (unitOf(r.line_id) === "kg" ? 0 : Number(r.amount) || 0), 0);
     const pct = shareOfTotal(sum, total);
     // a % typed while there is no oil potential yet: it cannot become litres (and would not be saved) -- say so
-    const needTotal = total == null && rows.some((r) => r.mode === "pct" && r.pct != null);
+    const needTotal = total == null && [...rows.values()].some((r) => r.mode === "pct" && r.pct != null);
     sumEl.textContent = needTotal
       ? t("vp_type_need_total")
       : sum ? t(pct != null && pct > 100 ? "vp_types_sum_over" : "vp_types_sum").replace("{sum}", nf(sum)).replace("{pct}", pct ?? "—") : "";
@@ -371,7 +409,9 @@ export async function openVolumePotentialSheet(customer, { data = null, onSaved 
   typesEl.addEventListener("input", (e) => {
     const el = e.target.closest("[data-line]");
     if (!el) return;
-    const r = rows.find((x) => x.line_id === Number(el.dataset.line));
+    const id = Number(el.dataset.line);
+    const r = rows.get(id) ?? { line_id: id, amount: null, pct: null, mode: "l" };
+    rows.set(id, r);
     if (e.target.classList.contains("vp-pct")) {
       r.mode = "pct";
       r.pct = numOrNull(e.target.value);
@@ -382,32 +422,28 @@ export async function openVolumePotentialSheet(customer, { data = null, onSaved 
     paintTypes(false);
   });
   typesEl.addEventListener("click", (e) => {
-    if (!e.target.closest("[data-rm]")) return;
-    const id = Number(e.target.closest("[data-line]").dataset.line);
-    rows.splice(rows.findIndex((r) => r.line_id === id), 1);
-    paintTypes();
+    const head = e.target.closest(".vp-grp-head");
+    if (!head) return;
+    const g = head.closest("[data-grp]").dataset.grp;
+    const open = head.getAttribute("aria-expanded") !== "true";
+    head.setAttribute("aria-expanded", String(open));
+    head.nextElementSibling.hidden = !open;
+    if (open) openGroups.add(g);
+    else openGroups.delete(g);
   });
   const newBox = form.querySelector(".vp-type-new");
   const newName = form.querySelector(".vp-type-new-name");
-  const addRow = (id) => {
-    if (!rows.some((r) => r.line_id === id)) rows.push({ line_id: id, amount: null, mode: "l" });
-    paintTypes();
-    typesEl.querySelector(`[data-line="${id}"] .vp-amount`)?.focus();
-  };
-  addSel.addEventListener("change", () => {
-    const v = addSel.value;
-    addSel.value = "";
-    if (v === "new") {
-      newBox.hidden = false;
-      newName.focus();
-    } else if (v) addRow(Number(v));
+  form.querySelector(".vp-type-new-open")?.addEventListener("click", () => {
+    newBox.hidden = false;
+    newName.focus();
   });
   const errorEl = overlay.querySelector("#vp-error");
   const showError = (msg) => {
     errorEl.textContent = msg;
     errorEl.hidden = !msg;
   };
-  // "+ New oil type": usable at once by this rep, waiting for management (server customers/volumePotentialLines.js requestLine)
+  // "+ New oil type": usable at once by this rep, waiting for management (server customers/volumePotentialLines.js requestLine); it opens
+  // in its group, ready to fill
   const addNew = async () => {
     const name = newName.value.trim();
     if (name.length < 2) return newName.focus();
@@ -421,7 +457,9 @@ export async function openVolumePotentialSheet(customer, { data = null, onSaved 
       newName.value = "";
       newBox.hidden = true;
       showError("");
-      addRow(line.id);
+      openGroups.add(displayGroupOf(line.group_key));
+      paintTypes();
+      typesEl.querySelector(`[data-line="${line.id}"] .vp-amount`)?.focus();
     } catch (err) {
       showError(isNoSignal(err) ? t("vp_type_offline") : err.message);
     }
@@ -457,10 +495,10 @@ export async function openVolumePotentialSheet(customer, { data = null, onSaved 
     const cars = numOrNull(field("cars_per_month").value);
     const bays = numOrNull(field("bays").value);
     const total = monthlyOil();
-    const lines = rows.filter((r) => Number(r.amount) > 0).map((r) => ({ line_id: r.line_id, amount: Math.round(Number(r.amount) * 10) / 10 }));
+    const lines = [...rows.values()].filter((r) => Number(r.amount) > 0).map((r) => ({ line_id: r.line_id, amount: Math.round(Number(r.amount) * 10) / 10 }));
     // the server's limits (volumePotential.js), said here in the person's language
     const inRange = (v, max) => v == null || (v >= 0 && v <= max);
-    const badRow = rows.some((r) => (r.amount != null && !inRange(Number(r.amount), MAX_LITRES)) || (r.mode === "pct" && r.pct != null && !inRange(r.pct, 100)));
+    const badRow = [...rows.values()].some((r) => (r.amount != null && !inRange(Number(r.amount), MAX_LITRES)) || (r.mode === "pct" && r.pct != null && !inRange(r.pct, 100)));
     if (badRow || !inRange(cars, MAX_CARS_MONTH) || !(inRange(bays, MAX_BAYS) && (bays == null || Number.isInteger(bays))) || !inRange(total, MAX_LITRES)) {
       showError(t("vp_bad_number"));
       return;

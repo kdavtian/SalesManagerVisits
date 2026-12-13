@@ -23,11 +23,12 @@ async function appOrder(total, qtys, code) {
 }
 
 // one Excel order: qtys per product (undefined = not in it, null = quantity unknown); its total spread over the lines
+// dated by the Yerevan day, as the server dates the app order (CURRENT_DATE is UTC: from 00:00 to 04:00 Yerevan it is a day behind)
 async function excelOrder(id, qtys, total, daysFromToday = 0) {
   const lines = qtys.map((q, i) => [CODES[i], q]).filter(([, q]) => q !== undefined);
   for (let i = 0; i < lines.length; i++) {
     const revenue = i === 0 ? total - Math.floor(total / lines.length) * (lines.length - 1) : Math.floor(total / lines.length);
-    await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, product_id, qty, revenue_amd) VALUES ($1, $2, CURRENT_DATE + $3::int, $4, $5, $6)", [ERP, id, daysFromToday, lines[i][0], lines[i][1], revenue]);
+    await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, product_id, qty, revenue_amd) VALUES ($1, $2, (now() AT TIME ZONE 'Asia/Yerevan')::date + $3::int, $4, $5, $6)", [ERP, id, daysFromToday, lines[i][0], lines[i][1], revenue]);
   }
 }
 
@@ -153,12 +154,12 @@ test("a close match another app order claims (its exact twin, or a closer close 
 });
 
 test("a close match outside the date window keeps the badge but is not offered on the sheet", async () => {
-  await pool.query("UPDATE erp_order_lines SET order_date = CURRENT_DATE - 10 WHERE erp_customer_id = $1 AND order_id = 'X-CLOSE'", [ERP]);
+  await pool.query("UPDATE erp_order_lines SET order_date = (now() AT TIME ZONE 'Asia/Yerevan')::date - 10 WHERE erp_customer_id = $1 AND order_id = 'X-CLOSE'", [ERP]);
   try {
     const c = byId(await list())["X-CLOSE"];
     assert.deepEqual([c.close, c.in_window, c.closest], [true, false, false]);
   } finally {
-    await pool.query("UPDATE erp_order_lines SET order_date = CURRENT_DATE WHERE erp_customer_id = $1 AND order_id = 'X-CLOSE'", [ERP]);
+    await pool.query("UPDATE erp_order_lines SET order_date = (now() AT TIME ZONE 'Asia/Yerevan')::date WHERE erp_customer_id = $1 AND order_id = 'X-CLOSE'", [ERP]);
   }
 });
 
