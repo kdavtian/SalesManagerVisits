@@ -454,7 +454,6 @@ export const enCustomers = {
     vp_type_new_ph: "New oil type name",
     vp_type_new_add: "Add",
     vp_type_pending: "waiting for approval",
-    vp_type_remove: "Remove {name}",
     vp_type_pct: "% of total",
     vp_type_offline: "Adding a new oil type needs a connection.",
     vp_type_need_total: "Fill the oil potential first: a % is worked out from it.",

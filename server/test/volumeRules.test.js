@@ -8,6 +8,7 @@ import {
   VEHICLES,
   VEHICLE_TYPES,
   normalizeVehicles,
+  withOldVehicleKeys,
   carsPerMonthFromDay,
   litresPerMonthFromDay,
   perDayFromMonth,
@@ -94,7 +95,17 @@ test("six vehicle types (owner, 2026-12-14): an old 'agri / construction' become
   assert.deepEqual(VEHICLE_TYPES, ["motorcycles", "passenger", "light_commercial", "trucks", "tractors", "construction"]);
   assert.deepEqual(normalizeVehicles(["agri_construction", "passenger", "asian"]), ["passenger", "tractors", "construction", "asian"]);
   assert.deepEqual(normalizeVehicles(["hybrids", "trucks", "trucks"]), ["trucks"]);
-  assert.deepEqual(normalizeVehicles(["construction", "agri_construction"]), ["tractors", "construction"]);
+  // the server's list for old phones carries the old key next to the new ones: the new ones are the truth (review of #784)
+  assert.deepEqual(normalizeVehicles(["construction", "agri_construction"]), ["construction"]);
+  assert.deepEqual(normalizeVehicles(withOldVehicleKeys(["passenger", "tractors"])), ["passenger", "tractors"]);
+  assert.deepEqual(withOldVehicleKeys(["passenger", "tractors"]), ["passenger", "tractors", "agri_construction"]);
+  assert.deepEqual(withOldVehicleKeys(["passenger"]), ["passenger"]);
   assert.deepEqual(normalizeVehicles(["boats", "passenger"]), ["passenger", "boats"], "unknown kept last so a save can refuse it");
   assert.deepEqual(normalizeVehicles(null), []);
+});
+
+test("splitting 'agri / construction' does not raise an old record's estimate: tractors + construction count as one type (review of #784)", () => {
+  assert.equal(litresPerCar(["passenger", "tractors", "construction"]), (4.5 + 15) / 2);
+  assert.equal(litresPerCar(normalizeVehicles(["passenger", "agri_construction"])), 9.75);
+  assert.equal(litresPerCar(["construction"]), 15);
 });

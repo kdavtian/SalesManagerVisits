@@ -7,7 +7,7 @@
 // sheet sends them for a few hours after the update: they are accepted and ignored, old services mapped (shared/volumeRules.js).
 import { pool } from "../db/pool.js";
 import { parseCapturedAt } from "../utils/capturedAt.js";
-import { SERVICE_KEYS, VEHICLES, normalizeVehicles, normalizeServices, MAX_LITRES, MAX_CARS_MONTH, MAX_BAYS } from "../shared/volumeRules.js";
+import { SERVICE_KEYS, VEHICLES, normalizeVehicles, withOldVehicleKeys, normalizeServices, MAX_LITRES, MAX_CARS_MONTH, MAX_BAYS } from "../shared/volumeRules.js";
 import { DROP, VolumePotentialError, lineResolver } from "./volumePotentialLines.js";
 
 export { VolumePotentialError } from "./volumePotentialLines.js";
@@ -112,7 +112,7 @@ export async function loadVolumePotential(customerId, db = pool) {
   const results = db === pool ? await Promise.all(queries.map((q) => q())) : [await queries[0](), await queries[1](), await queries[2]()];
   const [{ rows: [row] }, { rows: lines }, { rows: [c] }] = results;
   // saved before migration 249 by a server still on the old version: shown the new way
-  const profile = row ? { ...row, services: normalizeServices(row.services).services, vehicle_mix: normalizeVehicles(row.vehicle_mix ?? []).filter((v) => VEHICLES.includes(v)) } : null;
+  const profile = row ? { ...row, services: normalizeServices(row.services).services, vehicle_mix: withOldVehicleKeys(normalizeVehicles(row.vehicle_mix ?? []).filter((v) => VEHICLES.includes(v))) } : null;
   const total = c?.total_l ?? null;
   return {
     profile,

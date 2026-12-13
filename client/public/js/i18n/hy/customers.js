@@ -454,7 +454,6 @@ export const hyCustomers = {
     vp_type_new_ph: "Նոր տեսակի անվանումը",
     vp_type_new_add: "Ավելացնել",
     vp_type_pending: "սպասում է հաստատման",
-    vp_type_remove: "Հեռացնել՝ {name}",
     vp_type_pct: "% ընդհանուրից",
     vp_type_offline: "Նոր տեսակ ավելացնելու համար կապ է պետք։",
     vp_type_need_total: "Նախ լրացրեք յուղի պոտենցիալը․ տոկոսը հաշվվում է դրանից։",

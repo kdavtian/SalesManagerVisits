@@ -519,14 +519,20 @@ test("six vehicle types (owner, 2026-12-14): an old 'agri / construction' is rea
   await pool.query("INSERT INTO volume_potential_profiles (customer_id, cars_per_month, vehicle_mix) VALUES ($1, 26, '{passenger,agri_construction,asian}')", [c.id]);
   const read = await apiRequest(url(c), { cookie: cookies.rep });
   assert.equal(read.status, 200, JSON.stringify(read.data));
-  assert.deepEqual(read.data.profile.vehicle_mix, ["passenger", "tractors", "construction", "asian"]);
+  // ... plus the old key at the end, so a phone still on the old version shows its one tile ticked and does not drop it on save
+  assert.deepEqual(read.data.profile.vehicle_mix, ["passenger", "tractors", "construction", "asian", "agri_construction"]);
   // an old phone still sending it: stored as the two new types
   const r = await save("rep", c, { cars_per_month: 26, vehicle_mix: ["agri_construction", "trucks"], all_lines: true });
   assert.equal(r.status, 200, JSON.stringify(r.data));
-  assert.deepEqual(r.data.profile.vehicle_mix, ["trucks", "tractors", "construction"]);
+  assert.deepEqual(r.data.profile.vehicle_mix, ["trucks", "tractors", "construction", "agri_construction"]);
   const { rows: [p] } = await pool.query("SELECT vehicle_mix FROM volume_potential_profiles WHERE customer_id = $1", [c.id]);
   assert.deepEqual(p.vehicle_mix, ["trucks", "tractors", "construction"]);
   // the new keys themselves are accepted; an unknown one still refused
+  // a new phone's tractor only: stored as it is; an old phone sees it as its one tile and saves it back unchanged in meaning
+  const tr = await save("rep", c, { vehicle_mix: ["tractors", "motorcycles"], all_lines: true });
+  assert.equal(tr.status, 200, JSON.stringify(tr.data));
+  assert.deepEqual(tr.data.profile.vehicle_mix, ["motorcycles", "tractors", "agri_construction"]);
+  assert.deepEqual((await pool.query("SELECT vehicle_mix FROM volume_potential_profiles WHERE customer_id = $1", [c.id])).rows[0].vehicle_mix, ["motorcycles", "tractors"]);
   assert.equal((await save("rep", c, { vehicle_mix: ["tractors", "construction", "motorcycles"], all_lines: true })).status, 200);
   assert.equal((await save("rep", c, { vehicle_mix: ["boats"], all_lines: true })).status, 400);
 });
