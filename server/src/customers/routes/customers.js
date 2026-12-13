@@ -172,7 +172,8 @@ customersRouter.get("/", async (req, res) => {
   }
   // Search in both scripts with one typo allowed in words of 5+ letters (shared/searchKey.js; owner, 2026-10-29): "jrvej" finds
   // "Ջրվեժ". Every word must match the name, ERP id, TIN, legal name, address, region/district, social profiles, email or website, or
-  // the phone by its digits ("091 101370" finds "+37491101370"). The matching ids, best match first, then go through the other filters.
+  // the phone by its digits ("091 101370" finds "+37491101370"). A 5-digit search is an ERP ID and finds only that customer
+  // (shared/searchQuery.js). The matching ids, best match first, then go through the other filters.
   let searchOrder = null;
   if (search) {
     searchOrder = await customerIdsMatching(String(search));

@@ -1,7 +1,7 @@
 // Parts of renderMapInner (map.js), moved out with the refactor tool (docs/architecture-roadmap.md, step 6). Each
 // function takes the screen's state as `ctx` (see the ctx object at the top of renderMapInner).
 import { NEARBY_RADIUS_METERS } from "../map.js";
-import { CATEGORY_LIST, TIER_OPTIONS, activateDialog, customerMatchesSearch, channelDisplayLabel, escapeHtml, getCurrentPosition, haversineMeters } from "../../util.js";
+import { CATEGORY_LIST, TIER_OPTIONS, activateDialog, customerMatchesSearch, noCustomersFoundText, channelDisplayLabel, escapeHtml, getCurrentPosition, haversineMeters } from "../../util.js";
 import { t } from "../../i18n.js";
 import { loadWithCache } from "../../listCache.js";
 import { api } from "../../api.js";
@@ -9,6 +9,7 @@ import { brandSearchText, buildBrandChipTree, indexBrandSummary, matchesSelected
 import { FILTER_ICONS } from "../../filterIcons.js";
 import { buildDirectionManagerTree, openTriStateTreeSheet } from "../../regionTree.js";
 import { repColor } from "../../repColors.js";
+import { isExactErpId } from "../../shared/searchQuery.js";
 
 export function passesAssignment(ctx, c) {
   if (c.checkin_for_all) return true; // an office is on the map for every rep whatever channel filter is on (owner, 2026-11-03)
@@ -329,7 +330,11 @@ export function applyFilter(ctx, { refit = true } = {}) {
   ctx.lastMatches = sideListEntries;
   // The grouped search panel lists exactly what is on the map now (same filters + search), so repaint it with the pins.
   if (ctx.searchQuery && ctx.searchPanelOpen) ctx.renderSearchPanel();
-  if (ctx.searchNoResults) ctx.searchNoResults.hidden = !(ctx.searchQuery && searchMatchCount === 0);
+  if (ctx.searchNoResults) {
+    ctx.searchNoResults.hidden = !(ctx.searchQuery && searchMatchCount === 0);
+    // a 5-digit search names the ERP ID that was not found (util.js noCustomersFoundText)
+    ctx.searchNoResults.textContent = isExactErpId(ctx.searchQuery) ? noCustomersFoundText(ctx.searchQuery) : t("map_search_no_results");
+  }
   if (ctx.activeFilter === "planned") {
     ctx.renderStopListPanel();
     if (ctx.plannedCustomerIds?.length) {

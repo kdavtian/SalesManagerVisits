@@ -1,6 +1,6 @@
 import { takeViewState } from "../viewMemory.js";
 import { api } from "../api.js";
-import { escapeHtml, formatAmd, activateDialog, channelDisplayLabel, formatLiters, monthShort, formatDateTime, formatDayMonth, showToast } from "../util.js";
+import { escapeHtml, formatAmd, activateDialog, channelDisplayLabel, formatLiters, monthShort, formatDateTime, formatDayMonth, showToast, noCustomersFoundText } from "../util.js";
 import { t } from "../i18n.js";
 import { icons } from "../icons.js";
 import { loadWithCache } from "../listCache.js";
@@ -814,7 +814,7 @@ export function renderOrders(root, navigate, openId = null, { startNew = false }
       }
       if (seq !== searchSeq) return;
       if (!results.length) {
-        resultsEl.innerHTML = `<p class="empty-state">${t("no_customers_found")}</p>`;
+        resultsEl.innerHTML = `<p class="empty-state">${escapeHtml(noCustomersFoundText(query))}</p>`;
         return;
       }
       resultsEl.innerHTML = results

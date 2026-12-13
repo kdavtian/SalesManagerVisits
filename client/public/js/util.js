@@ -1,6 +1,7 @@
 import { getLang, t } from "./i18n.js";
 import { placeLabel, hasArmenianScript } from "./places.js";
 import { prepareSearchText, matchKind } from "./shared/searchKey.js";
+import { exactErpId, sameErpId, searchMatches } from "./shared/searchQuery.js";
 
 // Current value of a theme colour token for places that cannot use var()
 // (Leaflet draws SVG strokes via setAttribute).
@@ -1631,7 +1632,10 @@ export function customerSearchKind(c, query, extraText = "") {
   if (!words.length) return 3;
   // extraText: already-folded searchable text from outside the customer row
   // (e.g. the brands check-ins recorded -- see brandChips.js).
-  // the Excel ID or TIN typed exactly ("10174") comes first (owner, 2026-11-07)
+  // a 5-digit search is the Excel / ERP ID and finds only that customer, never a phone, TIN or name hit (shared/searchQuery.js, owner
+  // 2026-12-13); any other ID or TIN typed exactly comes first (owner, 2026-11-07)
+  const erpId = exactErpId(query);
+  if (erpId) return sameErpId(c.erp_customer_id, erpId) ? 4 : 0;
   const exact = query.trim().toLowerCase();
   if (exact && (String(c.erp_customer_id ?? "").trim().toLowerCase() === exact || String(c.tin ?? "").trim() === exact)) return 4;
   const prepared = preparedFor(c, extraText);
@@ -1653,6 +1657,17 @@ export function customerSearchKind(c, query, extraText = "") {
 
 export function customerMatchesSearch(c, query, extraText = "") {
   return customerSearchKind(c, query, extraText) > 0;
+}
+
+// The pickers of an ERP customer not yet in the app (Add customer, the customer's account settings, New order): one rule for the three
+// (shared/searchQuery.js): a 5-digit search is the ERP ID exactly, anything else the name or ID in both scripts.
+export const erpCustomerMatches = (r, query) => searchMatches(query, { erpId: r.erp_customer_id, text: `${r.customer_name || ""} ${r.erp_customer_id}` });
+
+// The empty state of a customer search: a 5-digit search says which ID was not found ("No customer with ID 10001"), any other the
+// usual "No customers found" (shared/searchQuery.js).
+export function noCustomersFoundText(query) {
+  const erpId = exactErpId(query);
+  return erpId ? t("search_no_customer_id").replace("{id}", erpId) : t("no_customers_found");
 }
 
 // A small message that fades by itself (confirming an action that needs no dialog), optionally with one action

@@ -7,6 +7,7 @@
 // are deliberately not part of this report (a separate amounts report is planned). Orders made in
 // the app that the Excel does not hold yet (confirmed / packed / delivered, newer than the last ERP order day)
 // are kept apart ("pending"), never added into the sold numbers, so nothing is counted twice.
+import { exactErpId } from "../shared/searchQuery.js";
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { nameKey } from "../shared/nameKey.js";
@@ -151,7 +152,9 @@ export function buildFilters(query) {
     if (squashed) conds.push(`lower(regexp_replace(concat_ws(' ', brand, product_label), '[^[:alnum:]]', '', 'g')) LIKE ${add(`%${squashed}%`)}`);
   }
   const cq = String(query.cq ?? "").trim();
-  if (cq) {
+  // the customer box: a 5-digit search is the ERP ID (shared/searchQuery.js), exactly
+  if (exactErpId(cq)) conds.push(`erp_customer_id = ${add(cq)}`);
+  else if (cq) {
     const p = add(`%${cq.replace(/[\\%_]/g, "\\$&")}%`);
     conds.push(`(customer_name ILIKE ${p} OR COALESCE(erp_customer_id, '') ILIKE ${p})`);
   }

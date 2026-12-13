@@ -1,3 +1,4 @@
+import { exactErpId } from "../../shared/searchQuery.js";
 import { syncExcelBalance } from "../../money/excelBalanceHandoffs.js";
 import { claimGroupPosts, markGroupPost } from "../../orders/orderGroupPost.js";
 import { refuseWhilePaused, getSyncPause, setSyncPause } from "../erpSyncPause.js";
@@ -970,7 +971,11 @@ erpSyncRouter.get("/unlinked", requireAuth, async (req, res) => {
   const { search } = req.query;
   const params = [];
   let searchFilter = "";
-  if (search) {
+  if (exactErpId(search)) {
+    // a 5-digit search is the ERP ID (shared/searchQuery.js): that customer only
+    params.push(exactErpId(search));
+    searchFilter = `AND erp.erp_customer_id = $${params.length}`;
+  } else if (search) {
     params.push(`%${search}%`);
     searchFilter = `AND erp.customer_name ILIKE $${params.length}`;
   }

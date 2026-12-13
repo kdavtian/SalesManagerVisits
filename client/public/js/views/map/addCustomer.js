@@ -2,13 +2,12 @@
 // function takes the screen's state as `ctx` (see the ctx object at the top of renderMapInner).
 import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
-import { CATEGORY_LIST, REGION_LIST, SALES_CHANNELS, salesChannelRule, YEREVAN_DISTRICTS, activateCategorySelector, activateCombobox, activateDialog, activateTierSelector, categorySelectorHtml, escapeHtml, formatAmd, getCurrentPosition, matchRegion, matchSubregion, normalizePhone, regionLabelHy, setTierSelectorValue, showToast, subregionLabelHy, tierSelectorHtml } from "../../util.js";
+import { CATEGORY_LIST, REGION_LIST, SALES_CHANNELS, salesChannelRule, YEREVAN_DISTRICTS, activateCategorySelector, activateCombobox, activateDialog, activateTierSelector, categorySelectorHtml, escapeHtml, formatAmd, getCurrentPosition, matchRegion, matchSubregion, normalizePhone, regionLabelHy, setTierSelectorValue, showToast, subregionLabelHy, tierSelectorHtml, erpCustomerMatches } from "../../util.js";
 import { api } from "../../api.js";
 import { canEditDirectly, canReassignCustomers, state } from "../../state.js";
 import { movesAnyPinAtOnce } from "../../shared/roles.js";
 import { placeNoticeText, wirePlaceInput } from "../../places.js";
 import { installInlineClearButton } from "../../searchBar.js";
-import { textMatches } from "../../shared/searchKey.js";
 
 function routePlanText(r) {
   if (!r || (r.status !== "added" && r.status !== "in_area")) return "";
@@ -652,7 +651,7 @@ export function openNewCustomerForm(ctx, latlng) {
     const q = query.trim().toLowerCase();
     const matches = q
       ? erpOptions.filter(
-          (r) => textMatches(`${r.customer_name || ""} ${r.erp_customer_id}`, q)
+          (r) => erpCustomerMatches(r, q) // util.js: a 5-digit ID exactly, else the name / ID in both scripts
         )
       : erpOptions;
     if (!matches.length) {

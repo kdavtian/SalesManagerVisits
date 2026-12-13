@@ -10,7 +10,7 @@ import { dockSheet, dockedKey } from "../dockSheet.js";
 import { isDesktop, createDeskTable, renderDeskFilters, openDeskMenu } from "../deskTable.js";
 import { usualOrderHash } from "../reorder.js";
 import { bindStepperButton } from "../stepper.js";
-import { escapeHtml, activateDialog, formatDateDMY, parseDateOnly, labelColon, showToast, formatDayMonth } from "../util.js";
+import { escapeHtml, activateDialog, formatDateDMY, parseDateOnly, labelColon, showToast, formatDayMonth, noCustomersFoundText } from "../util.js";
 import { FILTER_ICONS } from "../filterIcons.js";
 import { t } from "../i18n.js";
 import { icons } from "../icons.js";
@@ -18,7 +18,7 @@ import { state, canCreateTasks, sendsRequests } from "../state.js";
 import { seesAllTasks, taskClosesItself, canCancelSelfClosingTask } from "../shared/roles.js";
 import { pickDate } from "../activityDatePicker.js";
 import { installClearButton } from "../searchBar.js";
-import { textMatches } from "../shared/searchKey.js";
+import { searchMatches } from "../shared/searchQuery.js";
 
 export { canCreateTasks };
 
@@ -179,7 +179,8 @@ export function renderTasks(root, navigate, openId) {
   const inScope = (r) => f.scope === "all" || (f.scope === "mine" ? r.assignee_id === state.user.id : r.creator_id === state.user.id);
   const matchesSearch = (r) => {
     const q = f.search.trim().toLowerCase();
-    return !q || textMatches([r.title, r.customer_name, r.assignee_name, r.creator_name].filter(Boolean).join(" "), q);
+    // the one search rule (shared/searchQuery.js): a 5-digit search is the customer's ERP ID, exactly
+    return !q || searchMatches(q, { erpId: r.customer_erp_id, text: [r.title, r.customer_name, r.assignee_name, r.creator_name].filter(Boolean).join(" ") });
   };
   // Desktop "Due" filter: overdue / today / this week / this month (calendar, Monday-start) against the deadline.
   const inDue = (r) => {
@@ -952,7 +953,7 @@ export async function openTaskEditor({ customer = null, task = null, taskKind = 
           results.hidden = false;
           results.innerHTML = found.length
             ? found.map((c) => `<button type="button" class="card" style="text-align:left;width:100%;" data-cid="${c.id}">${escapeHtml(c.name)}</button>`).join("")
-            : `<p class="empty-state">${t("no_customers_found")}</p>`;
+            : `<p class="empty-state">${escapeHtml(noCustomersFoundText(q))}</p>`;
           results.querySelectorAll("[data-cid]").forEach((btn) =>
             btn.addEventListener("click", async () => {
               const c = found.find((x) => String(x.id) === btn.dataset.cid);

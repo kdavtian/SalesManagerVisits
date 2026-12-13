@@ -3,6 +3,7 @@
 // product on it (the line's name, the catalogue name or the SKU). Shared by GET /api/orders and the region list
 // (/api/order-meta/list), so both answer the same search. A word that is a date ("12.11") also finds that day's orders.
 import { customerIdsMatching } from "../customers/customerSearch.js";
+import { exactErpId } from "../shared/searchQuery.js";
 
 const MAX_WORDS = 5;
 /** An ILIKE pattern that finds `word` anywhere (its %, _ and backslash taken literally). */
@@ -19,14 +20,21 @@ export function searchWords(q) {
 
 /**
  * Adds one condition per word to `conditions` (pushing its values onto `params`). The query must alias orders as `o`, users
- * (the rep) as `u` and customers as `c`. Returns the words used, for productMatchesSql.
+ * (the rep) as `u` and customers as `c`. Returns the words used, for productMatchesSql (none for an ERP ID search).
  */
 export async function addOrderSearch(q, params, conditions) {
+  // a 5-digit search is a customer's ERP ID (shared/searchQuery.js, owner 2026-12-13): that customer's orders only, never an order code,
+  // a product SKU or a phone that merely contains the digits (order codes have 8 digits and keep being found by their own search)
+  if (exactErpId(q)) {
+    params.push(await customerIdsMatching(q));
+    conditions.push(`o.customer_id = ANY($${params.length}::int[])`);
+    return [];
+  }
   const words = searchWords(q);
   for (const word of words) {
     params.push(like(word));
     const p = params.length;
-    params.push(await customerIdsMatching(word));
+    params.push(await customerIdsMatching(word, { exactId: false })); // one word of a longer search: the 5-digit rule is for a whole query
     conditions.push(
       // the product part is one set of order ids per word (hashed once), not a lookup per order: a rare word must not walk the
       // whole order history line by line. The sales channel matches too, as the old on-phone search did.

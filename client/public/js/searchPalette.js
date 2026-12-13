@@ -4,7 +4,7 @@
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { escapeHtml, formatAmd, formatDateDMY, activateDialog } from "./util.js";
-import { localResults, recent, recordResults, suggestions } from "./searchSources.js";
+import { localResults, nothingFoundText, recent, recordResults, suggestions } from "./searchSources.js";
 import { bindPinButtons, pinButtonHtml } from "./pins.js";
 import { pinnableIds } from "./screenCatalog.js";
 
@@ -116,7 +116,7 @@ export function openSearch({ navigate, settings }) {
         t("qa_tasks"),
         tasks.map((r) => ({ kind: "record", id: `t${r.id}`, label: r.title, hint: [r.customer_name, r.assignee_name].filter(Boolean).join(" · "), trailing: formatDateDMY(r.due_date), icon: icons.tasks, hash: `#/tasks?open=${r.id}` }))
       );
-    slot.outerHTML = html || (items.length ? "" : `<p class="search-note">${escapeHtml(t("desk_search_none"))}</p>`);
+    slot.outerHTML = html || (items.length ? "" : `<p class="search-note">${escapeHtml(nothingFoundText(query))}</p>`);
   }
 
   const paintActive = () => {

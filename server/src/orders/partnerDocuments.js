@@ -6,6 +6,7 @@
 //   states: sent -> viewed -> signed | signed_remarks | disputed;  sent | viewed | disputed -> replaced | cancelled
 // PDFs: the unsigned one is built when the document is made (pdf_path), the signed one when the customer signs (signed_pdf_path, also a
 // customer_files row of kind 'signed_document', so it shows in the customer card's Files and the Documents inbox).
+import { exactErpId } from "../shared/searchQuery.js";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -223,7 +224,9 @@ export async function listForStaff({ kind, state, customerId, q, limit, offset }
   };
   if (DOCUMENT_KINDS.includes(kind)) add("d.kind = ?", kind);
   if (Number.isInteger(Number(customerId)) && Number(customerId) > 0) add("d.customer_id = ?", Number(customerId));
-  if (q && String(q).trim()) add("c.name ILIKE ?", `%${String(q).trim().replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
+  // a 5-digit search is the customer's ERP ID (shared/searchQuery.js, owner 2026-12-13): that customer's documents only
+  if (exactErpId(q)) add("btrim(c.erp_customer_id) = ?", exactErpId(q));
+  else if (q && String(q).trim()) add("c.name ILIKE ?", `%${String(q).trim().replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
   const base = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const { rows: countRows } = await pool.query(
     `SELECT d.state, count(*)::int AS n FROM partner_documents d JOIN customers c ON c.id = d.customer_id ${base} GROUP BY d.state`,

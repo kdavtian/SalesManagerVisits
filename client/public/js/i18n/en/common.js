@@ -714,6 +714,7 @@ export const enCommon = {
     desk_assign_rep_failed: "{n} failed",
     filter_all: "All",
     no_customers_found: "No customers found.",
+    search_no_customer_id: "No customer with ID {id}.",
     not_visited: "Not visited",
     name: "Name",
     category: "Category",

@@ -1,3 +1,4 @@
+import { exactErpId } from "../../shared/searchQuery.js";
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -82,7 +83,14 @@ salesRouter.get("/", async (req, res) => {
   // Order-level conditions go in HAVING: the line text is aggregated per
   // order (bool_or over its lines), the amount is the order's own sum.
   const having = [];
-  for (const term of textTerms) {
+  // a 5-digit search is the customer's ERP ID (shared/searchQuery.js, owner 2026-12-13): that customer's orders only, not order
+  // numbers or products containing the digits
+  const erpId = exactErpId(q);
+  if (erpId) {
+    params.push(erpId);
+    having.push(`eol.erp_customer_id = $${params.length}`);
+  }
+  for (const term of erpId ? [] : textTerms) {
     params.push(`%${term.replace(/[\\%_]/g, "\\$&")}%`);
     const p = `$${params.length}`;
     // Product text is also compared with every non-alphanumeric stripped on

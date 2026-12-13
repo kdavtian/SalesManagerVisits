@@ -3,13 +3,15 @@
 // "kastrol" = "կաստրոլ") and the records the server lets this person see (customers, orders, open tasks; the server checks every one).
 import { api } from "./api.js";
 import { rankItems, recentList } from "./kit/palette.js";
-import { soundKey, matchKind, prepareSearchText } from "./shared/searchKey.js";
+import { soundKey } from "./shared/searchKey.js";
+import { isExactErpId, searchKind } from "./shared/searchQuery.js";
 import { actionItems, screenItems } from "./screenCatalog.js";
 import { searchProducts } from "./productSearch.js";
 import { pinnedItems } from "./pins.js";
 import { opsShellFor } from "./opsShell.js";
 import { state } from "./state.js";
 import { t } from "./i18n.js";
+import { noCustomersFoundText } from "./util.js";
 
 export const MAX_PER_GROUP = 5;
 export const recent = recentList("fv_search_recent", { max: 6 });
@@ -29,7 +31,7 @@ async function searchTasks(query) {
     tasksCache = { at: Date.now(), rows: result.rows ?? [] };
   }
   return tasksCache.rows
-    .map((r) => ({ r, kind: matchKind(prepareSearchText([r.title, r.customer_name, r.assignee_name].filter(Boolean).join(" ")), query) }))
+    .map((r) => ({ r, kind: searchKind(query, { erpId: r.customer_erp_id, text: [r.title, r.customer_name, r.assignee_name].filter(Boolean).join(" ") }) }))
     .filter((x) => x.kind > 0)
     .sort((a, b) => b.kind - a.kind)
     .map((x) => x.r);
@@ -53,14 +55,21 @@ async function searchCatalog(query) {
   return searchProducts(productsCache.rows, query);
 }
 
-/** Records for `query` (2+ letters): { customers, orders, tasks, products }; a group this person's app does not have stays empty. */
+/**
+ * Records for `query` (2+ letters): { customers, orders, tasks, products }; a group this person's app does not have stays empty. A 5-digit
+ * query is a customer's ERP ID (shared/searchQuery.js): that customer, its orders and its tasks only, no products.
+ */
 export async function recordResults(query) {
   const shell = opsShellFor(state.user?.role);
+  const byErpId = isExactErpId(query);
   const [customers, orders, tasks, products] = await Promise.all([
     shell ? [] : api.listCustomers({ search: query, limit: MAX_PER_GROUP, closed: 1 }).catch(() => []), // closed ones too, marked: the way to reopen one
     api.listOrders({ q: query, limit: MAX_PER_GROUP }, { fresh: true }).then((r) => r.rows ?? []).catch(() => []),
     searchTasks(query).catch(() => []),
-    searchCatalog(query).catch(() => []),
+    byErpId ? [] : searchCatalog(query).catch(() => []),
   ]);
   return { customers: (customers || []).slice(0, MAX_PER_GROUP), orders: orders.slice(0, MAX_PER_GROUP), tasks: tasks.slice(0, MAX_PER_GROUP), products: products.slice(0, MAX_PER_GROUP) };
 }
+
+/** The line shown when a search finds nothing: a 5-digit search names the ERP ID ("No customer with ID 10001"), any other "Nothing found". */
+export const nothingFoundText = (query) => (isExactErpId(query) ? noCustomersFoundText(query) : t("desk_search_none"));

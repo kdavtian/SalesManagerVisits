@@ -9,7 +9,7 @@ import { periodLabel, periodKey, periodAria, tapPeriod, periodDates } from "../p
 import { openTriStateTreeSheet } from "../regionTree.js";
 import { FILTER_ICONS } from "../filterIcons.js";
 import { icons } from "../icons.js";
-import { textMatches } from "../shared/searchKey.js";
+import { searchMatches } from "../shared/searchQuery.js";
 
 const BASES = ["today", "week", "month", "quarter", "year"];
 const KINDS = ["income", "expense", "owner", "internal"];
@@ -705,7 +705,8 @@ export async function renderCashflow(root, navigate) {
     const list = overlay.querySelector("#cf-cust-list");
     const suggest = () => {
       const q = el.erp_customer_id.value.trim().toLowerCase();
-      const matches = (q ? customers.filter((c) => textMatches(`${c.erp_customer_id} ${c.name || ""}`, q)) : customers).slice(0, 30);
+      // the one search rule (shared/searchQuery.js): a 5-digit ID finds that customer exactly, never 100012 or a name
+      const matches = (q ? customers.filter((c) => searchMatches(q, { erpId: c.erp_customer_id, text: `${c.erp_customer_id} ${c.name || ""}` })) : customers).slice(0, 30);
       list.innerHTML = matches
         .map((c) => `<div class="erp-suggest-item" data-id="${escapeHtml(c.erp_customer_id)}"><span>${escapeHtml(c.name || "")}</span><span class="muted">#${escapeHtml(c.erp_customer_id)}</span></div>`)
         .join("");

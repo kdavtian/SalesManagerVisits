@@ -12,7 +12,7 @@ import { dockedKey } from "../dockSheet.js";
 import { periodLabel, periodKey, periodAria, tapPeriod } from "../periodButtons.js";
 import { installClearButton } from "../searchBar.js";
 import { enhanceDateRange } from "../activityDatePicker.js";
-import { textMatches } from "../shared/searchKey.js";
+import { searchMatches } from "../shared/searchQuery.js";
 
 const OUTCOMES = [
   "order_placed",
@@ -296,7 +296,8 @@ export function renderActivity(root, navigate) {
     if (filters.outcome) list = list.filter((c) => checkinOutcomes(c).includes(filters.outcome));
     if (filters.search.trim()) {
       const q = filters.search.trim().toLowerCase();
-      list = list.filter((c) => textMatches(c.customer_name, q));
+      // the one search rule (shared/searchQuery.js): a 5-digit search is the customer's ERP ID, exactly
+      list = list.filter((c) => searchMatches(q, { erpId: c.customer_erp_id, text: c.customer_name }));
     }
 
     list = [...list].sort((a, b) => {
@@ -603,7 +604,8 @@ export function renderActivity(root, navigate) {
 
     // Stale-while-revalidate (see listCache.js), keyed by the exact date
     // range so switching tabs never shows another range's cached rows.
-    const cacheKey = `activity-list:${range === "custom" ? `${customFrom}..${customTo}` : periodKey(range, rangePrev)}`;
+    // "v2": rows carry customer_erp_id (the 5-digit ERP ID search, shared/searchQuery.js); copies saved before it are never read
+    const cacheKey = `activity-list:v2:${range === "custom" ? `${customFrom}..${customTo}` : periodKey(range, rangePrev)}`;
     let paintedOnce = false;
     try {
       await loadWithCache(

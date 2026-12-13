@@ -1,7 +1,7 @@
 import { takeViewState } from "../viewMemory.js";
 import { api } from "../api.js";
 import { reorderChipHtml } from "../reorder.js";
-import { customerMatchesSearch, customerSearchKind, escapeHtml, formatDateTime, formatDayMonth, formatAmd, haversineMeters, getCurrentPosition, customerListIconHtml, categoryLabel, activateDialog, channelDisplayLabel, TIER_OPTIONS, labelColon, openInfoPopup, regionLabelHy, subregionLabelHy, showToast, parseDateOnly } from "../util.js";
+import { customerMatchesSearch, customerSearchKind, escapeHtml, formatDateTime, formatDayMonth, formatAmd, haversineMeters, getCurrentPosition, customerListIconHtml, categoryLabel, activateDialog, channelDisplayLabel, TIER_OPTIONS, labelColon, openInfoPopup, regionLabelHy, subregionLabelHy, showToast, parseDateOnly, noCustomersFoundText } from "../util.js";
 import { t } from "../i18n.js";
 import { icons } from "../icons.js";
 import { state, seesAllActivity, canReassignCustomers } from "../state.js";
@@ -944,7 +944,7 @@ export function renderCustomers(root, navigate, initialFilter, initialPotential 
     }
 
     if (!customers.length) {
-      listEl.innerHTML = `<p class="empty-state">${t("no_customers_found")}</p>`;
+      listEl.innerHTML = `<p class="empty-state">${escapeHtml(noCustomersFoundText(searchInput.value))}</p>`;
       return;
     }
 

@@ -1,7 +1,7 @@
 // Customer card > account settings sheet (moved out of customerDetail.js with the refactor tool, docs/architecture-roadmap.md step 6).
 import { api } from "../../api.js";
 import { dockSheet } from "../../dockSheet.js";
-import { REGION_LIST, salesChannelOptionsHtml, YEREVAN_DISTRICTS, activateCombobox, activateDialog, escapeHtml, formatAmd, formatDateTime, regionLabelHy, showToast, subregionLabelHy } from "../../util.js";
+import { REGION_LIST, salesChannelOptionsHtml, YEREVAN_DISTRICTS, activateCombobox, activateDialog, escapeHtml, formatAmd, formatDateTime, regionLabelHy, showToast, subregionLabelHy, erpCustomerMatches } from "../../util.js";
 import { placeNoticeText, wirePlaceInput } from "../../places.js";
 import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
@@ -246,7 +246,7 @@ export async function openAccountSettingsSheet(customer, onDone) {
     function renderSuggestions(query) {
       const q = query.trim().toLowerCase();
       const matches = q
-        ? erpOptions.filter((r) => (r.customer_name || "").toLowerCase().includes(q) || r.erp_customer_id.includes(q))
+        ? erpOptions.filter((r) => erpCustomerMatches(r, q)) // util.js: a 5-digit ID exactly, else the name / ID in both scripts
         : erpOptions;
       if (!matches.length) {
         erpSuggestList.hidden = true;
