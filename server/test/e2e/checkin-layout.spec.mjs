@@ -41,10 +41,11 @@ test("check-in: outcome first, location chip, potential chips, the tile that fit
       await page.reload();
       const chip = page.locator("#verify-banner");
       await expect(chip).toHaveClass(/loc-chip-ok/, { timeout: 15000 });
-      // the location is a chip: "✓ <distance> away ±15 m", one row, no full green card
+      // near the customer the location is a small quiet chip: "✓ Location verified · <distance>", one row; no far card
       await expect(chip).toContainText("✓");
-      await expect(chip).toContainText("±15");
-      await expect(chip).toContainText("հեռու");
+      await expect(chip).toContainText("Տեղադրությունը հաստատված է ·");
+      await expect(chip).toHaveAttribute("aria-label", /±15/); // the accuracy stays in its accessible name
+      await expect(page.locator("#checkin-far")).toBeHidden();
       expect((await chip.boundingBox()).height).toBeLessThanOrEqual(60);
 
       // the order: name, then the outcome tiles, then the location / potential row
@@ -101,7 +102,7 @@ test("check-in: outcome first, location chip, potential chips, the tile that fit
     await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "en"));
     await page.setViewportSize({ width: 320, height: 640 });
     await page.reload();
-    await expect(page.locator("#verify-banner")).toContainText("away", { timeout: 15000 });
+    await expect(page.locator("#verify-banner")).toContainText("Location verified", { timeout: 15000 });
     await expect(page.locator('label.outcome-chip:has(input[value="payment_collected"]) .outcome-hint')).toHaveText("Overdue debt");
     await expect(page.locator("[data-pl-open]")).toContainText("Assess now");
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/checkin-en-320.png`, fullPage: true });
@@ -110,30 +111,69 @@ test("check-in: outcome first, location chip, potential chips, the tile that fit
   }
 });
 
-test("check-in: too far = an amber location chip and the full explanation with the map; Save stays blocked", async ({ page, context, fixtures }) => {
+test("check-in: too far = a full amber card (title, distance, accuracy, the rule and the map); Save stays blocked", async ({ page, context, fixtures }) => {
   const rep = await fixtures.createUser("sales_manager");
   const shop = await fixtures.createCustomer({ created_by: rep.id, assigned_manager_id: rep.id });
   await context.grantPermissions(["geolocation"]);
   await context.setGeolocation({ latitude: 40.3, longitude: 44.51, accuracy: 15 }); // ~13 km away
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
   await loginViaUi(page, rep.email);
-  await page.goto(`/#/checkin/${shop.id}`);
-  const chip = page.locator("#verify-banner");
-  await expect(chip).toHaveClass(/loc-chip-warn/, { timeout: 15000 });
-  await expect(chip).toContainText("!");
-  await expect(chip).toContainText("away");
-  await expect(page.locator("#checkin-far")).toBeVisible();
-  await expect(page.locator("#checkin-see-map")).toBeVisible();
-  await expect(page.locator("#checkin-submit")).toBeDisabled();
-  // the reason Save is off also stands right above it, the same words (ticking a tile pushes the location row down)
+  for (const [w, h] of [[320, 640], [390, 844]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.goto(`/#/checkin/${shop.id}`);
+    await page.reload();
+    const card = page.locator("#checkin-far");
+    await expect(card).toBeVisible({ timeout: 15000 });
+    // the far case is the big one: icon, "You are far from the customer", the distance and the accuracy; the small chip is gone
+    await expect(card.locator(".loc-far-icon svg")).toBeVisible();
+    await expect(card.locator(".loc-far-title")).toHaveText("Դուք հեռու եք հաճախորդից");
+    await expect(card.locator(".loc-far-dist")).toContainText("կմ հեռու");
+    await expect(card.locator(".loc-far-dist")).toContainText("±15");
+    await expect(card.locator(".loc-far-dist")).toContainText("ճշգրտություն");
+    await expect(page.locator("#verify-banner")).toBeHidden();
+    const box = await card.boundingBox();
+    expect(box.height).toBeGreaterThan(60);
+    expect(box.x + box.width).toBeLessThanOrEqual(w + 1);
+    // a sales manager this far is blocked: the rule and the map in the same card, Save off
+    await expect(card.locator(".loc-far-rule")).toContainText("մ-ի սահմաններում");
+    const map = page.locator("#checkin-see-map");
+    await expect(map).toBeVisible();
+    expect((await map.boundingBox()).height).toBeGreaterThanOrEqual(43.5);
+    expect((await map.boundingBox()).x + (await map.boundingBox()).width).toBeLessThanOrEqual(w + 1);
+    await expect(page.locator("#checkin-submit")).toBeDisabled();
+    if (SHOTS) {
+      await page.screenshot({ path: `${SHOTS}/checkin-far-hy-${w}.png` });
+      await map.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await page.screenshot({ path: `${SHOTS}/checkin-far-map-hy-${w}.png` });
+    }
+  }
+  // the reason Save is off also stands right above it, the whole sentence (ticking a tile pushes the location row down)
   const reason = page.locator("#checkin-far-reason");
   await expect(reason).toBeVisible();
-  await expect(reason).toHaveText(await page.locator("#checkin-far strong").innerText());
+  await expect(reason).toContainText("Դուք հաճախորդից");
   await page.locator('label.outcome-chip:has(input[value="customer_unavailable"])').click();
   const r = await reason.boundingBox();
   const b = await page.locator("#checkin-submit").boundingBox();
   expect(b.y - (r.y + r.height)).toBeGreaterThanOrEqual(0);
   expect(b.y - (r.y + r.height)).toBeLessThan(40);
+});
+
+test("check-in: far but not blocked (management) = the amber card without the rule; Save stays on", async ({ page, context, fixtures }) => {
+  const boss = await fixtures.createUser("sales_director");
+  const shop = await fixtures.createCustomer({ created_by: boss.id });
+  await context.grantPermissions(["geolocation"]);
+  await context.setGeolocation({ latitude: 40.3, longitude: 44.51, accuracy: 15 });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loginViaUi(page, boss.email);
+  await page.goto(`/#/checkin/${shop.id}`);
+  const card = page.locator("#checkin-far");
+  await expect(card).toBeVisible({ timeout: 15000 });
+  await expect(card.locator(".loc-far-title")).toHaveText("You are far from the customer");
+  await expect(card.locator(".loc-far-dist")).toContainText("km away");
+  await expect(card.locator(".loc-far-rule")).toHaveCount(0);
+  await expect(page.locator("#checkin-see-map")).toHaveCount(0);
+  await expect(page.locator("#checkin-far-reason")).toBeHidden();
+  await expect(page.locator("#checkin-submit")).toBeEnabled();
 });
 
 test("check-in: a counterfeit flag is warned once, also with the whole card open; 'more' stays open after a save", async ({ page, context, fixtures }) => {
@@ -180,7 +220,16 @@ test("check-in: every KAD products answer has its icon; picked = the tick and th
     const chips = sheet.locator(".brand-chip");
     const n = await chips.count();
     expect(n).toBeGreaterThan(3);
-    await expect(sheet.locator(".brand-chip .bs-icon svg")).toHaveCount(n);
+    // every answer has its icon: an SVG, or the country's flag for the three imports (owner, 2026-12-13: flags, not the globe)
+    await expect(sheet.locator(".brand-chip .bs-icon")).toHaveCount(n);
+    await expect(sheet.locator(".brand-chip .bs-icon:has(svg), .brand-chip .bs-icon:has(.bs-flag)")).toHaveCount(n);
+    for (const [v, f] of [["imported_us", "🇺🇸"], ["imported_dubai", "🇦🇪"], ["imported_ru", "🇷🇺"]]) {
+      const icon = sheet.locator(`.bs-icon[data-bs-icon="${v}"]`);
+      await expect(icon.locator(".bs-flag")).toHaveText(f);
+      await expect(icon.locator("svg")).toHaveCount(0);
+      const fb = await icon.boundingBox();
+      expect(fb.width, `${v} flag box at ${w}`).toBeLessThanOrEqual(24);
+    }
     await expect(sheet.locator('.bs-icon[data-bs-icon="available"]').first()).toBeVisible();
     await expect(sheet.locator('.bs-icon[data-bs-icon="unavailable"]').first()).toBeVisible();
     for (let i = 0; i < n; i += 1) {

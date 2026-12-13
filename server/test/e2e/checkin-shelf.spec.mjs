@@ -27,6 +27,15 @@ test("@smoke shelf: a reminder at the first visit, required afterwards, 'could n
   await page.goto(`/#/checkin/${again.id}`);
   await expect(page.locator("#checkin-submit")).toBeEnabled({ timeout: 15000 });
   await expect(page.locator("#shelf-rule")).toHaveClass(/shelf-rule-required/);
+  // the box holds the two real actions (not duplicated above it) and "could not check" as a small link under them (owner, 2026-12-13)
+  await expect(page.locator("#shelf-rule [data-brand-card]")).toHaveCount(2);
+  await expect(page.locator("[data-brand-card]")).toHaveCount(2);
+  await expect(page.locator(".brands-label [data-brand-card]")).toHaveCount(0);
+  await expect(page.locator(".brands-label")).toBeHidden(); // its title does not sit empty above the box
+  const kadBox = await page.locator('#shelf-rule [data-brand-card="kad"]').boundingBox();
+  const skipBox = await page.locator("#shelf-skip-btn").boundingBox();
+  expect(skipBox.y).toBeGreaterThan(kadBox.y + kadBox.height - 1);
+  expect(await page.locator("#shelf-skip-btn").evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe("none");
   await page.locator('label.outcome-chip:has(input[value="follow_up_required"])').click();
   await page.locator("#checkin-submit").click();
   await expect(page.locator("#shelf-error")).toBeVisible();
@@ -50,4 +59,40 @@ test("@smoke shelf: a reminder at the first visit, required afterwards, 'could n
   await page.locator('.brand-sheet-kad [data-sheet-group="castrol"] label:has(input[value="available"])').click();
   await page.locator(".brand-sheet-kad #brand-sheet-done").click();
   await expect(page.locator("#shelf-rule")).toBeHidden();
+  // shelf data in: today's layout, the two buttons back under "Products found at this location"
+  await expect(page.locator(".brands-label [data-brand-card]")).toHaveCount(2);
+  await expect(page.locator('[data-brand-card="kad"]')).toBeVisible();
+  await expect(page.locator(".brands-label")).toBeVisible();
+});
+
+test("shelf: the required box at 320 px and 390 px, Armenian: the actions inside, the link wraps inside the box, 44 px targets", async ({ page, fixtures }) => {
+  const rep = await fixtures.createUser("sales_manager");
+  const shop = await fixtures.createCustomer({ created_by: rep.id, assigned_manager_id: rep.id, lat: 40.18, lng: 44.51 });
+  await pool.query(
+    "INSERT INTO checkins (customer_id, user_id, lat, lng, distance_meters, within_range, outcomes, timestamp) VALUES ($1, $2, 40.18, 44.51, 5, true, ARRAY['no_order'], now() - interval '10 days')",
+    [shop.id, rep.id]
+  );
+  await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+  await loginViaUi(page, rep.email);
+  for (const [w, h] of [[320, 640], [390, 844]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.goto(`/#/checkin/${shop.id}`);
+    await page.reload();
+    await expect(page.locator("#checkin-submit")).toBeEnabled({ timeout: 15000 });
+    const box = await page.locator("#shelf-rule").boundingBox();
+    for (const sel of ['#shelf-rule [data-brand-card="kad"]', '#shelf-rule [data-brand-card="competitors"]', "#shelf-skip-btn"]) {
+      const b = await page.locator(sel).boundingBox();
+      expect(b.height, `${sel} at ${w}`).toBeGreaterThanOrEqual(43.5);
+      expect(b.x, `${sel} at ${w}`).toBeGreaterThanOrEqual(box.x);
+      expect(b.x + b.width, `${sel} at ${w}`).toBeLessThanOrEqual(box.x + box.width + 0.5);
+    }
+    await expect(page.locator("#shelf-skip-btn")).toHaveText("Չկարողացա ստուգել դարակը");
+    // the link's words fit inside it (no text running past its edge)
+    expect(await page.locator("#shelf-skip-btn").evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await page.locator("#shelf-skip-btn").scrollIntoViewIfNeeded();
+    if (process.env.CHECKIN_SHOTS) await page.screenshot({ path: `${process.env.CHECKIN_SHOTS}/checkin-shelf-hy-${w}.png` });
+  }
+  // the action inside the box opens its sheet
+  await page.locator('#shelf-rule [data-brand-card="kad"]').click();
+  await expect(page.locator(".brand-sheet-kad")).toBeVisible();
 });

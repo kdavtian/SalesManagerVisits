@@ -171,16 +171,18 @@ export async function renderCheckin(root, navigate, customerId) {
       </label>
 
       <!-- the location and the potential: one row of chips under the outcome (owner, 2026-12-13); what management asked for here and
-           Vaghinak's talking points follow, no longer between the name and the outcome -->
+           Vaghinak's talking points follow, no longer between the name and the outcome. Far from the customer is the case that matters: it is
+           a full amber card above the row instead of the chip (owner, 2026-12-13: "invert the emphasis") -->
+      <div class="loc-far-card" id="checkin-far" role="status" hidden></div>
       <div class="checkin-meta">
         <span class="loc-chip" id="verify-banner" role="status" aria-busy="true"><span class="loc-chip-text">${t("getting_location")}</span></span>
         <div id="checkin-potential"></div>
       </div>
       <div class="gps-status" id="gps-status" hidden></div>
-      <div class="verify-banner verify-banner-warning" id="checkin-far" hidden></div>
       <div id="checkin-tasks"></div>
       <div id="checkin-points"></div>
 
+      <!-- while the shelf box below shows, these two buttons move into it (paintShelfRule): the box then holds the real actions, not only the excuse -->
       <label class="brands-label">
         ${t("products_found")}
         <div class="brand-group-grid" id="brand-group-grid">
@@ -194,7 +196,8 @@ export async function renderCheckin(root, navigate, customerId) {
       <!-- the shelf (owner, 2026-11-20): a reminder at a shop's first visit, required when it still has none or the last one is 60+ days old -->
       <div class="shelf-rule" id="shelf-rule" hidden>
         <p class="shelf-rule-text" id="shelf-rule-text"></p>
-        <button type="button" class="btn btn-link shelf-skip-btn" id="shelf-skip-btn" aria-expanded="false">${t("shelf_skip")}</button>
+        <div class="shelf-rule-actions" id="shelf-rule-actions"></div>
+        <button type="button" class="shelf-skip-btn" id="shelf-skip-btn" aria-expanded="false">${t("shelf_skip")}</button>
         <label class="shelf-skip-field" id="shelf-skip-field" hidden>
           <span>${t("shelf_skip_reason")}</span>
           <input type="text" id="shelf-skip-reason" maxlength="300" autocomplete="off" />
@@ -433,6 +436,8 @@ export async function renderCheckin(root, navigate, customerId) {
   const shelfSkipField = container.querySelector("#shelf-skip-field");
   const shelfSkipInput = container.querySelector("#shelf-skip-reason");
   const shelfError = container.querySelector("#shelf-error");
+  const shelfActions = container.querySelector("#shelf-rule-actions");
+  const brandsLabel = container.querySelector(".brands-label");
   const shelfFilled = () => BRAND_GROUPS.some((g) => brandStatus[g.key].length) || Object.keys(competitorPacks).length > 0;
   const shelfSkipReason = () => (shelfSkipField.hidden ? "" : shelfSkipInput.value.trim());
   function paintShelfRule() {
@@ -440,6 +445,12 @@ export async function renderCheckin(root, navigate, customerId) {
     const filled = shelfFilled();
     shelfRule.hidden = filled;
     if (filled) shelfError.hidden = true;
+    // the box holds the two real actions (KAD products / Competitors) while it shows; once the shelf is filled they go back under their title
+    const grid = container.querySelector("#brand-group-grid");
+    const home = filled ? brandsLabel : shelfActions;
+    if (grid.parentElement !== home) home.appendChild(grid);
+    // ... and their title hides meanwhile, so no heading sits empty above the box (review of #785)
+    brandsLabel.hidden = !filled;
     shelfRule.classList.toggle("shelf-rule-required", shelfMode === "required");
     container.querySelector("#shelf-rule-text").textContent =
       shelfMode === "nudge" ? t("shelf_nudge") : customer.shelf_last_at ? t("shelf_required_old").replace("{n}", shelfAgeDays) : t("shelf_required_none");
@@ -495,7 +506,7 @@ export async function renderCheckin(root, navigate, customerId) {
               (o) => `
             <label class="brand-chip${BRAND_STATUS_ICONS[o.value] ? ` bs-chip bs-${BRAND_STATUS_ICONS[o.value].tone}` : ""}">
               <input type="checkbox" value="${o.value}" ${selected[g.key].has(o.value) ? "checked" : ""} />
-              ${BRAND_STATUS_ICONS[o.value] ? `<span class="bs-icon" data-bs-icon="${o.value}">${BRAND_STATUS_ICONS[o.value].svg}</span>` : ""}
+              ${BRAND_STATUS_ICONS[o.value] ? `<span class="bs-icon" data-bs-icon="${o.value}">${BRAND_STATUS_ICONS[o.value].icon}</span>` : ""}
               <span>${escapeHtml(t(o.labelKey))}</span>
             </label>
           `
@@ -938,14 +949,32 @@ export async function renderCheckin(root, navigate, customerId) {
   let checkinBlocked = false;
   const farBanner = container.querySelector("#checkin-far");
   const farReason = container.querySelector("#checkin-far-reason");
-  // The location as one small chip (owner, 2026-12-13): "✓ 140 m away ±30 m" (green, within the check-in radius) or
-  // "! 1.2 km away" (amber); the full sentence is its accessible name. A failed fix keeps the full error box with Retry; too far for a
-  // sales manager keeps the full explanation with the map button (the Save button is blocked, the reason must be readable).
-  function paintLocationChip({ ok, text, accuracyText = "", label = text }) {
-    verifyBanner.className = `loc-chip ${ok === true ? "loc-chip-ok" : ok === false ? "loc-chip-warn" : ""}`;
+  // The location (owner, 2026-12-13, "invert the emphasis"): near the customer (within the check-in radius) is a small quiet chip "✓ Location
+  // verified · 140 m"; far from the customer, the case that matters, is a full amber card (#checkin-far) with the distance and the accuracy,
+  // and the chip hides. Too far for a sales manager adds the rule and the map button to that card (the Save button is blocked, the reason
+  // must be readable). A failed fix keeps the full error box with Retry. Presentation only: what counts as far / blocked is unchanged.
+  function paintLocationChip({ ok, text, label = text }) {
+    verifyBanner.className = `loc-chip ${ok === true ? "loc-chip-ok" : ""}`;
     verifyBanner.setAttribute("aria-label", label);
     verifyBanner.title = label;
-    verifyBanner.innerHTML = `${ok == null ? "" : `<span class="loc-chip-mark" aria-hidden="true">${ok ? "✓" : "!"}</span>`}<span class="loc-chip-text">${escapeHtml(text)}</span>${accuracyText ? `<span class="loc-chip-acc">${escapeHtml(accuracyText)}</span>` : ""}`;
+    verifyBanner.innerHTML = `${ok ? `<span class="loc-chip-mark" aria-hidden="true">✓</span>` : ""}<span class="loc-chip-text">${escapeHtml(text)}</span>`;
+  }
+  function paintFarCard({ distanceText, accuracyText, blocked }) {
+    verifyBanner.hidden = true;
+    farBanner.hidden = false;
+    farBanner.innerHTML = `
+      <span class="loc-far-icon" aria-hidden="true">${icons.mapWarning}</span>
+      <div class="loc-far-body">
+        <strong class="loc-far-title">${escapeHtml(t("ci_loc_far_title"))}</strong>
+        <span class="loc-far-dist">${escapeHtml(t("ci_loc_away").replace("{d}", distanceText))}<span class="loc-far-acc"> · ${escapeHtml(accuracyText)} ${escapeHtml(t("accuracy"))}</span></span>
+        ${
+          blocked
+            ? `<span class="loc-far-rule">${escapeHtml(t("ci_loc_far_rule").replace("{m}", String(radiusMeters)))}</span>
+               <button type="button" class="btn btn-sm loc-far-map" id="checkin-see-map">${t("checkin_too_far_map")}</button>`
+            : ""
+        }
+      </div>
+    `;
   }
   async function acquirePosition() {
     position = null;
@@ -969,31 +998,20 @@ export async function renderCheckin(root, navigate, customerId) {
       const distance = haversineMeters(position.coords.latitude, position.coords.longitude, customer.lat, customer.lng);
       const withinRange = distance <= radiusMeters;
       const accuracyText = `±${accuracy}${unit}`;
-      paintLocationChip({
-        ok: withinRange,
-        text: t("ci_loc_away").replace("{d}", formatDistance(distance)),
-        accuracyText,
-        label: `${withinRange ? t("location_verified") : t("location_mismatch_away")}. ${t("you_are_from_customer").replace("{d}", formatDistance(distance))} · ${accuracyText} ${t("accuracy")}`,
-      });
       // Check-in allowance: a sales manager too far from the pin cannot check in (management can). The pin
       // may be the thing that is wrong, so offer the map with the real spots and "you are here".
       checkinBlocked = allowanceOn && creditedDistanceMeters(distance, position.coords.accuracy) > radiusMeters && state.user?.role === "sales_manager";
+      const fullLabel = `${withinRange ? t("location_verified") : t("location_mismatch_away")}. ${t("you_are_from_customer").replace("{d}", formatDistance(distance))} · ${accuracyText} ${t("accuracy")}`;
+      if (withinRange) paintLocationChip({ ok: true, text: `${t("location_verified")} · ${formatDistance(distance)}`, label: fullLabel });
+      else paintFarCard({ distanceText: formatDistance(distance), accuracyText, blocked: checkinBlocked });
       if (checkinBlocked) {
         submitBtn.disabled = true;
         // Where the rep really stands is evidence for the Pin review (best effort, nothing to do if offline).
         api
           .reportFarAttempt({ customer_id: Number(customerId), lat: position.coords.latitude, lng: position.coords.longitude, accuracy_m: Math.round(position.coords.accuracy) })
           .catch(() => {});
-        farBanner.hidden = false;
         farReason.textContent = t("checkin_too_far").replace("{d}", formatDistance(distance)).replace("{m}", String(radiusMeters));
         farReason.hidden = false;
-        farBanner.innerHTML = `
-          <span class="verify-banner-icon">!</span>
-          <div>
-            <strong>${t("checkin_too_far").replace("{d}", formatDistance(distance)).replace("{m}", String(radiusMeters))}</strong>
-            <button type="button" class="btn btn-sm" id="checkin-see-map">${t("checkin_too_far_map")}</button>
-          </div>
-        `;
         farBanner.querySelector("#checkin-see-map").addEventListener("click", () => {
           navigate(`#/customers/${customerId}/spots?here=${position.coords.latitude.toFixed(6)},${position.coords.longitude.toFixed(6)}`);
         });

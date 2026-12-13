@@ -278,4 +278,6 @@ export const enField = {
     ci_hint_order_due: "Order due",
     ci_hint_order_late: "Order is late",
     ci_loc_away: "{d} away",
+    ci_loc_far_title: "You are far from the customer",
+    ci_loc_far_rule: "A sales manager can check in within {m} m.",
 };

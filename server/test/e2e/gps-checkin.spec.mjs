@@ -16,8 +16,9 @@ test.describe("GPS check-in", () => {
     await page.goto(`/#/checkin/${customer.id}`);
 
     const submitBtn = page.locator("#checkin-submit");
-    // One merged banner (position found + distance + accuracy) instead of two green boxes.
-    await expect(page.locator("#verify-banner")).toContainText(/±/, { timeout: 10000 });
+    // Near the customer: one small green chip "✓ Location verified · <distance>" (the accuracy is in its accessible name).
+    await expect(page.locator("#verify-banner")).toHaveClass(/loc-chip-ok/, { timeout: 10000 });
+    await expect(page.locator("#verify-banner")).toHaveAttribute("aria-label", /±/);
     await expect(page.locator("#gps-status")).toBeHidden();
     await expect(submitBtn).toBeEnabled();
 

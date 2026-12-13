@@ -1831,7 +1831,13 @@ input[type="search"]:focus-visible {
 }
 .shelf-rule-required { border-color: color-mix(in srgb, var(--danger) 55%, transparent); background: color-mix(in srgb, var(--danger) 7%, var(--bg-card)); }
 .shelf-rule-text { margin: 0; font-size: 0.88rem; font-weight: 600; overflow-wrap: anywhere; }
-.shelf-skip-btn { min-height: 44px; padding: 0; margin-top: 4px; font-size: 0.88rem; }
+/* "could not check": a small text link under the two real actions (owner, 2026-12-13), no border; the words wrap inside at 320 px */
+.shelf-skip-btn {
+  display: block; min-height: 44px; max-width: 100%; margin-top: 2px; padding: 8px 0; border: 0; background: none; color: var(--text-dim);
+  font: inherit; font-size: 0.82rem; font-weight: 600; text-align: left; text-decoration: underline; text-underline-offset: 3px;
+  white-space: normal; overflow-wrap: anywhere; cursor: pointer;
+}
+.shelf-skip-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .shelf-skip-field { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; font-size: 0.85rem; }
 .shelf-skip-field input { min-height: 44px; }
 .shelf-rule .form-error { margin: 6px 0 0; }
@@ -4331,52 +4337,6 @@ label.checkbox-row input[type="checkbox"] {
 }
 
 /* ===== Check-in redesign ===== */
-
-.verify-banner {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: var(--radius);
-  margin-bottom: 16px;
-}
-
-.verify-banner strong {
-  display: block;
-  font-size: 0.92rem;
-}
-
-.verify-banner .muted {
-  font-size: 0.8rem;
-}
-
-.verify-banner-success {
-  background: rgba(22, 167, 101, 0.12);
-}
-
-.verify-banner-warning {
-  background: rgba(245, 158, 11, 0.12);
-}
-
-.verify-banner-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 800;
-  flex-shrink: 0;
-  color: #ffffff;
-}
-
-.verify-banner-success .verify-banner-icon {
-  background: var(--success);
-}
-
-.verify-banner-warning .verify-banner-icon {
-  background: var(--warning);
-}
 
 .outcome-label {
   margin-bottom: 18px;
@@ -9162,9 +9122,6 @@ html[data-text-size="xlarge"] { font-size: 130%; }
    on the page made every row 32 px narrower than elsewhere (Push row wrapped
    to 3 lines, its status was cut to "Անջա…"). */
 .settings-view { padding: 0; }
-/* Dark mode: white check mark on the bright green/orange circle was 2:1. */
-:root[data-theme="dark"] .verify-banner-success .verify-banner-icon,
-:root[data-theme="dark"] .verify-banner-warning .verify-banner-icon { color: #0b0d10; }
 :root[data-theme="dark"] .badge-danger { color: #ff6b61; }
 /* Selected tab text: 4.2:1 -> 6:1 on the light tint. */
 .activity-tab-active { color: var(--accent-dark); }

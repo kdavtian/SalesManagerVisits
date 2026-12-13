@@ -11,19 +11,20 @@ export const NONE = svg(`<circle class="cs-fill" cx="12" cy="12" r="8.5"/><path 
 const RANGE = svg(`<path class="cs-fill" d="M3.4 9.5h3.2l.9 1.6v9.4a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1v-9.4zM10.4 6h3.2l.9 1.8v12.7a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V7.8zM17.4 9.5h3.2l.9 1.6v9.4a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-9.4z"/><path class="cs-line" d="M4 7.5h2M11 4h2M18 7.5h2"/>`);
 // a fake: the warning triangle
 const FAKE = svg(`<path class="cs-fill" d="M10.3 4.2 2.5 18a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/><path class="cs-line" d="M12 9v4.5M12 17.2h.01"/>`);
-// brought in from abroad (the country is the label): the globe
-const IMPORT = svg(`<circle class="cs-fill" cx="12" cy="12" r="9"/><path class="cs-line" d="M3 12h18M12 3c2.5 2.6 3.7 5.6 3.7 9s-1.2 6.4-3.7 9c-2.5-2.6-3.7-5.6-3.7-9S9.5 5.6 12 3Z"/>`);
+// brought in from abroad: the country's flag (owner, 2026-12-13: a flag says which country at a glance, the globe did not). An emoji in a
+// span sized like the SVG icons, as volumePotential.js does for the vehicle markets (.vp-flag).
+const flag = (emoji) => `<span class="bs-flag" aria-hidden="true">${emoji}</span>`;
 // no QR code / excise stamp: the QR square, crossed out
 const NO_QR = svg(`<path class="cs-fill" d="M3.5 3.5h17v17h-17z"/><path class="cs-line" d="M6.5 6.5h4v4h-4zM13.5 6.5h4v4h-4zM6.5 13.5h4v4h-4zM14 14h1.5M17 17h.5M3 21 21 3"/>`);
 
-// the KAD products' answers (views/checkin.js BRAND_GROUPS) -> icon; "tone" picks the picked colour in the stylesheet
+// the KAD products' answers (views/checkin.js BRAND_GROUPS) -> icon (an SVG or a flag); "tone" picks the picked colour in the stylesheet
 export const BRAND_STATUS_ICONS = {
-  available: { svg: BOTTLE, tone: "yes" },
-  unavailable: { svg: NONE, tone: "no" },
-  full_range: { svg: RANGE, tone: "yes" },
-  fake: { svg: FAKE, tone: "no" },
-  imported_us: { svg: IMPORT, tone: "info" },
-  imported_dubai: { svg: IMPORT, tone: "info" },
-  imported_ru: { svg: IMPORT, tone: "info" },
-  imported_other: { svg: NO_QR, tone: "warn" },
+  available: { icon: BOTTLE, tone: "yes" },
+  unavailable: { icon: NONE, tone: "no" },
+  full_range: { icon: RANGE, tone: "yes" },
+  fake: { icon: FAKE, tone: "no" },
+  imported_us: { icon: flag("🇺🇸"), tone: "info" },
+  imported_dubai: { icon: flag("🇦🇪"), tone: "info" },
+  imported_ru: { icon: flag("🇷🇺"), tone: "info" },
+  imported_other: { icon: NO_QR, tone: "warn" },
 };
