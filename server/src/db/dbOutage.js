@@ -30,9 +30,21 @@ const poolFull = (err) => typeof err?.message === "string" && /timeout exceeded 
 export const OUTAGE_MS = 10_000;
 let downUntil = 0;
 let lastLogged = 0;
+let poolFullSince = 0;
+let poolFullCount = 0;
 
 export function noteDbFailure(err, now = Date.now()) {
-  if (!isDbUnavailable(err) || poolFull(err)) return;
+  if (!isDbUnavailable(err)) return;
+  if (poolFull(err)) {
+    // every web connection busy (slow reports, lock waits): logged at most once a minute with a count, so it is seen without flooding
+    poolFullCount += 1;
+    if (now - poolFullSince > 60_000) {
+      console.error(`Database pool full: ${poolFullCount} request(s) answered 503 in the last minute (all web connections busy)`);
+      poolFullSince = now;
+      poolFullCount = 0;
+    }
+    return;
+  }
   downUntil = now + OUTAGE_MS;
   if (now - lastLogged > 60_000) {
     lastLogged = now;
@@ -46,6 +58,8 @@ export const dbLooksDown = (now = Date.now()) => now < downUntil;
 export function resetDbOutage() {
   downUntil = 0;
   lastLogged = 0;
+  poolFullSince = 0;
+  poolFullCount = 0;
 }
 
 export const DB_UNAVAILABLE_BODY = Object.freeze({ error: "The server cannot reach its database right now. Try again in a minute.", code: "db_unavailable" });
@@ -57,6 +71,7 @@ export function sendDbUnavailable(res) {
 
 // In front of every /api route that touches the database (app.js, right after /api/ready).
 export function dbOutageGate(req, res, next) {
-  if (dbLooksDown() && req.path.startsWith("/api/")) return sendDbUnavailable(res);
+  // Express routes "/API/x" and "//api/x" too (case-insensitive, repeated slashes): the same here
+  if (dbLooksDown() && /^\/+api\//i.test(req.path)) return sendDbUnavailable(res);
   next();
 }

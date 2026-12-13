@@ -19,6 +19,11 @@ window.addEventListener("fv:offline-copy", (e) => {
 window.addEventListener("online", () => {
   offlineCopy = null;
 });
+window.addEventListener("fv:server-back", () => {
+  if (offlineCopy?.why !== "server") return;
+  offlineCopy = null;
+  renderSyncBanner();
+});
 const hhmm = (ms) => {
   const d = new Date(ms);
   const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;

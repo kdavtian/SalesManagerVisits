@@ -151,6 +151,7 @@ function keepOfflineCopy(path, body) {
   }
   import("../listCache.js").then((m) => m.saveOfflineCopy(path, copy)).catch(() => {});
 }
+let serverCopyShown = false;
 // why: "offline" (no answer at all) or "server" (the server answered that it cannot reach its database, db_unavailable): the banner words differ
 async function offlineCopy(path, why = "offline") {
   if (NO_OFFLINE_COPY.test(path)) return undefined;
@@ -238,13 +239,21 @@ export async function doRequest(path, options) {
     if (queueable) clearTimeout(timer);
   }
   if (method === "GET" && res.ok && isJson) keepOfflineCopy(path, body);
+  // the server answers reads again: the "server busy" note goes (no "online" event clears it, the phone's internet never dropped)
+  if (method === "GET" && res.ok && serverCopyShown) {
+    serverCopyShown = false;
+    window.dispatchEvent(new Event("fv:server-back"));
+  }
 
   if (!res.ok) {
     // The server is up but cannot reach its database (server/src/db/dbOutage.js; owner, 2026-12-13): a read shows its last saved copy,
     // as with no signal, under a "server busy" banner; a save stays in the offline queue (503 is a no-signal status, isNoSignal above).
     if (res.status === 503 && body?.code === "db_unavailable" && method === "GET" && !options.signal) {
       const copy = await offlineCopy(path, "server");
-      if (copy !== undefined) return copy;
+      if (copy !== undefined) {
+        serverCopyShown = true;
+        return copy;
+      }
     }
     if (res.status === 423 && body?.locked) {
       // Emergency Disconnect just engaged (or was already on) -- take the

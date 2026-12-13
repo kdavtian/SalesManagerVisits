@@ -10,7 +10,8 @@ test("@smoke server busy: a read answers with its saved copy, the banner says th
   await loginViaUi(page, admin.email);
   const read = (id) => page.evaluate(async (cid) => (await import("/js/api.js")).api.getCustomer(cid).then((c) => c.name, (e) => `ERROR ${e.message}`), id);
   expect(await read(customer.id)).toBe(customer.name); // the server works: the copy is saved
-  await page.waitForTimeout(500); // the copy is written in the background
+  // the copy is written in the background: wait until it is there
+  await expect.poll(() => page.evaluate(async (cid) => Boolean(await (await import("/js/listCache.js")).readOfflineCopy(`/customers/${cid}`)), customer.id)).toBe(true);
   await page.route("**/api/customers/**", (route) =>
     route.fulfill({ status: 503, contentType: "application/json", headers: { "Retry-After": "10" }, body: JSON.stringify({ error: "The server cannot reach its database right now. Try again in a minute.", code: "db_unavailable" }) })
   );
@@ -24,5 +25,12 @@ test("@smoke server busy: a read answers with its saved copy, the banner says th
   const box = await banner.boundingBox();
   expect(box.x + box.width).toBeLessThanOrEqual(320); // the long Armenian line stays on a 320 px screen
   // a read never saved: the user's-language message, not the server's English sentence
+  // the server answers again: the next read is live and the "server busy" note goes at once
+  await page.unroute("**/api/customers/**");
+  expect(await read(customer.id)).toBe(customer.name);
+  await expect(banner).toBeHidden();
+  await page.route("**/api/customers/**", (route) =>
+    route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "x", code: "db_unavailable" }) })
+  );
   expect(await read(987654321)).toMatch(/^ERROR (Server busy\. Try again in a minute\.|Սերվերը զբաղված է։ Փորձեք մեկ րոպեից։)$/);
 });

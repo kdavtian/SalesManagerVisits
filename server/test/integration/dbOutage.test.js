@@ -71,6 +71,13 @@ test("the database unreachable: 503 db_unavailable at once, then no database cal
     assert.equal(save.status, 503, "a save answers 503 too: the phone keeps it in its offline queue");
     assert.equal(calls, 0);
 
+    // the same path written the ways Express still routes it gets the same answer
+    for (const odd of ["/API/customers", "//api/customers"]) {
+      const res = await fetch(`${testBaseUrl()}${odd}`, { headers: { Cookie: cookie } });
+      assert.equal(res.status, 503, odd);
+    }
+    assert.equal(calls, 0);
+
     // /api/ready keeps really asking the database (the server's self-check and the deploy read it)
     const ready = await fetch(`${testBaseUrl()}/api/ready`);
     assert.equal(ready.status, 503);
