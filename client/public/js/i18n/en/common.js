@@ -798,6 +798,8 @@ export const enCommon = {
     map_load_offline: "No internet. The map opens when the connection is back; the rest of the app keeps working.",
     map_load_weak: "The connection is weak. Tap Try again.",
     offline_copy_banner: "No connection · showing data saved at {time}",
+    server_busy_copy_banner: "Server busy · showing data saved at {time}",
+    server_busy_error: "Server busy. Try again in a minute.",
     map_load_failed: "The map couldn't load",
     render_failed_title: "This screen could not load",
     render_failed_body: "Something went wrong while opening it. Reload the app to continue; your data is safe.",
