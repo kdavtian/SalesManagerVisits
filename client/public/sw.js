@@ -281,6 +281,7 @@ const APP_SHELL = [
   "/js/accountingFiles.js",
   "/js/brandChips.js",
   "/js/competitorShelf.js",
+  "/js/potentialCatalogue.js",
   "/js/checkinPhotoTypes.js",
   "/js/shelfIcons.js",
   "/js/competitorBrandList.js",
