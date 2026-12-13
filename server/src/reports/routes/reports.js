@@ -1,3 +1,4 @@
+import { exactIdOrAmountSql } from "../../shared/searchQuery.js";
 import { wishReport } from "../../orders/productWishes.js";
 import { cashflowByCustomer, lastPayment } from "../../money/cashflowCopy.js";
 import { Router } from "express";
@@ -449,7 +450,11 @@ reportsRouter.get("/erp-payments", requireReportAccess("erp_payments"), async (r
     if (when) conditions.push(when);
   }
   const text = String(q ?? "").trim();
-  if (text) {
+  // a 5-digit search is the customer's ERP ID or the amount, exactly (shared/searchQuery.js)
+  const idOrAmount = exactIdOrAmountSql(text, params, { erpIdSql: "cf.erp_customer_id = ?ID", amountSql: "cf.amount_amd" });
+  if (idOrAmount) {
+    conditions.push(idOrAmount);
+  } else if (text) {
     params.push(`%${text.replace(/[\\%_]/g, "\\$&")}%`);
     conditions.push(`(COALESCE(c.name, erp.customer_name, '') ILIKE $${params.length} OR cf.erp_customer_id ILIKE $${params.length})`);
   }

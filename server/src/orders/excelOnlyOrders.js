@@ -3,11 +3,12 @@
 // (orders.erp_matched_order_id), shown as read-only "Excel" rows on the All and Recorded tabs. Who sees which follows the app orders' rule:
 // the roles that see all activity see all; a sales rep sees the Excel orders of the customers assigned to him. The search is the Orders
 // search (orderSearch.js): every word must match the ERP order number, the customer, a line's product or brand, the Excel sales rep / channel,
-// or a date. The internal stock account (ERP id 10000) is never listed.
+// or a date; a 5-digit search is the customer's ERP ID only. The internal stock account (ERP id 10000) is never listed.
 import { pool } from "../db/pool.js";
 import { seesAllActivity } from "../shared/roles.js";
 import { customerIdsMatching } from "../customers/customerSearch.js";
 import { searchWords, parseSearchDate, like } from "./orderSearch.js";
+import { exactErpId } from "../shared/searchQuery.js";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export const EXCEL_ROWS_DEFAULT = 100;
@@ -47,13 +48,19 @@ export async function listExcelOnlyOrders(user, { from, to, q, region, userId, l
     where.push(`l.order_date < $${params.length}::date`);
   }
 
+  // a 5-digit search is the customer's ERP ID (shared/searchQuery.js): that customer's Excel orders only, not order numbers containing it
+  const erpId = exactErpId(q);
+  if (erpId) {
+    params.push(erpId);
+    where.push(`l.erp_customer_id = $${params.length}`);
+  }
   // every word must match the order (any of its lines): one HAVING term per word
-  const words = searchWords(q);
+  const words = erpId ? [] : searchWords(q);
   const having = [];
   for (const word of words) {
     params.push(like(word));
     const p = params.length;
-    params.push(await customerIdsMatching(word));
+    params.push(await customerIdsMatching(word, { exactId: false })); // one word of a longer search: the 5-digit rule is for a whole query
     let dateSql = "";
     const d = parseSearchDate(word);
     if (d) {

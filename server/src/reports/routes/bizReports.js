@@ -1,5 +1,6 @@
 // Two management reports: the weekly scorecard per rep (scorecard.js) and the new-customer
 // pipeline (customers waiting for an Excel/ERP ID and how new customers convert).
+import { searchMatches } from "../../shared/searchQuery.js";
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -137,8 +138,9 @@ bizReportsRouter.get("/unpaid-invoices", async (req, res) => {
     }
     if (a.opening) all.push({ ...base, order_id: null, order_date: ERP_OPENING_DATE, total_amd: Math.round(a.opening.unpaid), unpaid_amd: Math.round(a.opening.unpaid), due_days: a.opening.due_days, bucket: "opening" });
   }
+  // the one search rule (shared/searchQuery.js): a 5-digit search is the customer's ERP ID, exactly; other text in both scripts
   const matching = q
-    ? all.filter((r) => [r.customer_name, r.erp_customer_id, r.order_id, r.manager_name].filter(Boolean).join(" ").toLowerCase().includes(q))
+    ? all.filter((r) => searchMatches(q, { erpId: r.erp_customer_id, text: [r.customer_name, r.erp_customer_id, r.order_id, r.manager_name].filter(Boolean).join(" ") }))
     : all;
   const summary = AGING_BUCKETS.map((bucket) => {
     const list = matching.filter((r) => r.bucket === bucket);

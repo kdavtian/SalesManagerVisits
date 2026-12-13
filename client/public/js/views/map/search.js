@@ -1,10 +1,12 @@
 // Parts of renderMapInner (map.js), moved out with the refactor tool (docs/architecture-roadmap.md, step 6). Each
 // function takes the screen's state as `ctx` (see the ctx object at the top of renderMapInner).
 import { t } from "../../i18n.js";
-import { channelDisplayLabel, escapeHtml, formatDistance, haversineMeters } from "../../util.js";
+import { channelDisplayLabel, escapeHtml, formatDistance, haversineMeters, noCustomersFoundText } from "../../util.js";
 import { api } from "../../api.js";
+import { isExactErpId } from "../../shared/searchQuery.js";
 
 export function phoneMatches(ctx, c, q) {
+  if (isExactErpId(q)) return false; // a 5-digit search is an ERP ID, never a phone (shared/searchQuery.js)
   const query = ctx.phoneTailDigits(q);
   return query.length >= 3 && ctx.phoneTailDigits(c.phone).includes(query);
 }
@@ -36,7 +38,7 @@ export function renderSearchPanel(ctx) {
       </button>`;
     })
     .join("");
-  const showAddresses = q.length >= 3;
+  const showAddresses = q.length >= 3 && !isExactErpId(q); // a 5-digit search is an ERP ID: customers only, no street guesses
   const addressBody = ctx.addressLoading
     ? `<p class="map-sr-empty muted">${t("map_search_searching")}</p>`
     : ctx.addressResults.length
@@ -55,7 +57,7 @@ export function renderSearchPanel(ctx) {
           </div>`
         : `<p class="map-address-results-label">${t("map_search_customers")} · ${customers.length}</p>`
     }
-    <div class="map-sr-list">${ctx.searchTab === "addresses" ? addressBody : customerRows || `<p class="map-sr-empty muted">${t("map_search_no_results")}</p>`}</div>
+    <div class="map-sr-list">${ctx.searchTab === "addresses" ? addressBody : customerRows || `<p class="map-sr-empty muted">${escapeHtml(isExactErpId(q) ? noCustomersFoundText(q) : t("map_search_no_results"))}</p>`}</div>
   `;
   ctx.addressResultsEl.querySelectorAll("[data-sr-tab]").forEach((btn) =>
     btn.addEventListener("click", () => {
@@ -98,7 +100,7 @@ export function selectAddressResult(ctx, result) {
 // debounce (400ms, matching the old address-search sheet) since it's a
 // network round trip rather than a local array scan.
 export async function runAddressSearch(ctx, query) {
-  if (query.length < 3) {
+  if (query.length < 3 || isExactErpId(query)) {
     ctx.addressResults = [];
     ctx.addressLoading = false;
     ctx.renderSearchPanel();

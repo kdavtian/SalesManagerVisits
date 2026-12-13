@@ -6,7 +6,7 @@ import { icons } from "./icons.js";
 import { escapeHtml, formatAmd, formatDateDMY } from "./util.js";
 import { canCreateTasks } from "./state.js";
 import { isDesktop } from "./deskTable.js";
-import { MAX_PER_GROUP, localResults, recent, recordResults, suggestions } from "./searchSources.js";
+import { MAX_PER_GROUP, localResults, nothingFoundText, recent, recordResults, suggestions } from "./searchSources.js";
 import { state } from "./state.js";
 
 let navigateRef = null;
@@ -130,7 +130,7 @@ function wireSearch(root) {
         group(t("search_actions"), local.filter((x) => x.kind === "action"), (x) => itemHtml(escapeHtml(x.label), "", "", go(x)));
     }
     const paint = (extra, loadingMore) => {
-      box.innerHTML = html + extra + (loadingMore ? `<p class="topbar-search-note">${t("loading")}</p>` : "") || `<p class="topbar-search-note">${query ? t("desk_search_none") : t("search_hint_all")}</p>`;
+      box.innerHTML = html + extra + (loadingMore ? `<p class="topbar-search-note">${t("loading")}</p>` : "") || `<p class="topbar-search-note">${escapeHtml(query ? nothingFoundText(query) : t("search_hint_all"))}</p>`;
       active = 0;
       paintActive();
       box.querySelectorAll("[data-result]").forEach((el) => {

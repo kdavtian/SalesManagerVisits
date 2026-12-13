@@ -1,5 +1,5 @@
 import { api, isNoSignal } from "../api.js";
-import { escapeHtml, formatAmd, groupDigits, bindAmdInput, formatPriceOrFree, tierBadgeHtml, activateDialog, activateCombobox, formatDateDMY, openInfoPopup } from "../util.js";
+import { escapeHtml, formatAmd, groupDigits, bindAmdInput, formatPriceOrFree, tierBadgeHtml, activateDialog, activateCombobox, formatDateDMY, openInfoPopup, erpCustomerMatches } from "../util.js";
 import { packQty, packStepUp, packStepDown, bindStepperButton } from "../stepper.js";
 import { t } from "../i18n.js";
 import { enqueueOrder } from "../offlineQueue.js";
@@ -18,7 +18,6 @@ import { openWishSheet } from "../wishSheet.js";
 import { NON_ENGINE_CATEGORIES, CATEGORY_LABEL_KEY, productCategory, isAvailable, priceDiffChipHtml } from "../productBrowse.js";
 import { promoTagHtml } from "../promoTag.js";
 import { installInlineClearButton } from "../searchBar.js";
-import { textMatches } from "../shared/searchKey.js";
 import { canonicalSpelling, nameKey, sameName } from "../shared/nameKey.js";
 
 // Reps often open "Create order" several times a visit (once per checkin);
@@ -1209,7 +1208,7 @@ export async function renderOrderCreate(root, navigate, customerId, checkinId, o
     function renderSuggestions(query) {
       const q = query.trim().toLowerCase();
       const matches = q
-        ? erpOptions.filter((r) => textMatches(`${r.customer_name || ""} ${r.erp_customer_id}`, q))
+        ? erpOptions.filter((r) => erpCustomerMatches(r, q)) // util.js: a 5-digit ID exactly, else the name / ID in both scripts
         : erpOptions;
       if (!matches.length) {
         suggestList.hidden = true;

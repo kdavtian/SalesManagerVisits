@@ -31,7 +31,7 @@ const LATIN_AFTER = [
   [/tz|ts/g, "c"], // after the line above: ծ / ց / ts / tz are one sound
   [/q/g, "k"],
   [/y(?=[^aeiou]|$)/g, "i"], // a vowel y
-  [/(.)\1+/g, "$1"], // doubled letters
+  [/([^\d])\1+/g, "$1"], // doubled letters; never doubled digits: "61540000" is not "6150" (a number is never approximate, searchQuery.js)
 ];
 
 export function foldText(value) {

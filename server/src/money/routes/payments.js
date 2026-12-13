@@ -5,6 +5,7 @@
 // receipt/reconciliation) or REJECTs it with a reason. APPROVED is the
 // only status that represents confirmed, reconciled collection -- reports
 // and Team Performance must never treat PENDING as collected.
+import { exactIdOrAmountSql } from "../../shared/searchQuery.js";
 import { Router } from "express";
 import { autoCompleteCollectionTasks } from "../../team/taskAutoComplete.js";
 import { pool } from "../../db/pool.js";
@@ -450,7 +451,15 @@ paymentsRouter.get("/", async (req, res) => {
     // checkins.js/exports.js.
     conditions.push(`p.payment_date < ($${params.length}::date + interval '1 day')`);
   }
-  if (q) {
+  // a 5-digit search is the customer's ERP ID or the amount, exactly (shared/searchQuery.js, owner 2026-12-13): never a payment number,
+  // a bigger amount or a note that merely contains the digits
+  const idOrAmount = exactIdOrAmountSql(q, params, {
+    erpIdSql: "(btrim(p.erp_customer_id_snapshot) = ?ID OR p.customer_id IN (SELECT id FROM customers WHERE btrim(erp_customer_id) = ?ID))",
+    amountSql: "p.amount_amd",
+  });
+  if (idOrAmount) {
+    conditions.push(idOrAmount);
+  } else if (q) {
     params.push(`%${q}%`);
     const qi = params.length;
     params.push(String(q));

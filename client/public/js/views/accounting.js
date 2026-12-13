@@ -10,7 +10,7 @@ import { state } from "../state.js";
 import { canRequestAccountingDocs } from "../shared/roles.js";
 import { STATUS_META, openOrderDetailSheet } from "../orderDetailSheet.js";
 import { ACCOUNTING_STATUS_BADGE, accountingDocShort, accountingStatusLabel } from "../accountingDocSheet.js";
-import { textMatches } from "../shared/searchKey.js";
+import { searchMatches } from "../shared/searchQuery.js";
 
 
 function formatDate(value) {
@@ -93,7 +93,8 @@ export async function renderAccounting(root, navigate) {
     const q = search.trim().toLowerCase();
     const shown = q
       ? rows.filter((o) =>
-          textMatches([o.customer_name, o.order_code, o.user_name, ...(o.accounting_documents || []).map((d) => d.hc_doc_number)].filter(Boolean).join(" "), q)
+          // the one search rule (shared/searchQuery.js): a 5-digit search is the customer's ERP ID, exactly
+          searchMatches(q, { erpId: o.erp_customer_id, text: [o.customer_name, o.order_code, o.user_name, ...(o.accounting_documents || []).map((d) => d.hc_doc_number)].filter(Boolean).join(" ") })
         )
       : rows;
     if (!shown.length) {

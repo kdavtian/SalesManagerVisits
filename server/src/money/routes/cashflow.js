@@ -1,5 +1,6 @@
 // Cashflow module (owner, 2026-10-23): read the ledger (accounts, categories, entries, summary) and refresh it from an Excel workbook.
 // The bot's own push is POST /api/erp-sync/cashflow-ledger (routes/erpSync.js); both land in ../cashflow.js applyCashLedger.
+import { exactIdOrAmountSql } from "../../shared/searchQuery.js";
 import { syncExcelBalance } from "../excelBalanceHandoffs.js";
 import { Router } from "express";
 import { notifyApproversOf, notifyDecisionOf } from "../../system/requests/notify.js";
@@ -80,7 +81,11 @@ function filters(q, params) {
   if (q.channel !== undefined) where.push(`lower(trim(COALESCE(e.sales_rep, ''))) = lower(trim($${params.push(String(q.channel))}))`);
   if (q.customer) where.push(`e.erp_customer_id = $${params.push(String(q.customer))}`);
   const text = String(q.q ?? "").trim();
-  if (text) {
+  // a 5-digit search is a customer's ERP ID or the amount in AMD, exactly (shared/searchQuery.js, owner 2026-12-13): not every ref, note
+  // or bigger amount that contains the digits
+  const idOrAmount = exactIdOrAmountSql(text, params, { erpIdSql: "e.erp_customer_id = ?ID", amountSql: "e.amount_amd" });
+  if (idOrAmount) where.push(idOrAmount);
+  else if (text) {
     const p = params.push(`%${text.replace(/[%_]/g, "\\$&")}%`);
     where.push(`(e.info ILIKE $${p} OR e.ref ILIKE $${p} OR e.erp_customer_id ILIKE $${p} OR cu.name ILIKE $${p} OR e.sales_rep ILIKE $${p})`);
   }

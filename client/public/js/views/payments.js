@@ -1,5 +1,5 @@
 import { api, isNoSignal } from "../api.js";
-import { escapeHtml, formatAmd, formatDateTime, activateDialog, channelDisplayLabel, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, labelColon, formatDateDMY, compressImage, showToast } from "../util.js";
+import { escapeHtml, formatAmd, formatDateTime, activateDialog, channelDisplayLabel, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, labelColon, formatDateDMY, compressImage, showToast, noCustomersFoundText } from "../util.js";
 import { openSignaturePad, ensureOwnSignature, clearPendingOwnSignature } from "../signaturePad.js";
 import { customerSignStatement } from "../signStatement.js";
 import { enqueuePayment, paymentForm, fileBytes } from "../offlineQueue.js";
@@ -1230,7 +1230,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         }
         if (mySeq !== seq) return;
         if (!results.length) {
-          resultsEl.innerHTML = `<p class="empty-state">${t("no_customers_found")}</p>`;
+          resultsEl.innerHTML = `<p class="empty-state">${escapeHtml(noCustomersFoundText(query))}</p>`;
           return;
         }
         resultsEl.innerHTML = results

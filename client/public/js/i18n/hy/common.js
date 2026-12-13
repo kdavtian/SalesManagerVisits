@@ -715,6 +715,7 @@ export const hyCommon = {
     desk_assign_rep_failed: "{n}-ը չստացվեց",
     filter_all: "Բոլորը",
     no_customers_found: "Հաճախորդներ չեն գտնվել։",
+    search_no_customer_id: "{id} ID-ով հաճախորդ չկա։",
     not_visited: "Չայցելած",
     name: "Անուն",
     category: "Կատեգորիա",

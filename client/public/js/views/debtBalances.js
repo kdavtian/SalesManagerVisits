@@ -12,6 +12,7 @@ import { t } from "../i18n.js";
 import { loadWithCache } from "../listCache.js";
 import { deskHeadHtml, wireDeskHead, paintDeskHead } from "../deskTable.js";
 import { icons } from "../icons.js";
+import { searchMatches } from "../shared/searchQuery.js";
 
 // For last_visit_at, a real timestamp (checkins.timestamp) -- correctly
 // converted to the viewer's local calendar date, since it names an
@@ -381,12 +382,11 @@ export function renderDebtBalances(root, navigate) {
     if (dueFilter === "overdue") visible = visible.filter((r) => Number(r.remaining_balance) > 0 && r.oldest_due_days != null && r.oldest_due_days > 0);
     else if (dueFilter === "not_due") visible = visible.filter((r) => Number(r.remaining_balance) > 0 && r.oldest_due_days != null && r.oldest_due_days <= 0);
     if (searchQuery) {
-      // Every typed word must appear in the ID, the name, the channel or the rep (so "10123 shirak" works).
-      const words = searchQuery.split(/\s+/).filter(Boolean);
-      visible = visible.filter((r) => {
-        const hay = `${r.customer_id || ""} ${r.customer_name || ""} ${r.sales_channel || ""} ${r.assigned_manager_name || ""}`.toLowerCase();
-        return words.every((w) => hay.includes(w));
-      });
+      // The one search rule (shared/searchQuery.js): a 5-digit search is the ERP ID, exactly; otherwise every typed word must match the
+      // ID, the name, the channel or the rep (so "10123 shirak" works), in both scripts.
+      visible = visible.filter((r) =>
+        searchMatches(searchQuery, { erpId: r.customer_id, text: `${r.customer_id || ""} ${r.customer_name || ""} ${r.sales_channel || ""} ${r.assigned_manager_name || ""}` })
+      );
     }
     if (canGroup && assignmentKeys.size) {
       visible = visible.filter((r) => assignmentKeys.has(`${r.sales_channel || NO_GROUP_KEY}::${r.assigned_manager_id ?? NO_GROUP_KEY}`));

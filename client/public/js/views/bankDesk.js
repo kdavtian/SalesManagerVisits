@@ -14,10 +14,11 @@
 import { cashPlaceChipHtml, cashPlaceText } from "../cashPlaceChip.js";
 import { api } from "../api.js";
 import { t } from "../i18n.js";
-import { activateDialog, escapeHtml, formatDateDMY, showToast } from "../util.js";
+import { activateDialog, escapeHtml, formatDateDMY, showToast, noCustomersFoundText } from "../util.js";
 import { icons } from "../icons.js";
 import { installInlineClearButton } from "../searchBar.js";
 import { prepareSearchText, matchKind } from "../shared/searchKey.js";
+import { searchMatches } from "../shared/searchQuery.js";
 
 const nf = (n) => Math.round(Number(n) || 0).toLocaleString("en-US");
 const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replaceAll(`{${k}}`, String(v)), t(key));
@@ -60,7 +61,7 @@ function pickCustomer(title, { suggested = null } = {}) {
       shown = rows;
       list.innerHTML = rows.length
         ? rows.map((c) => `<button type="button" class="bd-cust" data-id="${c.id}"><strong>${escapeHtml(c.name)}</strong>${c.closed_at ? ` <span class="badge">${escapeHtml(t("customer_closed_tag"))}</span>` : ""}${c.erp_customer_id ? `<span class="muted">${escapeHtml(c.erp_customer_id)}</span>` : ""}</button>`).join("")
-        : `<p class="empty-state">${escapeHtml(t("no_customers_found"))}</p>`;
+        : `<p class="empty-state">${escapeHtml(noCustomersFoundText(q.value))}</p>`;
     };
     async function search() {
       const mine = ++seq;
@@ -296,7 +297,8 @@ export async function renderBankDesk(root, navigate, query) {
       if (method !== "all" && p.method !== method) return false;
       if (!words.length) return true;
       p._key ??= prepareSearchText(`${p.customer} ${p.erp ?? ""} ${p.account ?? ""} ${p.holder_name ?? ""} ${p.line?.counterparty ?? ""} ${p.amount}`);
-      return words.every((w) => matchKind(p._key, w) > 0);
+      // the one search rule (shared/searchQuery.js), money form: a 5-digit search is the customer's ERP ID or the amount, exactly
+      return searchMatches(search, { erpId: p.erp, prepared: p._key, amount: p.amount, exactAmount: true });
     });
     const total = rows.filter((p) => !p.voided_at).reduce((s, p) => s + p.amount, 0);
     const chips = `<div class="segmented bd-methods" role="group" aria-label="${escapeHtml(t("bd_f_how"))}">${METHODS.map(
