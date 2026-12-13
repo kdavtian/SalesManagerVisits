@@ -1899,7 +1899,8 @@ customersRouter.get("/:id/photos", async (req, res) => {
   let userFilter = "";
   if (!seesAllActivity(req.user.role)) {
     params.push(req.user.id);
-    userFilter = `AND ch.user_id = $${params.length}`;
+    // a rep: his own photos, plus every SHELF photo of the shop he is given (the shelf rule, field/shelfPage.js mayOpenCheckinPhoto)
+    userFilter = `AND (ch.user_id = $${params.length} OR cp.photo_type = 'shelf')`;
   }
   const { rows } = await pool.query(
     `SELECT cp.id, ch.timestamp
