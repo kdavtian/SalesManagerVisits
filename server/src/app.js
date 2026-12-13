@@ -99,6 +99,7 @@ import { funnelRouter } from "./team/routes/funnel.js";
 import { salesPointsRouter } from "./team/routes/salesPoints.js";
 import { volumePotentialRouter } from "./customers/routes/volumePotential.js";
 import { competitorBrandsRouter } from "./field/routes/competitorBrands.js";
+import { shelfRouter } from "./field/routes/shelf.js";
 import { antiFraudRouter } from "./money/routes/antiFraud.js";
 import { expensesRouter } from "./money/routes/expenses.js";
 import { placesRouter } from "./customers/routes/places.js";
@@ -302,6 +303,7 @@ app.use("/api/funnel", funnelRouter);
 app.use("/api/sales-points", salesPointsRouter);
 app.use("/api/volume-potential", volumePotentialRouter);
 app.use("/api/competitor-brands", competitorBrandsRouter);
+app.use("/api/shelf", shelfRouter); // the shop's shelf page (field/shelfPage.js)
 app.use("/api/anti-fraud", express.json(), antiFraudRouter);
 app.use("/api/expenses", express.json(), expensesRouter);
 app.use("/api/places", express.json(), placesRouter);

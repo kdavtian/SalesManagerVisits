@@ -3635,3 +3635,56 @@ div.pla-item { padding: 12px; }
 .pla-bulk-row .btn { min-height: 44px; flex: 0 0 auto; }
 .pla-pick { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .pla-pick input[type="checkbox"] { width: 22px; height: 22px; flex: none; margin: 0; }
+
+/* Customer card: "Products at this shop" opens the shelf page (owner, 2026-12-13) */
+.product-chips-open {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0; border: 0; background: none; color: inherit;
+  font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; text-align: left;
+}
+.product-chips-open-chev { display: inline-flex; width: 16px; height: 16px; }
+.product-chips-open-chev svg { width: 16px; height: 16px; }
+#product-chips-card { cursor: pointer; }
+
+/* The shop's shelf page (views/shelfPage.js): neutral product tiles standing on shelves, a thin shelf line under each row */
+.shelf-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 4px 0 12px; font-size: var(--fs-row-meta); color: var(--text-dim); }
+.shelf-meta strong { color: var(--text); }
+.shelf-meta-icon { display: inline-flex; width: 16px; height: 16px; }
+.shelf-meta-icon svg { width: 16px; height: 16px; }
+.shelf-latest-btn { min-height: 44px; padding: 0 4px; }
+.shelf-section { margin-bottom: 14px; }
+.shelf-row {
+  list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); column-gap: 0; row-gap: 14px;
+}
+.shelf-tile {
+  display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; padding: 8px 4px 10px; text-align: center;
+  border-bottom: 3px solid var(--border); box-shadow: 0 3px 0 -1px rgba(17, 19, 24, 0.06);
+}
+.shelf-tile-pic { width: 64px; height: 76px; display: flex; align-items: flex-end; justify-content: center; color: var(--text-dim); }
+.shelf-tile-pic img { max-width: 64px; max-height: 76px; object-fit: contain; display: block; }
+.shelf-bottle { width: 40px; height: 64px; }
+.shelf-tile-name { font-size: 0.82rem; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.shelf-tile-size { font-size: 0.76rem; color: var(--text-dim); }
+.shelf-tile-statuses { display: flex; flex-direction: column; align-items: center; gap: 2px; max-width: 100%; }
+.shelf-status { display: inline-flex; align-items: center; justify-content: center; gap: 3px; font-size: 0.72rem; text-align: center; line-height: 1.2; color: var(--text); overflow-wrap: anywhere; }
+.shelf-status-icon { display: inline-flex; flex: 0 0 auto; width: 13px; height: 13px; }
+.shelf-status-icon svg { width: 13px; height: 13px; }
+.shelf-status-on .shelf-status-icon { color: var(--success); }
+.shelf-status-off { color: var(--text-dim); }
+.shelf-status-warn .shelf-status-icon { color: var(--warning); }
+.shelf-empty { padding: 14px; }
+.shelf-photo-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; scroll-snap-type: x proximity; }
+.shelf-photo { flex: 0 0 auto; display: flex; flex-direction: column; gap: 3px; padding: 0; border: 0; background: none; cursor: zoom-in; scroll-snap-align: start; color: var(--text-dim); }
+.shelf-photo img { width: 96px; height: 96px; object-fit: cover; border-radius: var(--radius); display: block; background: var(--bg-card-pressed); }
+.shelf-photo-date { font-size: 0.72rem; }
+.shelf-history { list-style: none; margin: 0; padding: 0; }
+.shelf-history li + li { border-top: 1px solid var(--border); }
+.shelf-history-row {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 48px; padding: 6px 12px; border: 0; background: none; color: var(--text);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.shelf-history-row.is-current { font-weight: 700; cursor: default; }
+.shelf-history-row.is-current .shelf-history-date::before { content: "\2713\00a0"; }
+.shelf-history-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.shelf-history-who { font-size: var(--fs-row-meta); color: var(--text-dim); font-weight: 400; overflow-wrap: anywhere; }
+.shelf-history-chev { display: inline-flex; width: 16px; height: 16px; color: var(--text-dim); }
+.shelf-history-chev svg { width: 16px; height: 16px; }

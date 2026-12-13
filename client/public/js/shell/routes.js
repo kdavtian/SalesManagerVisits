@@ -336,6 +336,7 @@ export async function renderRoute(ctx) {
   const productMatch = path.match(/^#\/product\/(\d+)$/);
   const customerOrdersMatch = path.match(/^#\/customers\/(\d+)\/orders$/);
   const checkinSpotsMatch = path.match(/^#\/customers\/(\d+)\/spots$/);
+  const shelfMatch = path.match(/^#\/customers\/(\d+)\/shelf$/);
   const specialPricesMatch = path.match(/^#\/customers\/(\d+)\/special-prices$/);
   const checkinMatch = path.match(/^#\/checkin\/(\d+)$/);
   const orderCreateMatch = path.match(/^#\/orders\/new\/(\d+)$/);
@@ -398,6 +399,8 @@ export async function renderRoute(ctx) {
     ctx.currentCleanup = (await fresh(import("../views/customers.js"))).renderCustomers(ctx.app, ctx.navigate, query.get("visited"), query.get("potential") ?? "");
   } else if (specialPricesMatch) {
     (await fresh(import("../views/specialPrices.js"))).renderSpecialPrices(ctx.app, ctx.navigate, specialPricesMatch[1]);
+  } else if (shelfMatch) {
+    (await fresh(import("../views/shelfPage.js"))).renderShelfPage(ctx.app, ctx.navigate, shelfMatch[1], query);
   } else if (checkinSpotsMatch) {
     (await fresh(import("../views/checkinSpots.js"))).renderCheckinSpots(ctx.app, ctx.navigate, checkinSpotsMatch[1], query);
   } else if (customerOrdersMatch) {

@@ -268,6 +268,8 @@ async function submitCheckin(entry) {
   // photoDataUrls shape, so both are handled here.
   if (entry.photos?.length) {
     entry.photos.forEach((blob, i) => form.append("photos", blob, `checkin-${i}.jpg`));
+    // what each photo shows (checkinPhotoTypes.js); an entry queued before 2026-12-13 has none and is saved as before
+    if (entry.photoTypes) form.set("photo_types", entry.photoTypes);
   } else {
     for (const [i, dataUrl] of (entry.photoDataUrls ?? []).entries()) {
       const blob = await (await fetch(dataUrl)).blob();

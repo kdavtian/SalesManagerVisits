@@ -270,7 +270,7 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
     }
 
     <div class="sales-heading-with-hint product-chips-heading">
-      <h2 class="section-title section-title-tight product-chips-title">${t("brand_chips_title")}</h2>
+      <h2 class="section-title section-title-tight product-chips-title"><button type="button" class="product-chips-open" id="shelf-open-btn" title="${t("shelf_open")}">${t("brand_chips_title")}<span class="product-chips-open-chev" aria-hidden="true">${icons.chevronRight}</span></button></h2>
       <button type="button" class="settings-hint-icon" id="chips-info-btn" aria-label="${t("more_info")}">!</button>
     </div>
     <div class="card product-chips-card" id="product-chips-card">
@@ -321,6 +321,12 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
     order: () => navigate(`#/orders/new/${customerId}`),
   });
   container.querySelector("#chips-info-btn").addEventListener("click", () => openInfoPopup(`<p>${escapeHtml(t("brand_chips_hint"))}</p>`));
+  // the shop's shelf page (owner, 2026-12-13): the title, or a tap on the chips themselves ("more" only unfolds the list)
+  const openShelf = () => navigate(`#/customers/${customerId}/shelf`);
+  container.querySelector("#shelf-open-btn").addEventListener("click", openShelf);
+  container.querySelector("#product-chips-card").addEventListener("click", (e) => {
+    if (!e.target.closest(".product-chips-more")) openShelf();
+  });
   container.querySelector("#checkin-btn").addEventListener("click", () => {
     navigate(`#/checkin/${customerId}`);
   });
