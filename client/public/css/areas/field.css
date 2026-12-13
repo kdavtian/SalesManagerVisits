@@ -574,3 +574,19 @@
 .ci-points { padding: 10px 14px; border-left: 4px solid var(--accent); }
 .ci-points ul { margin: 4px 0; padding-left: 18px; display: grid; gap: 4px; font-size: 0.92rem; overflow-wrap: anywhere; }
 .ci-points-note { font-size: 0.78rem; margin: 4px 0 0; }
+
+/* Check-in photos: what each photo shows, Shelf / Storefront / Other (checkinPhotoTypes.js, owner 2026-12-13) */
+.photo-step-hint { margin: 0 0 8px; font-size: var(--fs-row-meta); color: var(--text-dim); overflow-wrap: anywhere; }
+.photo-thumb-grid.photo-typed-list { display: flex; flex-direction: column; gap: 10px; }
+.photo-typed-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.photo-typed-row .photo-thumb { flex: 0 0 64px; width: 64px; }
+.photo-type-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; flex: 1 1 auto; }
+.photo-type-chip { display: inline-flex; position: relative; margin: 0; cursor: pointer; }
+.photo-type-chip span {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 10px; border: 1px solid var(--control-border);
+  border-radius: 999px; background: var(--bg-card); color: var(--text); font-size: var(--fs-pill); font-weight: var(--fw-pill); white-space: nowrap;
+}
+/* selected: a check mark and a thicker border, not colour alone */
+.photo-type-chip input:checked + span { border: 2px solid var(--accent); color: var(--accent-dark); font-weight: 700; padding: 0 9px; }
+.photo-type-chip input:checked + span::before { content: "\2713"; }
+.photo-type-chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }

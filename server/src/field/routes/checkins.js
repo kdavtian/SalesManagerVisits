@@ -21,6 +21,7 @@ import { autoCompleteCollectionTasks, autoCompleteOrderTasksNoOrder, autoComplet
 import { lockSignedOrders, createSignedActs, createPaymentSlip, saveOwnSignature } from "../../orders/signedActs.js";
 import { scheduleAiCheck } from "../../customers/aiBlankCheck.js";
 import { parseShelfSkipped, SHELF_GROUPS } from "../shelfData.js";
+import { parsePhotoTypes } from "../shelfPage.js";
 import { parseDeliveredOrderIds, deliverableOrders, deliverOrdersAtCheckin, notifyCheckinDelivered, CHECKIN_ORDER_LINKS_SQL } from "../checkinDelivery.js";
 
 // Below this, a payment isn't worth interrupting anyone's Telegram for.
@@ -230,7 +231,7 @@ checkinsRouter.post("/", (req, res, next) => {
     next();
   });
 }, async (req, res) => {
-  const { customer_id, lat, lng, note, brand_status, competitor_prices, outcomes, amount_collected_amd, available_products, client_ref, captured_at, accuracy_m, delivered_order_ids, no_order_reason, voice_duration_s, expected_volume_l } = req.body ?? {};
+  const { customer_id, lat, lng, note, brand_status, competitor_prices, outcomes, amount_collected_amd, available_products, client_ref, captured_at, accuracy_m, delivered_order_ids, no_order_reason, voice_duration_s, expected_volume_l, photo_types } = req.body ?? {};
   const customerId = Number(customer_id);
   const latNum = Number(lat);
   const lngNum = Number(lng);
@@ -451,10 +452,13 @@ checkinsRouter.post("/", (req, res, next) => {
       );
       voiceNoteId = vn[0].id;
     }
-    for (const file of visitFiles) {
-      await client.query("INSERT INTO checkin_photos (checkin_id, photo_path) VALUES ($1, $2)", [
+    // what each photo shows (Shelf / Storefront / Other, owner 2026-12-13), in the order of the photos; an older phone sends none (NULL)
+    const photoTypes = parsePhotoTypes(photo_types, visitFiles.length);
+    for (const [i, file] of visitFiles.entries()) {
+      await client.query("INSERT INTO checkin_photos (checkin_id, photo_path, photo_type) VALUES ($1, $2, $3)", [
         checkin.id,
         file.filename,
+        photoTypes[i],
       ]);
       warmUploadCopies(uploadDirPath, file.filename, file.mimetype || "image/jpeg");
     }

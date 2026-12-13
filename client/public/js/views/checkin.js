@@ -10,6 +10,7 @@ import { t, getLang, siteBrandGroups } from "../i18n.js";
 import { icons } from "../icons.js";
 import { state } from "../state.js";
 import { openPhotoLightbox } from "../photoLightbox.js";
+import { photoStepHintHtml, typedPhotoHtml, bindPhotoTypeChips, photoTypesJson, DEFAULT_PHOTO_TYPE } from "../checkinPhotoTypes.js";
 import { openOrderTaskSheet } from "../orderTaskSheet.js";
 import { loadReorderProfile, usualOrderHash } from "../reorder.js";
 import { openCompetitorSheet } from "../competitorShelf.js";
@@ -198,7 +199,8 @@ export async function renderCheckin(root, navigate, customerId) {
 
       <div class="camera-field">
         <input type="file" name="photo" accept="image/*" capture="environment" id="photo-input" class="visually-hidden" />
-        <div class="photo-thumb-grid" id="photo-thumb-grid"></div>
+        ${photoStepHintHtml()}
+        <div class="photo-thumb-grid photo-typed-list" id="photo-thumb-grid"></div>
         <div class="capture-row">
           <button type="button" class="camera-btn" id="camera-btn" aria-label="${t("take_photo")}">
             ${CAMERA_ICON}
@@ -872,16 +874,9 @@ export async function renderCheckin(root, navigate, customerId) {
   container.querySelector("#slip-sign-remove").addEventListener("click", removeSignature);
 
   function paintPhotoThumbs() {
-    photoThumbGrid.innerHTML = photos
-      .map(
-        (photo, i) => `
-        <div class="photo-thumb">
-          <img src="${photo.url}" alt="${t("photo_optional")}" />
-          <button type="button" class="photo-remove-btn" data-index="${i}" aria-label="${t("remove_photo")}">&times;</button>
-        </div>
-      `
-      )
-      .join("");
+    // each photo with its type chips: Shelf / Storefront / Other (checkinPhotoTypes.js, owner 2026-12-13)
+    photoThumbGrid.innerHTML = photos.map((photo, i) => typedPhotoHtml(photo, i, t("photo_optional"))).join("");
+    bindPhotoTypeChips(photoThumbGrid, photos);
     // Tap a thumbnail to look at the photo full-screen (pinch to zoom, swipe between photos)
     // before submitting -- the grid thumbnails are too small to judge focus or legibility.
     photoThumbGrid.querySelectorAll(".photo-thumb img").forEach((img, i) => {
@@ -916,7 +911,7 @@ export async function renderCheckin(root, navigate, customerId) {
       const compressed = highResToggle.checked
         ? await compressImage(file, { maxDimension: 2560, quality: 0.92 })
         : await compressImage(file);
-      photos.push({ blob: compressed, url: URL.createObjectURL(compressed) });
+      photos.push({ blob: compressed, url: URL.createObjectURL(compressed), type: DEFAULT_PHOTO_TYPE });
       paintPhotoThumbs();
     } catch (err) {
       errorEl.textContent = err.message;
@@ -1105,6 +1100,7 @@ export async function renderCheckin(root, navigate, customerId) {
     const availableProductsPayload = [...selectedAvailableProducts];
     if (availableProductsPayload.length) formData.set("available_products", JSON.stringify(availableProductsPayload));
     photos.forEach((photo, i) => formData.append("photos", photo.blob, `checkin-${i}.jpg`));
+    if (photos.length) formData.set("photo_types", photoTypesJson(photos));
     // a recording still running when Save is tapped is finished first (MediaRecorder hands over its data a moment after stop)
     const voiceNote = await voice.finish();
     if (voiceNote) {
@@ -1145,6 +1141,7 @@ export async function renderCheckin(root, navigate, customerId) {
           deliveredOrderIds,
           availableProducts: availableProductsPayload,
           photos: photos.map((photo) => photo.blob),
+          photoTypes: photos.length ? photoTypesJson(photos) : undefined,
           // kept as plain bytes, not a Blob: Safari refuses a Blob in IndexedDB in some states (offlineQueue.js, payments do the same)
           voiceNote: voiceNote ? { bytes: await fileBytes(voiceNote.blob), mime: voiceNote.mime, durationS: voiceNote.durationS } : null,
           orderBlankPhotos: orderBlankBlobs,

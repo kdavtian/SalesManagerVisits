@@ -12,6 +12,8 @@ export const fieldApi = {
   // opts.saveTimeoutMs: the offline queue's longer limit for a background send (core.js SAVE_TIMEOUT_MS)
   createCheckin: (formData, opts = {}) =>
     request("/checkins", { ...opts, method: "POST", body: formData }),
+  // the shop's shelf page (owner, 2026-12-13): the latest shelf check, or one of the earlier ones (checkinId)
+  getShelf: (customerId, checkinId = null) => request(`/shelf/${customerId}${checkinId ? `?checkin=${checkinId}` : ""}`),
   getDeliverableOrders: (customerId) => request(`/checkins/deliverable-orders?customer_id=${customerId}`),
   listCheckins: (params = {}, options = {}) => {
     const qs = new URLSearchParams(params).toString();
