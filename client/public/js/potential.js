@@ -1,6 +1,6 @@
 // Potential Customer classification (owner, 2026-10-24): level 1-4 + reasons, the counterfeit-products restriction, history.
 // One form (levels, reasons, "Other" text, counterfeit warning) is shared by the editor sheet and the New customer form.
-import { volumeSectionHtml, wireVolumeSection } from "./volumePotential.js";
+import { volumeSectionHtml, wireVolumeSection, volumeIsStale, openVolumePotentialSheet } from "./volumePotential.js";
 import { api } from "./api.js";
 import { icons } from "./icons.js";
 import { t } from "./i18n.js";
@@ -286,10 +286,16 @@ export function potentialAge(customer, now = Date.now()) {
   const at = customer.potential_updated_at ? new Date(customer.potential_updated_at).getTime() : NaN;
   return Number.isFinite(at) ? Math.max(0, Math.floor((now - at) / 86400000)) : null;
 }
+// The level must be asked at this visit: never set, or set POTENTIAL_FRESH_DAYS+ days ago (or with no date).
+export function potentialNeedsCheck(customer) {
+  const level = Number(customer.potential_level) || 0;
+  const age = potentialAge(customer);
+  return !(level && age !== null && age < POTENTIAL_FRESH_DAYS);
+}
 function freshPromptHtml(customer) {
   const level = Number(customer.potential_level) || 0;
   const age = potentialAge(customer);
-  if (level && age !== null && age < POTENTIAL_FRESH_DAYS) return "";
+  if (!potentialNeedsCheck(customer)) return "";
   // "the same" re-saves the level with its reasons; without reasons (older records) the sheet opens instead
   const canConfirm = level > 0 && customer.potential_reasons?.length > 0;
   const text = !level
@@ -307,7 +313,9 @@ function freshPromptHtml(customer) {
 // The combined «Պոտենցիալ» card (owner, 2026-11-17): a prospect's level (No / Low / Real / High) on top, the counterfeit flag, and for every
 // customer the person may read the folded "Volume potential" part (volumePotential.js: workshop, services, litres per product line).
 // `askFresh` = at a check-in: the level's "still the same?" prompt and the volume part's optional "Update potential" chip.
-export function renderPotentialCard(slot, customer, { reload, askFresh = false } = {}) {
+// `compact` = the check-in (owner, 2026-12-13: the visit outcome comes first, the potential is one compact row after it): chips instead of the
+// card, each one tap from its sheet; the full card (reasons, history, the volume lines) opens under them with the "more" button.
+export function renderPotentialCard(slot, customer, { reload, askFresh = false, compact = false } = {}) {
   const isPotential = customer.customer_tier === "potential";
   const flagged = Boolean(customer.counterfeit_flag);
   const canEdit = canManagePotential(customer);
@@ -317,6 +325,7 @@ export function renderPotentialCard(slot, customer, { reload, askFresh = false }
     if (slot) slot.innerHTML = "";
     return;
   }
+  if (compact) return renderPotentialCompact(slot, customer, { reload, askFresh, isPotential, flagged, canEdit, showVolume });
   const lines = [];
   if (customer.potential_reasons?.length) lines.push(`${escapeHtml(t("pl_reason_line"))}${labelColon()}${escapeHtml(reasonsText(customer))}`);
   if (customer.next_followup_date) lines.push(`${escapeHtml(t("pl_followup"))}${labelColon()}${escapeHtml(formatDateDMY(String(customer.next_followup_date).slice(0, 10)))}`);
@@ -364,6 +373,66 @@ export function renderPotentialCard(slot, customer, { reload, askFresh = false }
   });
   slot.querySelector("[data-pl-history]")?.addEventListener("click", () => openPotentialHistory(customer.id));
   slot.querySelector("[data-pl-resolve]")?.addEventListener("click", () => openResolveSheet(customer, reload));
+}
+
+// customers whose "more" is open: it stays open when the chips are drawn again after a save
+const compactOpenFor = new Set();
+function renderPotentialCompact(slot, customer, { reload, askFresh, isPotential, flagged, canEdit, showVolume }) {
+  const level = Number(customer.potential_level) || 0;
+  // the same rule as the card's "still the same?" prompt: a level never set or 60+ days old is asked at this visit
+  const ask = isPotential && canEdit && askFresh && potentialNeedsCheck(customer);
+  const canConfirm = ask && level > 0 && customer.potential_reasons?.length > 0;
+  const askText = !ask ? "" : !level ? t("pl_fresh_never") : (potentialAge(customer) === null ? t("pl_fresh_undated") : t("pl_fresh_old").replace("{n}", potentialAge(customer))).replace("{level}", t(`pl_level_${level}`));
+  const due = (label) => `<span class="pl-compact-due"><span class="pl-compact-due-mark" aria-hidden="true">!</span>${escapeHtml(label)}</span>`;
+  const levelChip = `<span class="pl-compact-k">${escapeHtml(t("pl_title"))}</span>${potentialChipHtml(level)}${ask ? due(t(level ? "pl_compact_recheck" : "pl_fresh_assess")) : ""}`;
+  const volStale = showVolume && askFresh && volumeIsStale(customer);
+  const volValue = customer.expected_volume_l != null ? `${Number(customer.expected_volume_l).toLocaleString("en-US")} ${t("vp_l_month")}` : t("vp_not_filled");
+  const volChip = `<span class="pl-compact-k">${escapeHtml(t("vp_compact"))}</span><span class="pl-compact-v">${escapeHtml(volValue)}</span>${volStale ? due(t("vp_stale")) : ""}`;
+  slot.innerHTML = `
+    <div class="pl-compact" data-pl-compact>
+      ${
+        isPotential
+          ? canEdit
+            ? `<button type="button" class="pl-compact-chip${ask ? " pl-compact-ask" : ""}" data-pl-open ${ask ? `title="${escapeHtml(askText)}"` : ""}>${levelChip}${ask ? `<span class="visually-hidden">${escapeHtml(askText)}</span>` : ""}</button>`
+            : `<span class="pl-compact-chip pl-compact-static">${levelChip}</span>`
+          : ""
+      }
+      ${canConfirm ? `<button type="button" class="pl-compact-chip pl-compact-same" data-pl-same>${icons.checkCircle}<span>${escapeHtml(t("pl_fresh_same"))}</span></button>` : ""}
+      ${showVolume ? `<button type="button" class="pl-compact-chip${volStale ? " pl-compact-ask" : ""}" data-vp-open>${volChip}</button>` : ""}
+      <button type="button" class="pl-compact-more" data-pl-more aria-expanded="false" aria-label="${escapeHtml(t("pl_compact_more"))}" title="${escapeHtml(t("pl_compact_more"))}"><span class="pl-compact-chev" aria-hidden="true"></span></button>
+      ${flagged ? `<p class="pl-warn-banner pl-compact-flag" role="alert">${escapeHtml(t("pl_counterfeit_warning"))}</p>` : ""}
+      <div class="pl-compact-details" hidden></div>
+    </div>`;
+  slot.querySelector("[data-pl-open]")?.addEventListener("click", () => openPotentialSheet(customer, reload));
+  slot.querySelector("[data-vp-open]")?.addEventListener("click", () => openVolumePotentialSheet(customer, { onSaved: reload }));
+  slot.querySelector("[data-pl-same]")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await api.setCustomerPotential(customer.id, { level: customer.potential_level, reasons: customer.potential_reasons, reason_other: customer.potential_reason_other || "" });
+      showToast(t("pl_fresh_saved"));
+      await reload?.();
+    } catch (err) {
+      showToast(err.message);
+      btn.disabled = false;
+    }
+  });
+  // "more": the whole card (reasons, follow-up, history, the volume lines, the counterfeit resolve) under the chips, drawn on first open
+  const more = slot.querySelector("[data-pl-more]");
+  const details = slot.querySelector(".pl-compact-details");
+  const flag = slot.querySelector(".pl-compact-flag");
+  const setOpen = (open) => {
+    more.setAttribute("aria-expanded", String(open));
+    details.hidden = !open;
+    // the open card carries the counterfeit warning (with its resolve button): one warning on screen, not two
+    if (flag) flag.hidden = open;
+    if (open) compactOpenFor.add(customer.id);
+    else compactOpenFor.delete(customer.id);
+    if (open && !details.firstChild) renderPotentialCard(details, customer, { reload });
+  };
+  more.addEventListener("click", () => setOpen(more.getAttribute("aria-expanded") !== "true"));
+  // still open after a save redraws the chips (reload)
+  if (compactOpenFor.has(customer.id)) setOpen(true);
 }
 
 function openResolveSheet(customer, onDone) {

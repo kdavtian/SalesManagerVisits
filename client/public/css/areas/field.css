@@ -590,3 +590,74 @@
 .photo-type-chip input:checked + span { border: 2px solid var(--accent); color: var(--accent-dark); font-weight: 700; padding: 0 9px; }
 .photo-type-chip input:checked + span::before { content: "\2713"; }
 .photo-type-chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* ---- Check-in layout (owner, 2026-12-13): the visit outcome first; the location and the potential as one row of chips under the name ---- */
+.checkin-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 14px; }
+.checkin-meta #checkin-potential, .checkin-meta .pl-compact { display: contents; }
+.loc-chip, .pl-compact-chip {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-height: 44px; max-width: 100%; padding: 4px 12px;
+  border-radius: 999px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font-size: 0.8rem; font-weight: 600;
+  line-height: 1.25; text-align: left; overflow-wrap: anywhere;
+}
+.loc-chip { color: var(--text-dim); }
+.loc-chip[hidden] { display: none; }
+.loc-chip-ok { color: var(--success); border-color: color-mix(in srgb, var(--success) 45%, var(--border)); background: color-mix(in srgb, var(--success) 9%, var(--bg-card)); }
+.loc-chip-warn { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 55%, var(--border)); background: color-mix(in srgb, var(--warning) 10%, var(--bg-card)); }
+.loc-chip-mark { font-weight: 800; }
+.loc-chip-acc { font-weight: 500; opacity: 0.8; font-size: 0.75rem; }
+#checkin-far { margin-bottom: 14px; }
+.pl-compact { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pl-compact-chip { cursor: pointer; }
+.pl-compact-static { cursor: default; }
+.pl-compact-chip .pl-chip { padding: 1px 8px; font-size: 0.78rem; }
+.pl-compact-k { color: var(--text-dim); }
+.pl-compact-v { font-weight: 700; }
+.pl-compact-ask { border-style: dashed; border-color: var(--warning); }
+.pl-compact-due { display: inline-flex; align-items: center; gap: 4px; color: var(--warning); font-weight: 700; }
+.pl-compact-due-mark {
+  display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--warning); color: #ffffff; font-size: 0.7rem; font-weight: 800; flex: none;
+}
+.pl-compact-same svg { width: 16px; height: 16px; flex: none; }
+.pl-compact-more {
+  display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; flex: none; padding: 0;
+  border-radius: 50%; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-dim); cursor: pointer;
+}
+.pl-compact-chev { width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+.pl-compact-more[aria-expanded="true"] .pl-compact-chev { transform: translateY(2px) rotate(-135deg); }
+.pl-compact-details, .pl-compact-flag { flex-basis: 100%; }
+.pl-compact-flag { margin: 0; }
+.pl-compact-details .pl-card { margin: 2px 0 0; }
+
+/* the outcome tiles: 44 px+, a tick badge on the picked one (not the colour alone), a quiet accent + reason on the one that fits today */
+.outcome-chip { position: relative; min-height: 52px; }
+.outcome-chip:has(input:checked)::after {
+  content: "✓"; position: absolute; top: -7px; right: -7px; width: 20px; height: 20px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; background: var(--accent); color: #ffffff; font-size: 0.72rem; font-weight: 800;
+}
+.outcome-chip:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.outcome-text { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.outcome-chip-hint { border-color: color-mix(in srgb, var(--warning) 60%, var(--border)); box-shadow: inset 3px 0 0 var(--warning); }
+.outcome-hint { font-size: 0.72rem; font-weight: 700; color: var(--warning); line-height: 1.2; margin-top: 2px; }
+.outcome-chip:has(input:checked) .outcome-hint { color: var(--warning); }
+
+/* KAD products: one icon per answer (shelfIcons.js); picked = the native tick + the icon filled */
+.brand-sheet .brand-chip { min-height: 44px; }
+.brand-sheet .brand-chip.bs-chip { gap: 6px; padding: 8px; }
+.bs-icon { display: inline-flex; flex: none; }
+.bs-icon .cs-svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.bs-icon .cs-fill { fill: none; }
+.bs-icon .cs-label { fill: none; stroke: none; }
+.bs-yes .bs-icon { color: var(--success); }
+.bs-no .bs-icon { color: var(--danger); }
+.bs-info .bs-icon { color: var(--accent); }
+.bs-warn .bs-icon { color: var(--warning); }
+.bs-chip:has(input:checked) .cs-fill { fill: color-mix(in srgb, currentColor 22%, transparent); }
+.bs-chip.is-disabled .bs-icon { opacity: 0.6; }
+/* dark: a dark mark on the bright amber circle (white on #ff9f0a is 2:1) */
+:root[data-theme="dark"] .pl-compact-due-mark { color: #0b0d10; }
+.checkin-head { margin-bottom: 12px; }
+/* small phones (SE, mini, 320): with an icon in every answer two columns leave too little for "Ամբողջական" (broken mid-word); one column */
+@media (max-width: 379px) {
+  .brand-sheet-columns { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}
+.pl-compact-flag[hidden] { display: none; }

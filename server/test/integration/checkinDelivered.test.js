@@ -115,3 +115,29 @@ test("a retried check-in (same client_ref) does not deliver twice; picking nothi
   const { rows } = await pool.query("SELECT status FROM orders WHERE id = $1", [c]);
   assert.equal(rows[0].status, "confirmed", "ids without the Products delivered outcome do nothing");
 });
+
+// The check-in highlights "Products delivered" (owner, 2026-12-13; DELIVERY_DUE_SQL): an order to hand over is packed, or on today's route.
+test("GET /customers/:id says delivery_due when an order is packed or on today's delivery route", async () => {
+  const shop = await createCustomer({ created_by: rep.id, assigned_manager_id: rep.id });
+  const due = async () => (await apiRequest(`/api/customers/${shop.id}`, { cookie: repCookie })).data.delivery_due;
+  assert.equal(await due(), false);
+  const order = await newOrder(shop.id);
+  await pool.query("UPDATE orders SET status = 'confirmed' WHERE id = $1", [order]);
+  assert.equal(await due(), false, "confirmed, on no route: nothing to hand over yet");
+  const { rows: [route] } = await pool.query(
+    "INSERT INTO delivery_routes (driver_id, route_date, created_by) VALUES ($1, (now() AT TIME ZONE 'Asia/Yerevan')::date, $1) RETURNING id",
+    [director.id]
+  );
+  try {
+    await pool.query("INSERT INTO route_stops (route_id, order_id, sequence) VALUES ($1, $2, 1)", [route.id, order]);
+    assert.equal(await due(), true, "on today's route");
+    await pool.query("UPDATE delivery_routes SET route_date = route_date + 1 WHERE id = $1", [route.id]);
+    assert.equal(await due(), false, "on tomorrow's route only");
+    await setStatus(order, "packed_stock_out");
+    assert.equal(await due(), true, "packed: out of the warehouse");
+    await pool.query("UPDATE orders SET status = 'delivered' WHERE id = $1", [order]);
+    assert.equal(await due(), false, "already delivered");
+  } finally {
+    await pool.query("DELETE FROM delivery_routes WHERE id = $1", [route.id]);
+  }
+});

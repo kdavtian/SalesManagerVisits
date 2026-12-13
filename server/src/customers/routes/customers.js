@@ -7,7 +7,7 @@ import { customerIdsMatching } from "../customerSearch.js";
 import { customerAccess, reachableCustomersSql } from "../customerAccess.js";
 import { pool } from "../../db/pool.js";
 import { placeNewCustomer } from "../../field/autoRoutePlan.js";
-import { CHECKIN_ORDER_LINKS_SQL } from "../../field/checkinDelivery.js";
+import { CHECKIN_ORDER_LINKS_SQL, DELIVERY_DUE_SQL } from "../../field/checkinDelivery.js";
 import { yerevanToday, yerevanDateOf } from "../../utils/yerevanDate.js";
 import { shelfRecordedSql } from "../../field/shelfData.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
@@ -818,6 +818,8 @@ customersRouter.get("/:id", async (req, res) => {
        -- the shelf (owner, 2026-11-20): the last visit that recorded it, and the visits so far (field/shelfData.js)
        (SELECT max(ch.timestamp) FROM checkins ch WHERE ch.customer_id = c.id AND ${shelfRecordedSql("ch")}) AS shelf_last_at,
        (SELECT count(*)::int FROM checkins ch WHERE ch.customer_id = c.id) AS checkins_count,
+       -- an order to hand over at this visit (field/checkinDelivery.js): the check-in highlights "Products delivered"
+       ${DELIVERY_DUE_SQL} AS delivery_due,
        (SELECT COALESCE(SUM(ch.amount_collected_amd), 0)
           FROM checkins ch
           WHERE ch.customer_id = c.id

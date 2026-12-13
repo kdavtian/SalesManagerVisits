@@ -273,4 +273,9 @@ export const enField = {
     collect_choose_outcome: "Choose how it went",
     ci_points_title: "Vaghinak: what to say here",
     ci_points_note: "Suggestions from this week's sales strategy.",
+    ci_hint_debt_overdue: "Overdue debt",
+    ci_hint_delivery_due: "Order to deliver",
+    ci_hint_order_due: "Order due",
+    ci_hint_order_late: "Order is late",
+    ci_loc_away: "{d} away",
 };
