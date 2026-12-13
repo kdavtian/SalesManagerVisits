@@ -492,6 +492,7 @@ export const hySettings = {
     pla_why_transmission_several: "անվանման մեջ մի քանի տեսակ կա",
     pla_why_no_catalogue_line: "այս մածուցիկության համար գիծ չկա",
     pla_why_no_size: "մեկ հատի լիտրը չկա",
+    pla_why_line_deleted: "դրա գիծը ջնջվել է",
     pla_why_ev_unclear: "էլեկտրական մեքենայի ո՞ր հեղուկը",
     pla_why_family_other: "այլ ապրանք",
     pla_why_no_rule: "կանոն չկա",

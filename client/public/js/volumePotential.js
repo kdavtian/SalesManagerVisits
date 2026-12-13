@@ -363,6 +363,8 @@ export async function openVolumePotentialSheet(customer, { data = null, onSaved 
       if (r.mode === "pct") {
         r.amount = litresFromShare(r.pct, total);
         if (document.activeElement !== el.querySelector(".vp-amount")) el.querySelector(".vp-amount").value = shown(r.amount);
+        // a full redraw draws an empty % box: put the typed % back (the litres follow it)
+        if (full || document.activeElement !== el.querySelector(".vp-pct")) el.querySelector(".vp-pct").value = shown(r.pct);
       } else if (document.activeElement !== el.querySelector(".vp-pct")) el.querySelector(".vp-pct").value = shown(shareOfTotal(r.amount, total));
     }
     const sum = rows.reduce((s, r) => s + (unitOf(r.line_id) === "kg" ? 0 : Number(r.amount) || 0), 0);

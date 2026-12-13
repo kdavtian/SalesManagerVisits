@@ -113,7 +113,15 @@ async function readSkuMappings(db) {
   const idOf = new Map(lines.map((l) => [l.code, live(l.id)]));
   const codeOf = new Map(lines.map((l) => [l.id, l.code]));
   const kgIds = new Set(lines.filter((l) => l.unit === "kg").map((l) => l.id));
-  const manual = new Map(decided.map((d) => [d.sku_key, d.line_id ? { ...d, line_id: live(d.line_id) } : d]));
+  // a manual placement whose line was deleted with nothing to follow stays a decision ("line deleted"): its sales count nowhere until
+  // management places it again; it never falls back to the automatic rules (that would move sales without anyone choosing)
+  const manual = new Map(
+    decided.map((d) => {
+      if (!d.line_id) return [d.sku_key, d];
+      const to = live(d.line_id);
+      return [d.sku_key, to == null ? { ...d, line_id: null, line_deleted: true } : { ...d, line_id: to }];
+    })
+  );
   return skus.map((s) => withUnit(s, manual.get(s.sku_key)));
   function withUnit(s, m) {
     const r = place(s, m);
@@ -123,6 +131,7 @@ async function readSkuMappings(db) {
     const size = m?.litres_per_unit ?? sizeOf(s.size_txt) ?? (s.p_size > 0 ? s.p_size : null);
     const base = { sku_key: s.sku_key, name: s.name, brand: s.brand, family: s.family, size, qty_12m: s.qty_12m, last_sale: s.last_sale, litres_per_unit: size, manual_litres: m?.litres_per_unit ?? null };
     if (m?.not_a_line) return { ...base, line_id: null, line_code: null, status: "not_a_line", reason: "manual" };
+    if (m?.line_deleted) return { ...base, line_id: null, line_code: null, status: "unmapped", reason: "line_deleted" };
     if (m?.line_id) return size ? { ...base, line_id: m.line_id, line_code: codeOf.get(m.line_id), status: "manual", reason: "manual" } : { ...base, line_id: m.line_id, line_code: codeOf.get(m.line_id), status: "unmapped", reason: "no_size" };
     const auto = autoLineCode(s);
     if (auto.reason === "family_not_a_line") return { ...base, line_id: null, line_code: null, status: "not_a_line", reason: auto.reason };

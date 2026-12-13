@@ -162,7 +162,7 @@ function openRetireSheet(line, lines, { remove, onDone }) {
 
 // Products sold in the last 12 months that the rules could not place on a line (phase 2): management picks the line, "not a potential line",
 // or the litres of one unit. "Show all" lists the placed ones too, to correct one.
-const REASONS = ["car_or_truck_unclear", "transmission_unclear", "transmission_several", "no_catalogue_line", "no_size", "ev_unclear", "family_other", "no_rule"];
+const REASONS = ["car_or_truck_unclear", "transmission_unclear", "transmission_several", "no_catalogue_line", "no_size", "ev_unclear", "family_other", "no_rule", "line_deleted"];
 async function renderSkus(box, lines, all) {
   box.innerHTML = `<p class="loading-state" role="status">${escapeHtml(t("loading"))}</p>`;
   let data;

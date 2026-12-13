@@ -492,6 +492,7 @@ export const enSettings = {
     pla_why_transmission_several: "several fluid types in the name",
     pla_why_no_catalogue_line: "no line for this grade",
     pla_why_no_size: "litres of one unit missing",
+    pla_why_line_deleted: "its line was deleted",
     pla_why_ev_unclear: "which EV fluid?",
     pla_why_family_other: "other product",
     pla_why_no_rule: "no rule",

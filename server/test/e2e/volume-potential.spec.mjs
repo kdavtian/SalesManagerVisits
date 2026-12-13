@@ -33,6 +33,14 @@ test("a rep fills the volume potential, then edits it offline and it syncs @smok
   const row = form.locator(".vp-trow").first();
   await row.locator(".vp-pct").fill("50");
   await expect(row.locator(".vp-amount")).toHaveValue("260");
+  // adding and removing another row redraws the list: the typed 50 % stays in its box (Codex, #781)
+  await form.locator(".vp-type-add").selectOption({ index: 1 });
+  await expect(form.locator(".vp-trow")).toHaveCount(2);
+  await expect(row.locator(".vp-pct")).toHaveValue("50");
+  await form.locator(".vp-trow").nth(1).locator("[data-rm]").click();
+  await expect(form.locator(".vp-trow")).toHaveCount(1);
+  await expect(row.locator(".vp-pct")).toHaveValue("50");
+  await expect(row.locator(".vp-amount")).toHaveValue("260");
   await page.screenshot({ path: test.info().outputPath("vp-sheet-hy.png"), fullPage: true });
   await form.locator('button[type="submit"]').click();
   await expect(form).toHaveCount(0, { timeout: 10000 });

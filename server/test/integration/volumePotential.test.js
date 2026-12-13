@@ -462,3 +462,25 @@ test("review: following merges ends on a live line; deleted with nothing to foll
   ]);
   assert.deepEqual([...m.entries()], [[1, 1], [2, 1], [3, 1], [4, DROP], [5, DROP], [6, DROP], [7, DROP]]);
 });
+
+test("Codex: a product placed by hand on a line deleted with nothing to move to counts nowhere; the automatic rules never re-place it", async () => {
+  const x = (await apiRequest("/api/volume-potential/lines", { method: "POST", cookie: cookies.director, body: { name_en: `Custom 5W-30 ${Date.now()}`, name_hy: "Հատուկ 5W-30", unit: "L", sort_order: 999 } })).data;
+  const skuKey = `test-sku-del-${x.id}`;
+  // a 5W-30 car oil: the automatic rules would put it on the standard 5W-30 line
+  await pool.query("INSERT INTO volume_potential_sku_map (sku_key, line_id, litres_per_unit) VALUES ($1, $2, 4)", [skuKey, x.id]);
+  await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, product_id, brand, product_name, size_l, qty) VALUES ('test-del', $1, CURRENT_DATE, $1, 'Castrol', 'Castrol Edge 5W-30 4L', '4', 1)", [skuKey]);
+  const placed = async () => {
+    clearSkuMappings();
+    return (await skuMappings()).find((m) => m.sku_key === skuKey);
+  };
+  try {
+    assert.deepEqual([(await placed()).line_id, (await placed()).status], [x.id, "manual"]);
+    assert.equal((await apiRequest(`/api/volume-potential/lines/${x.id}/retire`, { method: "POST", cookie: cookies.director, body: { remove: true } })).status, 200);
+    const m = await placed();
+    assert.deepEqual([m.line_id, m.status, m.reason], [null, "unmapped", "line_deleted"]);
+  } finally {
+    await pool.query("DELETE FROM volume_potential_sku_map WHERE sku_key = $1", [skuKey]);
+    await pool.query("DELETE FROM erp_order_lines WHERE order_id = $1", [skuKey]);
+    await pool.query("DELETE FROM volume_potential_lines WHERE id = $1", [x.id]);
+  }
+});
