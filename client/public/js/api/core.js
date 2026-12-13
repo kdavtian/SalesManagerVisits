@@ -151,12 +151,24 @@ function keepOfflineCopy(path, body) {
   }
   import("../listCache.js").then((m) => m.saveOfflineCopy(path, copy)).catch(() => {});
 }
-async function offlineCopy(path) {
+// The reads now showing a "server busy" saved copy: the note goes when each of them has been read live again, or the user leaves the screen
+// (an unrelated read that succeeds, e.g. the badge poll every minute, must not take it away while old data is still on screen).
+const serverCopyPaths = new Set();
+function serverCopiesGone() {
+  window.dispatchEvent(new Event("fv:server-back"));
+}
+window.addEventListener("hashchange", () => {
+  if (!serverCopyPaths.size) return;
+  serverCopyPaths.clear();
+  serverCopiesGone();
+});
+// why: "offline" (no answer at all) or "server" (the server answered that it cannot reach its database, db_unavailable): the banner words differ
+async function offlineCopy(path, why = "offline") {
   if (NO_OFFLINE_COPY.test(path)) return undefined;
   try {
     const stored = await (await import("../listCache.js")).readOfflineCopy(path);
     if (!stored) return undefined;
-    window.dispatchEvent(new CustomEvent("fv:offline-copy", { detail: { at: stored.at } }));
+    window.dispatchEvent(new CustomEvent("fv:offline-copy", { detail: { at: stored.at, why } }));
     return stored.body;
   } catch {
     return undefined;
@@ -237,8 +249,20 @@ export async function doRequest(path, options) {
     if (queueable) clearTimeout(timer);
   }
   if (method === "GET" && res.ok && isJson) keepOfflineCopy(path, body);
+  // a read that showed a "server busy" copy is live again: once none is left the note goes (no "online" event clears it, the phone's
+  // internet never dropped)
+  if (method === "GET" && res.ok && serverCopyPaths.delete(path) && !serverCopyPaths.size) serverCopiesGone();
 
   if (!res.ok) {
+    // The server is up but cannot reach its database (server/src/db/dbOutage.js; owner, 2026-12-13): a read shows its last saved copy,
+    // as with no signal, under a "server busy" banner; a save stays in the offline queue (503 is a no-signal status, isNoSignal above).
+    if (res.status === 503 && body?.code === "db_unavailable" && method === "GET" && !options.signal) {
+      const copy = await offlineCopy(path, "server");
+      if (copy !== undefined) {
+        serverCopyPaths.add(path);
+        return copy;
+      }
+    }
     if (res.status === 423 && body?.locked) {
       // Emergency Disconnect just engaged (or was already on) -- take the
       // whole tab over immediately rather than letting whichever view
@@ -266,6 +290,8 @@ export async function doRequest(path, options) {
         ? t("order_short_stock_error").replace("{items}", body.products.map((p) => `${p.name} (${t("order_short_stock_item").replace("{wanted}", p.wanted).replace("{left}", p.available)})`).join(", "))
         : body?.code === "customer_closed"
         ? t("customer_closed_error")
+        : body?.code === "db_unavailable"
+        ? t("server_busy_error")
         : res.status === 403 && (body?.message || body?.error) === "Not allowed"
           ? t("not_available_for_role")
           : body?.message || body?.error;

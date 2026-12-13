@@ -85,6 +85,7 @@ import { badgesRouter } from "./system/routes/badges.js";
 import { calculatorLockRouter } from "./system/routes/calculatorLock.js";
 import { lockdownRouter } from "./system/routes/lockdown.js";
 import { lockdownGate } from "./middleware/lockdown.js";
+import { dbOutageGate, isDbUnavailable, noteDbFailure, sendDbUnavailable } from "./db/dbOutage.js";
 import { requestTiming } from "./middleware/requestTiming.js";
 import { requireCsrf } from "./middleware/csrf.js";
 import { clientErrorsRouter } from "./system/routes/clientErrors.js";
@@ -213,6 +214,8 @@ app.get("/api/ready", async (req, res) => {
   }
 });
 
+// the database unreachable a moment ago: answer 503 at once instead of every request waiting for it (db/dbOutage.js; owner, 2026-12-13)
+app.use(dbOutageGate);
 app.use(cookieParser());
 app.use(lockdownGate);
 app.use(requestTiming);
@@ -502,6 +505,11 @@ async function startPage(req, res) {
 }
 
 app.use((err, req, res, next) => {
+  // no connection to the database (not a wrong query): 503 "server busy", which the phone treats as no signal (a save stays queued)
+  if (isDbUnavailable(err) && !res.headersSent) {
+    noteDbFailure(err);
+    return sendDbUnavailable(res);
+  }
   console.error(err);
   const status = typeof err.status === "number" && err.status >= 400 && err.status < 500 ? err.status : 500;
   const message = status === 500 ? "Internal server error" : err.message || "Bad request";

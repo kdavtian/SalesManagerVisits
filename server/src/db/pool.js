@@ -18,15 +18,16 @@ const ms = (name, fallback) => {
 //   - web: what a phone or desktop request runs. A query over 30 s is cancelled, a transaction left open and idle over 60 s is closed.
 //   - long: background jobs, the Excel sync, startup work, scripts and migrations. They legitimately run longer, so they get 15 min per
 //     query (migrations lift it entirely, db/migrate.js) and 10 min idle in a transaction.
-// Every value can be changed in the server's .env without a code change. Waiting for a free connection is capped (10 s web, 60 s long:
-// ~20 jobs start together at the top of an hour), so a full pool answers with an error instead of hanging forever. Each group has its own
+// Every value can be changed in the server's .env without a code change. Waiting for a free connection is capped (5 s web, 60 s long:
+// ~20 jobs start together at the top of an hour), so a full pool answers with an error instead of hanging forever. Web was 10 s until
+// 2026-12-13: three such waits in one request passed the phone's 30 s limit when the database was unreachable (db/dbOutage.js). Each group has its own
 // 10 connections, so jobs and the Excel sync never take the phones' connections.
 export const DB_LIMITS = Object.freeze({
   webStatementMs: ms("DB_STATEMENT_TIMEOUT_MS", 30_000),
   webIdleInTxMs: ms("DB_IDLE_IN_TX_TIMEOUT_MS", 60_000),
   longStatementMs: ms("DB_LONG_STATEMENT_TIMEOUT_MS", 15 * 60_000),
   longIdleInTxMs: ms("DB_LONG_IDLE_IN_TX_TIMEOUT_MS", 10 * 60_000),
-  connectMs: ms("DB_CONNECT_TIMEOUT_MS", 10_000),
+  connectMs: ms("DB_CONNECT_TIMEOUT_MS", 5_000),
   longConnectMs: ms("DB_LONG_CONNECT_TIMEOUT_MS", 60_000),
 });
 

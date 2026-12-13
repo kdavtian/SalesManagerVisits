@@ -7,16 +7,22 @@ export const syncBanner = document.getElementById("sync-banner");
 
 // A screen is showing a saved copy because the internet dropped (api/core.js, "fv:offline-copy"; owner, 2026-11-07): the banner says so
 // and how old the copy is, until the connection is back (or for a few minutes after the last such copy).
-let offlineCopy = null; // { at: oldest copy shown, until }
+let offlineCopy = null; // { at: oldest copy shown, until, why: "offline" | "server" (the server cannot reach its database, 2026-12-13) }
 const OFFLINE_NOTE_MS = 3 * 60 * 1000;
 window.addEventListener("fv:offline-copy", (e) => {
   const at = Number(e.detail?.at) || Date.now();
-  offlineCopy = { at: offlineCopy && offlineCopy.until > Date.now() ? Math.min(offlineCopy.at, at) : at, until: Date.now() + OFFLINE_NOTE_MS };
+  const showing = offlineCopy && offlineCopy.until > Date.now();
+  offlineCopy = { at: showing ? Math.min(offlineCopy.at, at) : at, until: Date.now() + OFFLINE_NOTE_MS, why: e.detail?.why === "server" ? "server" : "offline" };
   renderSyncBanner();
   setTimeout(renderSyncBanner, OFFLINE_NOTE_MS + 100);
 });
 window.addEventListener("online", () => {
   offlineCopy = null;
+});
+window.addEventListener("fv:server-back", () => {
+  if (offlineCopy?.why !== "server") return;
+  offlineCopy = null;
+  renderSyncBanner();
 });
 const hhmm = (ms) => {
   const d = new Date(ms);
@@ -34,7 +40,7 @@ export function renderSyncBanner() {
     syncBanner.removeAttribute("tabindex");
     syncBanner.setAttribute("role", "status");
     syncBanner.classList.remove("sync-banner-link");
-    syncBanner.textContent = t("offline_copy_banner").replace("{time}", hhmm(offlineCopy.at));
+    syncBanner.textContent = t(offlineCopy.why === "server" ? "server_busy_copy_banner" : "offline_copy_banner").replace("{time}", hhmm(offlineCopy.at));
     return;
   }
   if (!pending) {

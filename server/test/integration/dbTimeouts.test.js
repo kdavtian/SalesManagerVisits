@@ -14,11 +14,11 @@ test.after(async () => {
   await endPools();
 });
 
-test("defaults (a blank setting keeps the default): 30 s per web query, 60 s idle in a transaction, 10 s to get a connection, 15 min for long work", () => {
+test("defaults (a blank setting keeps the default): 30 s per web query, 60 s idle in a transaction, 5 s to get a connection, 15 min for long work", () => {
   // this file overrides the web limit; the others are the shipped defaults
   assert.equal(DB_LIMITS.webStatementMs, 300);
   assert.equal(DB_LIMITS.webIdleInTxMs, 60_000);
-  assert.equal(DB_LIMITS.connectMs, 10_000);
+  assert.equal(DB_LIMITS.connectMs, 5_000);
   assert.equal(DB_LIMITS.longStatementMs, 15 * 60_000);
 });
 
