@@ -294,6 +294,8 @@ export async function doRequest(path, options) {
         ? t("server_busy_error")
         : body?.code === "excel_switch_off"
         ? t("excel_switch_off_error")
+        : body?.code === "cost_model_changed"
+        ? t("cost_model_changed_error")
         : body?.code === "excel_locked" && Array.isArray(body.fields)
         ? // a change of a field the Excel sync is in charge of (server: erp/excelSwitches.js): which fields, in the person's language
           t("excel_locked_error").replace("{fields}", body.fields.map((f) => t(`exl_f_${f}`)).join(", "))

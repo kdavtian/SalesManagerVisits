@@ -19,6 +19,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createCustomer, createUser, apiRequest, apiFormRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
+import { invalidateCostModelCache } from "../../src/products/costModelStore.js";
 
 // POST /api/erp-sync unconditionally TRUNCATEs erp_customer_data on every
 // successful call (see erpSync.js's "whole table replaced on every sync"
@@ -422,11 +423,23 @@ test("POST /api/erp-sync/daily-report and /reports: two calls in quick successio
 });
 
 // Landing cost calculated by the app from the pack data (owner, 2026-10-19) and Retail price from Excel.
+// The landing settings as they were before a test: the switch, the company cost model (products/costModelStore.js, where the USD rate and
+// the landing rates live since migration 253) with its history rows of this test removed, and the two older keys it mirrors.
+async function restoreCostSettings(saved) {
+  await pool.query(
+    "UPDATE app_settings SET landing_calc_enabled = $1, landing_usd_rate = $2, landing_cost_rates = $3::jsonb, cost_model = $4::jsonb, cost_model_version = $5 WHERE id = 1",
+    [saved.landing_calc_enabled, saved.landing_usd_rate, JSON.stringify(saved.landing_cost_rates), JSON.stringify(saved.cost_model), saved.cost_model_version]
+  );
+  await pool.query("DELETE FROM cost_model_log WHERE version > $1", [saved.cost_model_version]);
+  invalidateCostModelCache();
+}
+
 // Settings are restored afterwards: this suite also runs against the production database on deploy.
 test("POST /api/erp-sync: landing cost is calculated from the pack USD price; no pack data or an outlier keeps the workbook's value", async () => {
   const stamp = Date.now();
   const ids = { ok: `ITEST-LC-OK-${stamp}`, none: `ITEST-LC-NONE-${stamp}`, bad: `ITEST-LC-BAD-${stamp}` };
-  const saved = (await pool.query("SELECT landing_calc_enabled, landing_usd_rate FROM app_settings WHERE id = 1")).rows[0];
+  // (the USD rate is part of the company cost model since migration 253: the model is put back with it)
+  const saved = (await pool.query("SELECT landing_calc_enabled, landing_usd_rate, landing_cost_rates, cost_model, cost_model_version FROM app_settings WHERE id = 1")).rows[0];
   const admin = await createUser("admin");
   const cookie = await loginAs(admin.email);
   const send = (products) => syncRequest({ customers: [], products }, { "X-Sync-Key": SYNC_KEY, ...BYPASS });
@@ -477,7 +490,7 @@ test("POST /api/erp-sync: landing cost is calculated from the pack USD price; no
     assert.equal(bounds.status, 400);
   } finally {
     await pool.query("DELETE FROM products WHERE erp_product_id = ANY($1)", [Object.values(ids)]);
-    await pool.query("UPDATE app_settings SET landing_calc_enabled = $1, landing_usd_rate = $2 WHERE id = 1", [saved.landing_calc_enabled, saved.landing_usd_rate]);
+    await restoreCostSettings(saved);
   }
 });
 
@@ -485,7 +498,7 @@ test("POST /api/erp-sync: landing cost is calculated from the pack USD price; no
 // Settings are restored afterwards: this suite also runs against the production database on deploy.
 test("PATCH /api/settings landing_rates: freight, customs and excise recalculate every landing cost; bad values are refused; null resets", async () => {
   const erpId = `ITEST-LR-${Date.now()}`;
-  const saved = (await pool.query("SELECT landing_calc_enabled, landing_usd_rate, landing_cost_rates FROM app_settings WHERE id = 1")).rows[0];
+  const saved = (await pool.query("SELECT landing_calc_enabled, landing_usd_rate, landing_cost_rates, cost_model, cost_model_version FROM app_settings WHERE id = 1")).rows[0];
   const admin = await createUser("admin");
   const cookie = await loginAs(admin.email);
   const patch = (landing_rates) => apiRequest("/api/settings", { method: "PATCH", cookie, body: { landing_rates } });
@@ -531,7 +544,7 @@ test("PATCH /api/settings landing_rates: freight, customs and excise recalculate
     assert.ok(Math.abs((await landing()) - base) < 0.01);
   } finally {
     await pool.query("DELETE FROM products WHERE erp_product_id = $1", [erpId]);
-    await pool.query("UPDATE app_settings SET landing_calc_enabled = $1, landing_usd_rate = $2, landing_cost_rates = $3 WHERE id = 1", [saved.landing_calc_enabled, saved.landing_usd_rate, saved.landing_cost_rates]);
+    await restoreCostSettings(saved);
   }
 });
 

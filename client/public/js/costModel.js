@@ -1,5 +1,7 @@
 // The cost model of the Castrol workbook (Products sheet, 2.1.0) as pure functions, shared by the Products-page
 // calculator (costCalculator.js) and the server (discountPolicy.js: discount approvals) so both always agree.
+// Since plan step B1 (1.674.0) the RATES are one company setting kept by the server (costModelStore.js): the built-in values,
+// the allowed range of each value (COST_MODEL_FIELDS) and how a stored model is read (normalizeCostModel) are defined here once.
 // Version 2 (owner, 2026-10-17): per-brand freight (real) and legal transport, commissions by sales channel, the old
 // "790 AMD per litre" replaced by cost items measured from the cash ledger, and an optional VAT-payer method.
 //
@@ -243,35 +245,158 @@ export function litersOfUnit(unit) {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-// Saved calculator rates (per phone) -> a complete, current rates object. Anything saved by the first calculator (before the
-// per-brand freight, commissions and cost items existed) is dropped except the plain numbers that kept their meaning.
-// appRates = the freight / customs / excise ... values set in App configuration (settings.landing_rates): they replace the built-in
-// ones as the starting point, and a phone's own saved value still wins.
-export function mergeSavedRates(saved, appRates = null) {
-  const base = { ...COST_RATES_DEFAULT, items: DEFAULT_COST_ITEMS.map((i) => ({ ...i })) };
-  if (appRates && typeof appRates === "object") {
-    for (const k of Object.keys(COST_RATES_DEFAULT)) {
-      if (k === "items" || k === "vatMode" || k === "rate") continue; // the USD rate stays the calculator's own (hand-edited per phone)
-      if (appRates[k] !== undefined && appRates[k] !== null && Number.isFinite(Number(appRates[k]))) base[k] = Number(appRates[k]);
-    }
+// ---- The company cost model (docs/data-simplification-plan.md step B1, owner 2026-12-17) ------------------------------------------------
+// The rates above are ONE company setting, kept on the server (app_settings.cost_model, server/src/products/costModelStore.js) and read
+// by every screen and every server check. COST_RATES_DEFAULT + DEFAULT_COST_ITEMS are only the built-in values a rate has until somebody
+// changes it. A phone may try other numbers in the calculator ("what if"), but never saves them.
+
+// The range each number may take: the server refuses anything outside (a typo such as 5000 instead of 5 % must not silently wreck every
+// product's cost) and the calculator's fields carry the same limits.
+export const COST_MODEL_FIELDS = Object.freeze({
+  rate: [100, 1000], // USD -> AMD
+  tRealCastrol: [0, 5], // freight actually paid, USD per kg
+  tRealRoyal: [0, 5],
+  tRealLotos: [0, 5], // Lotos and Orlen come from the same factory
+  tRealOther: [0, 5],
+  tLegalCastrol: [0, 5], // freight declared on the customs invoice, USD per kg (part of the customs value)
+  tLegalRoyal: [0, 5],
+  tLegalLotos: [0, 5],
+  tLegalOther: [0, 5],
+  customs: [0, 50], // customs duty, % of the customs value
+  eco: [0, 50], // ecology fee, % of the customs value
+  excise: [0, 10000], // AMD per kg netto
+  vat: [0, 50], // import VAT and the VAT inside a selling price, %
+  handling: [0, 5], // clearance, USD per litre
+  otherUsd: [0, 100], // other costs, USD per item
+  commDirector: [0, 50], // % of the selling price
+  commRep: [0, 50],
+  vatTax: [0, 100], // workbook method: % of the margin
+  ptax: [0, 100], // profit tax, %
+  vatShare: [0, 1], // share of the landing cost that is import VAT
+});
+// The rates that decide a product's landing cost, together with the USD rate (the others only enter the net cost).
+export const LANDING_RATE_KEYS = Object.freeze([
+  "tRealCastrol", "tRealRoyal", "tRealLotos", "tRealOther", "tLegalCastrol", "tLegalRoyal", "tLegalLotos", "tLegalOther",
+  "customs", "eco", "excise", "vat", "handling", "otherUsd",
+]);
+export const VAT_MODES = Object.freeze(["payer", "workbook"]);
+export const COST_ITEM_KINDS = Object.freeze(["pct", "liter", "pack"]);
+// the largest value of an overhead item, by its unit: % of the price, AMD per litre, AMD per pack
+export const COST_ITEM_MAX = Object.freeze({ pct: 100, liter: 100000, pack: 10000000 });
+export const COST_ITEMS_MAX_COUNT = 40;
+export const COST_ITEM_LABEL_MAX = 60;
+
+const round6 = (n) => Math.round(n * 1e6) / 1e6;
+const sameNumber = (a, b) => round6(Number(a)) === round6(Number(b));
+
+/** The built-in model: every rate and the nine measured overhead items (a fresh copy each time). */
+export function defaultCostModel() {
+  return { ...COST_RATES_DEFAULT, items: DEFAULT_COST_ITEMS.map((i) => ({ ...i })) };
+}
+
+// The overhead items of a stored / typed list as the model keeps them: the built-in ones always, in their own order (value and on/off
+// taken from the list), then the company's own items. Anything malformed is left out.
+function normalItems(list) {
+  if (!Array.isArray(list)) return DEFAULT_COST_ITEMS.map((i) => ({ ...i }));
+  const byId = new Map(list.filter((i) => i && typeof i === "object" && i.id != null).map((i) => [String(i.id), i]));
+  const out = DEFAULT_COST_ITEMS.map((d) => {
+    const s = byId.get(d.id);
+    return s ? { ...d, value: Number.isFinite(Number(s.value)) ? Number(s.value) : d.value, on: s.on !== false } : { ...d };
+  });
+  const builtIn = new Set(DEFAULT_COST_ITEMS.map((d) => d.id));
+  for (const s of list) {
+    if (!s || typeof s !== "object" || s.id == null || builtIn.has(String(s.id))) continue;
+    if (!s.label || !COST_ITEM_KINDS.includes(s.kind)) continue;
+    out.push({ id: String(s.id), label: String(s.label).slice(0, COST_ITEM_LABEL_MAX), kind: s.kind, value: num(s.value), on: s.on !== false, custom: true });
   }
-  if (!saved || typeof saved !== "object") return base;
-  for (const k of Object.keys(COST_RATES_DEFAULT)) {
-    if (k === "items" || k === "vatMode") continue;
-    if (Number.isFinite(Number(saved[k]))) base[k] = Number(saved[k]);
+  return out;
+}
+
+/** Stored values (only what differs from the built-in ones, or a whole model) -> the complete model every formula takes. */
+export function normalizeCostModel(stored) {
+  const base = defaultCostModel();
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return base;
+  for (const key of Object.keys(COST_MODEL_FIELDS)) {
+    const v = stored[key];
+    if (v !== null && v !== undefined && v !== "" && typeof v !== "boolean" && Number.isFinite(Number(v))) base[key] = Number(v);
   }
-  if (saved.vatMode === "payer" || saved.vatMode === "workbook") base.vatMode = saved.vatMode;
-  if (Array.isArray(saved.items)) {
-    const byId = new Map(saved.items.filter((i) => i && i.id).map((i) => [i.id, i]));
-    base.items = DEFAULT_COST_ITEMS.map((d) => {
-      const s = byId.get(d.id);
-      return s ? { ...d, value: Number.isFinite(Number(s.value)) ? Number(s.value) : d.value, on: s.on !== false } : { ...d };
-    });
-    for (const s of saved.items) {
-      if (s && s.custom && s.id && s.label && ["pct", "liter", "pack"].includes(s.kind)) {
-        base.items.push({ id: String(s.id), label: String(s.label).slice(0, 60), kind: s.kind, value: num(s.value), on: s.on !== false, custom: true });
-      }
-    }
-  }
+  if (VAT_MODES.includes(stored.vatMode)) base.vatMode = stored.vatMode;
+  if (Array.isArray(stored.items)) base.items = normalItems(stored.items);
   return base;
+}
+
+const itemOf = (i) => (i ? { id: i.id, ...(i.custom ? { label: i.label, custom: true } : { labelKey: i.labelKey }), kind: i.kind, value: i.value, on: i.on !== false } : null);
+const sameItem = (a, b) => a.kind === b.kind && sameNumber(a.value, b.value) && (a.on !== false) === (b.on !== false) && (a.label ?? "") === (b.label ?? "");
+
+/**
+ * What differs between two complete models: [{ key, old, new }]. A rate is keyed by its name, the method by "vatMode", an overhead item by
+ * "items.<id>" (old or new is null for an item added or removed). The history, the "trial values" bar and the save confirmation all read it.
+ */
+export function costModelChanges(before, after) {
+  const a = normalizeCostModel(before);
+  const b = normalizeCostModel(after);
+  const out = [];
+  for (const key of Object.keys(COST_MODEL_FIELDS)) if (!sameNumber(a[key], b[key])) out.push({ key, old: a[key], new: b[key] });
+  if (a.vatMode !== b.vatMode) out.push({ key: "vatMode", old: a.vatMode, new: b.vatMode });
+  const aItems = new Map(a.items.map((i) => [i.id, i]));
+  const bItems = new Map(b.items.map((i) => [i.id, i]));
+  for (const id of new Set([...aItems.keys(), ...bItems.keys()])) {
+    const x = aItems.get(id);
+    const y = bItems.get(id);
+    if (x && y && sameItem(x, y)) continue;
+    out.push({ key: `items.${id}`, old: itemOf(x), new: itemOf(y) });
+  }
+  return out;
+}
+
+/** The part of `trial` that differs from `company`, as the patch PUT /api/settings/cost-model takes (the whole item list when an item changed). */
+export function costModelPatch(company, trial) {
+  const patch = {};
+  let items = false;
+  for (const c of costModelChanges(company, trial)) {
+    if (c.key.startsWith("items.")) items = true;
+    else patch[c.key] = c.new;
+  }
+  if (items) patch.items = normalizeCostModel(trial).items.map((i) => ({ id: i.id, ...(i.custom ? { label: i.label } : {}), kind: i.kind, value: i.value, on: i.on !== false }));
+  return patch;
+}
+
+// ----- trial ("what if") values: the SET OF VALUES a person changed, never a snapshot of the whole model ------------------------------
+// trial = { key: value } with the keys of costModelChanges: a rate's name, "vatMode", or "items.<id>" (the item, or null = removed).
+// The rates a screen computes with are always the CURRENT company values + these keys, so when the company values are read again
+// (somebody else saved, or the first answer arrives after a number was typed) only the person's own changes are carried over, and a
+// save sends only them: it can never put back a value somebody else changed or reset the company to the built-in values.
+
+/** The company values with the trial keys applied: the complete model the formulas take. */
+export function applyTrial(company, trial) {
+  const model = normalizeCostModel(company);
+  if (!trial) return model;
+  let items = model.items;
+  for (const key of Object.keys(trial)) {
+    const value = trial[key];
+    if (key === "vatMode") {
+      if (VAT_MODES.includes(value)) model.vatMode = value;
+    } else if (key.startsWith("items.")) {
+      const id = key.slice(6);
+      const rest = items.filter((i) => i.id !== id);
+      if (value === null) items = rest;
+      else if (rest.length === items.length) items = [...items, { ...value, id }];
+      else items = items.map((i) => (i.id === id ? { ...i, ...value, id } : i));
+    } else if (Object.hasOwn(COST_MODEL_FIELDS, key) && Number.isFinite(Number(value))) model[key] = Number(value);
+  }
+  model.items = normalItems(items);
+  return model;
+}
+
+/** The trial after the person edited the rates on screen (`edited` = the complete model as it now shows): what they just changed is added, and a key that equals the company value again is dropped. */
+export function trialAfterEdit(company, trial, edited) {
+  const next = { ...(trial ?? {}) };
+  for (const c of costModelChanges(applyTrial(company, trial), edited)) next[c.key] = c.new;
+  return pruneTrial(company, next);
+}
+
+/** The trial without the keys that no longer differ from the company values (after the company values were read again). */
+export function pruneTrial(company, trial) {
+  const differs = new Set(costModelChanges(company, applyTrial(company, trial)).map((c) => c.key));
+  return Object.fromEntries(Object.entries(trial ?? {}).filter(([key]) => differs.has(key)));
 }

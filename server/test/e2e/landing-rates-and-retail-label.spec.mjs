@@ -1,47 +1,10 @@
 import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 
-// Owner, 2026-10-20: (1) the freight / customs / excise ... rates of the landing-cost model are editable in App configuration
-// (Settings -> Admin Workspace); (2) the long Armenian "Մանրածախ" label on product cards is shortened on phones and tablets
-// and kept in full on a computer.
+// Owner, 2026-10-20: (1) the freight / customs / excise ... rates of the landing-cost model are editable in Settings; since 1.674.0
+// they are part of the company cost model (Settings > Finance > Cost model), whose editor, save, refusal of a wrong value and return
+// to the built-in value are tested in cost-model.spec.mjs; (2) the long Armenian "Մանրածախ" label on product cards is shortened on
+// phones and tablets and kept in full on a computer.
 test.describe("Landing-cost rates and the retail label", () => {
-  test("an admin changes a rate in App configuration, it is saved, and 'Reset all' puts the built-in values back", async ({ page, fixtures }) => {
-    const saved = (await pool.query("SELECT landing_cost_rates FROM app_settings WHERE id = 1")).rows[0]?.landing_cost_rates ?? {};
-    try {
-      await pool.query("UPDATE app_settings SET landing_cost_rates = '{}'::jsonb WHERE id = 1");
-      const admin = await fixtures.createUser("admin");
-      await loginViaUi(page, admin.email);
-      await page.goto("/#/settings?section=a-finance");
-      const details = page.locator("#landing-rates-details");
-      await details.locator("summary").click();
-      const customs = details.locator('input[name="customs"]');
-      await expect(customs).toBeVisible();
-      await expect(customs).toHaveValue(""); // untouched: empty, the built-in value is only the placeholder
-      await expect(customs).toHaveAttribute("placeholder", "5");
-
-      await customs.fill("10");
-      await details.locator('button[type="submit"]').click();
-      await expect(page.locator("#landing-rates-success")).toBeVisible();
-      await expect.poll(async () => (await pool.query("SELECT landing_cost_rates FROM app_settings WHERE id = 1")).rows[0].landing_cost_rates).toEqual({ customs: 10 });
-
-      // survives a reload
-      await page.reload();
-      await page.locator("#landing-rates-details summary").click();
-      await expect(page.locator('#landing-rates-details input[name="customs"]')).toHaveValue("10");
-
-      // a wrong value is refused by the server and nothing is saved
-      page.once("dialog", (d) => d.accept());
-      await page.locator('#landing-rates-details input[name="customs"]').fill("500");
-      await page.locator('#landing-rates-details button[type="submit"]').click();
-      await expect.poll(async () => (await pool.query("SELECT landing_cost_rates FROM app_settings WHERE id = 1")).rows[0].landing_cost_rates).toEqual({ customs: 10 });
-
-      await page.locator("#landing-rates-reset").click();
-      await expect.poll(async () => (await pool.query("SELECT landing_cost_rates FROM app_settings WHERE id = 1")).rows[0].landing_cost_rates).toEqual({});
-      await expect(page.locator('#landing-rates-details input[name="customs"]')).toHaveValue("");
-    } finally {
-      await pool.query("UPDATE app_settings SET landing_cost_rates = $1 WHERE id = 1", [JSON.stringify(saved)]);
-    }
-  });
-
   test("product cards: the Armenian retail label is short on a phone and a tablet, the full word is kept on a computer", async ({ page, fixtures }) => {
     const admin = await fixtures.createUser("admin");
     const product = await fixtures.createProduct({ unit_price_amd: 8000 });

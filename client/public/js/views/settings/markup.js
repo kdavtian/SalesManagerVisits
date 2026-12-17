@@ -1,6 +1,6 @@
 // Settings: the screen's markup (personal and admin pages) (moved out of settings.js with the refactor tool,
 // docs/architecture-roadmap.md step 6). Takes the screen's state as `ctx` (the ctx object in renderSettings).
-import { GUIDE_VERSION, LANDING_RATE_GROUPS, launchSpeedValue } from "../settings.js";
+import { GUIDE_VERSION, launchSpeedValue } from "../settings.js";
 import { ICON, hintIcon, settingsRow, settingsToggleRow } from "./rows.js";
 import { getLang, t } from "../../i18n.js";
 import { escapeHtml, formatPhoneDisplay } from "../../util.js";
@@ -297,35 +297,11 @@ export function paintSettingsMarkup(ctx) {
             : ""
         }
         ${
-          ctx.admin
+          ctx.admin || ctx.canEditCostModel
             ? `<h3 class="settings-subsection-title">${t("settings_group_pricing")}</h3>
           <div class="card settings-list-group">
-          ${settingsToggleRow({ icon: ICON.bolt, label: t("landing_calc_label"), value: "", id: "toggle-landing-calc", checked: true, color: "orange" })}
-          <form id="landing-rate-form" class="settings-list-group-item">
-            <label>
-              <span class="settings-form-label">${ICON.bolt}${t("landing_rate_label")}${hintIcon("landing-rate-help-text")}</span>
-              <input type="number" name="rate" min="100" max="1000" step="0.01" required />
-            </label>
-            <p class="muted radius-help" id="landing-rate-help-text" hidden>${t("landing_rate_help")}</p>
-            <p class="form-success" id="landing-rate-success" role="status" hidden>${t("saved")}</p>
-            <button type="submit" class="btn btn-primary">${t("save")}</button>
-          </form>
-          <details class="settings-list-group-item lr-details" id="landing-rates-details">
-            <summary class="settings-form-label">${ICON.bolt}${t("lr_title")}</summary>
-            <form id="landing-rates-form" class="lr-form" novalidate>
-              ${LANDING_RATE_GROUPS.map(
-                (g) => `<fieldset class="lr-group"><legend>${t(g.label)}</legend><div class="lr-grid">${g.fields
-                  .map(([key, label]) => `<label class="lr-field"><span>${t(label)}</span><input type="number" inputmode="decimal" name="${key}" min="0" step="any" /></label>`)
-                  .join("")}</div></fieldset>`
-              ).join("")}
-              <p class="muted radius-help" id="lr-help-text" hidden>${t("lr_help")}</p>
-              <p class="form-success" id="landing-rates-success" role="status" hidden>${t("saved")}</p>
-              <div class="lr-actions">
-                <button type="button" class="btn" id="landing-rates-reset">${t("lr_reset")}</button>
-                <button type="submit" class="btn btn-primary">${t("save")}</button>
-              </div>
-            </form>
-          </details>
+          ${ctx.admin ? settingsToggleRow({ icon: ICON.bolt, label: t("landing_calc_label"), value: "", id: "toggle-landing-calc", checked: true, color: "orange" }) : ""}
+          ${ctx.canEditCostModel ? settingsRow({ icon: ICON.coins, label: t("cc_model_title"), value: `<span id="cost-model-last">${t("cc_model_row_sub")}</span>`, id: "row-cost-model", color: "green" }) : ""}
         </div>`
             : ""
         }

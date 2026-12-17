@@ -19,6 +19,7 @@ import {
   broadcastsLocation,
   isPerfCeo,
   canEditChannelPlan,
+  canEditCostModel,
   canReviewPlan,
   canReviseApprovedPlan,
   canReopenPlanAsDraft,
@@ -72,6 +73,11 @@ test("seesFinancialExports: admin/ceo/operations_director/sales_director/account
 test("canDeleteOrEditDirectly: admin only", () => {
   assert.equal(canDeleteOrEditDirectly("admin"), true);
   for (const role of OTHER_ROLES("admin")) assert.equal(canDeleteOrEditDirectly(role), false, role);
+});
+
+test("canEditCostModel: admin, ceo and accountant only (plan step B1)", () => {
+  for (const role of ["admin", "ceo", "accountant"]) assert.equal(canEditCostModel(role), true, role);
+  for (const role of ["sales_director", "operations_director", "sales_manager", "warehouse_manager", "delivery_manager", undefined, ""]) assert.equal(canEditCostModel(role), false, String(role));
 });
 
 test("canReassignCustomers: admin/sales_director/ceo/operations_director only", () => {

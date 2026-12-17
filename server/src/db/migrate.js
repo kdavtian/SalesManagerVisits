@@ -31,6 +31,9 @@ async function run() {
 
     const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
     const client = await pool.connect();
+    // a migration that has something to tell the person deploying says it with RAISE NOTICE: shown in the migrate output
+    const onNotice = (n) => console.log(`Migration ${file}: ${n.message}`);
+    client.on("notice", onNotice);
     try {
       await client.query("BEGIN");
       // a migration may rebuild a big table or index: no per-query time limit here (db/pool.js)
@@ -45,6 +48,7 @@ async function run() {
       await client.query("ROLLBACK");
       throw new Error(`Migration ${file} failed: ${err.message}`);
     } finally {
+      client.removeListener("notice", onNotice);
       client.release();
     }
   }

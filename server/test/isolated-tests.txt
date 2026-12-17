@@ -59,4 +59,7 @@ test/integration/excelLock.test.js
 # the differences screen (plan step A3) turns the company-wide Excel sync switches on and off and compares its totals with the counts
 # over every product and customer of the database
 test/integration/excelDifferences.test.js
+# the company cost model (plan step B1) is one company-wide setting: a save recalculates the landing cost of every product and changes
+# the net cost every discount check of the database uses
+test/integration/costModel.test.js
 test/integration/orderReturns.test.js

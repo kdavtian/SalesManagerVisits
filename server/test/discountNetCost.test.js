@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { netCostAtPrice } from "../src/orders/discountPolicy.js";
+import { netCostAtPrice as netCostWithRates } from "../src/orders/discountPolicy.js";
+import { COST_RATES_DEFAULT } from "../../client/public/js/costModel.js";
+
+// The rates are the company cost model, always passed in (plan step B1); these checks use the built-in values.
+const netCostAtPrice = (product, price, channel = null) => netCostWithRates(product, price, channel, COST_RATES_DEFAULT);
 
 // Workbook 2.1.0, Edge Professional EC 0w20 4 L: landing 14,033 AMD per pack, silver 31,000, gold 24,000.
 // The workbook says net 28,170 (it mixes the per-litre landing cost into a per-pack price); per pack it is ~24,550.
@@ -34,4 +38,11 @@ test("the floor follows the customer's own channel: SM 4 %, CVO 2 %, CAS 0 % com
   const cas = netCostAtPrice(pack, 31000, "CAS");
   assert.ok(sm > cvo && cvo > cas);
   assert.equal(Math.round(netCostAtPrice(pack, 31000)), Math.round(sm)); // no channel = the dearest case
+});
+
+test("the company cost model must be passed in: no silent fall-back to the built-in values", () => {
+  assert.throws(() => netCostWithRates(pack, 31000), /company cost model/);
+  // the company's own numbers decide: a dearer commission raises the floor
+  const dearer = netCostWithRates(pack, 31000, "SM YVN", { ...COST_RATES_DEFAULT, commRep: 5 });
+  assert.equal(Math.round(dearer - netCostAtPrice(pack, 31000, "SM YVN")), Math.round(31000 * 0.03 * (1 - 0.18)));
 });

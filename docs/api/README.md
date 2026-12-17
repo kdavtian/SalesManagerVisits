@@ -81,6 +81,7 @@ handlers.
 | Locations & geocoding | map data, address lookup | `locations.js`, `geocode.js` |
 | Edit requests | change-approval workflow for restricted fields | `editRequests.js` |
 | Settings & company profile | app-wide/company settings | `settings.js`, `companyProfile.js` |
+| Company cost model | `GET/PUT /api/settings/cost-model`, `GET /api/settings/cost-model/history` (plan step B1) | `products/routes/costModel.js` |
 | Badges & gamification | rep badges | `badges.js` |
 | Calculator lock | pricing-calculator lock state | `calculatorLock.js` |
 | Emergency lockdown | app-wide kill switch | `lockdown.js` |

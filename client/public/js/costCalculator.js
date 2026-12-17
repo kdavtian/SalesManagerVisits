@@ -5,22 +5,32 @@
 //    import rules (per-brand freight and legal transport), then the same net cost / margin view.
 // The sales channel decides the commission (SM channels 4 %, CVO/PCO/OEM 2 %, KF/CAS 0 %). Two methods: the workbook's
 // (default) and the VAT-payer method; the result of the other one is always shown in one line.
-// The maths is costModel.js (shared with the server's discount approvals). Settings (rates, per-brand freight, cost items,
-// method) live in a second sheet, in sections, with the full methodology at the end; they are kept on this device only.
+// The maths is costModel.js (shared with the server's discount approvals). The rates (USD rate, duties, per-brand freight, commissions,
+// cost items, taxes, method) are the COMPANY cost model, read from the server (companyCostModel.js; plan step B1). The second sheet shows
+// them in sections with the full methodology. A number changed here is a trial ("what if"): it lives only in the open calculator, an
+// amber bar says so, Reset puts the company values back. Admin, CEO and accountant can save the trial as the company values (a
+// confirmation lists every value old -> new first); Settings > Finance > Cost model opens the same sheet with the change history.
 import { api } from "./api.js";
 import { t, getLang } from "./i18n.js";
 import { icons } from "./icons.js";
-import { activateDialog, escapeHtml, groupDigits, openInfoPopup, SALES_CHANNELS, channelDisplayLabel, salesChannelRule } from "./util.js";
+import { activateDialog, escapeHtml, formatDateTime, groupDigits, openInfoPopup, showToast, SALES_CHANNELS, channelDisplayLabel, salesChannelRule } from "./util.js";
 import {
+  COST_MODEL_FIELDS,
   RATE_MARKET_HINT,
+  applyTrial,
   commissionPct,
+  costModelChanges,
+  costModelPatch,
   landingCost,
   litersOfUnit,
-  mergeSavedRates,
   netCost,
+  normalizeCostModel,
   priceForNetMargin,
+  pruneTrial,
   setChannelCommissionKinds,
+  trialAfterEdit,
 } from "./costModel.js";
+import { companyCostInfo, companyRates, loadCompanyCostModel, saveCompanyCostModel } from "./companyCostModel.js";
 
 // each direction's commission kind from the admin panel (the same map the server's discount check uses)
 function loadCommissionKinds() {
@@ -32,23 +42,98 @@ function loadCommissionKinds() {
   setChannelCommissionKinds(map);
 }
 
+// What this phone remembers of the calculator: personal choices only (the last sales channel, the target margin, overhead in or out).
+// The rates are company values and are never stored here; rates an older app saved under this key are removed on the first open.
 const STORE_KEY = "fv_cost_calc";
-const STORE_VERSION = 2; // 1 = the first calculator (no per-brand freight, commissions or cost items): its rates are dropped
+const STORE_VERSION = 3; // 3 = personal choices only (1 and 2 also held this phone's own rates)
 const loadStore = () => {
   try {
     const s = JSON.parse(localStorage.getItem(STORE_KEY) || "null") || {};
-    return s.v === STORE_VERSION ? s : { target: s.target, withFixed: s.withFixed };
+    const prefs = { target: s.target, withFixed: s.withFixed, channel: s.channel };
+    if (s.v !== STORE_VERSION || "rates" in s) saveStore(prefs);
+    return prefs;
   } catch {
     return {};
   }
 };
 const saveStore = (v) => {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ ...v, v: STORE_VERSION }));
+    localStorage.setItem(STORE_KEY, JSON.stringify({ target: v.target, withFixed: v.withFixed, channel: v.channel, v: STORE_VERSION }));
   } catch {
-    /* private mode: settings just last for this session */
+    /* private mode: the choices just last for this session */
   }
 };
+
+// ----- the open calculator's rates: the company values, and the trial ("what if") values typed over them --------------------------------
+// One session per open calculator (or per open Cost model sheet in Settings). `rates` is what the formulas use; it equals the company
+// values until somebody changes a number. Kept in memory only: closing the sheet or reloading the app drops the trial.
+function createCostSession() {
+  let company = companyRates();
+  // what the person changed on this screen: { key: value } (costModel.js applyTrial). Never a copy of the whole model, so company values
+  // that arrive later (the first answer on a slow network, somebody else's save) are never overwritten by a save from here.
+  let trial = {};
+  let rates = applyTrial(company, trial);
+  const listeners = new Set();
+  let subscribed = false;
+  const notify = () => listeners.forEach((fn) => fn());
+  // the company values as this phone now holds them; the person's own changes stay on top of them
+  const sync = () => {
+    company = companyRates();
+    trial = pruneTrial(company, trial);
+    rates = applyTrial(company, trial);
+    notify();
+  };
+  // the company values were read again (this screen asked, another screen saved, the phone came back online)
+  const onCompanyUpdate = () => {
+    if (subscribed && !listeners.size) return window.removeEventListener("cost-model-updated", onCompanyUpdate); // every sheet of this session is closed
+    sync();
+  };
+  window.addEventListener("cost-model-updated", onCompanyUpdate);
+  const session = {
+    get rates() { return rates; },
+    get company() { return company; },
+    get trial() { return trial; },
+    get info() { return companyCostInfo(); },
+    get canEdit() { return companyCostInfo()?.can_edit === true; },
+    changes: () => costModelChanges(company, rates),
+    isTrial: () => costModelChanges(company, rates).length > 0,
+    // `next` = the complete rates as the screen now shows them: only what differs from before is remembered as the person's change
+    setRates(next) {
+      trial = trialAfterEdit(company, trial, next);
+      rates = applyTrial(company, trial);
+      notify();
+    },
+    reset() {
+      trial = {};
+      sync();
+    },
+    useBuiltIn() {
+      trial = trialAfterEdit(company, {}, normalizeCostModel(companyCostInfo()?.defaults));
+      rates = applyTrial(company, trial);
+      notify();
+    },
+    // the company values from the server (the copy in memory when it is a few seconds old); a trial in progress stays on top
+    async load({ fresh = false } = {}) {
+      try {
+        await loadCompanyCostModel({ fresh });
+      } finally {
+        sync();
+      }
+    },
+    // only the values the person changed and that still differ from the company's are sent
+    async save() {
+      await saveCompanyCostModel(costModelPatch(company, rates));
+      trial = {};
+      sync();
+    },
+    subscribe(fn) {
+      subscribed = true;
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  };
+  return session;
+}
 
 const amd = (n) => (Number.isFinite(n) ? groupDigits(Math.round(n)) : "—");
 const usd = (n) => (Number.isFinite(n) ? n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—");
@@ -65,16 +150,15 @@ export function openCostCalculator({ products: given = [], product = null } = {}
   loadCommissionKinds();
   let products = given;
   const store = loadStore();
-  let appRates = null; // freight / customs / excise ... from App configuration (loaded just after opening)
-  let rates = mergeSavedRates(store.rates);
+  const session = createCostSession();
+  let rates = session.rates; // the company values, or the trial typed over them (kept in step with the session below)
   let withFixed = store.withFixed !== false;
   let targetPct = Number.isFinite(store.target) ? store.target : 10;
   let channel = typeof store.channel === "string" ? store.channel : ""; // "" = dearest case (no channel)
   let mode = product || products.length ? "catalog" : "new";
   let picked = product;
   let landingOverride = null; // catalog mode: typed landing cost (null = the Excel value)
-  const persist = () => saveStore({ rates, withFixed, target: targetPct, channel });
-  const isCustom = () => JSON.stringify(mergeSavedRates(rates)) !== JSON.stringify(mergeSavedRates(null, appRates));
+  const persist = () => saveStore({ withFixed, target: targetPct, channel });
 
   const overlay = document.createElement("div");
   overlay.className = "sheet-overlay";
@@ -89,6 +173,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
         </div>
         <button type="button" class="icon-btn cc-gear" id="cc-gear" aria-label="${t("cc_settings")}" title="${t("cc_settings")}">${icons.settings || icons.calculator}<span class="cc-gear-dot" id="cc-custom" hidden></span></button>
       </div>
+      <div class="cc-trial" id="cc-trial" hidden></div>
       <div id="cc-inputs"></div>
       <div class="cc-opts">
         <label class="cc-field cc-channel"><span>${t("cc_channel")}</span>
@@ -112,6 +197,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
   const $ = (sel) => overlay.querySelector(sel);
   overlay.addEventListener("click", (e) => e.target === overlay && overlay.remove());
   $('[data-action="close"]').addEventListener("click", () => overlay.remove());
+  const paintTrial = bindTrialBar($("#cc-trial"), session);
   $("#cc-hint").addEventListener("click", () => openInfoPopup(`<p>${t("cc_hint")}</p>`));
   $("#cc-method-hint").addEventListener("click", () => openInfoPopup(`<p>${t("cc_method_hint")}</p>`));
   $("#cc-channel").value = channel;
@@ -123,10 +209,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
   const paintMethod = () => $("#cc-method").querySelectorAll("[data-vat]").forEach((b) => b.classList.toggle("chip-active", b.dataset.vat === rates.vatMode));
   $("#cc-method").querySelectorAll("[data-vat]").forEach((b) =>
     b.addEventListener("click", () => {
-      rates.vatMode = b.dataset.vat;
-      persist();
-      paintMethod();
-      paintResults();
+      session.setRates({ ...rates, vatMode: b.dataset.vat }); // a trial like any other rate: the company's method is not changed
     })
   );
 
@@ -269,7 +352,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
 
   function paintResults() {
     paintMethod();
-    $("#cc-custom").hidden = !isCustom();
+    $("#cc-custom").hidden = !session.isTrial();
     const c = current();
     const res = $("#cc-results");
     const table = $("#cc-table");
@@ -427,38 +510,27 @@ export function openCostCalculator({ products: given = [], product = null } = {}
       paintResults();
     })
   );
-  $("#cc-gear").addEventListener("click", () =>
-    openCostSettings({
-      getRates: () => rates,
-      getBase: () => mergeSavedRates(null, appRates),
-      setRates: (r) => {
-        rates = r;
-        persist();
-        paintResults();
-      },
-      getWithFixed: () => withFixed,
-      setWithFixed: (v) => {
-        withFixed = v;
-        persist();
-        paintResults();
-      },
-    })
-  );
+  const prefs = {
+    getWithFixed: () => withFixed,
+    setWithFixed: (v) => {
+      withFixed = v;
+      persist();
+      paintResults();
+    },
+  };
+  $("#cc-gear").addEventListener("click", () => openCostSettings(session, prefs));
+  // every change of the rates (a number typed in the settings sheet, Reset, a save, the company values arriving) repaints this sheet
+  const unsubscribe = session.subscribe(() => {
+    if (!overlay.isConnected) return unsubscribe();
+    rates = session.rates;
+    paintTrial();
+    paintResults();
+  });
 
   paintInputs();
   paintResults();
-  // The rates set in App configuration are this calculator's starting point; a phone that saved its own rates keeps them.
-  api
-    .getSettings()
-    .then((s) => {
-      if (!s?.landing_rates) return;
-      appRates = s.landing_rates;
-      if (!store.rates) {
-        rates = mergeSavedRates(null, appRates);
-        paintResults();
-      }
-    })
-    .catch(() => {});
+  // The company values (the calculator opened with the last ones this phone read, or the built-in ones the very first time).
+  session.load().catch(() => {});
   // Opened from a single product: the catalog (for "pick another product") loads in the background.
   if (!products.length) {
     api
@@ -470,10 +542,148 @@ export function openCostCalculator({ products: given = [], product = null } = {}
   }
 }
 
+/** Settings > Finance > Cost model: the same rates sheet on its own (admin, CEO, accountant), with who changed it last and the history. */
+export async function openCostModelEditor() {
+  const session = createCostSession();
+  let withFixed = loadStore().withFixed !== false;
+  const store = loadStore();
+  await session.load({ fresh: true }).catch(() => {});
+  openCostSettings(
+    session,
+    {
+      getWithFixed: () => withFixed,
+      setWithFixed: (v) => {
+        withFixed = v;
+        saveStore({ ...store, withFixed });
+      },
+    },
+    { standalone: true }
+  );
+}
+
+// ----- "Trial values: not saved" -------------------------------------------------------------------------------------------------------
+// The amber bar of a sheet: shown while the numbers in use differ from the company values. Reset puts the company values back; the roles
+// that may change the company values (the server decides: can_edit) also get "Save as company values". Returns its repaint function.
+function bindTrialBar(el, session) {
+  const paint = () => {
+    const n = session.changes().length;
+    el.hidden = n === 0;
+    if (!n) {
+      el.innerHTML = "";
+      return;
+    }
+    el.innerHTML = `
+      <div class="cc-trial-text" role="status"><strong>${t("cc_trial_title")}</strong><span>${escapeHtml(t("cc_trial_count").replace("{n}", n))}</span></div>
+      <div class="cc-trial-actions">
+        <button type="button" class="btn cc-trial-reset" data-trial="reset">${t("cc_trial_reset")}</button>
+        ${session.canEdit ? `<button type="button" class="btn btn-primary cc-trial-save" data-trial="save">${t("cc_trial_save")}</button>` : ""}
+      </div>`;
+    el.querySelector('[data-trial="reset"]').addEventListener("click", () => session.reset());
+    el.querySelector('[data-trial="save"]')?.addEventListener("click", () => openSaveConfirm(session));
+  };
+  paint();
+  return paint;
+}
+
+// One changed value in words: its name, the old and the new value with the unit.
+const BRAND_LABEL = { Castrol: "Castrol", Royal: "Royal", Lotos: "Lotos + Orlen" };
+const RATE_LABELS = {
+  rate: ["cc_set_rate", "amd"], customs: ["cc_set_customs", "%"], eco: ["cc_set_eco", "%"], excise: ["cc_set_excise", "amd"], vat: ["cc_set_vat", "%"],
+  handling: ["cc_set_handling", "USD/L"], otherUsd: ["cc_set_other", "USD"], commDirector: ["cc_set_comm_director", "%"], commRep: ["cc_set_comm_rep", "%"],
+  ptax: ["cc_set_ptax", "%"], vatTax: ["cc_set_vattax", "%"], vatShare: ["cc_set_vatshare", ""],
+};
+export function describeCostChange({ key, old: before, new: after }) {
+  const none = "—";
+  if (key === "vatMode") {
+    const name = (v) => (v === "payer" ? t("cc_method_payer") : v === "workbook" ? t("cc_method_workbook") : none);
+    return { label: t("cc_method"), old: name(before), new: name(after) };
+  }
+  if (key.startsWith("items.")) {
+    const it = after || before || {};
+    const value = (i) => (i ? `${trim(i.value, 4)} ${t(ITEM_UNITS[i.kind] || "cc_unit_pct")}${i.on === false ? ` (${t("cc_item_off")})` : ""}` : none);
+    return { label: it.labelKey ? t(it.labelKey) : it.label || key.slice(6), old: value(before), new: value(after) };
+  }
+  const freight = /^t(Real|Legal)(Castrol|Royal|Lotos|Other)$/.exec(key);
+  const number = (v, unit) => (v == null ? none : `${trim(v)}${unit ? ` ${unit === "amd" ? t("amd") : unit}` : ""}`);
+  if (freight) {
+    const brand = freight[2] === "Other" ? t("cc_brand_other") : BRAND_LABEL[freight[2]];
+    return { label: `${t(freight[1] === "Real" ? "cc_freight_real" : "cc_freight_legal")} · ${brand}`, old: number(before, `USD/${t("cc_kg")}`), new: number(after, `USD/${t("cc_kg")}`) };
+  }
+  const [labelKey, unit] = RATE_LABELS[key] || [null, ""];
+  return { label: labelKey ? t(labelKey) : key, old: number(before, unit), new: number(after, unit) };
+}
+const changeRowsHtml = (changes) =>
+  changes
+    .map(describeCostChange)
+    .map((c) => `<li class="cc-change"><span class="cc-change-name">${escapeHtml(c.label)}</span><span class="cc-change-val"><s>${escapeHtml(c.old)}</s> → <b>${escapeHtml(c.new)}</b></span></li>`)
+    .join("");
+
+// "Save as company values": every changed value old -> new, then the save. A refusal (somebody changed the values meanwhile, a value out
+// of its range, no right) is shown next to the button; the trial stays as typed.
+function openSaveConfirm(session) {
+  const overlay = document.createElement("div");
+  overlay.className = "sheet-overlay cc-confirm-overlay";
+  overlay.innerHTML = `<div class="sheet cost-calc cc-confirm" role="dialog" aria-modal="true"></div>`;
+  document.body.appendChild(overlay);
+  activateDialog(overlay);
+  overlay.addEventListener("click", (e) => e.target === overlay && overlay.remove());
+  const sheet = overlay.querySelector(".sheet");
+  let error = "";
+  let busy = false;
+  const paint = () => {
+    const changes = session.changes();
+    // a number outside the range the company model allows is named here, in the person's language, before anything is sent
+    const invalid = changes
+      .filter((c) => COST_MODEL_FIELDS[c.key] && !(c.new >= COST_MODEL_FIELDS[c.key][0] && c.new <= COST_MODEL_FIELDS[c.key][1]))
+      .map((c) => t("cc_out_of_range").replace("{name}", describeCostChange(c).label).replace("{min}", COST_MODEL_FIELDS[c.key][0]).replace("{max}", COST_MODEL_FIELDS[c.key][1]));
+    const shown = invalid.length ? invalid.join(" · ") : error;
+    sheet.innerHTML = `
+      <button type="button" class="icon-btn sheet-close-x" data-action="close" aria-label="${t("close")}">${icons.close}</button>
+      <div class="cc-title"><h2>${t("cc_save_title")}</h2></div>
+      <p class="muted cc-set-intro">${t("cc_save_intro")}</p>
+      <ul class="cc-changes" id="cc-save-list">${changeRowsHtml(changes)}</ul>
+      <p class="form-error cc-save-error" id="cc-save-error" role="alert" ${shown ? "" : "hidden"}>${escapeHtml(shown)}</p>
+      <div class="sheet-actions"><button type="button" class="btn" data-action="close">${t("cancel")}</button><button type="button" class="btn btn-primary" id="cc-save-go" ${busy || !changes.length || invalid.length ? "disabled" : ""}>${t("save")}</button></div>`;
+    sheet.querySelectorAll('[data-action="close"]').forEach((b) => b.addEventListener("click", () => overlay.remove()));
+    sheet.querySelector("#cc-save-go").addEventListener("click", save);
+  };
+  async function save() {
+    if (busy) return;
+    busy = true;
+    error = "";
+    paint();
+    try {
+      await session.save();
+      overlay.remove();
+      showToast(t("cc_saved_company"));
+    } catch (err) {
+      busy = false;
+      error = err?.message || "";
+      // somebody else saved first: read their values, keep this trial, and show what would change now
+      if (err?.status === 409) await session.load({ fresh: true }).catch(() => {});
+      paint();
+    }
+  }
+  paint();
+}
+
 // ======================================================================================================================
-// Settings: a second sheet, in sections. Every change is applied (and remembered on this phone) at once.
+// The rates: a second sheet, in sections. Every change is a trial applied at once to the open calculator, never saved by itself.
+// `standalone` = opened from Settings > Finance > Cost model (no calculator under it).
 // ======================================================================================================================
-function openCostSettings({ getRates, getBase, setRates, getWithFixed, setWithFixed }) {
+function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone = false } = {}) {
+  const getRates = () => session.rates;
+  // typed = a number typed in a field of this sheet: only the bar and the one-line summaries repaint, so the field keeps its focus;
+  // anything else that changes the rates (a button here, Reset, a save, the company values arriving) repaints the whole sheet.
+  let typing = false;
+  const setRates = (r, { typed = false } = {}) => {
+    typing = typed;
+    try {
+      session.setRates(r);
+    } finally {
+      typing = false;
+    }
+  };
   const overlay = document.createElement("div");
   overlay.className = "sheet-overlay cc-settings-overlay";
   overlay.innerHTML = `<div class="sheet cost-calc cc-settings" role="dialog" aria-modal="true"></div>`;
@@ -482,9 +692,11 @@ function openCostSettings({ getRates, getBase, setRates, getWithFixed, setWithFi
   overlay.addEventListener("click", (e) => e.target === overlay && overlay.remove());
   const sheet = overlay.querySelector(".sheet");
   const openSections = new Set(["rate"]);
+  let history = null; // the change history, read when its section is first opened (the roles that may edit)
 
+  const limits = (key) => (COST_MODEL_FIELDS[key] ? `min="${COST_MODEL_FIELDS[key][0]}" max="${COST_MODEL_FIELDS[key][1]}"` : 'min="0"');
   const rateInput = (key, label, unit = "", step = "any") =>
-    `<label class="cc-field cc-set-row"><span>${label}</span><span class="cc-set-in"><input data-rate="${key}" type="number" inputmode="decimal" step="${step}" value="${trim(getRates()[key])}" />${unit ? `<em>${unit}</em>` : ""}</span></label>`;
+    `<label class="cc-field cc-set-row"><span>${label}</span><span class="cc-set-in"><input data-rate="${key}" type="number" inputmode="decimal" step="${step}" ${limits(key)} value="${trim(getRates()[key])}" />${unit ? `<em>${unit}</em>` : ""}</span></label>`;
   const section = (id, title, summary, body) =>
     `<details class="cc-sec" data-sec="${id}" ${openSections.has(id) ? "open" : ""}><summary><span>${title}</span><small>${summary}</small></summary><div class="cc-sec-body">${body}</div></details>`;
 
@@ -512,8 +724,10 @@ function openCostSettings({ getRates, getBase, setRates, getWithFixed, setWithFi
     const marketNote = r.rate !== RATE_MARKET_HINT.value ? `<button type="button" class="cc-hintbtn" id="cc-market">${t("cc_market_rate").replace("{rate}", RATE_MARKET_HINT.value).replace("{date}", RATE_MARKET_HINT.asOf)}</button>` : "";
     sheet.innerHTML = `
       <button type="button" class="icon-btn sheet-close-x" data-action="close" aria-label="${t("close")}">${icons.close}</button>
-      <div class="cc-title"><h2>${t("cc_settings")}</h2></div>
-      <p class="muted cc-set-intro">${t("cc_set_intro")}</p>
+      <div class="cc-title"><h2>${t(standalone ? "cc_model_title" : "cc_settings")}</h2></div>
+      <p class="muted cc-set-intro">${t(session.canEdit ? "cc_set_intro_editor" : "cc_set_intro")}</p>
+      ${lastChangedHtml()}
+      <div class="cc-trial" id="cc-set-trial" hidden></div>
       ${section("rate", t("cc_sec_rate"), `${trim(r.rate)} ${t("amd")}/USD`, `${rateInput("rate", t("cc_set_rate"), t("amd"))}${marketNote}`)}
       ${section(
         "duties",
@@ -528,7 +742,7 @@ function openCostSettings({ getRates, getBase, setRates, getWithFixed, setWithFi
         `<p class="muted cc-note">${t("cc_set_transport_note")}</p>
         <table class="cc-brandtbl"><tr><th></th><th>${t("cc_real")}<small>USD/${t("cc_kg")}</small></th><th>${t("cc_legal")}<small>USD/${t("cc_kg")}</small></th></tr>
         ${[["Castrol", "Castrol"], ["Royal", "Royal"], ["Lotos", "Lotos + Orlen"], ["Other", t("cc_brand_other")]]
-          .map(([k, label]) => `<tr><td>${label}</td><td><input data-rate="tReal${k}" type="number" inputmode="decimal" step="any" value="${trim(r[`tReal${k}`])}" /></td><td><input data-rate="tLegal${k}" type="number" inputmode="decimal" step="any" value="${trim(r[`tLegal${k}`])}" /></td></tr>`)
+          .map(([k, label]) => `<tr><td>${label}</td><td><input data-rate="tReal${k}" type="number" inputmode="decimal" step="any" ${limits(`tReal${k}`)} value="${trim(r[`tReal${k}`])}" aria-label="${t("cc_real")} ${label}" /></td><td><input data-rate="tLegal${k}" type="number" inputmode="decimal" step="any" ${limits(`tLegal${k}`)} value="${trim(r[`tLegal${k}`])}" aria-label="${t("cc_legal")} ${label}" /></td></tr>`)
           .join("")}</table>`
       )}
       ${section(
@@ -560,35 +774,72 @@ function openCostSettings({ getRates, getBase, setRates, getWithFixed, setWithFi
         <p class="muted cc-note">${t("cc_method_hint")}</p>`
       )}
       ${section("method", t("cc_sec_method"), t("cc_sec_method_sub"), methodologyHtml())}
-      <div class="sheet-actions"><button type="button" class="btn" id="cc-reset">${t("cc_reset")}</button><button type="button" class="btn btn-primary" data-action="close">${t("done")}</button></div>`;
+      ${session.canEdit ? section("history", t("cc_history"), t("cc_history_sub"), `<div id="cc-history">${historyHtml()}</div>`) : ""}
+      <div class="sheet-actions">${session.canEdit ? `<button type="button" class="btn" id="cc-reset">${t("cc_reset")}</button>` : ""}<button type="button" class="btn btn-primary" data-action="close">${t("done")}</button></div>`;
     bind();
+    paintTrial = bindTrialBar(sheet.querySelector("#cc-set-trial"), session);
+  }
+  let paintTrial = () => {};
+
+  // "Last changed by X on date" (the company values; nothing while nobody has changed them)
+  function lastChangedHtml() {
+    const info = session.info;
+    if (!info?.changed_at) return "";
+    return `<p class="muted cc-last" id="cc-last">${escapeHtml(t("cc_last_changed").replace("{who}", info.changed_by_name || "—").replace("{d}", formatDateTime(info.changed_at, { year: true })))}</p>`;
+  }
+  function historyHtml() {
+    if (history === null) return `<p class="muted cc-note">${t("loading")}</p>`;
+    if (history instanceof Error) return `<p class="form-error cc-note">${escapeHtml(history.message)}</p>`;
+    if (!history.length) return `<p class="muted cc-note">${t("cc_history_empty")}</p>`;
+    return `<ul class="cc-changes cc-history-list">${history
+      .map((h) => {
+        const c = describeCostChange({ key: h.key, old: h.old_value, new: h.new_value });
+        // the one row the update to the company cost model wrote itself (migration 253): it says what it means
+        const note = h.source === "migration_vat" ? `<small class="cc-change-note">${escapeHtml(t("cc_history_vat_note").replace("{v}", c.new))}</small>` : "";
+        return `<li class="cc-change"><span class="cc-change-name">${escapeHtml(c.label)}<small>${escapeHtml(h.changed_by_name || "—")} · ${escapeHtml(formatDateTime(h.changed_at, { year: true }))}</small>${note}</span><span class="cc-change-val"><s>${escapeHtml(c.old)}</s> → <b>${escapeHtml(c.new)}</b></span></li>`;
+      })
+      .join("")}</ul>`;
+  }
+  let historyLoading = false;
+  async function loadHistory() {
+    if (historyLoading) return;
+    historyLoading = true;
+    try {
+      history = (await api.costModelHistory()).history;
+    } catch (err) {
+      history = err;
+    }
+    historyLoading = false;
+    const box = sheet.querySelector("#cc-history");
+    if (box) box.innerHTML = historyHtml();
   }
 
   function bind() {
     sheet.querySelectorAll('[data-action="close"]').forEach((b) => b.addEventListener("click", () => overlay.remove()));
-    sheet.querySelectorAll("details.cc-sec").forEach((d) => d.addEventListener("toggle", () => (d.open ? openSections.add(d.dataset.sec) : openSections.delete(d.dataset.sec))));
+    sheet.querySelectorAll("details.cc-sec").forEach((d) =>
+      d.addEventListener("toggle", () => {
+        if (d.open) openSections.add(d.dataset.sec);
+        else openSections.delete(d.dataset.sec);
+        if (d.open && d.dataset.sec === "history" && history === null) loadHistory();
+      })
+    );
     sheet.querySelectorAll("[data-rate]").forEach((inp) =>
       inp.addEventListener("input", () => {
-        const r = { ...getRates(), [inp.dataset.rate]: readNum(inp) };
-        setRates(r);
-        refreshSummaries();
+        setRates({ ...getRates(), [inp.dataset.rate]: readNum(inp) }, { typed: true });
       })
     );
     sheet.querySelector("#cc-market")?.addEventListener("click", () => {
       setRates({ ...getRates(), rate: RATE_MARKET_HINT.value });
-      paint();
     });
     sheet.querySelector("#cc-fixed").addEventListener("change", (e) => setWithFixed(e.target.checked));
     sheet.querySelectorAll("#cc-s-method [data-vat]").forEach((b) =>
       b.addEventListener("click", () => {
         setRates({ ...getRates(), vatMode: b.dataset.vat });
-        paint();
       })
     );
     const updateItem = (id, patch) => {
       const r = getRates();
-      setRates({ ...r, items: r.items.map((i) => (i.id === id ? { ...i, ...patch } : i)) });
-      refreshSummaries();
+      setRates({ ...r, items: r.items.map((i) => (i.id === id ? { ...i, ...patch } : i)) }, { typed: true });
     };
     sheet.querySelectorAll("[data-item]").forEach((rowEl) => {
       const id = rowEl.dataset.item;
@@ -599,9 +850,8 @@ function openCostSettings({ getRates, getBase, setRates, getWithFixed, setWithFi
       rowEl.querySelector("[data-item-val]").addEventListener("input", (e) => updateItem(id, { value: readNum(e.target) }));
       rowEl.querySelector("[data-item-del]")?.addEventListener("click", () => {
         const r = getRates();
-        setRates({ ...r, items: r.items.filter((i) => i.id !== id) });
         openSections.add("items");
-        paint();
+        setRates({ ...r, items: r.items.filter((i) => i.id !== id) });
       });
     });
     sheet.querySelector("#cc-add-btn").addEventListener("click", () => {
@@ -611,15 +861,11 @@ function openCostSettings({ getRates, getBase, setRates, getWithFixed, setWithFi
         return;
       }
       const r = getRates();
-      setRates({ ...r, items: [...r.items, { id: `c${Date.now()}`, label, kind: sheet.querySelector("#cc-add-kind").value, value: readNum(sheet.querySelector("#cc-add-val")), on: true, custom: true }] });
       openSections.add("items");
-      paint();
+      setRates({ ...r, items: [...r.items, { id: `c${Date.now()}`, label, kind: sheet.querySelector("#cc-add-kind").value, value: readNum(sheet.querySelector("#cc-add-val")), on: true, custom: true }] });
     });
-    sheet.querySelector("#cc-reset").addEventListener("click", () => {
-      setRates(getBase());
-      setWithFixed(true);
-      paint();
-    });
+    // the built-in values as a trial (the roles that may save them as the company values)
+    sheet.querySelector("#cc-reset")?.addEventListener("click", () => session.useBuiltIn());
   }
 
   // keep the one-line summaries of the closed sections current while numbers are typed (without repainting the inputs)
@@ -637,6 +883,17 @@ function openCostSettings({ getRates, getBase, setRates, getWithFixed, setWithFi
     set("taxes", `${r.ptax}% · ${r.vatMode === "payer" ? t("cc_method_payer") : t("cc_method_workbook")}`);
   }
 
+  const unsubscribe = session.subscribe(() => {
+    if (!overlay.isConnected) return unsubscribe();
+    if (typing) {
+      paintTrial();
+      refreshSummaries();
+      return;
+    }
+    if (history !== null) history = null; // a save adds history rows: read again when the section is next opened
+    paint();
+    if (openSections.has("history")) loadHistory();
+  });
   paint();
 }
 

@@ -5,6 +5,7 @@
 // (orders/discountPolicy.js netCostAtPrice, the customer's sales channel) and the landing cost.
 import { pool } from "../db/pool.js";
 import { netCostAtPrice } from "../orders/discountPolicy.js";
+import { getCostModel } from "../products/costModelStore.js";
 import { tierListPrice } from "../products/tierPricing.js";
 
 const num = (v) => (v === null || v === undefined ? null : Number(v));
@@ -42,6 +43,7 @@ export async function saveSpecialPrices({ customerId, changes, userId = null, so
   const before = new Map(current.map((r) => [r.product_id, num(r.price_amd)]));
   const { rows: c } = await db.query("SELECT sales_channel FROM customers WHERE id = $1", [customerId]);
   const channel = c[0]?.sales_channel || null;
+  const rates = await getCostModel(db);
 
   let written = 0;
   for (const { productId, price } of changes) {
@@ -60,7 +62,7 @@ export async function saveSpecialPrices({ customerId, changes, userId = null, so
       );
     }
     const costPrice = newPrice ?? oldPrice;
-    const net = Number(product.net_cost_amd) > 0 && costPrice > 0 ? Math.round(netCostAtPrice(product, costPrice, channel)) : null;
+    const net = Number(product.net_cost_amd) > 0 && costPrice > 0 ? Math.round(netCostAtPrice(product, costPrice, channel, rates)) : null;
     await db.query(
       `INSERT INTO customer_product_price_history (customer_id, product_id, old_price_amd, new_price_amd, net_cost_amd, landing_cost_amd, list_price_amd, source, changed_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
@@ -112,11 +114,12 @@ export async function specialPricesToReview({ customerId = null, db = pool } = {
       WHERE ($1::int IS NULL OR cpp.customer_id = $1)`,
     [customerId]
   );
+  const rates = await getCostModel(db);
   const out = [];
   for (const r of rows) {
     const price = Number(r.price_amd);
     const list = tierListPrice(r, "gold") || null;
-    const net = Number(r.net_cost_amd) > 0 && price > 0 ? Math.round(netCostAtPrice(r, price, r.sales_channel || null)) : null;
+    const net = Number(r.net_cost_amd) > 0 && price > 0 ? Math.round(netCostAtPrice(r, price, r.sales_channel || null, rates)) : null;
     const landing = Number(r.landing_cost_amd) > 0 ? Number(r.landing_cost_amd) : null;
     const belowNet = net !== null && price < net - 0.5;
     const belowLanding = landing !== null && price > 0 && price < landing - 0.5;

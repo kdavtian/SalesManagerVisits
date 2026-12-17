@@ -14,7 +14,7 @@ Two tabs (only people with an admin-type role see the second): **Personal** | **
 | Personal | `p-about` | version, check for updates, user guide |
 | Administration | `a-team` | Team management, notification defaults, Home quick actions |
 | Administration | `a-sales` | plan approvals, edit requests, check-in limit / distance / visit frequency / skip-recent, channel owners, pin review, driver arrival |
-| Administration | `a-finance` | reports management, product catalog, company profile, landing-cost settings, financial exports |
+| Administration | `a-finance` | reports management, product catalog, company profile, landing-cost switch, the company cost model (row "Cost model": admin, CEO, accountant; the same editor as the calculator's rates sheet, with who changed it last and the history; plan step B1, 1.674.0, replaced the USD-rate and landing-rates forms), financial exports |
 | Administration | `a-bonuses` | bonuses on/off + message, challenges, reward claims, points closeout |
 | Administration | `a-integrations` | Excel sync (the 17 switches, admin / CEO), KAD AI (Ask KAD) on/off + monthly cap, KAD OS perks and campaigns |
 | Administration | `a-security` | app lock code, calculator disguise, session management, emergency disconnect |

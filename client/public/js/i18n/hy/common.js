@@ -1815,6 +1815,7 @@ export const hyCommon = {
     req_field_legal_address: "Իրավաբանական հասցե",
     // an Excel upload refused because its Excel sync switch is off (api/core.js, code excel_switch_off)
     excel_switch_off_error: "Այս տվյալի համար Excel-ի համաժամացումն անջատված է (Կարգավորումներ → Excel-ի համաժամացում)։ Ֆայլը բեռնելու համար միացրեք այն։",
+    cost_model_changed_error: "Այդ ընթացքում մեկ ուրիշը փոխել է ընկերության արժեքները։ Ստուգեք ցուցակը և նորից պահպանեք։",
     // the "from Excel" lock on edit forms (excelLock.js; server: erp/excelSwitches.js, code excel_locked)
     exl_from_excel: "Excel-ից",
     exl_hint: "Կողպեքով դաշտերը գալիս են Excel-ից և փոխվում են այնտեղ։",
