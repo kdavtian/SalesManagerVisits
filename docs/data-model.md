@@ -101,6 +101,7 @@ export, not app-owned data.
 | `generated_reports` | Pre-generated report files pushed from the ERP bot, stored as-is. |
 | `report_access` | Who's viewed which generated report. |
 | `excel_sync_switch_log` | Who turned which Excel sync switch on or off (`key`, `value`, `changed_by`, `changed_at`, `applied_count` = records Excel changed when it was turned on). Migration 251. |
+| `excel_take_log` | Who took Excel's stored value for which single records on the differences screen of a switch (`key`, `record_ids` = product ids, or customer ids for `customer_tier`, `changes` = per record each field's value before and after, `taken_by`, `taken_at`). Migration 252. |
 
 ### Excel sync switches (migration 251, `server/src/erp/excelSwitches.js`)
 

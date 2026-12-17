@@ -286,6 +286,35 @@ changes until one is turned off. The bot needs no change and never gets an error
   `{ error, code: "excel_switch_off", key }`; the app shows the reason in the user's language.
 - The hourly "sync went quiet" alarm (`erpSyncMonitor.js`) does not check a table whose switch is off.
 
+## Differences per switch and "take Excel's value" (1.673.0; plan step A3, migration 252)
+Rules in `server/src/erp/excelDifferences.js`; admin / CEO only (the guard of the switches). Nothing changes for the bot or the sync.
+- `GET /api/settings/excel-sync/:key/differences?limit&offset` (limit 1-200, default 200): `{ total, items: [{ id, label, fields: [{ field,
+  app, excel }] }] }` for the eight comparable switches (`product_identity`, `product_prices`, `product_retail`, `product_active`,
+  `product_codes`, `product_pack`, `product_stock`, `customer_tier`); any other key is 404 `not_comparable`. `total` is the switch's own
+  "N differ" count: list, count, take and turning the switch on read ONE condition per switch (`PRODUCT_RULES` / `TIER_DIFFERS` in
+  `excelSwitches.js`, `tierPriceDifferences`, `retailDifferences`). A field is listed only when it differs AND turning the switch on would
+  change it (name / brand / unit of a product edited by hand are the app's; a competitor's tier is never listed). Order: label, then id.
+- `POST /api/settings/excel-sync/:key/take-excel` `{ ids: [1..200 whole numbers] }` (400 `bad_ids` otherwise) applies Excel's stored values
+  to those records only (product ids; customer ids for `customer_tier`), in one transaction, with the side effects of turning the switch on:
+  tier prices and retail price go to the price history under the person, pack data recalculates the landing cost, a tier change writes
+  `customer_level_audit` ("Tier from ERP workbook (taken on the differences screen)"). It works with the switch on or off and never changes
+  it. An id that does not differ (any more) is left alone: `{ changed: 0 }`, no error. Answer `{ key, changed, ids }`. Products changed are
+  mirrored to the website like after a switch change.
+- `product_stock` is view-only: take is 409 `stock_take_not_allowed`. Stock, debt, sales lines, payments and the Cashflow sheet are linked
+  books and `products.synced_at` dates the whole Excel stock, so the stock follows Excel only as a whole (its switch).
+- Trace: `excel_take_log` (`key`, `record_ids`, `changes`, `taken_by`, `taken_at`), one row per take that changed something. `changes` =
+  `[{ id, fields: [{ field, from, to }] }]`: per record the app's value before and Excel's value taken, read in the take's own transaction
+  with the records locked. It is the only trail of a base price (no price history has it). A retail price taken for a product that had
+  none of its own also gets its first price-history line (old value empty). The switches' own log (`excel_sync_switch_log`) is not
+  written: a take is not an on / off change.
+- The two price switches change exactly their list too: turning `product_retail` on, and a take, apply Excel's retail price to the listed
+  products only (active, linked to Excel, the price on screen = retail or, without one, the standard price, is not Excel's). Before 1.673.0
+  turning it on also wrote inactive products and products whose standard price already was Excel's, which the count did not show. The
+  sync's own retail step is unchanged (every product of the upload whose stored retail price is not Excel's). Both price lists now name
+  only products linked to Excel (`erp_product_id`), as the apply always required.
+- The website mirror after a switch change or a take is one push at a time with one trailing run (`server/src/erp/platformMirror.js`):
+  many takes in a row never overlap, and the last push starts after the last change.
+
 ## The "from Excel" lock on edit forms and writers (1.672.0; plan step A2)
 While a switch is on, the fields the next sync would overwrite cannot be changed in the app. ONE rule, `excelLockedFields(kind, row, switches)`
 in `server/src/erp/excelSwitches.js`; a field is locked exactly when the sync writes it:

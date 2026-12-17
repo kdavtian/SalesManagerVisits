@@ -58,12 +58,21 @@ export async function storeExcelTierPrices(client, { erpIds, unit, bronze, silve
 // Turning the switch on: every ACTIVE product takes Excel's stored prices (a price Excel leaves blank keeps the app's, as the sync does
 // for a hand-edited product). Inactive products (no longer sold, maybe no longer in the workbook) keep theirs: their stored Excel copy
 // can be old, and the differences list never showed them. Bronze / Silver / Gold changes go to the price history under the admin.
-export async function applyExcelTierPrices(db, { userId = null } = {}) {
-  const { rows: ids } = await db.query("SELECT erp_product_id FROM products WHERE active AND erp_product_id IS NOT NULL AND erp_unit_price_amd > 0");
+export async function applyExcelTierPrices(db, options = {}) {
+  return (await applyExcelTierPricesTo(db, options)).length;
+}
+
+// The same, returning the ids of the products changed. `productIds` narrows it to those products ("take Excel's" for single records on
+// the differences screen, erp/excelDifferences.js); `note` is the line of the price history.
+export async function applyExcelTierPricesTo(db, { userId = null, productIds = null, note = "Tier prices from Excel: on" } = {}) {
+  const { rows: ids } = await db.query(
+    "SELECT erp_product_id FROM products WHERE active AND erp_product_id IS NOT NULL AND erp_unit_price_amd > 0 AND ($1::int[] IS NULL OR id = ANY($1))",
+    [productIds]
+  );
   const erpIds = ids.map((r) => r.erp_product_id);
-  if (!erpIds.length) return 0;
+  if (!erpIds.length) return [];
   const before = await snapshotTierPrices(db, erpIds);
-  const { rowCount } = await db.query(
+  const { rows } = await db.query(
     `UPDATE products SET
        unit_price_amd = COALESCE(erp_unit_price_amd, unit_price_amd),
        bronze_price_amd = COALESCE(erp_bronze_price_amd, bronze_price_amd),
@@ -74,15 +83,18 @@ export async function applyExcelTierPrices(db, { userId = null } = {}) {
        unit_price_amd IS DISTINCT FROM COALESCE(erp_unit_price_amd, unit_price_amd)
        OR bronze_price_amd IS DISTINCT FROM COALESCE(erp_bronze_price_amd, bronze_price_amd)
        OR silver_price_amd IS DISTINCT FROM COALESCE(erp_silver_price_amd, silver_price_amd)
-       OR gold_price_amd IS DISTINCT FROM COALESCE(erp_gold_price_amd, gold_price_amd))`,
+       OR gold_price_amd IS DISTINCT FROM COALESCE(erp_gold_price_amd, gold_price_amd))
+     RETURNING id`,
     [erpIds]
   );
-  await logTierPriceChanges(db, before, erpIds, { changedBy: userId, note: "Tier prices from Excel: on" });
-  return rowCount;
+  await logTierPriceChanges(db, before, erpIds, { changedBy: userId, note });
+  return rows.map((r) => r.id);
 }
 
 // Where the app's prices and Excel's differ (the list shown before the switch is turned off, and while it is off): one row per active
 // product, app and Excel value per price. A price Excel leaves blank is not a difference.
+// The SAME products applyExcelTierPricesTo changes (active, linked to Excel, Excel has a base price, a price Excel gives differs), so the
+// count on the switch is what turning it on changes.
 export async function tierPriceDifferences(db = pool) {
   const { rows } = await db.query(
     `SELECT id, name, brand, unit,
@@ -91,7 +103,7 @@ export async function tierPriceDifferences(db = pool) {
             silver_price_amd::float8 AS app_silver, erp_silver_price_amd::float8 AS excel_silver,
             gold_price_amd::float8 AS app_gold, erp_gold_price_amd::float8 AS excel_gold
        FROM products
-      WHERE active AND erp_unit_price_amd > 0 AND (
+      WHERE active AND erp_product_id IS NOT NULL AND erp_unit_price_amd > 0 AND (
         unit_price_amd IS DISTINCT FROM erp_unit_price_amd
         OR (erp_bronze_price_amd IS NOT NULL AND bronze_price_amd IS DISTINCT FROM erp_bronze_price_amd)
         OR (erp_silver_price_amd IS NOT NULL AND silver_price_amd IS DISTINCT FROM erp_silver_price_amd)

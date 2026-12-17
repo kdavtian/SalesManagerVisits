@@ -41,11 +41,13 @@ export const systemApi = {
   // the request card (system/routes/requests.js): everything waiting that I may decide, and one request in full
   listRequests: () => request("/requests", { fresh: true }),
   getRequest: (kind, id) => request(`/requests/${kind}/${id}`, { fresh: true }),
-  retailDifferences: () => request("/settings/retail-differences", { fresh: true }),
-  tierPriceDifferences: () => request("/settings/tier-price-differences", { fresh: true }),
   // Settings > Excel sync (server/src/erp/excelSwitches.js): the switches, and turning one on or off ({ on, confirm_risk? })
   excelSyncSwitches: () => request("/settings/excel-sync", { fresh: true }),
   setExcelSyncSwitch: (key, data) => json(`/settings/excel-sync/${key}`, "PUT", data),
+  // the differences sheet of one switch (server/src/erp/excelDifferences.js): the records where the app and Excel differ, and Excel's
+  // value taken for single records ({ ids })
+  excelDifferences: (key, { limit, offset }) => request(`/settings/excel-sync/${key}/differences?limit=${limit}&offset=${offset}`, { fresh: true }),
+  takeExcelValues: (key, ids) => json(`/settings/excel-sync/${key}/take-excel`, "POST", { ids }),
   getSettings: () => request("/settings"),
   updateSettings: async (data) => {
     const result = await json("/settings", "PATCH", data);

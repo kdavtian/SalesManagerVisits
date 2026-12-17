@@ -178,30 +178,45 @@ export async function applyLandingCosts(db = pool, erpIds = null, { productIds =
 // Retail Price differs from the app's takes it (like bronze/silver/gold, a hand edit does not freeze it). Changes go to the price
 // history. Returns the number of products changed.
 export async function applyExcelRetail(db = pool, erpIds = null) {
+  return (await applyExcelRetailTo(db, { erpIds })).length;
+}
+
+// Where the app's retail price and Excel's differ, as the differences list shows it (retailDifferences below): an ACTIVE product linked
+// to Excel whose price on screen (its retail price, or its standard price while it has none) is not Excel's. `p` = the products alias.
+const RETAIL_LISTED = (p) =>
+  `${p}.active AND ${p}.erp_product_id IS NOT NULL AND ${p}.erp_retail_price_amd > 0 AND COALESCE(${p}.retail_price_amd, ${p}.unit_price_amd) IS DISTINCT FROM ${p}.erp_retail_price_amd`;
+
+// The same, returning the ids of the products changed.
+//  - the Excel sync's own path (erpIds = the products of the upload): every product of the upload whose stored retail price is not
+//    Excel's, as always;
+//  - `listedOnly` (a person: the switch turned on, or "take Excel's" for `productIds` on the differences screen, erp/excelDifferences.js):
+//    EXACTLY the records of the differences list, so "N differ" is what changes. `changedBy` / `note` name the person in the price
+//    history; `firstPriceToo` also writes the history line of a product that had no retail price of its own (old value empty).
+export async function applyExcelRetailTo(db = pool, { erpIds = null, productIds = null, listedOnly = false, changedBy = null, note = "ERP sync", firstPriceToo = false } = {}) {
   const { rows } = await db.query(
     `UPDATE products p SET retail_price_amd = p.erp_retail_price_amd, updated_at = now()
        FROM (SELECT id, retail_price_amd AS old FROM products) s
-      WHERE p.id = s.id AND p.erp_retail_price_amd > 0 AND p.retail_price_amd IS DISTINCT FROM p.erp_retail_price_amd
-        AND ($1::text[] IS NULL OR p.erp_product_id = ANY($1))
+      WHERE p.id = s.id AND ${listedOnly ? RETAIL_LISTED("p") : "p.erp_retail_price_amd > 0 AND p.retail_price_amd IS DISTINCT FROM p.erp_retail_price_amd"}
+        AND ($1::text[] IS NULL OR p.erp_product_id = ANY($1)) AND ($2::int[] IS NULL OR p.id = ANY($2))
       RETURNING p.id, s.old AS old_value, p.retail_price_amd AS new_value`,
-    [erpIds]
+    [erpIds, productIds]
   );
   for (const r of rows) {
-    if (r.old_value === null || Number(r.old_value) === Number(r.new_value)) continue;
+    if (r.old_value === null ? !firstPriceToo : Number(r.old_value) === Number(r.new_value)) continue;
     await db.query(
-      `INSERT INTO product_price_history (product_id, price_type, old_value, new_value, changed_by, note) VALUES ($1, 'retail', $2, $3, NULL, 'ERP sync')`,
-      [r.id, r.old_value, r.new_value]
+      `INSERT INTO product_price_history (product_id, price_type, old_value, new_value, changed_by, note) VALUES ($1, 'retail', $2, $3, $4, $5)`,
+      [r.id, r.old_value, r.new_value, changedBy, note]
     );
   }
-  return rows.length;
+  return rows.map((r) => r.id);
 }
 
-// What switching "Retail price from Excel" on would change (the owner's before/after list).
+// Where the app's retail price and Excel's differ (the differences list, and what turning "Retail price from Excel" on changes).
 export async function retailDifferences(db = pool) {
   const { rows } = await db.query(
     `SELECT id, name, brand, unit, COALESCE(retail_price_amd, unit_price_amd)::float8 AS app_retail, erp_retail_price_amd::float8 AS excel_retail
-       FROM products
-      WHERE active AND erp_retail_price_amd > 0 AND COALESCE(retail_price_amd, unit_price_amd) IS DISTINCT FROM erp_retail_price_amd
+       FROM products p
+      WHERE ${RETAIL_LISTED("p")}
       ORDER BY brand, name, unit`
   );
   return rows;

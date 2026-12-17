@@ -2399,15 +2399,6 @@
 .map-sr-count { min-width: 22px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, currentColor 18%, transparent); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 #map-address-results .map-sr-list, .map-address-results .map-sr-list { max-height: 56vh; max-height: 56dvh; }
 .list-more { height: 1px; flex: none; }
-/* Settings: "Retail price from Excel" differences list (app -> Excel, per product). */
-.retail-diff { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; max-height: 60vh; overflow-y: auto; }
-.retail-diff li { display: flex; justify-content: space-between; gap: 12px; }
-.retail-diff li b { flex: none; text-align: right; font-variant-numeric: tabular-nums; }
-/* Tier prices from Excel: one block per product, its differing prices under the name; "Turn off" under the list. */
-.tier-diff > li.tier-diff-product { flex-direction: column; justify-content: flex-start; gap: 4px; }
-.tier-diff > li.tier-diff-product > span { font-weight: 600; }
-.tier-diff-prices { max-height: none; overflow: visible; margin: 0; gap: 2px; padding-left: 12px; }
-.tier-diff-off { width: 100%; margin-top: 12px; }
 /* Landing-cost rates in App configuration: a collapsed section with grouped number fields. */
 .lr-details > summary {
   cursor: pointer;
@@ -3796,5 +3787,30 @@ div.pla-item { padding: 12px; }
 .exs-diff-link { position: relative; text-decoration: underline; cursor: pointer; }
 .exs-diff-link::after { content: ""; position: absolute; inset: -12px -8px; }
 .exs-toggle::after { content: ""; position: absolute; inset: -9px -6px; }
+/* The differences sheet of one switch (views/settings/excelDifferences.js): one card per record, per field "app → Excel", and
+   "Take Excel's value". Long Armenian names and values wrap; nothing scrolls sideways at 320 px. */
+.exd-sheet { overflow-wrap: anywhere; }
+/* the name and the count stay on top while the list scrolls (the sheet's X sits over this bar, never over a record) */
+.exd-head { position: sticky; top: -20px; z-index: 2; margin: -20px -16px 8px; padding: 20px 64px 8px 16px; background: var(--bg-card); }
+.exd-sheet > .sheet-grab { position: relative; z-index: 3; }
+.exd-title { margin-bottom: 2px; }
+.exd-count { margin: 0; color: var(--cat-orange, #c77700); font-weight: 700; font-size: 0.95rem; }
+.exd-note { margin: 0 0 6px; font-size: 0.85rem; line-height: 1.35; }
+.exd-legend { margin: 0 0 10px; font-size: 0.8rem; font-weight: 600; }
+.exd-list { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.exd-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+.exd-label { font-weight: 700; line-height: 1.3; }
+.exd-fields { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.exd-field { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.exd-field-name { font-size: 0.8rem; line-height: 1.25; }
+.exd-field-name::first-letter { text-transform: uppercase; }
+.exd-values { font-variant-numeric: tabular-nums; line-height: 1.35; }
+.exd-arrow { margin: 0 2px; color: var(--text-muted, inherit); }
+.exd-excel { font-weight: 700; }
+.exd-take, .exd-more { width: 100%; min-height: 44px; white-space: normal; line-height: 1.2; }
+.exd-error { margin: 0; }
+.exd-shown { margin: 12px 0 6px; font-size: 0.85rem; text-align: center; }
+.exd-refreshed { margin: 0 0 10px; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--cat-orange, #c77700) 14%, transparent); font-size: 0.85rem; }
+.exd-empty { margin: 12px 0; }
 .exs-confirm-text { margin: 0 0 8px; overflow-wrap: anywhere; }
 .exs-warning { margin: 4px 0 10px; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--danger, #e33b43) 12%, transparent); color: var(--cat-red); font-weight: 600; font-size: 0.9rem; overflow-wrap: anywhere; }

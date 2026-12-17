@@ -4,7 +4,8 @@ import { Router } from "express";
 import { requireAuth } from "../../middleware/auth.js";
 import { canPauseErpSync } from "../../shared/roles.js";
 import { isExcelSwitchKey, listExcelSwitches, needsRiskConfirm, setExcelSwitch } from "../excelSwitches.js";
-import { syncProductsAndWholesaleCustomersToPlatform } from "../platformSync.js";
+import { MAX_PAGE, canTakeExcelValues, isComparableKey, listExcelDifferences, takeExcelValues } from "../excelDifferences.js";
+import { mirrorProductsToPlatform } from "../platformMirror.js";
 
 export const excelSwitchesRouter = Router();
 excelSwitchesRouter.use(requireAuth);
@@ -21,10 +22,35 @@ excelSwitchesRouter.put("/:key", async (req, res) => {
   if (typeof on !== "boolean") return res.status(400).json({ error: "on must be true or false" });
   if (!on && needsRiskConfirm(key) && req.body?.confirm_risk !== true) return res.status(400).json({ error: "confirm_risk_required" });
   const result = await setExcelSwitch(key, on, { userId: req.user.id });
-  // products changed by "take Excel's": the website mirrors the catalogue (as after an upload); best effort, never blocks the answer
-  if (result.changed > 0 && result.keys.some((k) => k.startsWith("product_")) && process.env.NODE_ENV !== "test") {
-    syncProductsAndWholesaleCustomersToPlatform().catch((err) => console.error("Platform sync failed:", err.message));
-  }
+  // products changed by Excel's values: the website mirrors the catalogue (one push at a time, ../platformMirror.js)
+  if (result.changed > 0 && result.keys.some((k) => k.startsWith("product_"))) mirrorProductsToPlatform();
   // keys = every switch this change set (the five linked books switch together, excelSwitches.js LINKED_BOOKS)
   res.json({ key, on: result.on, changed: result.changed, keys: result.keys });
+});
+
+// The differences screen (plan step A3, ../excelDifferences.js): the records where the app and Excel differ for one switch, Excel's value
+// next to the app's. Only the switches with something to compare; any other key is 404.
+const wholeNumber = (value, fallback) => (/^\d{1,9}$/.test(String(value ?? "")) ? Number(value) : fallback);
+excelSwitchesRouter.get("/:key/differences", async (req, res) => {
+  const { key } = req.params;
+  if (!isComparableKey(key)) return res.status(404).json({ error: "Nothing to compare for this Excel sync switch", code: "not_comparable" });
+  const limit = Math.min(Math.max(wholeNumber(req.query.limit, MAX_PAGE), 1), MAX_PAGE);
+  res.json(await listExcelDifferences(key, { limit, offset: wholeNumber(req.query.offset, 0) }));
+});
+
+// { ids: [record id, ...] } (1 to 200 whole numbers): Excel's stored value for these records only. Works with the switch on or off and
+// never changes it. The stock is refused: it follows Excel only as a whole (its switch).
+excelSwitchesRouter.post("/:key/take-excel", async (req, res) => {
+  const { key } = req.params;
+  if (!isComparableKey(key)) return res.status(404).json({ error: "Nothing to compare for this Excel sync switch", code: "not_comparable" });
+  if (!canTakeExcelValues(key)) {
+    return res.status(409).json({ error: "The stock follows Excel only as a whole: turn its Excel sync switch on (Settings > Excel sync).", code: "stock_take_not_allowed" });
+  }
+  const ids = req.body?.ids;
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_PAGE || !ids.every((id) => Number.isInteger(id) && id > 0 && id <= 2147483647)) {
+    return res.status(400).json({ error: `ids must be 1 to ${MAX_PAGE} record ids (whole numbers)`, code: "bad_ids" });
+  }
+  const result = await takeExcelValues(key, [...new Set(ids)], { userId: req.user.id });
+  if (result.changed > 0 && key.startsWith("product_")) mirrorProductsToPlatform();
+  res.json({ key, changed: result.changed, ids: result.ids });
 });

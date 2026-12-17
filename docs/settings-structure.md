@@ -45,10 +45,17 @@ The map button and the pin key share one state: Off, Highlight (ring in the plan
 ## Excel sync (1.671.0)
 Integrations & AI > **Excel sync** (`client/public/js/views/settings/excelSync.js`, admin and CEO = `canPauseErpSync`): one switch per kind of
 data the Excel sync writes, in three groups (Products, Customers, Raw Excel data). Each row: name, what Excel stops updating, "N differ from
-Excel" (for the two price switches it opens the list of differences), who changed it last and when. Every change asks first: turning OFF says
+Excel" (a tap opens the differences sheet, see below), who changed it last and when. Every change asks first: turning OFF says
 what stops (a red warning and a red button for the raw data and the stock: the app cannot yet replace them); turning ON says how many records
 Excel will change. Debt, sales lines, payments, the Cashflow sheet and the stock are **linked** (each is calculated from the others): the row
 says so, the question for any of them lists all five and why, the server switches all five together and the five rows repaint; the warning
 says that while they are off debt and stock continue from the app's own orders and payments only. "Retail price from Excel" and "Tier prices from Excel" moved here from Finance (keys `product_retail`, `product_prices`):
 one place for each switch. An older app still saves them through `PATCH /api/settings`, which writes the same store and the same log.
 Server rules and API: `server/src/erp/excelSwitches.js`, `docs/erp-sync-contract.md`.
+
+**Differences sheet (1.673.0, plan step A3;** `client/public/js/views/settings/excelDifferences.js`**).** "N differ from Excel" on any of the
+eight comparable switches (product names, tier prices, retail price, active / inactive, HC code and SKU, pack data, stock, customer tier)
+opens one card per record: its name, per field the app's value → Excel's value, and "Take Excel's value". Taking applies Excel's stored value
+to that record only (the same rules and side effects as turning the switch on), with the switch on or off, and never changes the switch; the
+card leaves the list and the counts update. The stock has no button: it follows Excel only as a whole (its switch), because stock, debt,
+sales and payments are calculated from each other. Server: `GET /api/settings/excel-sync/:key/differences`, `POST .../:key/take-excel`.
