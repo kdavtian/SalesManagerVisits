@@ -56,6 +56,7 @@ function cardHtml(st) {
     ${last?.warnings?.length ? row(t("es_skipped"), String(last.warnings.length)) : ""}
     ${st.last_failure && !(st.guard?.refused_open && /^Big drop/.test(st.last_failure.error ?? "")) ? `<div class="es-problem"><strong>${t("es_problem")}</strong> ${escapeHtml(formatDateTime(st.last_failure.at))}<br>${escapeHtml(st.last_failure.error ?? "")}</div>` : ""}
     ${dropHtml(st)}
+    ${st.guard?.switched_off?.includes("/api/erp-sync/cashflow-ledger") ? row(t("es_drop_ledger"), `<span class="badge">${t("health_switched_off")}</span>`) : ""}
     ${lastReq}
     ${
       st.can_pause

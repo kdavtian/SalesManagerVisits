@@ -38,6 +38,7 @@ import { integrationRouter } from "./erp/routes/integration.js";
 import { integrationAdminRouter } from "./erp/routes/integrationAdmin.js";
 import { opsApiRouter } from "./reports/routes/opsApi.js";
 import { erpSyncRouter } from "./erp/routes/erpSync.js";
+import { excelSwitchesRouter } from "./erp/routes/excelSwitches.js";
 import { geocodeRouter } from "./customers/routes/geocode.js";
 import { visitPlansRouter } from "./field/routes/visitPlans.js";
 import { salesPerformanceRouter } from "./reports/routes/salesPerformance.js";
@@ -233,6 +234,8 @@ app.use("/api/customer-social", express.json(), customerSocialRouter);
 app.use("/api/checkins", checkinsRouter);
 app.use("/api/files", express.json(), filesRouter);
 app.use("/api/dashboard", express.json(), dashboardRouter);
+// the Excel sync switches (Settings > Excel sync): mounted before /api/settings, whose router holds the rest of the settings
+app.use("/api/settings/excel-sync", express.json(), excelSwitchesRouter);
 app.use("/api/settings", express.json(), settingsRouter);
 app.use("/api/edit-requests", express.json(), editRequestsRouter);
 app.use("/api/pin-review", express.json(), pinReviewRouter);

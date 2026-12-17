@@ -14,6 +14,7 @@ import { canManagePurchases, canDeletePurchases, canManageProducts } from "../..
 import { pool, runLongWork } from "../../db/pool.js";
 import { savePurchase, listPurchases, getPurchase, listSuppliers, getExcelInvoice, excelStatus, productHistory, applyExcelPurchases, PurchaseError, invoiceFacts, logPurchase, exportPurchaseRows } from "../purchases.js";
 import { parsePurchaseWorkbook } from "../purchaseExcel.js";
+import { refuseWhenSwitchedOff } from "../../erp/excelSwitches.js";
 import { listPriceAlerts, resolvePriceAlert, invoiceKey, PriceAlertError } from "../purchasePriceAlerts.js";
 import { buildPurchaseSuggestions } from "../purchaseSuggestionsData.js";
 import { buildSupplierScorecard } from "../supplierScorecard.js";
@@ -301,7 +302,8 @@ purchasesRouter.get("/product-history", async (req, res) => {
 });
 
 // The Purchase_IN sheet from the Castrol workbook, uploaded by hand: replaces the Excel copy exactly as the bot's push does (owner, 2026-11-07).
-purchasesRouter.post("/import-excel", (req, res, next) => {
+// Refused (409) while the Excel sync switch "purchases" is off (erp/excelSwitches.js), like the bot's push is skipped.
+purchasesRouter.post("/import-excel", refuseWhenSwitchedOff("purchases"), (req, res, next) => {
   workbookUpload.single("file")(req, res, (err) => {
     if (err) return res.status(400).json({ error: err.code === "LIMIT_FILE_SIZE" ? "The file is larger than 25 MB" : "The file could not be uploaded" });
     next();

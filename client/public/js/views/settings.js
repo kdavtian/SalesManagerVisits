@@ -13,7 +13,7 @@ import { renderBonusChallengesSection, renderBonusRewardClaimsSection } from "./
 import { renderKadOsPerksSection, renderKadOsCampaignsSection } from "./kadOsAdmin.js";
 import { renderDeliveryArrivalSection } from "./deliveryArrivalAdmin.js";
 import { renderPotentialLinesSection } from "./potentialLinesAdmin.js";
-import { canManagePotentialAll } from "../shared/roles.js";
+import { canManagePotentialAll, canPauseErpSync } from "../shared/roles.js";
 import { openInfoPopup, escapeHtml, compressImage, activateDialog, formatPhoneDisplay, normalizePhone, downloadFromUrl, formatDateTime } from "../util.js";
 import { getQueue, onQueueChange, flushQueue, getLastSyncedAt } from "../offlineQueue.js";
 import { getPushSubscriptionState, enablePushNotifications, disablePushNotifications } from "../pushNotifications.js";
@@ -94,6 +94,7 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
     get canManageArrival() { return canManageArrival; },
     get canManageLines() { return canManageLines; },
     get canManageCampaigns() { return canManageCampaigns; },
+    get canManageExcelSync() { return canManageExcelSync; },
     get canManageChallenges() { return canManageChallenges; },
     get canReviewBonusRewards() { return canReviewBonusRewards; },
     get hasAdminWorkspace() { return hasAdminWorkspace; },
@@ -140,6 +141,8 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
   const canReviewBonusRewards = admin || canManageChallenges || state.user?.role === "accountant";
   // Mirrors canManageCampaigns (admin/ceo/sales_director): campaigns for the customers that order through KAD OS.
   const canManageCampaigns = canManageChallenges || state.user?.role === "sales_director";
+  // Settings > Excel sync (views/settings/excelSync.js): the roles that may pause the sync, admin and CEO (the server checks the same rule).
+  const canManageExcelSync = canPauseErpSync(state.user?.role);
   const hasAdminWorkspace = admin || canApprovePlans || canReviewEdits || canExportFinancials || canManageChallenges || canReviewBonusRewards || canManageCampaigns;
 
   // Pages (iOS Settings / macOS System Settings structure): every page is a
@@ -156,7 +159,7 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
     { id: "a-sales", tab: "admin", title: t("sa_sales"), icon: ICON.gps, color: "green", show: admin || canApprovePlans || canReviewEdits || canReassignCustomers() || canManageArrival || canManageLines },
     { id: "a-finance", tab: "admin", title: t("sa_finance"), icon: ICON.coins, color: "orange", show: admin || canManageProducts() || canExportFinancials },
     { id: "a-bonuses", tab: "admin", title: t("sa_bonuses"), icon: ICON.star, color: "purple", show: canManageChallenges || canReviewBonusRewards },
-    { id: "a-integrations", tab: "admin", title: t("sa_integrations"), icon: ICON.link, color: "indigo", show: admin || canManageCampaigns },
+    { id: "a-integrations", tab: "admin", title: t("sa_integrations"), icon: ICON.link, color: "indigo", show: admin || canManageCampaigns || canManageExcelSync },
     { id: "a-security", tab: "admin", title: t("security"), icon: ICON.lock, color: "gray", show: admin },
     { id: "a-system", tab: "admin", title: t("sa_system"), icon: ICON.shield, color: "red", show: admin },
   ].filter((p) => p.show && (p.tab === "personal" || hasAdminWorkspace));
@@ -698,6 +701,11 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
   if (canManageLines) {
     root.querySelector("#row-potential-lines")?.addEventListener("click", (e) => {
       openAdminSection(root, e.currentTarget, t("pla_title"), renderPotentialLinesSection);
+    });
+  }
+  if (canManageExcelSync) {
+    root.querySelector("#row-excel-sync").addEventListener("click", (e) => {
+      openAdminSection(root, e.currentTarget, t("exs_title"), async (c) => (await import("./settings/excelSync.js")).renderExcelSyncSection(c));
     });
   }
   if (canManageCampaigns) {

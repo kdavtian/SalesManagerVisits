@@ -63,9 +63,12 @@ export const LEDGER = "/api/erp-sync/cashflow-ledger";
 // The guard's state for System health. `refusals`: the last refusal of each kind of sync that is still open (no good sync of the SAME kind since:
 // the main sync by erp_sync_runs, the Cashflow push by the bot's cash_syncs row), each with `accepted` = the admin's accept is still unused for
 // that kind. Kept per kind, so a refusal of one never hides or closes the other's.
+// While the Cashflow sheet's Excel sync switch is off (excelSwitches.js, key cash_ledger) the bot's pushes are skipped on purpose, so no good
+// push can ever close an old refusal of that kind: it is not shown as open (`switched_off` names the kind instead). Switched on again, a
+// refusal no good push has answered is shown again.
 export async function getSyncGuard(db = pool) {
   const { rows } = await db.query(
-    `SELECT s.erp_sync_refusals AS refusals, s.erp_sync_accept_until AS accept_until, s.erp_sync_accept_used AS accept_used, u.name AS accept_by_name,
+    `SELECT s.erp_sync_refusals AS refusals, COALESCE((s.excel_sync_switches->>'cash_ledger')::boolean, true) AS ledger_on, s.erp_sync_accept_until AS accept_until, s.erp_sync_accept_used AS accept_used, u.name AS accept_by_name,
             (SELECT MAX(at) FROM erp_sync_runs) AS main_ok_at, (SELECT MAX(at) FROM cash_syncs WHERE via = 'bot') AS ledger_ok_at
        FROM app_settings s LEFT JOIN users u ON u.id = s.erp_sync_accept_by WHERE s.id = 1`
   );
@@ -77,6 +80,7 @@ export async function getSyncGuard(db = pool) {
   const refusals = [];
   for (const endpoint of [MAIN, LEDGER]) {
     const ref = r.refusals?.[endpoint];
+    if (endpoint === LEDGER && r.ledger_on === false) continue;
     if (!ref?.at) continue;
     if (okAt[endpoint] && new Date(okAt[endpoint]) >= new Date(ref.at)) continue;
     refusals.push({ endpoint, at: ref.at, reason: ref.reason ?? null, accepted: acceptFor(endpoint) });
@@ -84,6 +88,7 @@ export async function getSyncGuard(db = pool) {
   return {
     refusals,
     refused_open: refusals.length > 0,
+    switched_off: r.ledger_on === false ? [LEDGER] : [],
     accept_until: windowOpen && (acceptFor(MAIN) || acceptFor(LEDGER)) ? r.accept_until : null,
     accept_used: windowOpen ? used : [],
     accept_by_name: windowOpen ? (r.accept_by_name ?? null) : null,

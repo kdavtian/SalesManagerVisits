@@ -100,6 +100,27 @@ export, not app-owned data.
 | `erp_daily_report` | The CEO's daily summary numbers. |
 | `generated_reports` | Pre-generated report files pushed from the ERP bot, stored as-is. |
 | `report_access` | Who's viewed which generated report. |
+| `excel_sync_switch_log` | Who turned which Excel sync switch on or off (`key`, `value`, `changed_by`, `changed_at`, `applied_count` = records Excel changed when it was turned on). Migration 251. |
+
+### Excel sync switches (migration 251, `server/src/erp/excelSwitches.js`)
+
+`app_settings.excel_sync_switches` (JSONB; a key with `false` = off, a missing key = on) decides per kind of data whether the Excel sync
+writes it. Two older switches keep their own columns: `tier_prices_from_excel` (key `product_prices`) and `retail_from_excel`
+(`product_retail`). Excel's latest value is kept beside the app's on every sync, whatever the switch says (NULL = Excel sent none):
+
+| Side column | Beside | Switch |
+|---|---|---|
+| `products.erp_name`, `erp_brand`, `erp_unit`, `erp_family` | `name`, `brand`, `unit`, `family` | `product_identity` |
+| `products.erp_unit_price_amd`, `erp_bronze_price_amd`, `erp_silver_price_amd`, `erp_gold_price_amd` (migration 247) | the four prices | `product_prices` |
+| `products.erp_retail_price_amd` (migration 131) | `retail_price_amd` | `product_retail` |
+| `products.erp_active` | `active` | `product_active` |
+| `products.erp_hc_code`, `erp_sku` | `hc_code`, `sku` | `product_codes` |
+| `products.erp_pack_cost_usd`, `erp_items_per_pack`, `erp_pack_netto_kg`, `erp_size_l` | the pack data | `product_pack` |
+| `products.erp_stock_qty` | `stock_qty` | `product_stock` |
+| `customers.erp_tier` | `customer_tier` | `customer_tier` |
+
+The raw-data switches (`customer_debt`, `sales_lines`, `customer_payments`, `cash_ledger`, `sales_results`, `brand_volume`, `purchases`,
+`daily_report`) have no side copy: while one is off its mirror table stays as it was, and the next sync after it is turned on refills it.
 
 ## Team Performance
 

@@ -1122,6 +1122,7 @@ export const enCommon = {
     health_erp_feeds: "ERP feeds from the bot",
     health_fresh: "Fresh",
     health_stale: "Stale",
+    health_switched_off: "Switched off",
     health_stale_note: "A feed counts as stale after {h} hours without an update.",
     ai_card_title: "KAD AI connection",
     ai_key: "API key on the server",
@@ -1811,4 +1812,6 @@ export const enCommon = {
     req_field_tin: "TIN",
     req_field_legal_name: "Legal name",
     req_field_legal_address: "Legal address",
+    // an Excel upload refused because its Excel sync switch is off (api/core.js, code excel_switch_off)
+    excel_switch_off_error: "Excel sync is turned off for this data (Settings → Excel sync). Turn it on to upload the file.",
 };

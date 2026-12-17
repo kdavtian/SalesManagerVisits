@@ -1,0 +1,150 @@
+# One fact, one place: data simplification, Excel switches and real landed cost
+
+Owner decision, 2026-12-17. Master plan; one step per PR, tick the box and add a Done-log line when it merges.
+Analysis behind it: Claude Doc "Cost and margin calculator, data map and Excel sync control" (2026-12-17).
+
+## Goal
+
+1. Every business fact is stored in ONE table; every screen reads it from there, so one edit updates it everywhere.
+2. Useless and duplicate data is removed, step by step, never in one big cut.
+3. The owner decides, per kind of data, whether Excel or the app is in charge (switches in Settings).
+4. Product cost is real: built from actual purchases with every related cost, visible and editable in the app.
+
+## Rules (how we simplify without breaking the business)
+
+1. **One writer per fact.** A table that only repeats another table's fact is replaced by a read from the source.
+2. **Snapshots are not duplicates.** The price on an order line, the channel on a posted payment, the credit limit at order time
+   stay as they were on that day: history must not change when the master changes.
+3. **Excel mirror tables stay as mirrors** (`erp_*`, `sales_performance`) until that module's switch is off for good; nobody edits them.
+4. **Three steps for every merge:** (a) readers move to the single source, (b) writers stop writing the copy, (c) the copy is dropped
+   one release later (old phones run the old client for hours; a rollback must still find the column).
+5. **Every merge ships with a mismatch report first**, so data that already disagrees is fixed by a person, not silently by code.
+6. Money, permission and stock changes are size L in `kad-edit` and get an independent review (KADDev rules 62-63).
+
+## Owner decisions in force (2026-12-17)
+
+| # | Decision |
+|---|---|
+| 1 | Calculator rates: one company setting; a device may try "what if" values, never saved |
+| 2 | Company cost settings are edited by admin, CEO and accountant |
+| 3 | Excel switches for raw data (debt, sales lines, cash book ...) are shown with a red warning and a confirmation |
+| 4 | Turning a switch back on shows what Excel will change, then applies after a confirmation |
+| 5 | Route Plan Sets is the only weekly route editor; the Map's day plan is a one-off change for that date |
+| 6 | **The sales channel owns the customer.** A rep is never assigned to a customer. Staff module: rep -> channel, with dates. A customer can move to another channel, and a rep to another channel, from any date (also mid-month); sales and payments before that date stay with the old channel |
+| 7 | Order of work: Phase A, then B, C, D, E below |
+| 8 | Landed cost: moving weighted average per product, built from purchases, every purchase-related cost distributed over the products of that purchase; the cost shows how it was built |
+
+## Phase A. Excel sync switches (Settings -> Excel sync)
+
+Each switch: On = Excel updates that data (fields show a "from Excel" lock). Off = the sync skips it and the app is the only editor;
+Excel's latest value is still kept in an `erp_*` side column, so differences can be shown and the switch can be turned back on.
+
+- [ ] **A1** Server + Settings screen: switch registry (`server/src/erp/excelSwitches.js`), `app_settings.excel_sync_switches`,
+      side columns, every sync block gated, audit log + Telegram notice, differences count, preview before turning on.
+      Product and customer-field switches (1-9) and raw-data switches (10-17, red warning). Manual Excel uploads obey the same switches.
+- [ ] **A2** "From Excel" lock on product and customer edit forms while the switch is on; editable while off.
+- [ ] **A3** Differences screen per switch: Excel value next to app value, "take Excel's" per row.
+
+| # | Switch key | Data | Risk when off |
+|---|---|---|---|
+| 1 | `product_identity` | product name, brand, unit, family | low |
+| 2 | `product_prices` | unit, bronze, silver, gold price (existing `tier_prices_from_excel`) | low |
+| 3 | `product_retail` | retail price (existing `retail_from_excel`) | low |
+| 4 | `product_active` | active / inactive | low |
+| 5 | `product_codes` | HC code, SKU | medium |
+| 6 | `product_pack` | pack USD price, items per pack, pack kg, litres | medium |
+| 7 | `product_stock` | stock quantity | high until Phase D |
+| 8 | `customer_tier` | customer tier | low |
+| 9 | `customer_region_legal` | region, subregion, TIN, legal name and address (fills empty only) | low |
+| 10 | `customer_debt` | `erp_customer_data`: debt, aging, Excel channel | high |
+| 11 | `sales_lines` | `erp_order_lines` + auto "delivered" matching | high |
+| 12 | `customer_payments` | `erp_cashflow_lines` + auto-approval of payments | medium |
+| 13 | `cash_ledger` | Excel rows of `cash_entries` | high |
+| 14 | `sales_results` | `sales_performance` (sales, collected, budget) | medium |
+| 15 | `brand_volume` | `perf_actuals_brand_monthly` | medium |
+| 16 | `purchases` | `erp_purchase_lines` | medium |
+| 17 | `daily_report` | `erp_daily_report` | low |
+
+**Linked set (review 2026-12-17).** Keys 7, 10, 11, 12 and 13 (`product_stock`, `customer_debt`, `sales_lines`, `customer_payments`,
+`cash_ledger`) are calculated from each other (live debt = Excel debt + the app's orders and payments Excel does not hold yet; app stock =
+Excel stock - the app's deliveries Excel does not hold yet). They always switch together: one tap on any of them switches all five in one
+transaction (`LINKED_BOOKS` in `excelSwitches.js`). While they are off, debt and stock continue from the app's own orders and payments only.
+
+## Phase B. One cost model, cost visible and editable in the app
+
+- [ ] **B1** Company cost model on the server (`app_settings.cost_model`: USD rate, duties, freight per brand, commissions, overhead
+      items, taxes, method). Calculator, product card, discount check, special prices all read it. Editors: admin, CEO, accountant.
+      Device values are "what if" only (amber bar, Reset), never saved.
+- [ ] **B2** Discount check covers products with no Excel net cost (uses the computed net value).
+- [ ] **B3** Product page "Cost" card: full breakdown (purchase price, freight, duties, excise, import VAT, clearance, other), source chip
+      (Purchases / Calculated / Excel / Estimated), editable inputs for the allowed roles, change history.
+- [ ] **B4** Litres from `products.size_l` everywhere; honest labels (markup and margin), input limits, text fixes.
+- [ ] **B5** Overhead items recalculated monthly from the cash ledger; admin can freeze them.
+- [ ] **B6** "Propose this price" from the calculator -> CEO approval -> price list.
+
+## Phase C. Real landed cost from purchases (moving weighted average)
+
+Method (IAS 2: cost of inventory = purchase price + import duties + transport + handling + everything needed to bring the goods to the
+warehouse; interchangeable goods by FIFO or weighted average). We use the **moving weighted average**, recalculated at every receipt:
+
+    new average = (stock before x average before + received qty x landed unit cost of this receipt) / (stock before + received qty)
+
+Example: 20 pcs at 100 AMD in stock, 80 pcs received at 150 AMD -> (20 x 100 + 80 x 150) / 100 = 140 AMD.
+If stock before is zero or negative, the new average is the receipt's own cost.
+
+Landed unit cost of a receipt line = its supplier price x the invoice's USD rate + its share of every extra cost of that purchase.
+
+Extra costs are typed on the purchase (each with amount, currency and a distribution rule):
+
+| Cost | Default distribution |
+|---|---|
+| International freight (real, paid to the carrier) | by weight (kg) |
+| Unloading, local transport, storage | by weight (kg) |
+| Customs duty, eco fee | by customs value (computed per line by the rates; actual declared total can be typed and is then distributed by value) |
+| Excise | by kg (per line, by law) |
+| Import VAT | by customs value; kept separately because it is credited (VAT payer method) |
+| Broker, bank fee, certificates, other per-document costs | by value |
+| Anything else | by value, quantity, litres or weight, chosen on the cost row |
+
+- [ ] **C1** `purchase_costs` (invoice_id, kind, amount, currency, rate, distribution rule, note, cash entry link) + line weight;
+      pure allocation module with tests (the distributed amounts always sum to the typed total, to the last dram).
+- [ ] **C2** `product_cost_layers` (product, receipt, qty, landed unit cost, parts jsonb, stock before, average before, average after):
+      the cost ledger. Posting a purchase writes a layer and moves `products.landing_cost_amd` (source = `purchases`).
+      Editing or deleting a posted purchase replays the product's layers from that date.
+- [ ] **C3** Tap on the landing cost -> "How this cost was built": every receipt (date, qty, supplier price, each cost share,
+      landed unit cost), stock before, average before and after.
+- [ ] **C4** Opening layer for every product from today's stock and today's landing cost, so the average starts from a true base.
+- [ ] **C5** Net cost = landed average + commission + overhead + taxes from the company cost model (B1); never stored, always computed.
+- [ ] **C6** Purchase costs linked to the cash ledger rows that paid them (unloading 20,000 AMD is typed once: in cash, linked to the purchase).
+
+## Phase D. One place for each duplicated fact
+
+- [ ] **D1** Customer owner = sales channel. `customer_channel_history` (customer, channel, from_date, to_date) is the single source,
+      `customers.sales_channel` is its current value. Rep <-> channel only in `staff_assignments` (dated). Reports take the channel that
+      owned the customer on the document's date. Mismatch report app channel vs Excel channel. Then retire:
+      `customers.assigned_manager_id`, `route_distribution.assigned_manager_id`, per-customer `staff_assignments`, `users.position`
+      as a channel source, `staff_members.channel` / `commission_channels`.
+- [ ] **D2** Route plans: the active set IS the live plan (no copying), one reader for Map, Home and pay, areas are a picker,
+      one-off day changes are overrides, visit frequency only on the customer.
+- [ ] **D3** Payments: write `customer_payments` directly; drop the copy job and `checkins.amount_collected_amd`.
+- [ ] **D4** Debt: live debt in visit priorities and the pivot; Excel debt only as a labelled reference.
+- [ ] **D5** Targets: app plans are the target; Excel budget is a reference; actuals from order lines.
+- [ ] **D6** Promos: `product_promos` merged into campaigns.
+- [ ] **D7** People: name and position in one record (`staff_members` for HR, `users` for login).
+- [ ] **D8** Constants in code moved to settings (pay-from date, check-in radius, grace days).
+
+## Phase E. Remove what nothing uses
+
+- [ ] **E1** Usage audit: for every table and column, who writes it, who reads it, rows, last write. List of candidates to the owner.
+- [ ] **E2** Drop approved candidates (after one release as unused), legacy columns first (`customers.category`,
+      `products.net_cost_amd` after C5, `route_distribution.assigned_manager_id` after D1).
+
+## Open questions for the owner (defaults are used until answered)
+
+1. Channel change mid-month: documents dated before the change stay with the old channel. Default: yes.
+2. Shared cost distribution defaults as in the Phase C table. Default: yes.
+3. Sales below the new average cost after a dearer receipt: warn only (as today). Default: yes.
+
+## Done log
+
+(one line per merged step: date, PR, version)

@@ -245,6 +245,47 @@ An empty or half-saved workbook used to wipe every debt (and with it every credi
   - Every big drop let through is recorded as a warning attempt (`erp_sync_attempts`, "Big drop let through (the bot's force flag / accepted by <name>): ...").
 - `GET /api/erp-sync/status` now also returns `guard: { refusals: [{ endpoint, at, reason, accepted }], refused_open, accept_until, accept_used, accept_by_name }`. A refusal stays open until a good sync of the SAME kind lands (main sync: `erp_sync_runs`; Cashflow push: the bot's `cash_syncs` row); `accepted` = the admin's accept is still unused for that kind (else the card offers the button again).
 
+## Excel sync switches: data the app no longer takes from Excel (1.671.0, migration 251)
+Admin / CEO decide per kind of data whether the sync writes it (Settings > Integrations > Excel sync; rules in `server/src/erp/excelSwitches.js`,
+API `GET /api/settings/excel-sync`, `PUT /api/settings/excel-sync/:key` `{ on, confirm_risk? }`). Every switch is ON after the deploy, so nothing
+changes until one is turned off. The bot needs no change and never gets an error because of a switch:
+- `POST /api/erp-sync` still answers 200. The response has `skipped: [keys]` = the switches that are off (always an array, `[]` when all are on).
+  A skipped block is simply not written: `customer_debt` (`erp_customer_data`; `erp_customer_first_seen` is still written), `sales_lines`
+  (`erp_order_lines` + auto "Delivered" / returns matching), `customer_payments` (`erp_cashflow_lines` + auto-approval), `sales_results`
+  (`sales_performance`), `brand_volume` (`perf_actuals_brand_monthly`), and the product / customer fields `product_identity`, `product_prices`,
+  `product_retail`, `product_active`, `product_codes`, `product_pack`, `product_stock`, `customer_tier`, `customer_region_legal`. The `*_synced`
+  counts say what the run WROTE: `synced`, `order_lines_synced`, `cashflow_lines_synced`, `sales_performance_synced` and `brand_volume_synced`
+  are `0` for a block whose switch is off (still absent for a block the payload did not send; `products_synced` is always the payload's
+  count, the product switches work field by field). The bot only logs these numbers.
+- A product the run CREATES takes all of Excel's values, also the HC code, SKU and pack data while `product_codes` / `product_pack` are off
+  (only the rows created by that run; an existing product keeps the app's values, empty ones too).
+- `product_active` off: a product the app already has keeps receiving Excel's names and prices even when Excel marks it inactive (with the
+  switch on such a row is left out of the upsert, as before); an Excel-inactive product the app does not have is still not created.
+- **The linked books.** `customer_debt`, `sales_lines`, `customer_payments`, `cash_ledger` and `product_stock` are calculated from each other
+  (`money/liveDebt.js`, `orders/appStock.js`), so they are one decision: `PUT` on any of the five sets all five, in one transaction, with one
+  log row per key and one Telegram notice. Turning them off needs `confirm_risk: true`. `GET` returns `linked: [the five keys]` on those rows;
+  the `PUT` answer has `keys` = every switch it set. While they are off, debt and stock continue from the app's own orders and payments only.
+- Turning `product_stock` on (with the other four) also sets `products.synced_at` to the time of the last sync that carried products, for
+  every active product that has a stored Excel quantity: `appStock.js` reads `synced_at` as the moment of the Excel stock.
+- Excel's own values are still stored on every sync in the side columns (`products.erp_name` ... `erp_size_l`, `customers.erp_tier`, next to the
+  older `erp_*_price_amd`), so the screen counts where app and Excel differ and turning a switch on applies Excel's values at once.
+  They say what the LAST upload said: a product that is not in the upload loses `erp_stock_qty` and `erp_active` (a product that left the
+  workbook is never re-activated by turning `product_active` on); a customer in the upload with a blank or unknown tier gets `erp_tier`
+  NULL, and so does a customer whose `erp_customer_id` is changed or removed in the app (trigger `customers_clear_erp_tier_on_relink`,
+  migration 251). The three steps that store them are optional steps: a failure is a warning of the run, never a failed sync.
+- The switches are read once per run; a failure to read them is recorded as a failed attempt (System health), like any other sync failure.
+- The big-drop guard does not compare or record a count whose table was skipped (`customers`, `customers_with_debt`, `order_lines`,
+  `cashflow_lines` are `null` in `erp_sync_runs.counts` for that run). After a switch is turned back on, the next sync is compared with the last
+  sync that really wrote that table.
+- `POST /api/erp-sync/cashflow-ledger` (`cash_ledger`), `POST /api/erp-sync/purchases` (`purchases`) and `POST /api/erp-sync/daily-report`
+  (`daily_report`) answer **200** `{ "ok": true, "skipped": true, "reason": "switched_off" }` while their switch is off and change nothing (no
+  failed attempt, no alarm). The pause (423) and the sync key (401) are still checked first. While `cash_ledger` is off an older big-drop
+  refusal of the Cashflow push is not shown as open (`GET /api/erp-sync/status` -> `guard.switched_off: ["/api/erp-sync/cashflow-ledger"]`;
+  the card shows "Switched off"): no push can close it. Switched on again, an unanswered refusal is shown again.
+- The uploads by hand of the same data (`POST /api/cashflow/import`, `POST /api/purchases/import-excel`) answer **409**
+  `{ error, code: "excel_switch_off", key }`; the app shows the reason in the user's language.
+- The hourly "sync went quiet" alarm (`erpSyncMonitor.js`) does not check a table whose switch is off.
+
 ## Dollar rows without a rate in the Cashflow sheet (1.611.0, migration 230; improvement plan 0.9)
 A USD row with neither `amount_amd` nor `currency_rate` used to count as 0 AMD, silently. Now it takes the rate of the nearest dollar row by date in the same sheet (a typed rate, or AMD / USD when both are there and within half / double of the typed rates, so one typo does not spread), else the newest typed rate the app knows (the same one a manual entry uses). The AMD amount is whole AMD and the row is marked `cash_entries.fx_estimated = true` (an estimated rate is never used as "the app's newest rate"). With no rate anywhere it is kept at 0 AMD with `cash_entries.fx_missing = true`. The push result carries `usd_rate_filled` and `usd_no_rate`; `cash_syncs` stores both; the Cashflow screen shows a red line with the count and the Excel row numbers (`GET /api/cashflow/meta` -> `no_rate: { n, excel_rows }`).
 

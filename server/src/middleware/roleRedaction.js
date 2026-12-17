@@ -15,6 +15,8 @@ const TIER_PRICES = [
   "landing_cost_amd", "net_cost_amd", "net_cost_workbook_amd", "pack_cost_usd", "landing_workbook_amd", "special_price_amd", "wholesale_price_amd",
   // Excel's own base / tier prices kept beside the app's (migration 247, "Tier prices from Excel")
   "erp_unit_price_amd", "erp_bronze_price_amd", "erp_silver_price_amd", "erp_gold_price_amd",
+  // Excel's own pack price kept beside pack_cost_usd (migration 251, the Excel sync switches)
+  "erp_pack_cost_usd",
 ];
 
 export function keysToHide(role) {
