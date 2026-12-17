@@ -19,11 +19,7 @@ export async function setTierPricesFromExcel(value, { userId = null } = {}) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query("INSERT INTO app_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
-    const { rows } = await client.query("SELECT tier_prices_from_excel FROM app_settings WHERE id = 1 FOR UPDATE");
-    const was = rows[0]?.tier_prices_from_excel ?? true;
-    await client.query("UPDATE app_settings SET tier_prices_from_excel = $1 WHERE id = 1", [value]);
-    const changed = value && !was ? await applyExcelTierPrices(client, { userId }) : 0;
+    const changed = await switchTierPricesIn(client, value, { userId });
     await client.query("COMMIT");
     return { value, changed };
   } catch (err) {
@@ -32,6 +28,16 @@ export async function setTierPricesFromExcel(value, { userId = null } = {}) {
   } finally {
     client.release();
   }
+}
+
+// The same change inside the caller's transaction (the Excel sync switches, erp/excelSwitches.js, log the change in that transaction too):
+// locks the app_settings row, saves the value and, on a real off -> on change, applies Excel's stored prices. Returns the products changed.
+export async function switchTierPricesIn(client, value, { userId = null } = {}) {
+  await client.query("INSERT INTO app_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
+  const { rows } = await client.query("SELECT tier_prices_from_excel FROM app_settings WHERE id = 1 FOR UPDATE");
+  const was = rows[0]?.tier_prices_from_excel ?? true;
+  await client.query("UPDATE app_settings SET tier_prices_from_excel = $1 WHERE id = 1", [value]);
+  return value && !was ? applyExcelTierPrices(client, { userId }) : 0;
 }
 
 // The sync keeps Excel's own prices beside the app's on every upload, whichever source is in charge: exactly what the row says (a blank

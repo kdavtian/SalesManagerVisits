@@ -326,16 +326,6 @@ export function paintSettingsMarkup(ctx) {
               </div>
             </form>
           </details>
-          ${settingsToggleRow({ icon: ICON.bolt, label: t("retail_excel_label"), value: "", id: "toggle-retail-excel", checked: false, color: "orange", hintBtnId: "retail-excel-hint-btn", hintTextId: "retail-excel-help-text" })}
-          <div class="settings-list-group-item">
-            <p class="muted radius-help" id="retail-excel-help-text" hidden>${t("retail_excel_help")}</p>
-            <button type="button" class="btn" id="retail-diff-btn">${t("retail_diff_btn")}</button>
-          </div>
-          ${settingsToggleRow({ icon: ICON.bolt, label: t("tier_excel_label"), value: "", id: "toggle-tier-excel", checked: true, color: "orange", hintBtnId: "tier-excel-hint-btn", hintTextId: "tier-excel-help-text" })}
-          <div class="settings-list-group-item">
-            <p class="muted radius-help" id="tier-excel-help-text" hidden>${t("tier_excel_help")}</p>
-            <button type="button" class="btn" id="tier-diff-btn">${t("retail_diff_btn")}</button>
-          </div>
         </div>`
             : ""
         }
@@ -383,6 +373,13 @@ export function paintSettingsMarkup(ctx) {
       ${
         ctx.pageById("a-integrations")
           ? `${ctx.pageOpen(ctx.pageById("a-integrations"))}
+        ${
+          ctx.canManageExcelSync
+            ? `<div class="card settings-list">
+          ${settingsRow({ icon: ICON.refresh, label: t("exs_title"), id: "row-excel-sync", color: "green" })}
+        </div>`
+            : ""
+        }
         ${
           ctx.admin
             ? `<h3 class="settings-subsection-title">${t("ask_kad_label")}</h3>

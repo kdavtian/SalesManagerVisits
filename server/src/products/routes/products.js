@@ -50,6 +50,10 @@ export const PRODUCT_FIELDS_FOR_ALL = [
 export const PRODUCT_COST_FIELDS = [
   "gold_price_amd", "landing_cost_amd", "net_cost_amd", "pack_cost_usd", "landing_workbook_amd", "landing_source", "supplier_id",
   "erp_unit_price_amd", "erp_bronze_price_amd", "erp_silver_price_amd", "erp_gold_price_amd",
+  // Excel's other values kept beside the app's (migration 251, the Excel sync switches, erp/excelSwitches.js): only the people who
+  // decide between Excel and the app read them, so they travel with the management fields (a rep's product list does not grow)
+  "erp_name", "erp_brand", "erp_unit", "erp_family", "erp_stock_qty", "erp_active", "erp_hc_code", "erp_sku",
+  "erp_pack_cost_usd", "erp_items_per_pack", "erp_pack_netto_kg", "erp_size_l",
 ];
 const ALLOWED_FOR_ALL = new Set(PRODUCT_FIELDS_FOR_ALL);
 

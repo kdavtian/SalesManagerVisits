@@ -43,6 +43,9 @@ export const systemApi = {
   getRequest: (kind, id) => request(`/requests/${kind}/${id}`, { fresh: true }),
   retailDifferences: () => request("/settings/retail-differences", { fresh: true }),
   tierPriceDifferences: () => request("/settings/tier-price-differences", { fresh: true }),
+  // Settings > Excel sync (server/src/erp/excelSwitches.js): the switches, and turning one on or off ({ on, confirm_risk? })
+  excelSyncSwitches: () => request("/settings/excel-sync", { fresh: true }),
+  setExcelSyncSwitch: (key, data) => json(`/settings/excel-sync/${key}`, "PUT", data),
   getSettings: () => request("/settings"),
   updateSettings: async (data) => {
     const result = await json("/settings", "PATCH", data);

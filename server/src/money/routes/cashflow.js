@@ -11,6 +11,7 @@ import { requireAuth } from "../../middleware/auth.js";
 import { canSeeCashflow, canEditCashflow, isCashflowManagement, canManageCashCategories, CASH_EDIT_WINDOW_DAYS } from "../../shared/roles.js";
 import { readCashWorkbook, applyCashLedger, cleanEntry } from "../cashflow.js";
 import { refreshBooksTrack } from "../payments2/books.js";
+import { refuseWhenSwitchedOff } from "../../erp/excelSwitches.js";
 import { bankRouter } from "./bankStatements.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { excelTwins, excelHasSame, markTwinChecked } from "../cashTwins.js";
@@ -171,6 +172,9 @@ cashflowRouter.get("/summary", async (req, res) => {
 // A workbook uploaded in the app (while Excel is still the source): replaces the ledger rows that came from Excel.
 cashflowRouter.post("/import", (req, res, next) => {
   if (!canEditCashflow(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  next();
+  // the Excel sync switch "cash_ledger" (erp/excelSwitches.js): while it is off the Excel rows of the ledger are not replaced, by the bot or by hand
+}, refuseWhenSwitchedOff("cash_ledger"), (req, res, next) => {
   upload.single("file")(req, res, (err) => (err ? res.status(400).json({ error: err.message }) : next()));
 }, async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "Choose the Excel workbook (.xlsx)" });

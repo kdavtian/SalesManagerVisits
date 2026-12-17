@@ -14,9 +14,9 @@ Two tabs (only people with an admin-type role see the second): **Personal** | **
 | Personal | `p-about` | version, check for updates, user guide |
 | Administration | `a-team` | Team management, notification defaults, Home quick actions |
 | Administration | `a-sales` | plan approvals, edit requests, check-in limit / distance / visit frequency / skip-recent, channel owners, pin review, driver arrival |
-| Administration | `a-finance` | reports management, product catalog, company profile, landing-cost settings, retail-from-Excel, financial exports |
+| Administration | `a-finance` | reports management, product catalog, company profile, landing-cost settings, financial exports |
 | Administration | `a-bonuses` | bonuses on/off + message, challenges, reward claims, points closeout |
-| Administration | `a-integrations` | KAD AI (Ask KAD) on/off + monthly cap, KAD OS perks and campaigns |
+| Administration | `a-integrations` | Excel sync (the 17 switches, admin / CEO), KAD AI (Ask KAD) on/off + monthly cap, KAD OS perks and campaigns |
 | Administration | `a-security` | app lock code, calculator disguise, session management, emergency disconnect |
 | Administration | `a-system` | system health (Excel sync, AI test), data quality, notification delivery log, client error log |
 
@@ -41,3 +41,14 @@ In Account settings on the customer card, choosing a sales channel selects that 
 
 ## Today's planned visits - three states (1.408.0)
 The map button and the pin key share one state: Off, Highlight (ring in the planning rep's colour + that rep's stop number on the pin) and Only today (Highlight + the other pins hidden). Per user, default off.
+
+## Excel sync (1.671.0)
+Integrations & AI > **Excel sync** (`client/public/js/views/settings/excelSync.js`, admin and CEO = `canPauseErpSync`): one switch per kind of
+data the Excel sync writes, in three groups (Products, Customers, Raw Excel data). Each row: name, what Excel stops updating, "N differ from
+Excel" (for the two price switches it opens the list of differences), who changed it last and when. Every change asks first: turning OFF says
+what stops (a red warning and a red button for the raw data and the stock: the app cannot yet replace them); turning ON says how many records
+Excel will change. Debt, sales lines, payments, the Cashflow sheet and the stock are **linked** (each is calculated from the others): the row
+says so, the question for any of them lists all five and why, the server switches all five together and the five rows repaint; the warning
+says that while they are off debt and stock continue from the app's own orders and payments only. "Retail price from Excel" and "Tier prices from Excel" moved here from Finance (keys `product_retail`, `product_prices`):
+one place for each switch. An older app still saves them through `PATCH /api/settings`, which writes the same store and the same log.
+Server rules and API: `server/src/erp/excelSwitches.js`, `docs/erp-sync-contract.md`.

@@ -71,7 +71,7 @@ export async function renderSystemHealthSection(container) {
     <div class="card health-card">
       <h3 class="health-title">${t("health_erp_feeds")} ${staleSources ? `<span class="badge badge-danger">${staleSources}</span>` : ""}</h3>
       ${h.erp.sources
-        .map((s) => row(s.label, escapeHtml(ago(s.synced_at)), badge(!s.stale, "health_fresh", "health_stale")))
+        .map((s) => row(s.label, escapeHtml(ago(s.synced_at)), s.switched_off ? `<span class="badge">${t("health_switched_off")}</span>` : badge(!s.stale, "health_fresh", "health_stale")))
         .join("")}
       <p class="muted health-note">${t("health_stale_note").replace("{h}", h.erp.stale_after_hours)}</p>
     </div>

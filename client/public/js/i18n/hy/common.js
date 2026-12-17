@@ -1123,6 +1123,7 @@ export const hyCommon = {
     health_erp_feeds: "ERP տվյալներ բոտից",
     health_fresh: "Թարմ",
     health_stale: "Հնացած",
+    health_switched_off: "Անջատված",
     health_stale_note: "Տվյալը համարվում է հնացած՝ {h} ժամ առանց թարմացման։",
     ai_card_title: "KAD AI-ի միացում",
     ai_key: "API բանալի սերվերում",
@@ -1812,4 +1813,6 @@ export const hyCommon = {
     req_field_tin: "ՀՎՀՀ",
     req_field_legal_name: "Իրավաբանական անվանում",
     req_field_legal_address: "Իրավաբանական հասցե",
+    // an Excel upload refused because its Excel sync switch is off (api/core.js, code excel_switch_off)
+    excel_switch_off_error: "Այս տվյալի համար Excel-ի համաժամացումն անջատված է (Կարգավորումներ → Excel-ի համաժամացում)։ Ֆայլը բեռնելու համար միացրեք այն։",
 };

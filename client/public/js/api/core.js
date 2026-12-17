@@ -292,6 +292,8 @@ export async function doRequest(path, options) {
         ? t("customer_closed_error")
         : body?.code === "db_unavailable"
         ? t("server_busy_error")
+        : body?.code === "excel_switch_off"
+        ? t("excel_switch_off_error")
         : res.status === 403 && (body?.message || body?.error) === "Not allowed"
           ? t("not_available_for_role")
           : body?.message || body?.error;

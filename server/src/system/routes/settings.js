@@ -25,10 +25,11 @@ import { getBonusesEnabled, setBonusesEnabled } from "../../bonus/bonusSettings.
 import { getAskKadSettings, setAskKadEnabled, setAskKadMonthlyCapUsd } from "../../team/askKad/settings.js";
 import { getAiCheckSettings, setAiCheckEnabled, setAiCheckMonthlyCapUsd, isAiConfigured } from "../../customers/aiBlankCheck.js";
 import { syncProductsAndWholesaleCustomersToPlatform } from "../../erp/platformSync.js";
-import { getTierPricesFromExcel, setTierPricesFromExcel, tierPriceDifferences } from "../../products/tierFromExcel.js";
-import { getLandingSettings, setLandingSetting, setLandingRates, landingRateDefaults, displayRates, applyLandingCosts, applyExcelRetail, retailDifferences } from "../../products/landingCalc.js";
+import { getTierPricesFromExcel, tierPriceDifferences } from "../../products/tierFromExcel.js";
+import { setExcelSwitch } from "../../erp/excelSwitches.js";
+import { getLandingSettings, setLandingSetting, setLandingRates, landingRateDefaults, displayRates, applyLandingCosts, retailDifferences } from "../../products/landingCalc.js";
 import { ensureCurrentRound, ensureOnceRound } from "../../bonus/bonusChallengeRounds.js";
-import { ROLES } from "../../shared/roles.js";
+import { ROLES, canPauseErpSync } from "../../shared/roles.js";
 import { pool } from "../../db/pool.js";
 import { buildAdminCounts } from "../adminCounts.js";
 import { getPlanSkipRecentVisitDays, setPlanSkipRecentVisitDays } from "../../utils/planSkipRecent.js";
@@ -147,14 +148,17 @@ settingsRouter.get("/", async (req, res) => {
   });
 });
 
+// The two price difference lists open from Settings > Excel sync, which admin and CEO use (erp/routes/excelSwitches.js).
+const requireExcelSyncManager = (req, res, next) => (canPauseErpSync(req.user.role) ? next() : res.status(403).json({ error: "Not allowed" }));
+
 // The numbers next to the Administration categories in Settings (what is waiting for this user).
 settingsRouter.get("/admin-counts", async (req, res) => res.json(await buildAdminCounts(req.user)));
 
 // What switching "Retail price from Excel" on would change: the app's retail next to the workbook's, per product.
-settingsRouter.get("/retail-differences", requireAdmin, async (req, res) => res.json({ products: await retailDifferences() }));
+settingsRouter.get("/retail-differences", requireExcelSyncManager, async (req, res) => res.json({ products: await retailDifferences() }));
 
 // Where the app's base / Bronze / Silver / Gold prices differ from Excel's, per product (shown before "Tier prices from Excel" is turned off).
-settingsRouter.get("/tier-price-differences", requireAdmin, async (req, res) => res.json({ products: await tierPriceDifferences() }));
+settingsRouter.get("/tier-price-differences", requireExcelSyncManager, async (req, res) => res.json({ products: await tierPriceDifferences() }));
 
 settingsRouter.patch("/", requireAdmin, async (req, res) => {
   const result = {};
@@ -341,18 +345,20 @@ settingsRouter.patch("/", requireAdmin, async (req, res) => {
     result.landing_rate_defaults = landingRateDefaults();
   }
 
+  // The two older Excel switches are part of the Excel sync switches now (erp/excelSwitches.js: product_retail, product_prices). This
+  // path stays for phones still running an older app; it saves through the same function, so there is one store and one log.
   if (req.body?.retail_from_excel !== undefined) {
     if (typeof req.body.retail_from_excel !== "boolean") return res.status(400).json({ error: "retail_from_excel must be a boolean" });
-    await setLandingSetting("retailFromExcel", req.body.retail_from_excel);
-    if (req.body.retail_from_excel) result.retail_changed = await applyExcelRetail(pool);
-    result.retail_from_excel = req.body.retail_from_excel;
+    const { on, changed } = await setExcelSwitch("product_retail", req.body.retail_from_excel, { userId: req.user.id });
+    if (on) result.retail_changed = changed;
+    result.retail_from_excel = on;
   }
 
   if (req.body?.tier_prices_from_excel !== undefined) {
     if (typeof req.body.tier_prices_from_excel !== "boolean") return res.status(400).json({ error: "tier_prices_from_excel must be a boolean" });
     // turning it on again: Excel's stored prices apply at once (same transaction), as the next upload would
-    const { value, changed } = await setTierPricesFromExcel(req.body.tier_prices_from_excel, { userId: req.user.id });
-    result.tier_prices_from_excel = value;
+    const { on, changed } = await setExcelSwitch("product_prices", req.body.tier_prices_from_excel, { userId: req.user.id });
+    result.tier_prices_from_excel = on;
     result.tier_prices_changed = changed;
     // the website mirrors the catalogue's prices (as after an upload); best effort, never blocks the answer
     if (changed > 0 && process.env.NODE_ENV !== "test") {

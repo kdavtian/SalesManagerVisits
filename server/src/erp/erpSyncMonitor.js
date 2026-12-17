@@ -14,6 +14,7 @@ import { enabled as pushEnabled } from "../shared/push.js";
 import { notifyUser } from "../shared/notifications.js";
 import { erpSyncFreshness, ERP_STALE_AFTER_HOURS } from "./erpSyncFreshness.js";
 import { getSyncStatus } from "./erpSyncStatus.js";
+import { getExcelSwitches } from "./excelSwitches.js";
 
 
 const ALERT_ROLES = ["admin", "ceo", "operations_director"];
@@ -24,9 +25,9 @@ const ALERT_ROLES = ["admin", "ceo", "operations_director"];
 // effort-pushes each on its own, so one silently failing doesn't imply the
 // others did too.
 export const SOURCES = [
-  { key: "erp_customer_data", table: "erp_customer_data", label: "Debt/հաճախորդների քաղվածք" },
-  { key: "sales_performance", table: "sales_performance", label: "Վաճառքի ցուցանիշներ" },
-  { key: "perf_actuals_brand_monthly", table: "perf_actuals_brand_monthly", label: "Բրենդի ծավալներ" },
+  { key: "erp_customer_data", table: "erp_customer_data", label: "Debt/հաճախորդների քաղվածք", excelSwitch: "customer_debt" },
+  { key: "sales_performance", table: "sales_performance", label: "Վաճառքի ցուցանիշներ", excelSwitch: "sales_results" },
+  { key: "perf_actuals_brand_monthly", table: "perf_actuals_brand_monthly", label: "Բրենդի ծավալներ", excelSwitch: "brand_volume" },
   { key: "generated_reports", table: "generated_reports", label: "Պատրաստի հաշվետվություններ (Excel)" },
 ];
 
@@ -54,10 +55,12 @@ function formatSyncedAt(syncedAt) {
 export async function checkErpSyncFreshness() {
   if (!pushEnabled) return;
 
-  const checks = [
-    ...SOURCES.map((s) => ({ ...s, freshnessPromise: erpSyncFreshness(s.table) })),
-    { key: "erp_daily_report", label: "Օրական հաշվետվություն", freshnessPromise: dailyReportFreshness() },
-  ];
+  // A table whose Excel sync switch is off (excelSwitches.js) is not written on purpose: it is not "stalled", so it is not checked.
+  const switches = await getExcelSwitches();
+  const checks = [...SOURCES.map((s) => ({ ...s, freshness: () => erpSyncFreshness(s.table) })), { key: "erp_daily_report", label: "Օրական հաշվետվություն", excelSwitch: "daily_report", freshness: dailyReportFreshness }]
+    .filter((c) => !c.excelSwitch || switches[c.excelSwitch])
+    .map((c) => ({ ...c, freshnessPromise: c.freshness() }));
+  for (const key of alreadyAlerted) if (!checks.some((c) => c.key === key)) alreadyAlerted.delete(key);
 
   const recipients = await pool.query("SELECT id FROM users WHERE role = ANY($1)", [ALERT_ROLES]);
 

@@ -10,6 +10,7 @@ import { pool } from "../../db/pool.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
 import { erpSyncFreshness, ERP_STALE_AFTER_HOURS } from "../../erp/erpSyncFreshness.js";
 import { SOURCES, dailyReportFreshness } from "../../erp/erpSyncMonitor.js";
+import { getExcelSwitches } from "../../erp/excelSwitches.js";
 import { backgroundJobStatus } from "../../jobs/index.js";
 import { backupStatus } from "../backupStatus.js";
 import { CLIENT_PUBLIC_DIR, MIGRATIONS_DIR } from "../../shared/paths.js";
@@ -46,9 +47,12 @@ systemHealthRouter.get("/", async (req, res) => {
   await pool.query("SELECT 1");
   const dbMs = Date.now() - t0;
 
+  // A table whose Excel sync switch is off (erp/excelSwitches.js) is not written on purpose: shown as "switched off", never as stale.
+  const switches = await getExcelSwitches();
+  const offOnPurpose = (key, f) => (key && !switches[key] ? { ...f, stale: false, switched_off: true } : f);
   const sources = await Promise.all([
-    ...SOURCES.map(async (s) => ({ key: s.key, label: s.label, ...(await erpSyncFreshness(s.table)) })),
-    dailyReportFreshness().then((f) => ({ key: "erp_daily_report", label: "Օրական հաշվետվություն", ...f })),
+    ...SOURCES.map(async (s) => ({ key: s.key, label: s.label, ...offOnPurpose(s.excelSwitch, await erpSyncFreshness(s.table)) })),
+    dailyReportFreshness().then((f) => ({ key: "erp_daily_report", label: "Օրական հաշվետվություն", ...offOnPurpose("daily_report", f) })),
   ]);
   const [{ rows: dates }, migrations, { rows: digest }, jobs, backup] = await Promise.all([
     pool.query(

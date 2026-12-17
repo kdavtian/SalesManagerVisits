@@ -26,8 +26,9 @@ import { resolvePlaces } from "../../customers/places.js";
 import { refreshOrderRhythm } from "../../orders/orderRhythm.js";
 import { applyCashLedger } from "../../money/cashflow.js";
 import { snapshotTierPrices, logTierPriceChanges } from "../../products/priceSyncLog.js";
-import { applyLandingCosts, applyExcelRetail, getLandingSettings } from "../../products/landingCalc.js";
+import { applyLandingCosts, applyExcelRetail } from "../../products/landingCalc.js";
 import { getTierPricesFromExcel, storeExcelTierPrices } from "../../products/tierFromExcel.js";
+import { getExcelSwitches, MAIN_SYNC_KEYS, skipWhenSwitchedOff, storeExcelProductValues, storeExcelPackValues, storeExcelCustomerTiers } from "../excelSwitches.js";
 import { syncProductsAndWholesaleCustomersToPlatform } from "../platformSync.js";
 import { recordStockDay } from "../../products/stockHistory.js";
 import { pendingBoardPost, markBoardPosted } from "../../money/payments2/board.js";
@@ -208,12 +209,28 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
   const { volChannelCodes, volMonths, volBrands, volLiters } = transformErpBrandVolume(brand_volume);
   const syncWarnings = [];
 
+  // The Excel sync switches (excelSwitches.js), read once for this run: a switch that is off = its block below is skipped, the app is the
+  // only editor of that data. Excel's own values still go into the erp_* side columns, whatever the switches say.
+  // A failure to read them is a failed sync like any other: recorded for System health before it is thrown.
+  let sw;
+  try {
+    sw = await getExcelSwitches();
+  } catch (err) {
+    await recordSyncAttempt({ endpoint: MAIN, ok: false, error: err.message });
+    throw err;
+  }
+  const skipped = MAIN_SYNC_KEYS.filter((key) => !sw[key]);
+  const writeOrderLines = order_lines !== undefined && sw.sales_lines;
+  const writeCashLines = cashflow_lines !== undefined && sw.customer_payments;
+
   // The "big drop" guard (erpSyncGuard.js): before anything is wiped, compare with the last good sync; a half-saved file changes nothing.
+  // A table this run does not write (not sent, or its switch is off) has no count: null is never compared and never becomes "the last
+  // good count", so the first sync after a switch is turned back on is compared with the last sync that really wrote the table.
   const counts = {
-    customers: erpIds.length,
-    customers_with_debt: debts.filter((d) => Number(d) > 0).length,
-    order_lines: order_lines !== undefined ? lineErpIds.length : null,
-    cashflow_lines: cashflow_lines !== undefined ? cashErpIds.length : null,
+    customers: sw.customer_debt ? erpIds.length : null,
+    customers_with_debt: sw.customer_debt ? debts.filter((d) => Number(d) > 0).length : null,
+    order_lines: writeOrderLines ? lineErpIds.length : null,
+    cashflow_lines: writeCashLines ? cashErpIds.length : null,
     products: products !== undefined ? prodErpIds.length : null,
   };
   const guard = await checkSyncDrop({ endpoint: MAIN, incoming: counts, previous: await lastGoodCounts(), force: req.body?.force });
@@ -225,7 +242,8 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
   let releaseErr;
   try {
     await client.query("BEGIN");
-    await client.query("TRUNCATE erp_customer_data");
+    // switch customer_debt off: the debt table stays exactly as it is (nothing wiped, nothing added)
+    if (sw.customer_debt) await client.query("TRUNCATE erp_customer_data");
 
     // Immutable "first time we've ever seen this ERP customer" marker --
     // written once per erp_customer_id, ever, regardless of how many times
@@ -246,7 +264,7 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
     // keeps the TRUNCATE's ACCESS EXCLUSIVE lock (which blocks concurrent
     // reads of this table, e.g. a customer detail page) held for as short
     // a time as possible regardless of how many rows the extract contains.
-    if (erpIds.length) {
+    if (erpIds.length && sw.customer_debt) {
       await client.query(
         `INSERT INTO erp_customer_data
            (erp_customer_id, customer_name, assigned_sales_rep, debt_amd, balance0_amd, last_payment_date, days_since_payment, aging_bucket, recent_orders, synced_at)
@@ -260,7 +278,7 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
     // Auto-fill region/subregion for ERP-linked customers, but only where
     // still unset -- a rep's manual correction on a customer should stick,
     // not get silently overwritten by the next sync.
-    if (regionErpIds.length) {
+    if (regionErpIds.length && sw.customer_region_legal) {
       // the Excel's spelling goes through the Armenian places too (places.js), so a new customer never starts with a misspelt region
       regionErpIds.forEach((_id, i) => {
         const r = resolvePlaces({ region: regions[i], subregion: subregions[i] });
@@ -279,7 +297,7 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
 
     // Auto-fill TIN, legal name and legal address from the workbook, only where the app
     // value is still empty -- a value typed/looked-up in the app sticks.
-    if (legalErpIds.length) {
+    if (legalErpIds.length && sw.customer_region_legal) {
       await client.query(
         `UPDATE customers c
          SET tin = COALESCE(NULLIF(btrim(c.tin), ''), t.tin),
@@ -297,7 +315,14 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
     // Customer tier follows the workbook's Tier column for ERP-linked
     // customers (competitors are never touched). Every actual change is
     // logged to customer_level_audit like the other system-driven changes.
-    if (tierErpIds.length) {
+    // Excel's tier is always kept beside the app's (customers.erp_tier); the app's tier follows it only while the switch is on.
+    // Every customer of the upload, with its tier or null: a tier Excel no longer gives is not kept. Optional step: a problem with the
+    // side columns must never fail the sync.
+    if (erpIds.length) {
+      const tierOf = new Map(tierErpIds.map((id, i) => [id, tiers[i]]));
+      await optionalSyncStep(client, "store Excel customer tiers", () => storeExcelCustomerTiers(client, { erpIds, tiers: erpIds.map((id) => tierOf.get(id) ?? null) }), syncWarnings);
+    }
+    if (tierErpIds.length && sw.customer_tier) {
       await client.query(
         `WITH changes AS (
            SELECT c.id, c.customer_tier AS old_tier, t.tier AS new_tier
@@ -313,7 +338,7 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
       );
     }
 
-    if (sales_performance !== undefined) {
+    if (sales_performance !== undefined && sw.sales_results) {
       await client.query("TRUNCATE sales_performance");
       if (perfRepNames.length) {
         await client.query(
@@ -329,7 +354,7 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
       }
     }
 
-    if (order_lines !== undefined) {
+    if (writeOrderLines) {
       await client.query("TRUNCATE erp_order_lines");
       if (lineErpIds.length) {
         await client.query(
@@ -345,7 +370,7 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
       await refreshOrderRhythm(client);
     }
 
-    if (cashflow_lines !== undefined) {
+    if (writeCashLines) {
       await client.query("TRUNCATE erp_cashflow_lines");
       if (cashErpIds.length) {
         await client.query(
@@ -362,12 +387,13 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
     // Approved (both marked "from ERP"; see erpAutoMatch.js).
     // These three only DERIVE app state from the rows just stored: a failure in one of them must never roll the whole sync back (Excel is the
     // truth; 2026-10-24 the returns step threw on a database that had not got migration 143 yet and nothing was updated).
-    if (order_lines !== undefined) await optionalSyncStep(client, "auto-deliver orders", () => autoDeliverOrdersFromErp(client), syncWarnings);
+    // A table whose switch is off was not written, so nothing is derived from it either (its old rows were already matched when they came).
+    if (writeOrderLines) await optionalSyncStep(client, "auto-deliver orders", () => autoDeliverOrdersFromErp(client), syncWarnings);
     // Returns the accountant typed into Excel (negative lines) are marked "recorded in ERP" here.
-    if (order_lines !== undefined) await optionalSyncStep(client, "match returns", () => matchReturnsToErp(client), syncWarnings);
-    if (cashflow_lines !== undefined) await optionalSyncStep(client, "auto-approve payments", () => autoApprovePaymentsFromErp(client), syncWarnings);
+    if (writeOrderLines) await optionalSyncStep(client, "match returns", () => matchReturnsToErp(client), syncWarnings);
+    if (writeCashLines) await optionalSyncStep(client, "auto-approve payments", () => autoApprovePaymentsFromErp(client), syncWarnings);
     // Delivered orders and collected payments Excel already holds (the previous debt on the blanks adds only the ones it does not).
-    if (order_lines !== undefined || cashflow_lines !== undefined) await optionalSyncStep(client, "mark app rows found in Excel", () => markAppRowsInExcel(client), syncWarnings);
+    if (writeOrderLines || writeCashLines) await optionalSyncStep(client, "mark app rows found in Excel", () => markAppRowsInExcel(client), syncWarnings);
     // Upsert-only, never TRUNCATE: unlike the other tables above, products
     // can also be created directly in the app (no erp_product_id), and a
     // manual price/name correction here must survive later syncs -- so a
@@ -422,28 +448,49 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
       // name/brand/price/family already do, never silently overwriting a
       // correction an admin made by hand. No extract currently sends this
       // field, so this is a no-op (prodNetCosts is all null) until one does.
-      await client.query(
+      // A product Excel marks inactive is not created here. While the product_active switch is ON an existing one is left out of this
+      // upsert too (as always). While it is OFF the app decides what is sold: an existing product keeps receiving Excel's names and
+      // prices whatever Excel's status says, and only an Excel-inactive product the app does not have yet is still not created.
+      let notUpserted = prodErpIds.filter((_, i) => prodActives[i] === false);
+      if (!sw.product_active && notUpserted.length) {
+        const { rows: have } = await client.query("SELECT erp_product_id FROM products WHERE erp_product_id = ANY($1::text[])", [notUpserted]);
+        const existing = new Set(have.map((r) => r.erp_product_id));
+        notUpserted = notUpserted.filter((id) => !existing.has(id));
+      }
+      const { rows: upserted } = await client.query(
         `INSERT INTO products (erp_product_id, name, brand, unit, unit_price_amd, family, bronze_price_amd, silver_price_amd, gold_price_amd, stock_qty, landing_cost_amd, net_cost_amd, synced_at, stock_changed_at)
          SELECT erp_product_id, name, brand, unit, unit_price_amd, family, bronze_price_amd, silver_price_amd, gold_price_amd, stock_qty, landing_cost_amd, net_cost_amd, now(), CASE WHEN stock_qty IS NOT NULL THEN now() END
          FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::numeric[], $6::text[], $7::numeric[], $8::numeric[], $9::numeric[], $10::int[], $11::numeric[], $12::numeric[])
            AS t(erp_product_id, name, brand, unit, unit_price_amd, family, bronze_price_amd, silver_price_amd, gold_price_amd, stock_qty, landing_cost_amd, net_cost_amd)
          WHERE NOT (erp_product_id = ANY($13::text[]))
          ON CONFLICT (erp_product_id) DO UPDATE SET
-           name = EXCLUDED.name, brand = EXCLUDED.brand, unit = EXCLUDED.unit,
+           -- name, brand, unit, family only while the product_identity switch is on ($15, excelSwitches.js); a NEW product always takes them
+           name = CASE WHEN $15::boolean THEN EXCLUDED.name ELSE products.name END, brand = CASE WHEN $15::boolean THEN EXCLUDED.brand ELSE products.brand END,
+           unit = CASE WHEN $15::boolean THEN EXCLUDED.unit ELSE products.unit END,
            -- the four prices only while "Tier prices from Excel" is on ($14, tierFromExcel.js); a NEW product (the INSERT) always takes them
-           unit_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.unit_price_amd ELSE products.unit_price_amd END, family = EXCLUDED.family,
+           unit_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.unit_price_amd ELSE products.unit_price_amd END, family = CASE WHEN $15::boolean THEN EXCLUDED.family ELSE products.family END,
            bronze_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.bronze_price_amd ELSE products.bronze_price_amd END,
            silver_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.silver_price_amd ELSE products.silver_price_amd END,
-           gold_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.gold_price_amd ELSE products.gold_price_amd END, stock_qty = COALESCE(EXCLUDED.stock_qty, products.stock_qty),
+           gold_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.gold_price_amd ELSE products.gold_price_amd END,
+           -- the quantity only while the product_stock switch is on ($16)
+           stock_qty = CASE WHEN $16::boolean THEN COALESCE(EXCLUDED.stock_qty, products.stock_qty) ELSE products.stock_qty END,
            net_cost_amd = COALESCE(EXCLUDED.net_cost_amd, products.net_cost_amd),
            -- stock_changed_at: only when this sync really changes the quantity (migration 223; the step below sees no change once this one wrote it)
-           stock_changed_at = CASE WHEN EXCLUDED.stock_qty IS NOT NULL AND EXCLUDED.stock_qty IS DISTINCT FROM products.stock_qty THEN now() ELSE products.stock_changed_at END,
-           synced_at = now(), updated_at = now()
-         WHERE products.manually_edited_at IS NULL`,
-        [prodErpIds, prodNames, prodBrands, prodUnits, prodPrices, prodFamilies, prodBronzePrices, prodSilverPrices, prodGoldPrices, prodStockQtys, prodLandingCosts, prodNetCosts, prodErpIds.filter((_, i) => prodActives[i] === false), tierFromExcel]
+           stock_changed_at = CASE WHEN $16::boolean AND EXCLUDED.stock_qty IS NOT NULL AND EXCLUDED.stock_qty IS DISTINCT FROM products.stock_qty THEN now() ELSE products.stock_changed_at END,
+           -- synced_at is the moment of the Excel stock (orders/appStock.js reads it): it stands still while the stock switch is off
+           synced_at = CASE WHEN $16::boolean THEN now() ELSE products.synced_at END, updated_at = now()
+         WHERE products.manually_edited_at IS NULL
+         RETURNING erp_product_id, (xmax = 0) AS inserted`,
+        [prodErpIds, prodNames, prodBrands, prodUnits, prodPrices, prodFamilies, prodBronzePrices, prodSilverPrices, prodGoldPrices, prodStockQtys, prodLandingCosts, prodNetCosts, notUpserted, tierFromExcel, sw.product_identity, sw.product_stock]
       );
+      // The products this run CREATED (xmax = 0: a fresh row, not an updated one). A new product has no app value to protect, so it takes
+      // Excel's codes and pack data even while those switches are off (below); a product that already existed keeps the app's.
+      const createdIds = upserted.filter((r) => r.inserted).map((r) => r.erp_product_id);
       // Excel's own prices are always kept beside the app's (tierFromExcel.js), whichever source is in charge
       await storeExcelTierPrices(client, { erpIds: prodErpIds, unit: prodPrices, bronze: prodBronzePrices, silver: prodSilverPrices, gold: prodGoldPrices });
+      // ... and so are Excel's name, brand, unit, family, stock, status and codes (excelSwitches.js)
+      // (optional steps: a problem with the side columns must never fail the sync)
+      await optionalSyncStep(client, "store Excel product values", () => storeExcelProductValues(client, { erpIds: prodErpIds, names: prodNames, brands: prodBrands, units: prodUnits, families: prodFamilies, stockQtys: prodStockQtys, actives: prodActives, hcCodes: prodHcCodes, skus: prodSkus }), syncWarnings);
       // landing_cost_amd specifically is never exposed on any product edit
       // form (see migration 064 -- "read-only in the app: ... only ever
       // written by the sync"), so unlike every other column in the upsert
@@ -462,12 +509,17 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
          WHERE products.erp_product_id = t.erp_product_id`,
         [prodErpIds, prodLandingCosts]
       );
-      if ([...prodPackCostUsd, ...prodItemsPerPack, ...prodPackNettoKg, ...prodSizeL].some((v) => v !== null)) {
+      const packSent = [...prodPackCostUsd, ...prodItemsPerPack, ...prodPackNettoKg, ...prodSizeL].some((v) => v !== null);
+      if (packSent) await optionalSyncStep(client, "store Excel pack values", () => storeExcelPackValues(client, { erpIds: prodErpIds, packCostUsd: prodPackCostUsd, itemsPerPack: prodItemsPerPack, packNettoKg: prodPackNettoKg, sizeL: prodSizeL }), syncWarnings);
+      // switch product_pack off: the app's pack data stays (the landing cost below is still calculated, from the app's own values);
+      // only the products this run created take Excel's
+      const packFor = sw.product_pack ? prodErpIds : createdIds;
+      if (packSent && packFor.length) {
         await client.query(
           `UPDATE products SET pack_cost_usd = t.pack_cost_usd, items_per_pack = t.items_per_pack, pack_netto_kg = t.pack_netto_kg, size_l = t.size_l
            FROM unnest($1::text[], $2::numeric[], $3::numeric[], $4::numeric[], $5::numeric[]) AS t(erp_product_id, pack_cost_usd, items_per_pack, pack_netto_kg, size_l)
-           WHERE products.erp_product_id = t.erp_product_id`,
-          [prodErpIds, prodPackCostUsd, prodItemsPerPack, prodPackNettoKg, prodSizeL]
+           WHERE products.erp_product_id = t.erp_product_id AND products.erp_product_id = ANY($6::text[])`,
+          [prodErpIds, prodPackCostUsd, prodItemsPerPack, prodPackNettoKg, prodSizeL, packFor]
         );
       }
       if (prodRetail.some((v) => v !== null)) {
@@ -479,14 +531,14 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
         );
       }
       await applyLandingCosts(client, prodErpIds);
-      if ((await getLandingSettings(client)).retailFromExcel) excelRetailChanged = await applyExcelRetail(client, prodErpIds);
+      if (sw.product_retail) excelRetailChanged = await applyExcelRetail(client, prodErpIds);
       // Tier prices and net cost come straight from the workbook (the trusted
       // source), so they refresh on every sync even for a product an admin
       // touched by hand -- otherwise one unrelated manual edit freezes its
       // prices forever (reported: prices/LC/NC not updating). Name, brand,
       // family and stock stay gated by manually_edited_at above. A blank
       // sheet value never wipes an existing price. The four prices only
-      // while "Tier prices from Excel" is on ($8); net cost and family always.
+      // while "Tier prices from Excel" is on ($8); net cost always; family while the product_identity switch is on ($9).
       await client.query(
         `UPDATE products p SET
            unit_price_amd = CASE WHEN $8::boolean THEN COALESCE(t.unit_price_amd, p.unit_price_amd) ELSE p.unit_price_amd END,
@@ -494,55 +546,66 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
            silver_price_amd = CASE WHEN $8::boolean THEN COALESCE(t.silver_price_amd, p.silver_price_amd) ELSE p.silver_price_amd END,
            gold_price_amd = CASE WHEN $8::boolean THEN COALESCE(t.gold_price_amd, p.gold_price_amd) ELSE p.gold_price_amd END,
            net_cost_amd = COALESCE(t.net_cost_amd, p.net_cost_amd),
-           family = COALESCE(t.family, p.family)
+           family = CASE WHEN $9::boolean THEN COALESCE(t.family, p.family) ELSE p.family END
          FROM unnest($1::text[], $2::numeric[], $3::numeric[], $4::numeric[], $5::numeric[], $6::numeric[], $7::text[])
            AS t(erp_product_id, unit_price_amd, bronze_price_amd, silver_price_amd, gold_price_amd, net_cost_amd, family)
          WHERE p.erp_product_id = t.erp_product_id AND p.manually_edited_at IS NOT NULL AND t.unit_price_amd > 0`,
-        [prodErpIds, prodPrices, prodBronzePrices, prodSilverPrices, prodGoldPrices, prodNetCosts, prodFamilies, tierFromExcel]
+        [prodErpIds, prodPrices, prodBronzePrices, prodSilverPrices, prodGoldPrices, prodNetCosts, prodFamilies, tierFromExcel, sw.product_identity]
       );
       // STOCK follows the workbook for EVERY product (owner, 2026-11-05: stock count problem). It sat in the gated upsert above, so one hand
       // edit of a product (a price from the pricelist import or builder, a name, a photo-less fix) froze its stock for good: the app kept
       // showing the quantity of that day while Excel moved on, and the stock count compared the warehouse with a stale number. The workbook is
       // the trusted source; a blank cell (an older bot without stock) never wipes a quantity. synced_at is the moment of this stock.
-      await client.query(
-        `UPDATE products p SET stock_qty = t.stock_qty, synced_at = now(), stock_changed_at = now()
-         FROM unnest($1::text[], $2::int[]) AS t(erp_product_id, stock_qty)
-         WHERE p.erp_product_id = t.erp_product_id AND t.stock_qty IS NOT NULL AND p.stock_qty IS DISTINCT FROM t.stock_qty`,
-        [prodErpIds, prodStockQtys]
-      );
+      // Switch product_stock off: the app's quantity stays (Excel's is kept in erp_stock_qty).
+      if (sw.product_stock) {
+        await client.query(
+          `UPDATE products p SET stock_qty = t.stock_qty, synced_at = now(), stock_changed_at = now()
+           FROM unnest($1::text[], $2::int[]) AS t(erp_product_id, stock_qty)
+           WHERE p.erp_product_id = t.erp_product_id AND t.stock_qty IS NOT NULL AND p.stock_qty IS DISTINCT FROM t.stock_qty`,
+          [prodErpIds, prodStockQtys]
+        );
+      }
       // SKU Status from the workbook decides what is sold: ACTIVE products are
       // active in the app, everything else is hidden from inventory, new orders
       // and the catalogue. Applied regardless of manual edits (the workbook is
       // the source of truth); a workbook without a status column sends null and
-      // changes nothing.
-      await client.query(
-        `UPDATE products p SET active = t.active, updated_at = now()
-         FROM unnest($1::text[], $2::boolean[]) AS t(erp_product_id, active)
-         WHERE p.erp_product_id = t.erp_product_id AND t.active IS NOT NULL AND p.active IS DISTINCT FROM t.active`,
-        [prodErpIds, prodActives]
-      );
+      // changes nothing. Switch product_active off: the app decides what is sold.
+      if (sw.product_active) {
+        await client.query(
+          `UPDATE products p SET active = t.active, updated_at = now()
+           FROM unnest($1::text[], $2::boolean[]) AS t(erp_product_id, active)
+           WHERE p.erp_product_id = t.erp_product_id AND t.active IS NOT NULL AND p.active IS DISTINCT FROM t.active`,
+          [prodErpIds, prodActives]
+        );
+      }
       // HC code from the workbook's Products sheet: like landing cost it is
       // applied regardless of manually_edited_at (editing a price must not
       // freeze it), and only when the sheet actually has a value -- a blank
-      // sheet cell never wipes a code an admin set in the app.
-      await client.query(
-        `UPDATE products SET hc_code = t.hc_code
-         FROM unnest($1::text[], $2::text[]) AS t(erp_product_id, hc_code)
-         WHERE products.erp_product_id = t.erp_product_id AND t.hc_code IS NOT NULL AND products.hc_code IS DISTINCT FROM t.hc_code`,
-        [prodErpIds, prodHcCodes]
-      );
-      // SKU from the workbook's Products sheet (owner, 2026-11-27): the same rule as the HC code -- applied whatever was edited by hand, and
-      // a blank cell (or an older bot that does not send it) never wipes a code
-      await client.query(
-        `UPDATE products SET sku = t.sku, updated_at = now()
-         FROM unnest($1::text[], $2::text[]) AS t(erp_product_id, sku)
-         WHERE products.erp_product_id = t.erp_product_id AND t.sku IS NOT NULL AND products.sku IS DISTINCT FROM t.sku`,
-        [prodErpIds, prodSkus]
-      );
+      // sheet cell never wipes a code an admin set in the app. Switch product_codes off: both codes stay the app's,
+      // except for the products this run created (they have no app code yet).
+      const codesFor = sw.product_codes ? prodErpIds : createdIds;
+      if (codesFor.length) {
+        await client.query(
+          `UPDATE products SET hc_code = t.hc_code
+           FROM unnest($1::text[], $2::text[]) AS t(erp_product_id, hc_code)
+           WHERE products.erp_product_id = t.erp_product_id AND t.hc_code IS NOT NULL AND products.hc_code IS DISTINCT FROM t.hc_code
+             AND products.erp_product_id = ANY($3::text[])`,
+          [prodErpIds, prodHcCodes, codesFor]
+        );
+        // SKU from the workbook's Products sheet (owner, 2026-11-27): the same rule as the HC code -- applied whatever was edited by hand, and
+        // a blank cell (or an older bot that does not send it) never wipes a code
+        await client.query(
+          `UPDATE products SET sku = t.sku, updated_at = now()
+           FROM unnest($1::text[], $2::text[]) AS t(erp_product_id, sku)
+           WHERE products.erp_product_id = t.erp_product_id AND t.sku IS NOT NULL AND products.sku IS DISTINCT FROM t.sku
+             AND products.erp_product_id = ANY($3::text[])`,
+          [prodErpIds, prodSkus, codesFor]
+        );
+      }
       priceChangedProducts = (await logTierPriceChanges(client, pricesBefore, prodErpIds)) + excelRetailChanged;
     }
 
-    if (brand_volume !== undefined) {
+    if (brand_volume !== undefined && sw.brand_volume) {
       await client.query("TRUNCATE perf_actuals_brand_monthly");
       if (volChannelCodes.length) {
         await client.query(
@@ -613,13 +676,16 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
     meta,
   });
   res.json({
-    synced: erpIds.length,
+    // rows this run really WROTE: 0 for a block whose switch is off (named in `skipped` below), absent for a block that was not sent
+    synced: sw.customer_debt ? erpIds.length : 0,
     warnings: syncWarnings.length ? syncWarnings : undefined,
-    order_lines_synced: order_lines !== undefined ? lineErpIds.length : undefined,
-    cashflow_lines_synced: cashflow_lines !== undefined ? cashErpIds.length : undefined,
-    sales_performance_synced: sales_performance !== undefined ? perfRepNames.length : undefined,
+    order_lines_synced: order_lines !== undefined ? (writeOrderLines ? lineErpIds.length : 0) : undefined,
+    cashflow_lines_synced: cashflow_lines !== undefined ? (writeCashLines ? cashErpIds.length : 0) : undefined,
+    sales_performance_synced: sales_performance !== undefined ? (sw.sales_results ? perfRepNames.length : 0) : undefined,
     products_synced: products !== undefined ? prodErpIds.length : undefined,
-    brand_volume_synced: brand_volume !== undefined ? volChannelCodes.length : undefined,
+    brand_volume_synced: brand_volume !== undefined ? (sw.brand_volume ? volChannelCodes.length : 0) : undefined,
+    // the Excel sync switches that are off (excelSwitches.js): that data was not written by this run
+    skipped,
   });
 });
 
@@ -639,7 +705,7 @@ function isPlainArray(value) {
 // pipeline pushing it, just on its own schedule.
 // The whole Cashflow sheet (every money movement, not just the customer payments of the main sync): replaces the ledger rows that came from
 // Excel (owner, 2026-10-23). Body: { rows: [{ date, amount, currency, for, id, source, info, currency_rate, amount_amd, sales_rep, transaction_id }] }.
-erpSyncRouter.post("/cashflow-ledger", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async (req, res) => {
+erpSyncRouter.post("/cashflow-ledger", syncKeyLimiter, requireSyncKey, refuseWhilePaused, skipWhenSwitchedOff("cash_ledger"), async (req, res) => {
   const rows = req.body?.rows;
   if (!Array.isArray(rows) || !rows.length) return res.status(400).json({ error: "rows must be a non-empty array" });
   try {
@@ -670,7 +736,7 @@ erpSyncRouter.post("/cashflow-ledger", syncKeyLimiter, requireSyncKey, refuseWhi
 // The Excel Purchase_IN sheet (owner, 2026-11-07: the Purchases module runs side by side with it): replaces the app's copy, which the
 // Purchases screen compares invoice by invoice with what was typed in the app. Body: { rows: [{ invoice_id, date, supplier, product_id,
 // brand, product_name, size_l, qty, cost_usd, amount_amd, info, excel_row }] }. Refused while the Excel sync is paused, like the others.
-erpSyncRouter.post("/purchases", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async (req, res) => {
+erpSyncRouter.post("/purchases", syncKeyLimiter, requireSyncKey, refuseWhilePaused, skipWhenSwitchedOff("purchases"), async (req, res) => {
   try {
     res.json(await applyExcelPurchases(req.body?.rows));
   } catch (err) {
@@ -740,7 +806,7 @@ erpSyncRouter.post("/money-board/posted", pollLimiter, requireSyncKey, async (re
 
 const REPORT_PERIODS = new Set(["daily", "weekly", "monthly", "quarterly", "annual"]);
 
-erpSyncRouter.post("/daily-report", syncKeyLimiter, requireSyncKey, async (req, res) => {
+erpSyncRouter.post("/daily-report", syncKeyLimiter, requireSyncKey, skipWhenSwitchedOff("daily_report"), async (req, res) => {
   const body = req.body ?? {};
   const { report_date, sales, payments, balance } = body;
   const period = body.period !== undefined ? String(body.period) : "daily";
