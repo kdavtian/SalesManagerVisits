@@ -15,6 +15,7 @@ import { netCost } from "./costModel.js";
 import { activateDialog, bindAmdInput, compressImage, escapeHtml, formatAmd, groupDigits, parseAmd, showToast } from "./util.js";
 import { CATEGORY_LABEL_KEY } from "./productBrowse.js";
 import { displayNames, nameKey } from "./shared/nameKey.js";
+import { applyExcelLock, excelLockHintHtml, isExcelLocked, wireExcelLockHint, withoutExcelLocked } from "./excelLock.js";
 
 // the categories a product can be put in (owner, 2026-11-07); stored as the product's family, as the Excel does
 const PA_CATEGORIES = ["Engine oil", "Transmission", "Brake fluid", "Hydraulic", "Antifreeze", "Grease", "EV fluids", "Merch", "Other"];
@@ -174,7 +175,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
               ? `<label class="pa-photo">${t("pa_photo")}<input type="file" name="photo" accept="image/*" /></label>`
               : ""
         }
-        <p class="muted pa-note">${editing && p.erp_product_id ? t("pa_excel_note") : editing ? "" : t("pa_link_note")}</p>
+        ${editing ? excelLockHintHtml(p) : `<p class="muted pa-note">${t("pa_link_note")}</p>`}
         <p class="form-error" id="pa-error" hidden></p>
         <div class="sheet-actions">
           <button type="button" class="btn" id="pa-cancel">${t("cancel")}</button>
@@ -190,6 +191,17 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
   const form = overlay.querySelector("#pa-form");
   form.querySelectorAll(".amd-input").forEach((el) => bindAmdInput(el));
   const field = (name) => form.querySelector(`[name="${name}"]`);
+  // The fields the Excel sync is in charge of (the product's excel_locked, excelLock.js): shown, not editable, never part of the save.
+  // The category and the line are both the product's family; the Bronze field is the base price too.
+  if (editing) {
+    applyExcelLock(form, p, {
+      '[name="category"]': "family", '[name="family_pick"]': "family", '[name="family"]': "family", '[name="size"]': "size_l",
+      '[name="items_per_pack"]': "items_per_pack", '[name="pack_netto_kg"]': "pack_netto_kg", '[name="pack_cost_usd"]': "pack_cost_usd",
+      '[name="bronze"]': ["bronze_price_amd", "unit_price_amd"], '[name="silver"]': "silver_price_amd", '[name="gold"]': "gold_price_amd",
+      '[name="retail"]': "retail_price_amd", '[name="sku"]': "sku", '[name="hc_code"]': "hc_code", "#pa-active": "active",
+    });
+    wireExcelLockHint(form);
+  }
   const errorEl = overlay.querySelector("#pa-error");
   const saveBtn = overlay.querySelector("#pa-save");
   let active = p.active !== false;
@@ -364,10 +376,18 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
         };
         // brand, name and line: another case or spacing is not a change (it would lock the product against the Excel; review 2026-12-11)
         const sameName = (k, v) => ["brand", "name", "family"].includes(k) && nameKey(v) === nameKey(before[k]);
-        const changes = Object.fromEntries(Object.entries(payload).filter(([k, v]) => (v ?? null) !== (before[k] ?? null) && !sameName(k, v)));
+        const changes = withoutExcelLocked(p, Object.fromEntries(Object.entries(payload).filter(([k, v]) => (v ?? null) !== (before[k] ?? null) && !sameName(k, v))));
         // the unit follows the size; a product without a size keeps its own unit text
         if (changes.unit === null && before.unit && sizeVal === null) delete changes.unit;
-        if (active !== (p.active !== false)) changes.active = active;
+        // Never a governed field derived from a locked one: the Bronze field is the base price too (locked for either, neither is
+        // sent), an empty Silver means "as Bronze", and the unit text follows the size.
+        if (field("bronze").disabled) {
+          delete changes.unit_price_amd;
+          delete changes.bronze_price_amd;
+          if (parseAmd(field("silver").value) === null) delete changes.silver_price_amd;
+        }
+        if (isExcelLocked(p, "size_l")) delete changes.unit;
+        if (active !== (p.active !== false) && !isExcelLocked(p, "active")) changes.active = active;
         saved = Object.keys(changes).length ? await api.updateProduct(p.id, changes) : p;
       } else {
         saved = await api.createProduct({ ...payload, allow_duplicate: confirmDuplicate });

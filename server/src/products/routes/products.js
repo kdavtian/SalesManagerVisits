@@ -20,6 +20,7 @@ import { HOLDS_STOCK_SQL, SUBMITTED_SQL, stockFigureCtes, STOCK_FIGURE_JOINS } f
 import { canConfirmOrders, canDeliverOrders, canRecordOrders } from "../../shared/roles.js";
 import { NAME_EQ_SQL } from "../nameKeySql.js";
 import { nameKey } from "../../shared/nameKey.js";
+import { excelLockedBody, excelLockedChanges, excelLockedFields, getExcelSwitches } from "../../erp/excelSwitches.js";
 
 // In-memory (not disk) -- an import workbook is parsed and discarded, never
 // served back, so there's no reason to write it to disk first.
@@ -74,7 +75,9 @@ function redactProduct(row, role) {
 // one query, one pricing computation, so both surfaces show identical
 // numbers. `where`/`params` let each caller filter differently (active
 // only vs. explicit ids, a name search, etc).
-export async function fetchPricedProducts(where, params, role) {
+// `excelSwitches` (getExcelSwitches()): each product also says which of its fields the Excel sync is in charge of (`excel_locked`,
+// erp/excelSwitches.js), read from the full row before the role's fields are taken out. Only the product's own page asks for it.
+export async function fetchPricedProducts(where, params, role, { excelSwitches = null } = {}) {
   // The one promo (if any) covering today, per product -- ORDER BY +
   // LIMIT 1 picks the most recently created if two promo windows somehow
   // overlap, rather than erroring or picking arbitrarily.
@@ -103,7 +106,9 @@ export async function fetchPricedProducts(where, params, role) {
   // Every surface (this list, the pricelist page, PDF/print, Excel) reads
   // its prices through the same canonical function -- see pricingService.js.
   return rows.map((full) => {
+    const excelLocked = excelSwitches ? excelLockedFields("product", full, excelSwitches) : null;
     const row = redactProduct(full, role);
+    if (excelLocked) row.excel_locked = excelLocked;
     const pricing = getEffectiveProductPricing(
       row,
       row.promo_id ? { promo_price_amd: row.promo_price_amd, starts_on: row.promo_starts_on, ends_on: row.promo_ends_on } : null
@@ -343,8 +348,9 @@ productsRouter.use(requireProductManager);
 // catalog management screen -- the public GET above hides them from order
 // entry.
 productsRouter.get("/all", async (req, res) => {
-  const { rows } = await pool.query("SELECT * FROM products ORDER BY active DESC, brand NULLS LAST, name");
-  res.json(rows);
+  const [{ rows }, switches] = await Promise.all([pool.query("SELECT * FROM products ORDER BY active DESC, brand NULLS LAST, name"), getExcelSwitches()]);
+  // excel_locked: the fields the Excel sync is in charge of (the edit sheet shows them as "from Excel"; erp/excelSwitches.js)
+  res.json(rows.map((p) => ({ ...p, excel_locked: excelLockedFields("product", p, switches) })));
 });
 
 // Landing cost (migration 064) is entirely ERP-sync-fed -- the app itself
@@ -495,12 +501,22 @@ const LANDING_INPUTS = new Set(["brand", "size_l", "pack_cost_usd", "items_per_p
 const PRICE_HISTORY_FIELD = { bronze_price_amd: "standard", retail_price_amd: "retail", silver_price_amd: "silver", gold_price_amd: "gold" };
 
 productsRouter.patch("/:id", async (req, res) => {
-  const updates = Object.entries(req.body ?? {}).filter(([key]) => EDITABLE_FIELDS.includes(key));
+  let updates = Object.entries(req.body ?? {}).filter(([key]) => EDITABLE_FIELDS.includes(key));
   if (!updates.length) return res.status(400).json({ error: "No editable fields provided" });
 
   const { rows: beforeRows } = await pool.query("SELECT * FROM products WHERE id = $1", [req.params.id]);
   const before = beforeRows[0];
   if (!before) return res.status(404).json({ error: "Product not found" });
+
+  // The "from Excel" lock (erp/excelSwitches.js): a field the Excel sync is in charge of cannot be changed here, and then nothing of
+  // the request is saved. A locked field sent with its current value (an older app sends the whole form) is no change: it is left out
+  // of the UPDATE, so a rounded price is not written over the workbook's exact one.
+  const switches = await getExcelSwitches();
+  const lockedChanges = excelLockedChanges("product", before, Object.fromEntries(updates), switches);
+  if (lockedChanges.length) return res.status(409).json(excelLockedBody(lockedChanges));
+  const locked = excelLockedFields("product", before, switches);
+  updates = updates.filter(([key]) => !locked.includes(key));
+  if (!updates.length) return res.json({ ...before, excel_locked: locked });
 
   const setClauses = updates.map(([key], i) => `${key} = $${i + 1}`);
   const visc = updates.find(([key]) => key === "viscosity");
@@ -560,7 +576,7 @@ productsRouter.patch("/:id", async (req, res) => {
     after = (await pool.query("SELECT * FROM products WHERE id = $1", [after.id])).rows[0];
   }
 
-  res.json(after);
+  res.json({ ...after, excel_locked: excelLockedFields("product", after, switches) });
 });
 
 // Bulk KAD sku -> HC code mapping: [{ sku, hc_code }]. Unknown skus are
@@ -570,13 +586,24 @@ productsRouter.post("/hc-codes", async (req, res) => {
   if (!Array.isArray(mappings) || !mappings.length) return res.status(400).json({ error: "mappings must be a non-empty array" });
   let updated = 0;
   const unknown = [];
+  // a product whose HC code the Excel sync is in charge of keeps it (erp/excelSwitches.js): reported back, the rest of the list is saved
+  const lockedSkus = [];
+  const switches = await getExcelSwitches();
   for (const m of mappings) {
     if (!m?.sku) continue;
-    const { rowCount } = await pool.query("UPDATE products SET hc_code = $2, updated_at = now() WHERE sku = $1", [String(m.sku), m.hc_code ? String(m.hc_code) : null]);
-    if (rowCount) updated += rowCount;
-    else unknown.push(m.sku);
+    const hcCode = m.hc_code ? String(m.hc_code) : null;
+    const { rows: found } = await pool.query("SELECT * FROM products WHERE sku = $1", [String(m.sku)]);
+    if (!found.length) {
+      unknown.push(m.sku);
+      continue;
+    }
+    const free = found.filter((p) => !excelLockedChanges("product", p, { hc_code: hcCode }, switches).length);
+    if (free.length < found.length) lockedSkus.push(m.sku);
+    if (!free.length) continue;
+    const { rowCount } = await pool.query("UPDATE products SET hc_code = $2, updated_at = now() WHERE id = ANY($1::int[])", [free.map((p) => p.id), hcCode]);
+    updated += rowCount;
   }
-  res.json({ updated, unknown_skus: unknown });
+  res.json({ updated, unknown_skus: unknown, excel_locked_skus: lockedSkus });
 });
 
 // Shared by the single-product PATCH above and the bulk price-update
@@ -636,6 +663,12 @@ productsRouter.post("/:id/resync", async (req, res) => {
 // past order_items row referencing this product would lose its link
 // (though not its snapshotted name/price). "Delete" in the UI means this.
 productsRouter.delete("/:id", async (req, res) => {
+  // a product Excel marks as sold comes back with the next sync: refused while the Excel sync is in charge of the status (excelSwitches.js)
+  const { rows: [product] } = await pool.query("SELECT * FROM products WHERE id = $1", [req.params.id]);
+  if (product) {
+    const lockedChanges = excelLockedChanges("product", product, { active: false }, await getExcelSwitches());
+    if (lockedChanges.length) return res.status(409).json(excelLockedBody(lockedChanges));
+  }
   const { rowCount } = await pool.query(
     "UPDATE products SET active = false, updated_at = now() WHERE id = $1",
     [req.params.id]
@@ -795,7 +828,13 @@ productsRouter.post("/bulk-price-update", async (req, res) => {
     }
   }
 
-  const { rows: products } = await pool.query(`SELECT id, name, brand, ${price_field} AS old_value FROM products ${where}`, params);
+  const { rows: selected } = await pool.query(`SELECT *, ${price_field} AS old_value FROM products ${where}`, params);
+  // The "from Excel" lock (erp/excelSwitches.js): a product whose price the Excel sync is in charge of is left out of the change (the
+  // next sync would bring Excel's price back) and counted, in the preview and in the apply alike. Nothing left to change = refused.
+  const switches = await getExcelSwitches();
+  const products = selected.filter((p) => !excelLockedFields("product", p, switches).includes(price_field));
+  const excelLocked = selected.length - products.length;
+  if (excelLocked && !products.length) return res.status(409).json({ ...excelLockedBody([price_field]), excel_locked: excelLocked });
 
   const changes = products
     .map((p) => {
@@ -811,7 +850,7 @@ productsRouter.post("/bulk-price-update", async (req, res) => {
     .filter(Boolean);
 
   if (!apply) {
-    return res.json({ count: changes.length, changes: changes.slice(0, 500) });
+    return res.json({ count: changes.length, changes: changes.slice(0, 500), excel_locked: excelLocked });
   }
 
   const client = await pool.connect();
@@ -837,7 +876,7 @@ productsRouter.post("/bulk-price-update", async (req, res) => {
     client.release();
   }
 
-  res.json({ count: changes.length, changes: changes.slice(0, 500) });
+  res.json({ count: changes.length, changes: changes.slice(0, 500), excel_locked: excelLocked });
 });
 
 // Excel import (item 28): upload -> preview (no writes) -> a second

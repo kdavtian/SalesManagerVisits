@@ -93,6 +93,8 @@ test("0.15: the director cannot close his own shortfall; only the counter (or ad
   const { rows: [after] } = await pool.query("SELECT status, closed_by, close_note FROM cash_shortfalls WHERE id = $1", [sf.id]);
   assert.deepEqual([after.status, after.closed_by, after.close_note], ["paid", users.accountant.id, "brought the next morning"]);
 
+  // same wait as in the counted-cash test below: for OUR three people, not for "any three rows"
+  await notifiedIds("type = 'cash_handoff_reviewed' AND title = 'Պակասորդը փակվեց' AND body LIKE $1 AND user_id = ANY($2)", ["%brought the next morning%", [users.sales_director.id, users.admin.id, users.ceo.id]], 3);
   const told = await notifiedIds("type = 'cash_handoff_reviewed' AND title = 'Պակասորդը փակվեց' AND body LIKE $1", ["%brought the next morning%"], 3);
   assert.ok(told.has(users.sales_director.id), "the debtor");
   assert.ok(told.has(users.admin.id) && told.has(users.ceo.id), "the owner's side");
@@ -148,6 +150,9 @@ test("0.16: cash the director counted: the accountant cannot reject it (button h
   const ok = await apiRequest(`/api/payments/${p}/reject`, { method: "POST", cookie: cookies.ceo, body: { reason: "recorded twice" } });
   assert.equal(ok.status, 200, JSON.stringify(ok.data));
   assert.equal(ok.data.status, "rejected");
+  // every admin and CEO in the database is told, one by one, after the answer: wait for OUR admin and director by name
+  // (waiting for "any two rows" raced when another test file's admin was written first)
+  await notifiedIds("type = 'fraud_alert' AND url = $1 AND user_id = ANY($2)", [`/#/payments/${p}`, [users.admin.id, users.sales_director.id]], 2);
   const told = await notifiedIds("type = 'fraud_alert' AND url = $1", [`/#/payments/${p}`], 2);
   assert.ok(told.has(users.admin.id), "admin");
   assert.ok(told.has(users.sales_director.id), "the director whose hand-over shrinks");

@@ -1,5 +1,6 @@
 import { api } from "../api.js";
-import { escapeHtml, formatDateTime, regionLabelHy, parseDateOnly, formatPhoneDisplay, openInfoPopup } from "../util.js";
+import { escapeHtml, formatDateTime, regionLabelHy, parseDateOnly, formatPhoneDisplay, openInfoPopup, showToast } from "../util.js";
+import { excelLeftOutText } from "../excelLock.js";
 import { t } from "../i18n.js";
 import { placeLabel } from "../places.js";
 import { ownsSalesChannels } from "../shared/roles.js";
@@ -105,7 +106,8 @@ export async function renderEditRequestsSection(container) {
         // Reject opens the request card: a denial needs a written reason, which the requester receives (owner, 2026-11-08)
         if (btn.dataset.action === "reject") return void (location.hash = `#/requests/customer_edit/${btn.dataset.id}`);
         btn.closest(".plan-approval-row").querySelectorAll("button").forEach((b) => (b.disabled = true));
-        await api.reviewEditRequest(btn.dataset.id, btn.dataset.action);
+        const done = await api.reviewEditRequest(btn.dataset.id, btn.dataset.action);
+        if (done?.excel_left_out?.length) showToast(excelLeftOutText(done.excel_left_out));
         window.dispatchEvent(new Event("edit-requests-changed"));
         load();
       });

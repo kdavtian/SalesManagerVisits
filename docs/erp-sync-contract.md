@@ -286,6 +286,53 @@ changes until one is turned off. The bot needs no change and never gets an error
   `{ error, code: "excel_switch_off", key }`; the app shows the reason in the user's language.
 - The hourly "sync went quiet" alarm (`erpSyncMonitor.js`) does not check a table whose switch is off.
 
+## The "from Excel" lock on edit forms and writers (1.672.0; plan step A2)
+While a switch is on, the fields the next sync would overwrite cannot be changed in the app. ONE rule, `excelLockedFields(kind, row, switches)`
+in `server/src/erp/excelSwitches.js`; a field is locked exactly when the sync writes it:
+- only for a record linked to Excel (`products.erp_product_id`, `customers.erp_customer_id`); a product or customer made in the app is never locked;
+- only for a record that was in the LAST upload: every sync that carries products clears ALL `erp_*` side columns (name, brand, unit,
+  family, codes, stock, status, the four prices, retail, pack data) of the linked products it does not name, and every sync that carries
+  customers clears `customers.erp_tier` of the linked customers it does not name (`storeExcelProductValues`, `storeExcelCustomerTiers`).
+  A record that left the workbook is therefore not locked, is no "difference" and gets nothing applied when a switch is turned on;
+- `product_identity`: `family`. `name`, `brand`, `unit` are NOT locked: a hand edit of those sticks (`manually_edited_at`; `POST /api/products/:id/resync` undoes it);
+- `product_prices`: `unit_price_amd`, `bronze_price_amd`, `silver_price_amd`, `gold_price_amd`; `product_retail`: `retail_price_amd`;
+  `product_active`: `active`; `product_codes`: `hc_code`, `sku`; `product_stock`: `stock_qty`; `customer_tier`: `customer_tier`. Each of
+  these only while Excel holds a value for it (its `erp_*` side column is not empty: a blank Excel cell never overwrites the app's value,
+  so that field stays editable);
+- `product_pack`: `pack_cost_usd`, `items_per_pack`, `pack_netto_kg`, `size_l`, all four together while Excel holds ANY pack value for
+  the product (`erp_pack_cost_usd`, `erp_items_per_pack`, `erp_pack_netto_kg`, `erp_size_l`): the sync writes the four as the workbook
+  has them, blank cells too. An upload without pack data (an older bot) stores none, so nothing is locked;
+- a competitor's tier is never locked, and marking a linked customer as `competitor` is always allowed (the sync never touches a competitor,
+  and turning `customer_tier` on does not flip one back);
+- a customer is judged by its Excel link AFTER the request: a request that unlinks it (or links it to another Excel customer) may change the tier too.
+
+The list goes to the forms as `excel_locked: ["family", ...]` on `GET /api/products/:id` (for the roles that may edit products),
+`GET /api/products/all`, the answer of `PATCH /api/products/:id`, and `GET /api/customers/:id`. The forms disable those fields (lock +
+"from Excel", `client/public/js/excelLock.js`) and leave them out of the save.
+
+Every writer refuses a CHANGE of a locked field with **409** `{ error, code: "excel_locked", fields: [...] }` and saves nothing of that
+request; a locked field sent with its current value is no change (an older app sends whole forms; AMD prices are compared as whole AMD)
+and is not written again:
+- `PATCH /api/products/:id`, `DELETE /api/products/:id` (deactivate = `active`), `PATCH /api/customers/:id`;
+- `POST /api/edit-requests` (a rep's request, a reviewer's own change);
+- `PATCH /api/edit-requests/:id` `approve` of a request made before the switch was turned on: when the locked field is the ONLY change,
+  409 (it stays pending and can be rejected); otherwise the locked fields are LEFT OUT, the rest is applied, the answer carries
+  `excel_left_out: [...]` (the approver sees it) and the request's `note` gets "Not applied, comes from Excel: ...";
+- `POST /api/purchases/price-alerts/:id/apply` (the suggested Silver price; "keep" still works).
+
+The writers of many products at once leave the locked products out and say so, so a mixed list still saves the rest:
+- `POST /api/products/bulk-price-update`: `excel_locked` = products left out (preview and apply); 409 `excel_locked` when every chosen product is locked;
+- `POST /api/products/hc-codes`: `excel_locked_skus`;
+- `POST /api/products/import/preview|apply` (price-list workbook): `excelLocked: [{ rowNumber, productId, name, fields }]`, rows that are
+  not applied at all; the apply answer carries the same list and `excelLockedCount`, and the screen shows the count and the names after
+  applying. The import writes only the prices a row really changes, each column on its own, and never a locked one: a locked price the
+  file has rounded (6364 for Excel's 6363.6364) is unchanged, not rewritten.
+
+A locked price that is no change is never written by any writer: the purchase price alert whose suggestion is Excel's Silver price
+rounded is marked applied and the price stays exactly Excel's.
+
+The Excel sync itself and "take Excel's" (turning a switch on) are not locked.
+
 ## Dollar rows without a rate in the Cashflow sheet (1.611.0, migration 230; improvement plan 0.9)
 A USD row with neither `amount_amd` nor `currency_rate` used to count as 0 AMD, silently. Now it takes the rate of the nearest dollar row by date in the same sheet (a typed rate, or AMD / USD when both are there and within half / double of the typed rates, so one typo does not spread), else the newest typed rate the app knows (the same one a manual entry uses). The AMD amount is whole AMD and the row is marked `cash_entries.fx_estimated = true` (an estimated rate is never used as "the app's newest rate"). With no rate anywhere it is kept at 0 AMD with `cash_entries.fx_missing = true`. The push result carries `usd_rate_filled` and `usd_no_rate`; `cash_syncs` stores both; the Cashflow screen shows a red line with the count and the Excel row numbers (`GET /api/cashflow/meta` -> `no_rate: { n, excel_rows }`).
 

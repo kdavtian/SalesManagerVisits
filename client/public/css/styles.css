@@ -10980,3 +10980,17 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
 .erp-link-row { flex-wrap: wrap; justify-content: space-between; text-align: left; }
 .erp-link-row .erp-link-main { flex: 1 1 auto; }
 .erp-link-row .erp-match-facts { flex: 1 0 100%; font-weight: normal; }
+
+/* The "from Excel" lock (js/excelLock.js; plan step A2): a field the Excel sync is in charge of is disabled, with this small mark beside
+   its label. ONE mark and one hint line for every form (product sheets, the customer's tier). */
+.excel-lock-tag { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; padding: 1px 6px 1px 4px; border-radius: 999px; background: color-mix(in srgb, var(--text-dim) 14%, transparent); color: var(--text-dim); font-size: 0.72rem; font-weight: 500; line-height: 1.5; white-space: nowrap; vertical-align: baseline; }
+.excel-lock-tag .ui-svg, .excel-lock-hint .ui-svg { flex: none; width: 12px; height: 12px; }
+.excel-locked :is(input, select, textarea):disabled { opacity: 1; color: var(--text-dim); -webkit-text-fill-color: var(--text-dim); background: color-mix(in srgb, var(--text-dim) 8%, var(--bg-card)); cursor: not-allowed; }
+.excel-locked.tier-selector .tier-btn:disabled, .excel-locked .toggle-switch:disabled { cursor: not-allowed; }
+.excel-locked .toggle-switch:disabled { opacity: 0.55; }
+.excel-locked.tier-selector .tier-btn-active:disabled { opacity: 1; }
+/* two fields side by side: the mark may wrap under a long label, the two inputs stay on one line */
+.pa-two:has(.excel-locked) { align-items: end; }
+.excel-lock-hint { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0; font-size: 0.82rem; line-height: 1.4; }
+.excel-lock-hint .ui-svg { margin-top: 3px; }
+.excel-lock-link { display: inline-block; padding: 13px 0; margin: -13px 0; font-weight: 600; }

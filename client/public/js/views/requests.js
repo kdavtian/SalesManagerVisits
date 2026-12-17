@@ -10,6 +10,7 @@ import { escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, showToa
 import { refreshAllBadgesFromServer } from "../badges.js";
 import { promoTagHtml } from "../promoTag.js";
 import { approvalToast } from "../orderReturnSummary.js";
+import { excelLeftOutText } from "../excelLock.js";
 
 const KINDS = ["discount", "return", "customer_edit", "payment", "cashflow", "visit_plan", "perf_plan", "bonus_claim", "competitor_brand"];
 
@@ -259,7 +260,12 @@ export function renderRequestCard(root, navigate, kind, id) {
     try {
       const done = action === "approve" ? await DECIDE[kind].approve(request) : await DECIDE[kind].deny(request, reason);
       // a replacement for a closed customer is approved as a reduced total: the toast says so (orderReturnSummary.js)
-      showToast(action === "approve" && done?.replacement_skipped ? approvalToast(done, "req_done_approved") : t(action === "approve" ? "req_done_approved" : "req_done_denied"));
+      // a customer change approved without the fields the Excel sync is in charge of says which were left out (excelLock.js)
+      showToast(
+        action === "approve" && done?.excel_left_out?.length
+          ? excelLeftOutText(done.excel_left_out)
+          : action === "approve" && done?.replacement_skipped ? approvalToast(done, "req_done_approved") : t(action === "approve" ? "req_done_approved" : "req_done_denied")
+      );
       if (CHANGED_EVENTS[kind]) window.dispatchEvent(new Event(CHANGED_EVENTS[kind]));
       refreshAllBadgesFromServer({ force: true });
       busy = false;

@@ -39,6 +39,7 @@ import { balanceBeforeVisit } from "../../orders/signedActs.js";
 import { getDocumentTexts, signStatement } from "../../shared/documentTexts.js";
 import { closeFrozenDebtTasks } from "../../money/debtCollectionTasks.js";
 import { canonicalSpelling, displayNames, nameKey } from "../../shared/nameKey.js";
+import { excelLockedBody, excelLockedChanges, excelLockedFields, getExcelSwitches } from "../../erp/excelSwitches.js";
 
 export const customersRouter = Router();
 
@@ -863,6 +864,8 @@ customersRouter.get("/:id", async (req, res) => {
   const customer = rows[0];
   if (!customer) return res.status(404).json({ error: "Customer not found" });
   withReorderState(customer);
+  // the fields the Excel sync is in charge of (the edit sheet shows the tier as "from Excel"; erp/excelSwitches.js)
+  customer.excel_locked = excelLockedFields("customer", customer, await getExcelSwitches());
   // how this direction's debt is collected (sales_channels.debt_mode): "visit", "call" (OEM, CVO, PCO, SM B2B) or "none" (KF, CAS: never chased)
   customer.debt_mode = rulesOf(customer.sales_channel).debt_mode;
 
@@ -979,7 +982,7 @@ customersRouter.patch("/:id", async (req, res) => {
   const onlyChannelField = fieldsPresent.length === 1 && fieldsPresent[0] === "sales_channel";
 
   const { rows: currentRows } = await pool.query(
-    "SELECT created_by, erp_customer_id, customer_tier, name, lat, lng, region, subregion, sales_channel FROM customers WHERE id = $1",
+    "SELECT created_by, erp_customer_id, erp_tier, customer_tier, name, lat, lng, region, subregion, sales_channel FROM customers WHERE id = $1",
     [req.params.id]
   );
   const current = currentRows[0];
@@ -1025,6 +1028,13 @@ customersRouter.patch("/:id", async (req, res) => {
   }
   if (req.body?.customer_tier !== undefined && !CUSTOMER_TIERS.has(req.body.customer_tier)) {
     return res.status(400).json({ error: "Invalid customer_tier" });
+  }
+  // The "from Excel" lock (erp/excelSwitches.js): while the Excel sync is in charge of this customer's tier it cannot be changed here,
+  // and nothing of the request is saved. The edit sheet always sends the current tier back: that is no change.
+  if (req.body?.customer_tier !== undefined) {
+    // (judged by the Excel link AFTER this request: unlinking and changing the tier in one request is allowed)
+    const lockedChanges = excelLockedChanges("customer", current, { customer_tier: req.body.customer_tier, erp_customer_id: req.body.erp_customer_id }, await getExcelSwitches());
+    if (lockedChanges.length) return res.status(409).json(excelLockedBody(lockedChanges));
   }
   // (only when the tier actually changes: the edit sheet always sends the current tier back, and legacy customers must stay editable)
   if (ERP_TIERS.has(req.body?.customer_tier) && req.body.customer_tier !== current.customer_tier && !String((req.body.erp_customer_id !== undefined ? req.body.erp_customer_id : current.erp_customer_id) ?? "").trim()) {

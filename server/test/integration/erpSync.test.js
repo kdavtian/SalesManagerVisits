@@ -631,7 +631,8 @@ test("POST /api/erp-sync: Tier prices from Excel -- on = Excel writes them (also
     const freshId = (await row(fresh)).id;
     assert.ok(!diff.data.products.some((d) => d.id === freshId), "a product equal to Excel is not listed");
     // a blank Silver / Gold cell is stored blank (the copy never keeps a price Excel no longer has) and is not a difference
-    await send([product(edited, 21000, { silver_price_amd: null, gold_price_amd: null })]);
+    // (the whole workbook again: a product an upload does not name has left the workbook and keeps no stored Excel price, 1.672.0)
+    await send([product(erpId, 11000, { stock_qty: 7, net_cost_amd: 4100, name: "Tier Oil Renamed" }), product(edited, 21000, { silver_price_amd: null, gold_price_amd: null }), product(fresh, 30000)]);
     const blank = await row(edited);
     assert.deepEqual([blank.erp_silver_price_amd, blank.erp_gold_price_amd], [null, null]);
     assert.deepEqual(prices(blank), [20200, 20200, 19700, 19300], "the app keeps its prices while off");
