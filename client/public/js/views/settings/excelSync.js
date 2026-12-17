@@ -1,12 +1,14 @@
 // Settings > Excel sync (owner, 2026-12-17; docs/data-simplification-plan.md step A1): one switch per kind of data the Excel sync writes.
 // On = Excel updates it. Off = the sync skips it and the app is the only editor; Excel's value is kept beside, so the row shows how many
-// records differ and turning the switch on again says first how many Excel will change. Rules: server/src/erp/excelSwitches.js.
+// records differ (a tap opens them: excelDifferences.js, app value → Excel value, "take Excel's" per record) and turning the switch on
+// again says first how many Excel will change. Rules: server/src/erp/excelSwitches.js.
 // Admin and CEO (roles.js canPauseErpSync). Every change asks first (owner decisions 3 and 4): what stops, and for the raw Excel data
 // and the stock a red warning, because the app cannot yet replace that data. Debt, sales lines, payments, the Cashflow sheet and the stock
 // are calculated from each other, so the server switches those five together (`linked` on their rows): the question names all five.
 import { api } from "../../api.js";
 import { t } from "../../i18n.js";
-import { activateDialog, escapeHtml, formatAmd, formatDateTime, openInfoPopup } from "../../util.js";
+import { activateDialog, escapeHtml, formatDateTime } from "../../util.js";
+import { openExcelDifferences } from "./excelDifferences.js";
 
 const GROUPS = ["products", "customers", "raw"];
 
@@ -25,12 +27,8 @@ export async function renderExcelSyncSection(container) {
 
   function rowHtml(s) {
     const name = t(`exs_${s.key}`);
-    const diff =
-      s.differences > 0
-        ? s.key === "product_prices" || s.key === "product_retail"
-          ? `<button type="button" class="exs-diff exs-diff-link" data-diff="${s.key}">${escapeHtml(t("exs_differ").replace("{n}", s.differences))}</button>`
-          : `<span class="exs-diff">${escapeHtml(t("exs_differ").replace("{n}", s.differences))}</span>`
-        : "";
+    // every switch with something to compare opens its differences (the server counts only those: differences is null for the rest)
+    const diff = s.differences > 0 ? `<button type="button" class="exs-diff exs-diff-link" data-diff="${s.key}">${escapeHtml(t("exs_differ").replace("{n}", s.differences))}</button>` : "";
     const last = s.changed_at
       ? `<span class="exs-last muted">${escapeHtml(t(s.on ? "exs_last_on" : "exs_last_off").replace("{who}", s.changed_by_name || "—").replace("{d}", formatDateTime(s.changed_at)))}</span>`
       : "";
@@ -66,15 +64,9 @@ export async function renderExcelSyncSection(container) {
       })
     );
     container.querySelectorAll("[data-diff]").forEach((btn) =>
-      btn.addEventListener("click", async () => {
-        btn.disabled = true;
-        try {
-          await (btn.dataset.diff === "product_prices" ? openTierDiff() : openRetailDiff());
-        } catch (err) {
-          alert(err.message);
-        } finally {
-          btn.disabled = false;
-        }
+      btn.addEventListener("click", () => {
+        const s = data.switches.find((x) => x.key === btn.dataset.diff);
+        if (s) openExcelDifferences(s, load);
       })
     );
   }
@@ -137,33 +129,4 @@ function openConfirm(s, all, onDone) {
       go.disabled = false;
     }
   });
-}
-
-// Where the app's and Excel's prices differ (the lists the two older switches always had), opened from the "N differ" line.
-async function openTierDiff() {
-  const { products } = await api.tierPriceDifferences();
-  const prices = [
-    ["unit", t("tier_price_base")],
-    ["bronze", t("tier_bronze")],
-    ["silver", t("tier_silver")],
-    ["gold", t("tier_gold")],
-  ];
-  const rows = products
-    .map((p) => {
-      const lines = prices
-        .filter(([k]) => p[`excel_${k}`] !== null && p[`app_${k}`] !== p[`excel_${k}`])
-        .map(([k, label]) => `<li><span>${escapeHtml(label)}</span><b>${p[`app_${k}`] === null ? "—" : formatAmd(p[`app_${k}`])} → ${formatAmd(p[`excel_${k}`])}</b></li>`)
-        .join("");
-      return `<li class="tier-diff-product"><span>${escapeHtml([p.brand, p.name, p.unit].filter(Boolean).join(" "))}</span><ul class="retail-diff tier-diff-prices">${lines}</ul></li>`;
-    })
-    .join("");
-  openInfoPopup(`<h3>${t("tier_diff_title")}</h3>${rows ? `<ul class="retail-diff tier-diff">${rows}</ul>` : `<p>${t("tier_diff_none")}</p>`}`);
-}
-
-async function openRetailDiff() {
-  const { products } = await api.retailDifferences();
-  const rows = products
-    .map((p) => `<li><span>${escapeHtml([p.brand, p.name, p.unit].filter(Boolean).join(" "))}</span><b>${formatAmd(p.app_retail)} → ${formatAmd(p.excel_retail)}</b></li>`)
-    .join("");
-  openInfoPopup(`<h3>${t("retail_diff_title")}</h3>${rows ? `<ul class="retail-diff">${rows}</ul>` : `<p>${t("retail_diff_none")}</p>`}`);
 }

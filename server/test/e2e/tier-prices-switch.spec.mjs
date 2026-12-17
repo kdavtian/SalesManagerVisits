@@ -1,5 +1,5 @@
 // Tier prices from Excel (migration 247), since 1.671.0 one of the switches of Settings > Excel sync (docs/data-simplification-plan.md
-// step A1): the row says how many products differ from Excel and opens the list; turning the switch off asks first, turning it on again
+// step A1): the row says how many products differ from Excel and opens the differences sheet; turning the switch off asks first, turning it on again
 // says how many records Excel changes and applies Excel's prices at once. The five linked books (debt, sales lines, payments, Cashflow
 // sheet, stock) warn in red and switch together.
 // SHOTS_DIR=<dir> also saves Armenian screenshots at SHOTS_WIDTH (default 390) px (for the owner).
@@ -34,19 +34,19 @@ test("@smoke admin turns Tier prices from Excel off after seeing the differences
     const width = page.viewportSize().width;
     if (shots) await page.screenshot({ path: `${shots}/excel-sync-${width}.png`, fullPage: false });
 
-    // the differences list, from the row's "N differ from Excel" line
+    // the differences sheet, from the row's "N differ from Excel" line (since 1.673.0 the sheet of step A3: excel-differences.spec.mjs)
     await row.locator(".exs-diff-link").click();
-    const popup = page.locator(".info-popup");
-    await expect(popup).toBeVisible();
-    const item = popup.locator(".tier-diff-product", { hasText: "EDGE 5W-30 Tier" });
+    const sheet = page.locator(".exd-sheet");
+    await expect(sheet).toBeVisible();
+    const item = sheet.locator(".exd-card", { hasText: "EDGE 5W-30 Tier" });
     await expect(item).toBeVisible();
-    await expect(item.locator(".tier-diff-prices li")).toHaveCount(3); // base, Bronze, Gold differ; Silver is equal
+    await expect(item.locator(".exd-field")).toHaveCount(3); // base, Bronze, Gold differ; Silver is equal
     if (shots) {
       await item.scrollIntoViewIfNeeded();
       await page.screenshot({ path: `${shots}/differences-${width}.png` });
     }
-    await popup.locator('[data-action="close"]').click();
-    await expect(popup).toBeHidden();
+    await sheet.locator(".sheet-close-x").click();
+    await expect(sheet).toBeHidden();
 
     // off: a question first; Cancel changes nothing
     await toggle.click();

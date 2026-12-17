@@ -43,7 +43,8 @@ Excel's latest value is still kept in an `erp_*` side column, so differences can
       side columns, every sync block gated, audit log + Telegram notice, differences count, preview before turning on.
       Product and customer-field switches (1-9) and raw-data switches (10-17, red warning). Manual Excel uploads obey the same switches.
 - [x] **A2** "From Excel" lock on product and customer edit forms while the switch is on; editable while off.
-- [ ] **A3** Differences screen per switch: Excel value next to app value, "take Excel's" per row.
+- [x] **A3** Differences screen per switch: Excel value next to app value, "take Excel's" per row. All eight comparable switches
+      (`server/src/erp/excelDifferences.js`); the stock is shown only (it follows Excel as a whole, with the other linked books).
 
 | # | Switch key | Data | Risk when off |
 |---|---|---|---|
@@ -151,3 +152,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 
 - 2026-12-17 A1 Excel sync switches, PR #786, 1.671.0
 - 2026-12-17 A2 From-Excel lock on edit forms, PR #787, 1.672.0
+- 2026-12-17 A3 differences screen with "take Excel's" per record, PR #788, 1.673.0

@@ -9,7 +9,7 @@
 // product_retail = app_settings.retail_from_excel (landingCalc.js). Each keeps the value it had before this module.
 import { pool } from "../db/pool.js";
 import { switchTierPricesIn, tierPriceDifferences } from "../products/tierFromExcel.js";
-import { applyLandingCosts, applyExcelRetail, retailDifferences, setLandingSetting } from "../products/landingCalc.js";
+import { applyLandingCosts, applyExcelRetailTo, retailDifferences, setLandingSetting } from "../products/landingCalc.js";
 import { notifyTelegram, escapeHtml } from "../shared/telegram.js";
 import { getSyncPause } from "./erpSyncPause.js";
 
@@ -139,34 +139,45 @@ export async function storeExcelCustomerTiers(client, { erpIds, tiers }) {
 // never overwrites those, manually_edited_at), family, stock, status, codes and pack data follow Excel for every product. Only ACTIVE
 // products (a product no longer sold may have left the workbook, its stored Excel copy can be old), except the status switch itself.
 const DIFFERS = (col, side = `erp_${col}`) => `(${side} IS NOT NULL AND ${col} IS DISTINCT FROM ${side})`;
-const PRODUCT_RULES = {
-  product_identity: {
-    where: `active AND erp_product_id IS NOT NULL AND ((manually_edited_at IS NULL AND (${DIFFERS("name")} OR ${DIFFERS("brand")} OR ${DIFFERS("unit")})) OR ${DIFFERS("family")})`,
+// Per switch: `base` (which products), `fields` (field -> "this field differs AND turning the switch on would change it") and `set`.
+// `where` = base AND any of the fields, so the count, the differences list (excelDifferences.js, plan step A3), "take Excel's" for one
+// record and turning the switch on all read the SAME condition and their numbers always agree.
+const LINKED_ACTIVE = "active AND erp_product_id IS NOT NULL";
+const byHand = (col) => `(manually_edited_at IS NULL AND ${DIFFERS(col)})`;
+const rule = ({ base, fields, set }) => ({ base, fields, set, where: `${base} AND (${Object.values(fields).join(" OR ")})` });
+export const PRODUCT_RULES = {
+  product_identity: rule({
+    base: LINKED_ACTIVE,
+    fields: { name: byHand("name"), brand: byHand("brand"), unit: byHand("unit"), family: DIFFERS("family") },
     set: `name = CASE WHEN manually_edited_at IS NULL THEN COALESCE(erp_name, name) ELSE name END,
           brand = CASE WHEN manually_edited_at IS NULL THEN COALESCE(erp_brand, brand) ELSE brand END,
           unit = CASE WHEN manually_edited_at IS NULL THEN COALESCE(erp_unit, unit) ELSE unit END,
           family = COALESCE(erp_family, family), updated_at = now()`,
-  },
-  product_stock: {
-    where: `active AND erp_product_id IS NOT NULL AND ${DIFFERS("stock_qty")}`,
+  }),
+  product_stock: rule({
+    base: LINKED_ACTIVE,
+    fields: { stock_qty: DIFFERS("stock_qty") },
     set: "stock_qty = erp_stock_qty, stock_changed_at = now(), updated_at = now()",
-  },
-  product_active: {
-    where: `erp_product_id IS NOT NULL AND ${DIFFERS("active")}`,
+  }),
+  product_active: rule({
+    base: "erp_product_id IS NOT NULL",
+    fields: { active: DIFFERS("active") },
     set: "active = erp_active, updated_at = now()",
-  },
-  product_codes: {
-    where: `active AND erp_product_id IS NOT NULL AND (${DIFFERS("hc_code")} OR ${DIFFERS("sku")})`,
+  }),
+  product_codes: rule({
+    base: LINKED_ACTIVE,
+    fields: { hc_code: DIFFERS("hc_code"), sku: DIFFERS("sku") },
     set: "hc_code = COALESCE(erp_hc_code, hc_code), sku = COALESCE(erp_sku, sku), updated_at = now()",
-  },
-  product_pack: {
-    where: `active AND erp_product_id IS NOT NULL AND (${DIFFERS("pack_cost_usd")} OR ${DIFFERS("items_per_pack")} OR ${DIFFERS("pack_netto_kg")} OR ${DIFFERS("size_l")})`,
+  }),
+  product_pack: rule({
+    base: LINKED_ACTIVE,
+    fields: { pack_cost_usd: DIFFERS("pack_cost_usd"), items_per_pack: DIFFERS("items_per_pack"), pack_netto_kg: DIFFERS("pack_netto_kg"), size_l: DIFFERS("size_l") },
     set: `pack_cost_usd = COALESCE(erp_pack_cost_usd, pack_cost_usd), items_per_pack = COALESCE(erp_items_per_pack, items_per_pack),
           pack_netto_kg = COALESCE(erp_pack_netto_kg, pack_netto_kg), size_l = COALESCE(erp_size_l, size_l), updated_at = now()`,
-  },
+  }),
 };
 // Competitors are never touched (as in the sync); only customers linked to an Excel customer.
-const TIER_DIFFERS = `c.erp_customer_id IS NOT NULL AND c.erp_tier IS NOT NULL AND c.customer_tier IS DISTINCT FROM c.erp_tier AND c.customer_tier IS DISTINCT FROM 'competitor'`;
+export const TIER_DIFFERS = `c.erp_customer_id IS NOT NULL AND c.erp_tier IS NOT NULL AND c.customer_tier IS DISTINCT FROM c.erp_tier AND c.customer_tier IS DISTINCT FROM 'competitor'`;
 
 // How many records differ from Excel for a switch; null = nothing to compare (raw data, and the customer fields Excel only fills when empty).
 export async function countExcelDifferences(key, db = pool) {
@@ -177,14 +188,21 @@ export async function countExcelDifferences(key, db = pool) {
   return null;
 }
 
-// Turning a switch on: Excel's stored values are applied where they differ (inside the caller's transaction). Returns the records changed;
-// 0 for the switches with nothing stored (the next sync refills their tables).
-async function applyExcelValues(client, key, { userId = null } = {}) {
+// Excel's stored values are applied where they differ (inside the caller's transaction): for every record when a switch is turned on, or
+// only for `ids` (product ids / customer ids) when a person takes Excel's value for single records on the differences screen
+// (excelDifferences.js). Returns the ids of the records changed; none for the switches with nothing stored (the next sync refills them).
+export async function applyExcelValues(client, key, { userId = null, ids = null, reason = "Tier from ERP workbook (Excel sync switched on)" } = {}) {
   if (PRODUCT_RULES[key]) {
-    const { rows } = await client.query(`UPDATE products SET ${PRODUCT_RULES[key].set} WHERE ${PRODUCT_RULES[key].where} RETURNING erp_product_id`);
+    // only as a whole: the stock is never taken for single records (see below)
+    if (key === "product_stock" && ids) throw new Error("the stock follows Excel only as a whole");
+    const { rows } = await client.query(
+      `UPDATE products SET ${PRODUCT_RULES[key].set} WHERE (${PRODUCT_RULES[key].where}) AND ($1::int[] IS NULL OR id = ANY($1)) RETURNING id, erp_product_id`,
+      [ids]
+    );
     // products.synced_at is "the moment of the Excel stock" (orders/appStock.js reads it to know which returns Excel already holds). The
     // quantities now in charge are those of the last sync that carried products, so that is their moment -- for every product whose stored
-    // Excel quantity is current (also the ones that did not differ), never moved backwards.
+    // Excel quantity is current (also the ones that did not differ), never moved backwards. A single product's quantity
+    // cannot carry that moment, which is why the stock is never taken record by record.
     if (key === "product_stock") {
       await client.query(
         `UPDATE products p SET synced_at = last.at
@@ -195,22 +213,22 @@ async function applyExcelValues(client, key, { userId = null } = {}) {
     }
     // the pack data decides the landing cost (landingCalc.js): recalculated for the products that changed, as the sync does
     if (key === "product_pack" && rows.length) await applyLandingCosts(client, rows.map((r) => r.erp_product_id));
-    return rows.length;
+    return rows.map((r) => r.id);
   }
   if (key === "customer_tier") {
-    const { rowCount } = await client.query(
+    const { rows } = await client.query(
       `WITH changes AS (
-         SELECT c.id, c.customer_tier AS old_tier, c.erp_tier AS new_tier FROM customers c WHERE ${TIER_DIFFERS}
+         SELECT c.id, c.customer_tier AS old_tier, c.erp_tier AS new_tier FROM customers c WHERE ${TIER_DIFFERS} AND ($3::int[] IS NULL OR c.id = ANY($3))
        ), upd AS (
          UPDATE customers c SET customer_tier = ch.new_tier FROM changes ch WHERE c.id = ch.id RETURNING c.id
        )
        INSERT INTO customer_level_audit (customer_id, old_tier, new_tier, reason, changed_by)
-       SELECT id, old_tier, new_tier, 'Tier from ERP workbook (Excel sync switched on)', $1 FROM changes`,
-      [userId]
+       SELECT id, old_tier, new_tier, $2, $1 FROM changes RETURNING customer_id`,
+      [userId, reason, ids]
     );
-    return rowCount;
+    return rows.map((r) => r.customer_id);
   }
-  return 0;
+  return [];
 }
 
 // Saves one switch -- or, for one of the LINKED_BOOKS, all five. Everything in ONE transaction with the app_settings row locked (two taps
@@ -237,10 +255,11 @@ export async function setExcelSwitch(key, on, { userId = null } = {}) {
       } else if (k === "product_retail") {
         // as PATCH /api/settings always did: while it is (turned) on, Excel's retail prices apply at once
         await setLandingSetting("retailFromExcel", on, client);
-        if (on) applied = await applyExcelRetail(client);
+        // (exactly the products of the differences list, so "N differ" is what changes; the sync's own step keeps its own rule)
+        if (on) applied = (await applyExcelRetailTo(client, { listedOnly: true })).length;
       } else {
         await client.query("UPDATE app_settings SET excel_sync_switches = excel_sync_switches || jsonb_build_object($1::text, $2::boolean) WHERE id = 1", [k, on]);
-        if (on && !before[k]) applied = await applyExcelValues(client, k, { userId });
+        if (on && !before[k]) applied = (await applyExcelValues(client, k, { userId })).length;
       }
       changed += applied;
       if (on !== before[k]) {
