@@ -27,6 +27,7 @@ import { getAiCheckSettings, setAiCheckEnabled, setAiCheckMonthlyCapUsd, isAiCon
 import { syncProductsAndWholesaleCustomersToPlatform } from "../../erp/platformSync.js";
 import { getTierPricesFromExcel, tierPriceDifferences } from "../../products/tierFromExcel.js";
 import { setExcelSwitch } from "../../erp/excelSwitches.js";
+import { setCostModel } from "../../products/costModelStore.js";
 import { getLandingSettings, setLandingSetting, setLandingRates, landingRateDefaults, displayRates, applyLandingCosts, retailDifferences } from "../../products/landingCalc.js";
 import { ensureCurrentRound, ensureOnceRound } from "../../bonus/bonusChallengeRounds.js";
 import { ROLES, canPauseErpSync } from "../../shared/roles.js";
@@ -325,7 +326,8 @@ settingsRouter.patch("/", requireAdmin, async (req, res) => {
     if (req.body.landing_usd_rate !== undefined) {
       const rate = Number(req.body.landing_usd_rate);
       if (!Number.isFinite(rate) || rate < 100 || rate > 1000) return res.status(400).json({ error: "landing_usd_rate must be between 100 and 1000" });
-      await setLandingSetting("rate", Math.round(rate * 100) / 100);
+      // the USD rate is part of the company cost model (products/costModelStore.js): this older field writes the same store and history
+      await setCostModel({ rate }, { userId: req.user.id, source: "settings" });
     }
     // Every landing cost follows the new rate / switch at once, no new workbook needed.
     await applyLandingCosts(pool);
@@ -336,12 +338,11 @@ settingsRouter.patch("/", requireAdmin, async (req, res) => {
 
   if (req.body?.landing_rates !== undefined) {
     try {
-      result.landing_rates = await setLandingRates(req.body.landing_rates);
+      result.landing_rates = await setLandingRates(req.body.landing_rates, { userId: req.user.id });
     } catch (err) {
       return res.status(400).json({ error: err.message });
     }
-    // Every landing cost follows the new rates at once, like a new USD rate.
-    await applyLandingCosts(pool);
+    // (every landing cost followed the new rates in the same transaction: setCostModel)
     result.landing_rate_defaults = landingRateDefaults();
   }
 

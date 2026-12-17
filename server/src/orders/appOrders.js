@@ -12,6 +12,7 @@ import { OFFICE_PHONE } from "../products/pricelistPdf.js";
 import { normalizePhoneForStorage } from "../shared/phoneFormat.js";
 import { tierListPrice } from "../products/tierPricing.js";
 import { netCostAtPrice } from "./discountPolicy.js";
+import { getCostModel } from "../products/costModelStore.js";
 import { isWorkingDayOfWeek } from "../shared/workingDays.js";
 import { yerevanToday, yerevanMonthBounds, yerevanWeekBounds, yerevanTimeOfDay, yerevanDateOf } from "../utils/yerevanDate.js";
 
@@ -247,6 +248,7 @@ export async function campaignBelowCost({ percent, productIds, customerIds = nul
     tiers = rows.map((r) => r.tier);
     if (!tiers.length) tiers = ["bronze"];
   }
+  const rates = await getCostModel(db);
   const bad = [];
   for (const p of products) {
     const landing = Number(p.landing_cost_amd) || 0;
@@ -254,7 +256,7 @@ export async function campaignBelowCost({ percent, productIds, customerIds = nul
       const list = tierListPrice(p, tier);
       if (!(list > 0)) continue;
       const price = Math.round(list * (1 - percent / 100));
-      const net = Number(p.net_cost_amd) > 0 ? netCostAtPrice(p, price) : 0;
+      const net = Number(p.net_cost_amd) > 0 ? netCostAtPrice(p, price, null, rates) : 0;
       if ((net > 0 && price < net - 0.5) || (landing > 0 && price < landing - 0.5)) {
         bad.push(p.name);
         break;

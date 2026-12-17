@@ -62,7 +62,9 @@ test.describe("Cost & margin calculator", () => {
     // settings: sections, the measured cost items, a custom cost raises the net cost, the methodology is there
     await page.locator("#cc-gear").click();
     const settings = page.locator(".cc-settings");
-    await expect(settings.locator("details.cc-sec")).toHaveCount(7);
+    // the seven sections of the rates, and the change history of the company values (1.674.0: an admin may change them)
+    await expect(settings.locator('details.cc-sec:not([data-sec="history"])')).toHaveCount(7);
+    await expect(settings.locator('details.cc-sec[data-sec="history"]')).toHaveCount(1);
     await settings.locator('details[data-sec="items"] summary').click();
     await expect(settings.locator(".cc-item")).toHaveCount(9);
     await expect(settings.locator('details[data-sec="items"] summary small')).toContainText("17.49%");

@@ -2399,23 +2399,6 @@
 .map-sr-count { min-width: 22px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, currentColor 18%, transparent); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 #map-address-results .map-sr-list, .map-address-results .map-sr-list { max-height: 56vh; max-height: 56dvh; }
 .list-more { height: 1px; flex: none; }
-/* Landing-cost rates in App configuration: a collapsed section with grouped number fields. */
-.lr-details > summary {
-  cursor: pointer;
-  min-height: 44px;
-  list-style: none;
-}
-.lr-details > summary::-webkit-details-marker { display: none; }
-.lr-details > summary::after { content: "›"; margin-left: auto; font-size: 1.4rem; line-height: 1; transform: rotate(90deg); transition: transform 0.15s; }
-.lr-details[open] > summary::after { transform: rotate(-90deg); }
-.lr-details[open] > summary { margin-bottom: 8px; }
-.lr-group { border: 0; padding: 0; margin: 0 0 12px; min-width: 0; }
-.lr-group legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
-.lr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
-.lr-field { display: flex; flex-direction: column; justify-content: space-between; gap: 3px; font-size: 0.85rem; min-width: 0; }
-.lr-field span { color: var(--text-dim); overflow-wrap: anywhere; }
-.lr-field input { width: 100%; min-width: 0; }
-.lr-actions { display: flex; gap: 8px; }
 /* Pause / switch off a team member (Settings -> Team -> a person) */
 .list-row-off { opacity: 0.62; }
 .offboard-title { display: flex; align-items: center; gap: 8px; }

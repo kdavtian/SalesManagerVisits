@@ -9340,6 +9340,38 @@ input.ghost-active::placeholder { color: var(--text-dim); opacity: 0.75; }
 .cost-calc .cc-add .btn { min-height: 44px; }
 .cost-calc.cc-settings .sheet-actions { position: sticky; bottom: 0; background: var(--bg-card, #fff); padding-top: 10px; margin-top: 10px; }
 .cost-calc .segmented .chip { min-height: 44px; }
+/* ===== Company cost model (1.674.0, plan step B1): trial ("what if") bar, save confirmation, history ===== */
+.cost-calc .cc-trial { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0 4px; padding: 10px 12px; border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--warning) 55%, transparent); background: color-mix(in srgb, var(--warning) 14%, var(--bg-card)); }
+.cost-calc .cc-trial[hidden] { display: none; }
+.cost-calc .cc-trial-text { display: flex; flex-direction: column; flex: 1 1 150px; min-width: 0; line-height: 1.25; }
+.cost-calc .cc-trial-text strong { font-size: 0.9rem; color: var(--text); overflow-wrap: anywhere; }
+.cost-calc .cc-trial-text span { font-size: 0.76rem; color: var(--text-dim); }
+.cost-calc .cc-trial-actions { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 auto; justify-content: flex-end; }
+.cost-calc .cc-trial-actions .btn { min-height: 44px; padding: 8px 14px; flex: 1 1 auto; min-width: 0; line-height: 1.2; }
+.cost-calc.cc-settings .cc-trial { position: sticky; top: 0; z-index: 2; }
+.cost-calc .cc-last { margin: -4px 0 10px; font-size: 0.78rem; }
+.sheet-overlay.cc-confirm-overlay { z-index: 2060; }
+.cost-calc .cc-changes { list-style: none; margin: 8px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+.cost-calc .cc-change { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; padding: 10px 12px; border-top: 1px solid var(--border); font-size: 0.86rem; }
+.cost-calc .cc-change:first-child { border-top: 0; }
+.cost-calc .cc-change-name { display: flex; flex-direction: column; min-width: 0; flex: 1 1 140px; overflow-wrap: anywhere; }
+.cost-calc .cc-change-name small { color: var(--text-dim); font-size: 0.72rem; }
+.cost-calc .cc-change-val { font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
+.cost-calc .cc-change-val s { color: var(--text-dim); }
+.cost-calc .cc-change-val b { font-weight: 700; }
+.cost-calc .cc-save-error { margin: 10px 0 0; }
+.cost-calc.cc-confirm .sheet-actions { margin-top: 12px; }
+.cost-calc .cc-history-list { max-height: 50vh; overflow-y: auto; }
+/* the "last changed by X on date" line sits under the label: beside it, a long Armenian label broke letter by letter at 320 px */
+#row-cost-model { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px; }
+#row-cost-model .settings-row-icon { grid-column: 1; grid-row: 1 / span 2; }
+#row-cost-model .settings-row-label { grid-column: 2; grid-row: 1; overflow-wrap: normal; }
+#row-cost-model .settings-row-value { grid-column: 2; grid-row: 2; max-width: none; white-space: normal; font-size: 0.78rem; }
+#row-cost-model .settings-row-chevron { grid-column: 3; grid-row: 1 / span 2; }
+#cost-model-last { overflow-wrap: anywhere; }
+/* in the rates sheet the bar sticks under the close button: keep its text clear of it */
+.cost-calc.cc-settings .cc-trial .cc-trial-text { padding-right: 48px; }
 
 /* ===== Call tasks (1.362.0): the green Call button and the result sheet ===== */
 .call-block { margin: 12px 0 4px; }
@@ -9396,7 +9428,6 @@ input.ghost-active::placeholder { color: var(--text-dim); opacity: 0.75; }
 /* ===== Ask KAD (admin): questions about the company's data, answered by an AI ===== */
 .quick-action-icon-askkad { background: color-mix(in srgb, var(--accent) 65%, #0f766e 35%); color: #ffffff; }
 @keyframes ak-dot { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
-.lr-actions .btn { flex: 1; }
 .offboard-mode .chip { min-height: 44px; white-space: normal; }
 
 /* ---- KAD OS orders (Settings -> KAD OS): perks, account links, campaigns ---- */

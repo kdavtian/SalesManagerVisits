@@ -4,89 +4,56 @@
 // The workbook's own Landing Cost AMD (rate 377.5, Excel formulas) stays in landing_workbook_amd: the fallback for a product
 // without pack data and for an outlier, and the reference the Data quality check compares with.
 import { pool } from "../db/pool.js";
-import { COST_RATES_DEFAULT, landingCost } from "../../../client/public/js/costModel.js";
+import { COST_MODEL_FIELDS, COST_RATES_DEFAULT, LANDING_RATE_KEYS, landingCost } from "../../../client/public/js/costModel.js";
+import { getCostModel, setCostModel } from "./costModelStore.js";
 
 // A calculated value more than this far from the workbook's is not trusted (wrong pack data in Excel is far likelier than a real
 // 20 % difference: the model reproduces the workbook within about 3 % at the same rate); the workbook's value stays and Data quality lists it.
 export const OUTLIER_SHARE = 0.2;
 
-// The landing-cost rates the owner can change in App configuration, with the range each one may take (a typo such as
-// 5000 instead of 5 % must not silently wreck every product's cost). The values are the keys of costModel.js COST_RATES_DEFAULT.
-export const LANDING_RATE_FIELDS = Object.freeze({
-  tRealCastrol: [0, 5], // freight actually paid, USD per kg
-  tRealRoyal: [0, 5],
-  tRealLotos: [0, 5], // Lotos and Orlen come from the same factory
-  tRealOther: [0, 5],
-  tLegalCastrol: [0, 5], // freight declared on the customs invoice, USD per kg (part of the customs value)
-  tLegalRoyal: [0, 5],
-  tLegalLotos: [0, 5],
-  tLegalOther: [0, 5],
-  customs: [0, 50], // customs duty, % of the customs value
-  eco: [0, 50], // ecology fee, % of the customs value
-  excise: [0, 10000], // AMD per kg netto
-  vat: [0, 50], // import VAT, %
-  handling: [0, 5], // clearance, USD per litre
-  otherUsd: [0, 100], // other costs, USD per item
-});
+// The landing-cost rates (freight, declared transport, customs, ecology, excise, import VAT, clearance) with the range each may take.
+// They are part of the company cost model (costModelStore.js, the one place they are stored); the ranges are the model's own
+// (costModel.js COST_MODEL_FIELDS). Kept under this name for the older App configuration fields (PATCH /api/settings landing_rates).
+export const LANDING_RATE_FIELDS = Object.freeze(Object.fromEntries(LANDING_RATE_KEYS.map((k) => [k, COST_MODEL_FIELDS[k]])));
 
 const roundRate = (n) => Math.round(n * 1e6) / 1e6;
-
-// overrides = what the owner changed; effective = the built-in value unless overridden (the numbers the calculation really uses).
-function ratesFrom(overrides) {
-  const effective = {};
-  for (const key of Object.keys(LANDING_RATE_FIELDS)) {
-    effective[key] = Number.isFinite(Number(overrides?.[key])) ? Number(overrides[key]) : COST_RATES_DEFAULT[key];
-  }
-  return effective;
-}
 
 // What the screen shows: the same numbers rounded alike, so a rate nobody changed equals its default (and shows as empty).
 export const displayRates = (effective) => Object.fromEntries(Object.keys(LANDING_RATE_FIELDS).map((k) => [k, roundRate(effective[k])]));
 
 export const landingRateDefaults = () => Object.fromEntries(Object.keys(LANDING_RATE_FIELDS).map((k) => [k, roundRate(COST_RATES_DEFAULT[k])]));
 
+// rate and rates come from the company cost model; the two switches are their own settings.
 export async function getLandingSettings(db = pool) {
-  const { rows } = await db.query("SELECT landing_calc_enabled, landing_usd_rate, retail_from_excel, landing_cost_rates FROM app_settings WHERE id = 1");
-  const overrides = rows[0]?.landing_cost_rates ?? {};
+  const { rows } = await db.query("SELECT landing_calc_enabled, retail_from_excel FROM app_settings WHERE id = 1");
+  const model = await getCostModel(db);
   return {
     enabled: rows[0]?.landing_calc_enabled ?? true,
-    rate: Number(rows[0]?.landing_usd_rate ?? COST_RATES_DEFAULT.rate),
+    rate: model.rate,
     retailFromExcel: rows[0]?.retail_from_excel ?? false,
-    overrides,
-    rates: ratesFrom(overrides),
+    rates: Object.fromEntries(LANDING_RATE_KEYS.map((k) => [k, model[k]])),
   };
 }
 
+// The two switches (the USD rate is part of the cost model: costModelStore.js setCostModel).
 export async function setLandingSetting(field, value, db = pool) {
-  const column = { enabled: "landing_calc_enabled", rate: "landing_usd_rate", retailFromExcel: "retail_from_excel" }[field];
+  const column = { enabled: "landing_calc_enabled", retailFromExcel: "retail_from_excel" }[field];
   if (!column) throw new Error(`unknown landing setting ${field}`);
   await db.query(`INSERT INTO app_settings (id, ${column}) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET ${column} = EXCLUDED.${column}`, [value]);
 }
 
-// input: { key: number | null } for any of LANDING_RATE_FIELDS (null = back to the built-in value). Throws an Error whose
-// message names the first bad entry; nothing is saved then. Returns the effective rates.
-export async function setLandingRates(input, db = pool) {
+// The older App configuration fields (a phone on the previous app): input = { key: number | null } for any of LANDING_RATE_FIELDS
+// (null or "" = back to the built-in value). Saved through the one writer of the cost model, so there is one store and one history.
+// Throws an Error whose message names the first bad entry; nothing is saved then. Returns the rates now in use.
+export async function setLandingRates(input, { userId = null } = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("landing_rates must be an object");
-  const { overrides } = await getLandingSettings(db);
-  const next = { ...overrides };
+  const patch = Object.create(null);
   for (const [key, raw] of Object.entries(input)) {
-    const range = LANDING_RATE_FIELDS[key];
-    if (!range) throw new Error(`unknown landing rate ${key}`);
-    if (raw === null || raw === "") {
-      delete next[key];
-      continue;
-    }
-    const value = Number(raw);
-    if (!Number.isFinite(value) || value < range[0] || value > range[1]) throw new Error(`${key} must be between ${range[0]} and ${range[1]}`);
-    // A value equal to the built-in one is not an override: it keeps following the code's default.
-    if (roundRate(value) === roundRate(COST_RATES_DEFAULT[key])) delete next[key];
-    else next[key] = roundRate(value);
+    if (!Object.hasOwn(LANDING_RATE_FIELDS, key)) throw new Error(`unknown landing rate ${String(key).slice(0, 40)}`);
+    patch[key] = raw === "" ? null : raw;
   }
-  await db.query(
-    "INSERT INTO app_settings (id, landing_cost_rates) VALUES (1, $1::jsonb) ON CONFLICT (id) DO UPDATE SET landing_cost_rates = EXCLUDED.landing_cost_rates",
-    [JSON.stringify(next)]
-  );
-  return displayRates(ratesFrom(next));
+  const { model } = await setCostModel(patch, { userId, source: "settings" });
+  return displayRates(model);
 }
 
 const positive = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);

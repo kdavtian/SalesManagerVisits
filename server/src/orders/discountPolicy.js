@@ -16,9 +16,13 @@
 // sales channel: SM 4 %, CVO/PCO/OEM 2 %, KF/CAS 0 %) + overhead (17.5 % of the price + vehicle running costs per litre, measured
 // from the cash ledger) + 20 % VAT on (price - landing) + 18 % profit tax on the rest. Where landing
 // cost or pack size is unknown the flat workbook net cost is used.
+// The rates (commissions, overhead items, taxes, VAT method) are the COMPANY cost model (products/costModelStore.js getCostModel, plan
+// step B1): every caller reads it once and passes it in. The functions refuse to run without it, so no check can fall back to the code's
+// built-in values by accident.
 import { netCost, litersOfUnit } from "../../../client/public/js/costModel.js";
 import { approves, canConfirmOrders } from "../shared/roles.js";
 import { rulesOf } from "../shared/salesChannelRules.js";
+import { getCostModel } from "../products/costModelStore.js";
 
 export const AUTO_APPROVE_PCT = 3;
 
@@ -30,20 +34,22 @@ export function effectiveDiscountPct(subtotal, discountPct, discountAmd) {
 
 // product: { net_cost_amd, landing_cost_amd, unit } (unit like "4L"); price = selling price per pack. The model itself
 // (rates, formula) lives in client/public/js/costModel.js, shared with the Products-page calculator.
-export function netCostAtPrice({ net_cost_amd, landing_cost_amd, unit }, price, channel = null) {
+// `rates` = the company cost model (await getCostModel()).
+export function netCostAtPrice({ net_cost_amd, landing_cost_amd, unit }, price, channel, rates) {
+  if (!rates || typeof rates !== "object") throw new Error("netCostAtPrice needs the company cost model (getCostModel)");
   const flat = Number(net_cost_amd) || 0;
   const landing = Number(landing_cost_amd) || 0;
   const liters = litersOfUnit(unit);
   const p = Number(price) || 0;
   if (!(landing > 0) || !(liters > 0) || !(p > 0)) return flat;
-  return netCost({ landing, price: p, liters }, undefined, { channel }).net;
+  return netCost({ landing, price: p, liters }, rates, { channel: channel ?? null }).net;
 }
 
 // The net cost SHOWN on the Products page, warehouse and price-list PDF: per pack at the product's default wholesale
 // price (silver, else bronze, else the unit price). The workbook's own number is kept as `net_cost_workbook_amd`.
-export function displayNetCost(row) {
+export function displayNetCost(row, rates) {
   const basis = Number(row.silver_price_amd) || Number(row.bronze_price_amd) || Number(row.unit_price_amd) || 0;
-  return netCostAtPrice(row, basis);
+  return netCostAtPrice(row, basis, null, rates);
 }
 
 // lines: [{ product_id, unit_price_amd, quantity }], total = subtotal after discount.
@@ -51,6 +57,7 @@ export function displayNetCost(row) {
 // KF/CAS 0 %; owner, 2026-10-18). Without it (or without a channel) the dearest 4 % is used, as before.
 export async function orderCostCheck(db, lines, subtotal, total, { customerId = null } = {}) {
   rulesOf(""); // keeps the directions' commission kinds (costModel) fresh -- read in the background, at most once a minute
+  const rates = await getCostModel(db);
   let channel = null;
   if (Number.isInteger(Number(customerId)) && customerId != null) {
     const { rows: c } = await db.query("SELECT sales_channel FROM customers WHERE id = $1", [Number(customerId)]);
@@ -77,7 +84,7 @@ export async function orderCostCheck(db, lines, subtotal, total, { customerId = 
       belowLandingProductIds.push(Number(l.product_id));
     }
     if (!(Number(product.net_cost_amd) > 0)) continue;
-    const c = netCostAtPrice(product, price, channel);
+    const c = netCostAtPrice(product, price, channel, rates);
     netCostTotal += c * Number(l.quantity);
     if (price < c - 0.5) belowCost = true;
   }

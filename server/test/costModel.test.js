@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { landingCost, netCost, priceForNetMargin, litersOfUnit, commissionPct, brandKey, mergeSavedRates, COST_RATES_DEFAULT, DEFAULT_COST_ITEMS } from "../../client/public/js/costModel.js";
+import { landingCost, netCost, priceForNetMargin, litersOfUnit, commissionPct, brandKey, normalizeCostModel, costModelChanges, costModelPatch, applyTrial, trialAfterEdit, pruneTrial, defaultCostModel, COST_MODEL_FIELDS, COST_RATES_DEFAULT, DEFAULT_COST_ITEMS } from "../../client/public/js/costModel.js";
 import { displayNetCost } from "../src/orders/discountPolicy.js";
+import { createRevalidatingCache } from "../../client/public/js/costModelCache.js";
 
 // The owner's defaults since 1.359.0 are the market USD rate (366) and the VAT-payer method; the workbook's own numbers
 // (rate 377.5, "VAT tax" on the margin) are reproduced by passing WB.
@@ -122,8 +123,8 @@ test("an impossible target gives null", () => {
   assert.equal(priceForNetMargin({ landing: 1000, liters: 1 }, 95), null);
 });
 
-test("saved rates are merged into a complete current set; old calculator keys are ignored", () => {
-  const merged = mergeSavedRates({ rate: 366, tCastrol: 9, mgr: 9, fixedPerL: 1, vatMode: "payer", items: [{ id: "office", value: 5, on: false }, { id: "x1", label: "Parking", kind: "pack", value: 100, custom: true, on: true }, { id: "bad", label: "z", kind: "nope", value: 1, custom: true }] });
+test("stored values are merged into a complete model; unknown keys and broken items are ignored", () => {
+  const merged = normalizeCostModel({ rate: 366, tCastrol: 9, mgr: 9, fixedPerL: 1, vatMode: "payer", items: [{ id: "office", value: 5, on: false }, { id: "x1", label: "Parking", kind: "pack", value: 100, custom: true, on: true }, { id: "bad", label: "z", kind: "nope", value: 1, custom: true }] });
   assert.equal(merged.rate, 366);
   assert.equal(merged.tLegalCastrol, COST_RATES_DEFAULT.tLegalCastrol);
   assert.equal(merged.vatMode, "payer");
@@ -131,8 +132,32 @@ test("saved rates are merged into a complete current set; old calculator keys ar
   assert.equal(merged.items.find((i) => i.id === "office").on, false);
   assert.equal(merged.items.find((i) => i.id === "payroll").value, 8.22);
   assert.equal(merged.items.filter((i) => i.custom).length, 1);
-  assert.equal(mergeSavedRates(null).rate, 366);
-  assert.equal(mergeSavedRates(null).vatMode, "payer");
+  assert.equal(normalizeCostModel(null).rate, 366);
+  assert.equal(normalizeCostModel(null).vatMode, "payer");
+  // nothing stored = exactly the built-in model, and every rate has a range
+  assert.deepEqual(normalizeCostModel({}), defaultCostModel());
+  assert.deepEqual(Object.keys(COST_MODEL_FIELDS).sort(), Object.keys(COST_RATES_DEFAULT).filter((k) => k !== "vatMode").sort());
+  for (const [key, [min, max]] of Object.entries(COST_MODEL_FIELDS)) assert.ok(COST_RATES_DEFAULT[key] >= min && COST_RATES_DEFAULT[key] <= max, key);
+  // a value that is not a number never replaces a rate
+  assert.equal(normalizeCostModel({ customs: "abc", eco: null, vat: true, ptax: "" }).customs, 5);
+  assert.equal(normalizeCostModel({ vat: true }).vat, 20);
+});
+
+test("what differs between two models: rates, the method, overhead items by id; the patch carries only that", () => {
+  const company = defaultCostModel();
+  assert.deepEqual(costModelChanges(company, defaultCostModel()), []);
+  const trial = { ...company, customs: 10, vatMode: "workbook", items: [...company.items.map((i) => (i.id === "office" ? { ...i, value: 5 } : i)), { id: "c1", label: "Parking", kind: "pack", value: 100, on: true, custom: true }] };
+  const changes = costModelChanges(company, trial);
+  assert.deepEqual(changes.map((c) => c.key), ["customs", "vatMode", "items.office", "items.c1"]);
+  assert.deepEqual(changes[0], { key: "customs", old: 5, new: 10 });
+  assert.equal(changes[2].old.value, 4.61);
+  assert.equal(changes[2].new.value, 5);
+  assert.equal(changes[3].old, null);
+  const patch = costModelPatch(company, trial);
+  assert.deepEqual(Object.keys(patch).sort(), ["customs", "items", "vatMode"]);
+  assert.equal(patch.items.length, 10);
+  // a rate typed again as it is shown (6 decimals) is no change
+  assert.deepEqual(costModelChanges(company, { ...company, tLegalCastrol: 0.216272 }), []);
 });
 
 test("litersOfUnit reads 4L, 0.5L, 208 L", () => {
@@ -144,8 +169,177 @@ test("litersOfUnit reads 4L, 0.5L, 208 L", () => {
 
 test("the net cost shown for a product is per pack at the silver price (workbook value is not used)", () => {
   const row = { landing_cost_amd: 14033, net_cost_amd: 28170, unit: "4L", silver_price_amd: 31000, bronze_price_amd: 35000 };
-  assert.ok(Math.abs(displayNetCost(row) - netCost({ landing: 14033, price: 31000, liters: 4 }).net) < 0.01);
+  assert.ok(Math.abs(displayNetCost(row, COST_RATES_DEFAULT) - netCost({ landing: 14033, price: 31000, liters: 4 }).net) < 0.01);
   // no silver -> bronze; no landing -> the workbook value
-  assert.ok(Math.abs(displayNetCost({ ...row, silver_price_amd: null }) - netCost({ landing: 14033, price: 35000, liters: 4 }).net) < 0.01);
-  assert.equal(displayNetCost({ net_cost_amd: 800, unit: "1L", silver_price_amd: 900 }), 800);
+  assert.ok(Math.abs(displayNetCost({ ...row, silver_price_amd: null }, COST_RATES_DEFAULT) - netCost({ landing: 14033, price: 35000, liters: 4 }).net) < 0.01);
+  assert.equal(displayNetCost({ net_cost_amd: 800, unit: "1L", silver_price_amd: 900 }, COST_RATES_DEFAULT), 800);
+});
+
+// ---- trial values: the set of values the person changed, never a snapshot (plan step B1, review 2026-12-17) ----------------------------
+test("a trial is only what the person changed: after somebody else's save it is laid over THEIR values and the save sends only the own change", () => {
+  const start = defaultCostModel();
+  // B types a USD rate of 370
+  let trial = trialAfterEdit(start, {}, { ...start, rate: 370 });
+  assert.deepEqual(trial, { rate: 370 });
+  // A saved customs 5 -> 7 meanwhile; B's screen reads the company values again
+  const company = normalizeCostModel({ customs: 7 });
+  trial = pruneTrial(company, trial);
+  const shown = applyTrial(company, trial);
+  assert.equal(shown.customs, 7, "the other person's value shows");
+  assert.equal(shown.rate, 370, "the own trial is kept");
+  assert.deepEqual(costModelPatch(company, shown), { rate: 370 }, "the save cannot put customs back to 5");
+  assert.deepEqual(costModelChanges(company, shown).map((c) => c.key), ["rate"]);
+  // the other person saved the very value B was trying: nothing is left to save
+  const same = normalizeCostModel({ customs: 7, rate: 370 });
+  assert.deepEqual(pruneTrial(same, trial), {});
+  assert.deepEqual(costModelPatch(same, applyTrial(same, trial)), {});
+});
+
+test("a number typed before the company values arrive (slow network) does not turn the built-in values into the trial", () => {
+  // the calculator opened on the built-in values; the editor types one number before the first answer
+  const builtIn = defaultCostModel();
+  const trial = trialAfterEdit(builtIn, {}, { ...builtIn, commRep: 3 });
+  assert.deepEqual(trial, { commRep: 3 });
+  // the company values arrive: many differ from the built-in ones
+  const company = normalizeCostModel({
+    rate: 372.5, customs: 7, excise: 700, vatMode: "workbook",
+    items: [{ id: "office", value: 9, on: false }, { id: "c1", label: "Insurance", kind: "pack", value: 120 }],
+  });
+  const shown = applyTrial(company, pruneTrial(company, trial));
+  assert.deepEqual(costModelChanges(company, shown), [{ key: "commRep", old: 2, new: 3 }]);
+  assert.deepEqual(costModelPatch(company, shown), { commRep: 3 }, "a save would change one value, not reset the company to the built-in ones");
+  assert.equal(shown.rate, 372.5);
+  assert.equal(shown.vatMode, "workbook");
+  assert.equal(shown.items.find((i) => i.id === "c1").value, 120);
+});
+
+test("trial values: one edit after another, an edit back to the company value, overhead items by id, the method", () => {
+  const company = normalizeCostModel({ items: [{ id: "c1", label: "Insurance", kind: "pack", value: 120 }] });
+  let trial = {};
+  const edit = (change) => {
+    trial = trialAfterEdit(company, trial, change(applyTrial(company, trial)));
+    return applyTrial(company, trial);
+  };
+  edit((r) => ({ ...r, customs: 6 }));
+  edit((r) => ({ ...r, vatMode: "workbook" }));
+  let shown = edit((r) => ({ ...r, items: r.items.map((i) => (i.id === "office" ? { ...i, value: 5 } : i)) }));
+  assert.deepEqual(Object.keys(trial).sort(), ["customs", "items.office", "vatMode"]);
+  assert.equal(shown.items.find((i) => i.id === "office").value, 5);
+  // typed back to the company's number: no longer a trial value
+  edit((r) => ({ ...r, customs: 5 }));
+  assert.deepEqual(Object.keys(trial).sort(), ["items.office", "vatMode"]);
+  // an own item added, the company's own item removed and one switched off
+  shown = edit((r) => ({ ...r, items: [...r.items.filter((i) => i.id !== "c1"), { id: "c2", label: "Rent", kind: "pct", value: 1.5, on: true, custom: true }] }));
+  assert.equal(shown.items.some((i) => i.id === "c1"), false);
+  assert.equal(shown.items.find((i) => i.id === "c2").value, 1.5);
+  assert.equal(trial["items.c1"], null);
+  shown = edit((r) => ({ ...r, items: r.items.map((i) => (i.id === "fuel" ? { ...i, on: false } : i)) }));
+  assert.equal(shown.items.find((i) => i.id === "fuel").on, false);
+  // somebody else changed another item and a rate: both show under the trial, and the patch's item list keeps their item value
+  const later = normalizeCostModel({ eco: 3, items: [{ id: "c1", label: "Insurance", kind: "pack", value: 120 }, { id: "marketing", value: 4 }] });
+  const after = applyTrial(later, pruneTrial(later, trial));
+  assert.equal(after.eco, 3);
+  assert.equal(after.items.find((i) => i.id === "marketing").value, 4);
+  assert.equal(after.items.find((i) => i.id === "office").value, 5);
+  const patch = costModelPatch(later, after);
+  assert.deepEqual(Object.keys(patch).sort(), ["items", "vatMode"]);
+  assert.equal(patch.items.find((i) => i.id === "marketing").value, 4);
+  // names every object has are not rates
+  assert.deepEqual(costModelChanges(company, applyTrial(company, { constructor: 5, toString: 1, __proto__: 2 })), []);
+  // nothing tried = the company values themselves
+  assert.deepEqual(applyTrial(company, {}), company);
+  assert.deepEqual(applyTrial(company, null), company);
+});
+
+test("one hand-computed pack: landing cost and net cost (both methods) match numbers worked out on paper", () => {
+  // made-up round rates so every step can be checked by hand
+  const rates = { ...defaultCostModel(), rate: 400, tLegalRoyal: 0.5, tRealRoyal: 0.25, eco: 2, customs: 5, excise: 800, vat: 20, handling: 0.02, otherUsd: 0.1, commDirector: 2, commRep: 2, ptax: 18, vatTax: 20,
+    items: [{ id: "a", label: "A", kind: "pct", value: 5, on: true, custom: true }, { id: "b", label: "B", kind: "liter", value: 10, on: true, custom: true }] };
+  // a pack of 4 bottles of 5 L, 16 kg, 40 USD: per bottle 4 kg and 10 USD.
+  //   declared freight 4 x 0.5 = 2; paid freight 4 x 0.25 = 1; ecology 2 % of 12 = 0.24; customs 5 % of 12 = 0.6; excise 4 x 800 / 400 = 8;
+  //   import VAT 20 % of (10 + 2 + 0.6 + 8) = 4.12; clearance 5 x 0.02 = 0.1; other 0.1  ->  26.16 USD = 10,464 AMD
+  const l = landingCost({ brand: "Royal", size: 5, items: 4, packKg: 16, packCostUsd: 40 }, rates);
+  assert.ok(Math.abs(l.usd - 26.16) < 1e-9);
+  assert.ok(Math.abs(l.amd - 10464) < 1e-6);
+  assert.ok(Math.abs(l.vat - 4.12) < 1e-9);
+  // sold at 18,000 with no channel (4 % commission = 720), overhead 5 % of the price = 900 + 10 AMD x 5 L = 50:
+  //   VAT payer: VAT to the state 18,000 - 15,000 - import VAT 1,648 = 1,352; profit tax 18 % of (15,000 - 8,816 - 720 - 950) = 812.52
+  //   -> 10,464 + 720 + 950 + 1,352 + 812.52 = 14,298.52
+  const payer = netCost({ landing: 10464, price: 18000, liters: 5 }, { ...rates, vatMode: "payer" }, { vatIn: 1648 });
+  assert.ok(Math.abs(payer.net - 14298.52) < 1e-6, String(payer.net));
+  //   workbook: margin 7,536; "VAT tax" 20 % = 1,507.2; profit tax 18 % of 6,028.8 = 1,085.184 -> 14,726.384
+  const workbook = netCost({ landing: 10464, price: 18000, liters: 5 }, { ...rates, vatMode: "workbook" });
+  assert.ok(Math.abs(workbook.net - 14726.384) < 1e-6, String(workbook.net));
+});
+
+// ---- how the phone keeps the company values fresh (costModelCache.js) ------------------------------------------------------------------
+test("the company values are read again when a screen opens: one request at a time, not more often than every 15 s, a change is announced", async () => {
+  let clock = 1_000_000;
+  let server = { version: 1, customs: 5 };
+  let calls = 0;
+  let offline = false;
+  const announced = [];
+  const gates = [];
+  let gated = false;
+  const cache = createRevalidatingCache({
+    now: () => clock,
+    onChange: (v) => announced.push(v.version),
+    async fetch() {
+      calls += 1;
+      const answer = { ...server };
+      if (gated) await new Promise((resolve) => gates.push(resolve));
+      return { value: answer, offline };
+    },
+  });
+  assert.equal(cache.value, null);
+  // first open: one request, even when three screens ask at once
+  gated = true;
+  const three = [cache.load(), cache.load(), cache.load({ fresh: true })];
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 1);
+  gates.shift()();
+  gated = false;
+  assert.deepEqual((await Promise.all(three)).map((v) => v.version), [1, 1, 1]);
+  assert.deepEqual(announced, [], "the first answer is not a change");
+  // opened again within 15 s: the copy answers, no request
+  clock += 14_000;
+  assert.equal((await cache.load()).version, 1);
+  assert.equal(calls, 1);
+  // another device saved; a screen opened after 15 s reads again and the open screens are told
+  server = { version: 2, customs: 7 };
+  clock += 2_000;
+  assert.equal((await cache.load()).customs, 7);
+  assert.equal(calls, 2);
+  assert.deepEqual(announced, [2]);
+  // nothing changed on the server: read again, nobody is told
+  clock += 16_000;
+  await cache.load();
+  assert.equal(calls, 3);
+  assert.deepEqual(announced, [2]);
+  // "fresh" asks in any case (the Cost model editor, the reload after a refused save)
+  await cache.load({ fresh: true });
+  assert.equal(calls, 4);
+  // an answer from the offline copy is used but stays stale: the very next open asks again, however soon
+  offline = true;
+  await cache.load({ fresh: true });
+  assert.equal(calls, 5);
+  assert.equal(cache.stale, true);
+  offline = false;
+  server = { version: 3, customs: 8 };
+  assert.equal((await cache.load()).version, 3);
+  assert.equal(calls, 6);
+  assert.equal(cache.stale, false);
+  assert.deepEqual(announced, [2, 3]);
+  // a setting changed on this phone marks the copy stale; the answer of an own save is the current value at once
+  cache.markStale();
+  await cache.load();
+  assert.equal(calls, 7);
+  cache.set({ version: 4, customs: 9 });
+  assert.equal((await cache.load()).version, 4);
+  assert.equal(calls, 7);
+  // a failed request leaves the copy as it was and the next open tries again
+  const failing = createRevalidatingCache({ now: () => clock, fetch: async () => { throw new Error("no network"); } });
+  await assert.rejects(failing.load(), /no network/);
+  await assert.rejects(failing.load(), /no network/);
+  assert.equal(failing.value, null);
 });

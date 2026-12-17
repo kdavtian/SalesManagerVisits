@@ -73,9 +73,12 @@ transaction (`LINKED_BOOKS` in `excelSwitches.js`). While they are off, debt and
 
 ## Phase B. One cost model, cost visible and editable in the app
 
-- [ ] **B1** Company cost model on the server (`app_settings.cost_model`: USD rate, duties, freight per brand, commissions, overhead
+- [x] **B1** Company cost model on the server (`app_settings.cost_model`: USD rate, duties, freight per brand, commissions, overhead
       items, taxes, method). Calculator, product card, discount check, special prices all read it. Editors: admin, CEO, accountant.
-      Device values are "what if" only (amber bar, Reset), never saved.
+      Device values are "what if" only (amber bar, Reset), never saved. Done 1.674.0: one store module
+      (`server/src/products/costModelStore.js`), history in `cost_model_log` (migration 253), `GET/PUT /api/settings/cost-model`.
+      The old `app_settings.landing_usd_rate` / `landing_cost_rates` are still written as a copy (rollback to the previous release
+      keeps working) but nothing reads them: to remove in Phase E.
 - [ ] **B2** Discount check covers products with no Excel net cost (uses the computed net value).
 - [ ] **B3** Product page "Cost" card: full breakdown (purchase price, freight, duties, excise, import VAT, clearance, other), source chip
       (Purchases / Calculated / Excel / Estimated), editable inputs for the allowed roles, change history.
@@ -138,7 +141,9 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 
 - [ ] **E1** Usage audit: for every table and column, who writes it, who reads it, rows, last write. List of candidates to the owner.
 - [ ] **E2** Drop approved candidates (after one release as unused), legacy columns first (`customers.category`,
-      `products.net_cost_amd` after C5, `route_distribution.assigned_manager_id` after D1).
+      `products.net_cost_amd` after C5, `route_distribution.assigned_manager_id` after D1). From B1: `app_settings.landing_usd_rate`
+      and `landing_cost_rates` (nothing reads them since 1.674.0; `costModelStore.js` still writes a copy, remove that too) and the old
+      `PATCH /api/settings` fields `landing_usd_rate` / `landing_rates` once no phone runs a client older than 1.674.0.
 
 ## Open questions for the owner (defaults are used until answered)
 
@@ -153,3 +158,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-17 A1 Excel sync switches, PR #786, 1.671.0
 - 2026-12-17 A2 From-Excel lock on edit forms, PR #787, 1.672.0
 - 2026-12-17 A3 differences screen with "take Excel's" per record, PR #788, 1.673.0
+- 2026-12-17 B1 company cost model on the server, PR #789, 1.674.0

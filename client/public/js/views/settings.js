@@ -13,7 +13,7 @@ import { renderBonusChallengesSection, renderBonusRewardClaimsSection } from "./
 import { renderKadOsPerksSection, renderKadOsCampaignsSection } from "./kadOsAdmin.js";
 import { renderDeliveryArrivalSection } from "./deliveryArrivalAdmin.js";
 import { renderPotentialLinesSection } from "./potentialLinesAdmin.js";
-import { canManagePotentialAll, canPauseErpSync } from "../shared/roles.js";
+import { canEditCostModel, canManagePotentialAll, canPauseErpSync } from "../shared/roles.js";
 import { openInfoPopup, escapeHtml, compressImage, activateDialog, formatPhoneDisplay, normalizePhone, downloadFromUrl, formatDateTime } from "../util.js";
 import { getQueue, onQueueChange, flushQueue, getLastSyncedAt } from "../offlineQueue.js";
 import { getPushSubscriptionState, enablePushNotifications, disablePushNotifications } from "../pushNotifications.js";
@@ -76,13 +76,6 @@ function openLaunchSpeedPopup() {
   openInfoPopup(`<h3>${t("launch_speed")}</h3>${rows || `<p>${t("launch_none")}</p>`}<p class="muted">${t("launch_hint")}</p>`);
 }
 
-// Landing-cost rates editable in App configuration (server/src/products/landingCalc.js LANDING_RATE_FIELDS): [key, label key].
-export const LANDING_RATE_GROUPS = [
-  { label: "lr_freight", fields: [["tRealCastrol", "lr_brand_castrol"], ["tRealRoyal", "lr_brand_royal"], ["tRealLotos", "lr_brand_lotos"], ["tRealOther", "lr_brand_other"]] },
-  { label: "lr_legal", fields: [["tLegalCastrol", "lr_brand_castrol"], ["tLegalRoyal", "lr_brand_royal"], ["tLegalLotos", "lr_brand_lotos"], ["tLegalOther", "lr_brand_other"]] },
-  { label: "lr_taxes", fields: [["customs", "lr_customs"], ["eco", "lr_eco"], ["excise", "lr_excise"], ["vat", "lr_vat"], ["handling", "lr_handling"], ["otherUsd", "lr_other"]] },
-];
-
 export async function renderSettings(root, onLogout, onLanguageChange, section = null, navigate = null) {
   // The screen's variables, for its parts in other files (read and written through getters / setters, so they always see the current value).
   const ctx = {
@@ -95,6 +88,7 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
     get canManageLines() { return canManageLines; },
     get canManageCampaigns() { return canManageCampaigns; },
     get canManageExcelSync() { return canManageExcelSync; },
+    get canEditCostModel() { return canEditCompanyCostModel; },
     get canManageChallenges() { return canManageChallenges; },
     get canReviewBonusRewards() { return canReviewBonusRewards; },
     get hasAdminWorkspace() { return hasAdminWorkspace; },
@@ -143,6 +137,8 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
   const canManageCampaigns = canManageChallenges || state.user?.role === "sales_director";
   // Settings > Excel sync (views/settings/excelSync.js): the roles that may pause the sync, admin and CEO (the server checks the same rule).
   const canManageExcelSync = canPauseErpSync(state.user?.role);
+  // Settings > Finance > Cost model (costCalculator.js openCostModelEditor): admin, CEO, accountant (the server checks the same rule).
+  const canEditCompanyCostModel = canEditCostModel(state.user?.role);
   const hasAdminWorkspace = admin || canApprovePlans || canReviewEdits || canExportFinancials || canManageChallenges || canReviewBonusRewards || canManageCampaigns;
 
   // Pages (iOS Settings / macOS System Settings structure): every page is a
@@ -717,6 +713,21 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
     root.querySelector("#row-bonus-reward-claims").addEventListener("click", (e) => {
       openAdminSection(root, e.currentTarget, t("bonuses_reward_claims"), renderBonusRewardClaimsSection);
     });
+  }
+
+  if (canEditCompanyCostModel) {
+    // the same rates sheet the calculator's gear opens (one editor), on its own; the row says who changed the company values last
+    const row = root.querySelector("#row-cost-model");
+    const paintCostModelRow = async () => {
+      const { loadCompanyCostModel } = await import("../companyCostModel.js");
+      const info = await loadCompanyCostModel().catch(() => null);
+      const el = root.querySelector("#cost-model-last");
+      if (el && info?.changed_at) el.textContent = t("cc_last_changed").replace("{who}", info.changed_by_name || "—").replace("{d}", formatDateTime(info.changed_at, { year: true }));
+    };
+    row.addEventListener("click", async () => (await import("../costCalculator.js")).openCostModelEditor());
+    paintCostModelRow();
+    const onCostModelChanged = () => (root.isConnected && root.contains(row) ? paintCostModelRow() : window.removeEventListener("app-preferences-changed", onCostModelChanged));
+    window.addEventListener("app-preferences-changed", onCostModelChanged);
   }
 
   if (canManageProducts()) {

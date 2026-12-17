@@ -12,6 +12,7 @@ import { t } from "./i18n.js";
 import { state } from "./state.js";
 import { canManageProducts, seesProductCosts } from "./shared/roles.js";
 import { netCost } from "./costModel.js";
+import { companyRates, loadCompanyCostModel } from "./companyCostModel.js";
 import { activateDialog, bindAmdInput, compressImage, escapeHtml, formatAmd, groupDigits, parseAmd, showToast } from "./util.js";
 import { CATEGORY_LABEL_KEY } from "./productBrowse.js";
 import { displayNames, nameKey } from "./shared/nameKey.js";
@@ -80,6 +81,8 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
   await Promise.all([
     api.listProducts().then((list) => (catalog = list)).catch(() => {}),
     costs ? api.listCardSuppliers().then((list) => (suppliers = list)).catch(() => {}) : null,
+    // the company cost model (the net cost shown on the card is computed with the company's rates, not this app's built-in ones)
+    costs ? loadCompanyCostModel().catch(() => {}) : null,
   ]);
   const brands = uniqueNames(catalog.map((x) => x.brand));
   // the product lines of each brand (engine oil only: every other category is the family itself)
@@ -273,7 +276,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     landingEl.textContent = landing ? formatAmd(landing) : "—";
     const price = parseAmd(field("silver").value) ?? parseAmd(field("bronze").value);
     const liters = decimal(field("size").value);
-    const net = landing && price > 0 && liters > 0 ? netCost({ landing, price, liters }).net : null;
+    const net = landing && price > 0 && liters > 0 ? netCost({ landing, price, liters }, companyRates()).net : null;
     netEl.textContent = net ? formatAmd(Math.round(net)) : "—";
     // no purchase price: the net cost is typed by hand, as before (Merch, a product bought outside the model)
     netWrap.hidden = Boolean(landing);

@@ -10,6 +10,7 @@ import { seesProductCosts, canAddProducts } from "../../shared/roles.js";
 import { applyLandingCosts, landingPreview } from "../landingCalc.js";
 import { cleanSku, productWithSku } from "../productSku.js";
 import { displayNetCost } from "../../orders/discountPolicy.js";
+import { getCostModel } from "../costModelStore.js";
 import { getEffectiveProductPricing } from "../pricingService.js";
 import { photoUpload, uploadDirPath } from "../../shared/upload.js";
 import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
@@ -58,7 +59,8 @@ export const PRODUCT_COST_FIELDS = [
 ];
 const ALLOWED_FOR_ALL = new Set(PRODUCT_FIELDS_FOR_ALL);
 
-function redactProduct(row, role) {
+// `rates` = the company cost model (costModelStore.js getCostModel), read once per request by the caller.
+function redactProduct(row, role, rates) {
   if (!seesProductCosts(role)) {
     return Object.fromEntries(Object.entries(row).filter(([key]) => ALLOWED_FOR_ALL.has(key)));
   }
@@ -66,7 +68,7 @@ function redactProduct(row, role) {
     // The workbook's net cost (2.1.0) is wrong for packs over 1 L: show it per pack at the wholesale price instead
     // (discountPolicy.js, costModel.js) and keep the workbook value next to it.
     row.net_cost_workbook_amd = Number(row.net_cost_amd);
-    row.net_cost_amd = Math.round(displayNetCost(row));
+    row.net_cost_amd = Math.round(displayNetCost(row, rates));
   }
   return row;
 }
@@ -105,9 +107,10 @@ export async function fetchPricedProducts(where, params, role, { excelSwitches =
   );
   // Every surface (this list, the pricelist page, PDF/print, Excel) reads
   // its prices through the same canonical function -- see pricingService.js.
+  const rates = await getCostModel();
   return rows.map((full) => {
     const excelLocked = excelSwitches ? excelLockedFields("product", full, excelSwitches) : null;
-    const row = redactProduct(full, role);
+    const row = redactProduct(full, role, rates);
     if (excelLocked) row.excel_locked = excelLocked;
     const pricing = getEffectiveProductPricing(
       row,
@@ -339,7 +342,7 @@ productsRouter.post("/", requireProductAdder, async (req, res) => {
   // the landing cost from the purchase price (exact with the pack figures, else an estimate), as the Excel sync does for its products
   if (rows[0].pack_cost_usd) await applyLandingCosts(pool, null, { productIds: [rows[0].id] });
   const { rows: saved } = await pool.query("SELECT * FROM products WHERE id = $1", [rows[0].id]);
-  res.status(201).json(redactProduct(saved[0], req.user.role));
+  res.status(201).json(redactProduct(saved[0], req.user.role, await getCostModel()));
 });
 
 productsRouter.use(requireProductManager);

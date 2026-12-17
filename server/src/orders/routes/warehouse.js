@@ -21,6 +21,7 @@ import { loadDemandInputs } from "../../products/demandInputs.js";
 import { NAME_DISPLAY_SQL, NAME_EQ_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { displayNetCost } from "../discountPolicy.js";
+import { getCostModel } from "../../products/costModelStore.js";
 import { getAppOrderSettings } from "../appOrders.js";
 import { orderWaiting } from "../../reports/opsReports.js";
 import { stockCountToday } from "../stockCount.js";
@@ -259,7 +260,7 @@ warehouseRouter.get("/inventory", async (req, res) => {
   // outliers damped, lumpy sales by Croston, safety stock and reorder point, stock already promised to open orders left out
   // Owner, 2026-11-23: the list shows FREE stock (appStock.js freeStockSql: what can still be sold), the Excel number beside it. The days-left
   // model starts from the same free stock and, being planning, also leaves out what submitted orders already want.
-  const [{ weekly, stockout }, demandSettings] = await Promise.all([loadDemandInputs(pool, today), getDemandSettings(pool)]);
+  const [{ weekly, stockout }, demandSettings, costRates] = await Promise.all([loadDemandInputs(pool, today), getDemandSettings(pool), getCostModel()]);
   for (const row of rows) {
     row.available_qty = row.stock_qty == null ? null : Number(row.stock_qty) - row.held_qty + row.back_on_shelf_qty;
     const forecast = computeDemandForecast({
@@ -276,7 +277,7 @@ warehouseRouter.get("/inventory", async (req, res) => {
     if (bucketMatches && !bucketMatches(forecast.status)) continue;
     const { qty_30d, qty_90d, last_sale_date, erp_product_id, back_on_shelf_qty, ...rest } = row;
     // Net cost per pack at the wholesale price (the workbook's own number is off for packs over 1 L): discountPolicy.js
-    if (rest.net_cost_amd != null) rest.net_cost_amd = Math.round(displayNetCost({ ...rest, unit_price_amd: rest.bronze_price_amd }));
+    if (rest.net_cost_amd != null) rest.net_cost_amd = Math.round(displayNetCost({ ...rest, unit_price_amd: rest.bronze_price_amd }, costRates));
     annotated.push({
       ...rest,
       stock_status: forecast.status,

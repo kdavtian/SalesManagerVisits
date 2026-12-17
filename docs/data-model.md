@@ -103,6 +103,40 @@ export, not app-owned data.
 | `excel_sync_switch_log` | Who turned which Excel sync switch on or off (`key`, `value`, `changed_by`, `changed_at`, `applied_count` = records Excel changed when it was turned on). Migration 251. |
 | `excel_take_log` | Who took Excel's stored value for which single records on the differences screen of a switch (`key`, `record_ids` = product ids, or customer ids for `customer_tier`, `changes` = per record each field's value before and after, `taken_by`, `taken_at`). Migration 252. |
 
+### Company cost model (migration 253, `server/src/products/costModelStore.js`, plan step B1)
+
+`app_settings.cost_model` (JSONB) is the ONE place the cost rates live: USD rate, customs / excise / ecology / import VAT / clearance,
+freight per brand (real and legal), commissions per channel, overhead items, taxes and the method. It holds only the values that differ
+from the built-in ones (`COST_RATES_DEFAULT` / `DEFAULT_COST_ITEMS` in `client/public/js/costModel.js`, the single definition the server
+imports), so a value nobody changed keeps following the built-in one. `app_settings.cost_model_version` counts the saves (a save sent
+with an older version gets 409 `cost_model_changed`). Only `setCostModel()` writes it: one transaction that validates every value
+against the allowed range, writes one `cost_model_log` row per changed value, recalculates the stored landing costs
+(`products.landing_cost_amd`) when the USD rate or a landing rate changed, and clears the 30-second read cache. Readers
+(`getCostModel()`): the landing calculation, the shown net cost, the discount check, the campaign below-cost check, the special-price
+review and the calculator on every device. Phones keep no rates: what a person types in the calculator is a trial value in memory only.
+
+| Table | Purpose |
+|---|---|
+| `cost_model_log` | One row per changed value of the company cost model: `key` (a rate name, `vatMode`, or `items.<id>`), `old_value`, `new_value` (JSONB), `changed_by`, `changed_at`, `source` (`cost_model` = the Cost model screen, `settings` = the old Settings fields, `migration_vat` = the one row migration 253 may write), `version`, `note` (a sentence, only on the migration's row). |
+
+`app_settings.landing_usd_rate` and `landing_cost_rates` (the source before 1.674.0) are seeded into `cost_model` by migration 253 and
+still written as a copy by `setCostModel()`, so the previous release keeps working after a rollback; nothing reads them (Phase E removes them).
+The seed stores exactly what the old code read (the 14 landing rates only, `Number(value)` when finite: so a JSON `null`, `""` or `false`
+is 0, a number written as text is that number, anything else and a column that is not an object fall back to the built-in value), so
+no landing cost changes on deploy.
+
+**The one number that can change on deploy.** Net cost (discount checks, the shown net value) used the code's 20 % VAT even when the
+old landing settings held another VAT %. With one stored VAT % both use it. When the old `landing_cost_rates.vat` is not 20, migration
+253 says so: a `NOTICE` line in the `npm run migrate` output ("VAT x from the old landing settings now also applies to net cost") and
+one `cost_model_log` row with `source = 'migration_vat'` (old 20, new x), which the History section of the Cost model screen shows with
+that sentence. With VAT 20 (or never changed) nothing differs and nothing is written.
+
+On the phone (`client/public/js/companyCostModel.js`, `costModelCache.js`): the model is kept in memory and read again whenever the
+calculator, the product add/edit sheet or the Settings row opens (at most once per 15 s, one request at a time; a copy answered from
+the offline store is read again when the phone is back online). A trial in the calculator is the SET of values the person changed
+(`applyTrial` / `trialAfterEdit` in `costModel.js`), laid over the company values as they are now; a save sends only those values, with
+the version it was looking at, so it can never undo somebody else's change or reset the company to the built-in values.
+
 ### Excel sync switches (migration 251, `server/src/erp/excelSwitches.js`)
 
 `app_settings.excel_sync_switches` (JSONB; a key with `false` = off, a missing key = on) decides per kind of data whether the Excel sync

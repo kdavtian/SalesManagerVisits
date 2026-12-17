@@ -1814,6 +1814,7 @@ export const enCommon = {
     req_field_legal_address: "Legal address",
     // an Excel upload refused because its Excel sync switch is off (api/core.js, code excel_switch_off)
     excel_switch_off_error: "Excel sync is turned off for this data (Settings → Excel sync). Turn it on to upload the file.",
+    cost_model_changed_error: "Someone else changed the company values in the meantime. Check the list and save again.",
     // the "from Excel" lock on edit forms (excelLock.js; server: erp/excelSwitches.js, code excel_locked)
     exl_from_excel: "from Excel",
     exl_hint: "Fields with a lock come from Excel and are changed there.",

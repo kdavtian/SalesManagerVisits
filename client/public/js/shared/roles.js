@@ -208,6 +208,13 @@ export function seesProductCosts(role) {
   return seesFinancialExports(role);
 }
 
+// The company cost model (the USD rate, duties, freight, commissions, overhead items, taxes behind every landing cost, net cost and
+// margin; owner 2026-12-17, docs/data-simplification-plan.md decision 2): admin, CEO and accountant change it. Everybody who sees product
+// costs (seesProductCosts) reads it and may try other numbers in the calculator, which are never saved.
+export function canEditCostModel(role) {
+  return role === "admin" || role === "ceo" || role === "accountant";
+}
+
 // Landing / net cost may be PRINTED into a pricelist PDF (an internal sheet)
 // only by admin, CEO and operations director.
 export function canPrintCostColumns(role) {

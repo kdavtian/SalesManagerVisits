@@ -31,21 +31,6 @@ export function wireAdminRows(ctx) {
     const aiCheckCapInput = aiCheckCapForm.querySelector('input[name="usd"]');
     const aiCheckCapSuccess = ctx.root.querySelector("#ai-check-cap-success");
     const landingToggle = ctx.root.querySelector("#toggle-landing-calc");
-    const landingRateForm = ctx.root.querySelector("#landing-rate-form");
-    const landingRateInput = landingRateForm.querySelector('input[name="rate"]');
-    const landingRateSuccess = ctx.root.querySelector("#landing-rate-success");
-    const landingRatesForm = ctx.root.querySelector("#landing-rates-form");
-    const landingRatesSuccess = ctx.root.querySelector("#landing-rates-success");
-    let landingRateDefaults = {};
-    // A field shows its value only when it differs from the built-in one; an empty field shows the built-in value as its placeholder.
-    const paintLandingRates = (rates, defaults) => {
-      landingRateDefaults = defaults || {};
-      for (const input of landingRatesForm.querySelectorAll("input[name]")) {
-        const key = input.name;
-        input.placeholder = landingRateDefaults[key] ?? "";
-        input.value = rates?.[key] !== undefined && rates[key] !== landingRateDefaults[key] ? rates[key] : "";
-      }
-    };
     const planSkipForm = ctx.root.querySelector("#plan-skip-form");
     const planSkipInput = planSkipForm.querySelector('input[name="days"]');
     const planSkipSuccess = ctx.root.querySelector("#plan-skip-success");
@@ -98,8 +83,6 @@ export function wireAdminRows(ctx) {
       }
       askKadToggle.setAttribute("aria-checked", String(s.ask_kad_enabled !== false));
       landingToggle.setAttribute("aria-checked", String(s.landing_calc_enabled !== false));
-      landingRateInput.value = s.landing_usd_rate ?? 366;
-      paintLandingRates(s.landing_rates, s.landing_rate_defaults);
       askKadCapInput.value = s.ask_kad_monthly_cap_usd ?? 20;
       aiCheckToggle.setAttribute("aria-checked", String(Boolean(s.ai_blank_check_enabled)));
       autoPlanToggle?.setAttribute("aria-checked", String(s.auto_route_plan_new_customers !== false));
@@ -296,7 +279,8 @@ export function wireAdminRows(ctx) {
         submitBtn.disabled = false;
       }
     });
-    // Landing cost from the pack price: the switch and the USD rate recalculate every product on the server at once.
+    // Landing cost from the pack price: the switch recalculates every product on the server at once. (The USD rate and the freight /
+    // customs / excise rates are part of the company cost model: Settings > Finance > Cost model, costCalculator.js.)
     landingToggle.addEventListener("click", async () => {
       const turningOn = landingToggle.getAttribute("aria-checked") !== "true";
       landingToggle.disabled = true;
@@ -308,41 +292,6 @@ export function wireAdminRows(ctx) {
       } finally {
         landingToggle.disabled = false;
       }
-    });
-    landingRateForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      landingRateSuccess.hidden = true;
-      const submitBtn = landingRateForm.querySelector('button[type="submit"]');
-      submitBtn.disabled = true;
-      try {
-        await api.updateSettings({ landing_usd_rate: Number(landingRateInput.value) });
-        landingRateSuccess.hidden = false;
-      } catch (err) {
-        alert(err.message);
-      } finally {
-        submitBtn.disabled = false;
-      }
-    });
-    landingRatesForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      landingRatesSuccess.hidden = true;
-      const submitBtn = landingRatesForm.querySelector('button[type="submit"]');
-      submitBtn.disabled = true;
-      try {
-        const body = {};
-        for (const input of landingRatesForm.querySelectorAll("input[name]")) body[input.name] = input.value.trim() === "" ? null : Number(input.value.replace(",", "."));
-        const result = await api.updateSettings({ landing_rates: body });
-        paintLandingRates(result.landing_rates, result.landing_rate_defaults);
-        landingRatesSuccess.hidden = false;
-      } catch (err) {
-        alert(err.message);
-      } finally {
-        submitBtn.disabled = false;
-      }
-    });
-    ctx.root.querySelector("#landing-rates-reset").addEventListener("click", () => {
-      for (const input of landingRatesForm.querySelectorAll("input[name]")) input.value = "";
-      landingRatesForm.requestSubmit();
     });
     askKadCapForm.addEventListener("submit", async (e) => {
       e.preventDefault();

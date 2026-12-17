@@ -48,6 +48,11 @@ export const systemApi = {
   // value taken for single records ({ ids })
   excelDifferences: (key, { limit, offset }) => request(`/settings/excel-sync/${key}/differences?limit=${limit}&offset=${offset}`, { fresh: true }),
   takeExcelValues: (key, ids) => json(`/settings/excel-sync/${key}/take-excel`, "POST", { ids }),
+  // the company cost model (server/src/products/costModelStore.js): the rates behind every landing cost, net cost and margin; a save takes
+  // { patch, version } (admin, CEO, accountant); the history lists who changed which value
+  getCostModel: () => request("/settings/cost-model", { fresh: true }),
+  saveCostModel: (data) => json("/settings/cost-model", "PUT", data),
+  costModelHistory: () => request("/settings/cost-model/history", { fresh: true }),
   getSettings: () => request("/settings"),
   updateSettings: async (data) => {
     const result = await json("/settings", "PATCH", data);
