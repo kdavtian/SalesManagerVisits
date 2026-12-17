@@ -9,6 +9,7 @@ import { movesAnyPinAtOnce, canReviewCustomerEdits } from "../../shared/roles.js
 import { notifyApproversOf, notifyDecisionOf } from "../../system/requests/notify.js";
 import { cleanReason } from "../../system/requests/rules.js";
 import { changedOnly } from "../editChanges.js";
+import { excelLockedBody, excelLockedChanges, getExcelSwitches } from "../../erp/excelSwitches.js";
 
 export const editRequestsRouter = Router();
 
@@ -90,6 +91,14 @@ async function applyRequestChanges(client, request, reviewerId) {
   }
 }
 
+// The "from Excel" lock (erp/excelSwitches.js): the proposed fields the Excel sync is in charge of and that differ from the card.
+// Asked when a request is made (it is refused whole: approving it later would be overwritten by the next sync) and again when one is
+// approved (a request made before the switch was turned on).
+async function lockedByExcel(db, customerId, changes) {
+  const { rows: [row] } = await db.query("SELECT erp_customer_id, erp_tier, customer_tier FROM customers WHERE id = $1", [customerId]);
+  return row ? excelLockedChanges("customer", row, changes, await getExcelSwitches(db)) : [];
+}
+
 // The card's current values of the proposed fields (field names come from EDITABLE_FIELDS only).
 async function cardNow(customerId, changes) {
   const cols = Object.keys(changes).map((f) => `"${f}"`).join(", ");
@@ -119,6 +128,9 @@ editRequestsRouter.post("/", async (req, res) => {
     [customerId]
   );
   if (!customerRows[0]) return res.status(404).json({ error: "Customer not found" });
+
+  const lockedChanges = await lockedByExcel(pool, customerId, filtered);
+  if (lockedChanges.length) return res.status(409).json(excelLockedBody(lockedChanges));
 
   if (canAutoApprovePin(req.user, customerRows[0], filtered)) {
     const client = await pool.connect();
@@ -281,18 +293,33 @@ editRequestsRouter.patch("/:id", async (req, res) => {
       return res.status(409).json({ error: "This request was already reviewed" });
     }
 
-    if (action === "approve") await applyRequestChanges(client, request, req.user.id);
+    // A request made before the Excel switch was turned on (old whole-form requests carry the tier): the fields the Excel sync is in
+    // charge of are LEFT OUT and the rest is applied; the answer and the request's note say which. Only when nothing else is asked the
+    // approval is refused (the request stays pending: reject it, or turn the switch off).
+    let leftOut = [];
+    if (action === "approve") {
+      leftOut = await lockedByExcel(client, request.customer_id, request.changes ?? {});
+      const rest = Object.keys(request.changes ?? {}).filter((f) => EDITABLE_FIELDS.includes(f) && !leftOut.includes(f));
+      if (leftOut.length && !rest.length) {
+        await client.query("ROLLBACK");
+        return res.status(409).json(excelLockedBody(leftOut));
+      }
+      const applied = { ...request.changes };
+      for (const f of leftOut) delete applied[f];
+      await applyRequestChanges(client, { ...request, changes: applied }, req.user.id);
+    }
+    const leftOutNote = leftOut.length ? `Not applied, comes from Excel: ${leftOut.join(", ")}` : null;
 
     const { rows: updated } = await client.query(
       `UPDATE customer_edit_requests
-       SET status = $1, reviewed_by = $2, reviewed_at = now(), note = COALESCE($3, note), review_reason = $5
+       SET status = $1, reviewed_by = $2, reviewed_at = now(), note = CASE WHEN $6::text IS NULL THEN COALESCE($3, note) ELSE concat_ws(' — ', COALESCE($3, note), $6::text) END, review_reason = $5
        WHERE id = $4
        RETURNING *`,
-      [action === "approve" ? "approved" : "rejected", req.user.id, action === "approve" ? note ?? null : null, req.params.id, reason || null]
+      [action === "approve" ? "approved" : "rejected", req.user.id, action === "approve" ? note ?? null : null, req.params.id, reason || null, leftOutNote]
     );
 
     await client.query("COMMIT");
-    res.json(updated[0]);
+    res.json(leftOut.length ? { ...updated[0], excel_left_out: leftOut } : updated[0]);
     notifyDecisionOf("customer_edit", updated[0].id, { deciderId: req.user.id, approved: action === "approve", reason });
   } catch (err) {
     releaseErr = err;

@@ -54,3 +54,5 @@ test/integration/channelOwners.test.js
 test/integration/purchasePriceAlerts.test.js
 # the Excel sync switches are company-wide (app_settings) and their syncs replace whole Excel mirror tables
 test/integration/excelSwitches.test.js
+# the Excel sync switches are company-wide: the "from Excel" lock is tested with them on and off
+test/integration/excelLock.test.js

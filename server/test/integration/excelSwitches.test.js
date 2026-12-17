@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import ExcelJS from "exceljs";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, apiFormRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
-import { EXCEL_SWITCHES, LINKED_BOOKS, excelSwitchNotice, getExcelSwitches } from "../../src/erp/excelSwitches.js";
+import { EXCEL_SWITCHES, LINKED_BOOKS, excelLockedFields, excelSwitchNotice, getExcelSwitches } from "../../src/erp/excelSwitches.js";
 
 const RUN = `XS${process.pid}${Date.now() % 100000}`;
 let admin, adminCookie, ceoCookie, saved;
@@ -624,4 +624,86 @@ test("a big-drop refusal of the Cashflow sheet is not shown as open while that s
     await pool.query("UPDATE app_settings SET erp_sync_refusals = '{}' WHERE id = 1");
     await put("cash_ledger", { on: true });
   }
+});
+
+// ---- the "from Excel" lock follows the LAST upload (review 2026-12-17; step A2) ------------------------------------------------------------
+test("a product or customer that left the workbook keeps no stored Excel value: not locked, no difference, nothing applied when a switch is turned on", async () => {
+  await pool.query("UPDATE app_settings SET excel_sync_switches = '{}', tier_prices_from_excel = true, retail_from_excel = true WHERE id = 1");
+  const SIDE = ["erp_name", "erp_brand", "erp_unit", "erp_family", "erp_stock_qty", "erp_active", "erp_hc_code", "erp_sku", "erp_unit_price_amd", "erp_bronze_price_amd", "erp_silver_price_amd", "erp_gold_price_amd", "erp_retail_price_amd", "erp_pack_cost_usd", "erp_items_per_pack", "erp_pack_netto_kg", "erp_size_l"];
+  const c1 = await createCustomer({ created_by: admin.id, erp_customer_id: `${RUN}-L1` });
+  const c2 = await createCustomer({ created_by: admin.id, erp_customer_id: `${RUN}-L2` });
+  const cust = (id) => ({ erp_customer_id: `${RUN}-${id}`, customer_name: `Left Shop ${id}`, debt_amd: 0, erp_tier: "bronze" });
+  const ctier = async (id) => (await pool.query("SELECT customer_tier, erp_tier FROM customers WHERE id = $1", [id])).rows[0];
+  assert.equal((await sync({ customers: [cust("L1"), cust("L2")], products: [product("LEFT1", { retail_price_amd: 12000 }), product("LEFT2", { retail_price_amd: 12000 })] })).status, 200);
+  let on = await getExcelSwitches();
+  let left = await prow("LEFT1");
+  for (const col of SIDE) assert.notEqual(left[col], null, `${col} is stored while the product is in the upload`);
+  const ALL = ["active", "bronze_price_amd", "family", "gold_price_amd", "hc_code", "items_per_pack", "pack_cost_usd", "pack_netto_kg", "retail_price_amd", "silver_price_amd", "size_l", "sku", "stock_qty", "unit_price_amd"];
+  assert.deepEqual(excelLockedFields("product", left, on).sort(), ALL);
+  assert.equal((await apiRequest(`/api/products/${left.id}`, { method: "PATCH", cookie: adminCookie, body: { silver_price_amd: 9100 } })).status, 409);
+  assert.deepEqual(await ctier(c1.id), { customer_tier: "bronze", erp_tier: "bronze" });
+  assert.equal((await apiRequest(`/api/customers/${c1.id}`, { method: "PATCH", cookie: adminCookie, body: { customer_tier: "gold" } })).status, 409);
+
+  // an upload WITHOUT products and customers clears nothing
+  assert.equal((await sync({ customers: [] })).status, 200);
+  assert.notEqual((await prow("LEFT1")).erp_unit_price_amd, null);
+  assert.equal((await ctier(c1.id)).erp_tier, "bronze");
+
+  // LEFT1 and customer L1 leave the workbook
+  const diffsBefore = Object.fromEntries((await list()).switches.map((s) => [s.key, s.differences]));
+  assert.equal((await sync({ customers: [cust("L2")], products: [product("LEFT2", { retail_price_amd: 12000 })] })).status, 200);
+  left = await prow("LEFT1");
+  for (const col of SIDE) assert.equal(left[col], null, `${col} is cleared for a product that left the workbook`);
+  const stays = await prow("LEFT2");
+  for (const col of SIDE) assert.notEqual(stays[col], null, `${col} stays for a product in the upload`);
+  assert.deepEqual(excelLockedFields("product", left, on), []);
+  assert.deepEqual(excelLockedFields("product", stays, on).sort(), ALL);
+  assert.deepEqual(await ctier(c1.id), { customer_tier: "bronze", erp_tier: null });
+  assert.equal((await ctier(c2.id)).erp_tier, "bronze");
+  assert.deepEqual((await apiRequest(`/api/products/${left.id}`, { cookie: adminCookie })).data.excel_locked, []);
+  assert.deepEqual((await apiRequest(`/api/customers/${c1.id}`, { cookie: adminCookie })).data.excel_locked, []);
+
+  // the app is their editor now, every field
+  const edit = await apiRequest(`/api/products/${left.id}`, { method: "PATCH", cookie: adminCookie, body: { unit_price_amd: 10500, bronze_price_amd: 10500, silver_price_amd: 9100, retail_price_amd: 12900, family: "GTX", hc_code: "1111", pack_cost_usd: 55, stock_qty: 3 } });
+  assert.equal(edit.status, 200, JSON.stringify(edit.data));
+  assert.equal((await apiRequest(`/api/customers/${c1.id}`, { method: "PATCH", cookie: adminCookie, body: { customer_tier: "gold" } })).status, 200);
+  assert.equal((await apiRequest(`/api/customers/${c2.id}`, { method: "PATCH", cookie: adminCookie, body: { customer_tier: "gold" } })).status, 409, "the customer still in the workbook stays locked");
+  // ... and none of it is a difference from Excel
+  const diffsAfter = Object.fromEntries((await list()).switches.map((s) => [s.key, s.differences]));
+  for (const key of ["product_identity", "product_prices", "product_retail", "product_active", "product_codes", "product_pack", "product_stock", "customer_tier"]) assert.equal(diffsAfter[key], diffsBefore[key], `differences of ${key}`);
+  // ... nor applied when the switches are turned off and on again
+  for (const key of ["product_identity", "product_prices", "product_retail", "product_codes", "product_pack", "customer_tier"]) {
+    assert.equal((await put(key, { on: false })).status, 200, key);
+    const back = await put(key, { on: true });
+    assert.equal(back.status, 200, key);
+    assert.equal(back.data.changed, diffsBefore[key], `turning ${key} on changes exactly the differences shown`);
+  }
+  left = await prow("LEFT1");
+  assert.deepEqual([Number(left.unit_price_amd), Number(left.silver_price_amd), Number(left.retail_price_amd), left.family, left.hc_code, Number(left.pack_cost_usd)], [10500, 9100, 12900, "GTX", "1111", 55]);
+  assert.equal((await ctier(c1.id)).customer_tier, "gold");
+
+  // back in the workbook: stored and locked again
+  assert.equal((await sync({ customers: [cust("L1"), cust("L2")], products: [product("LEFT1", { retail_price_amd: 12000 }), product("LEFT2", { retail_price_amd: 12000 })] })).status, 200);
+  on = await getExcelSwitches();
+  assert.deepEqual(excelLockedFields("product", await prow("LEFT1"), on).sort(), ALL);
+  assert.equal((await ctier(c1.id)).erp_tier, "bronze");
+});
+
+test("the pack data is locked only while the uploads carry pack data for the product", async () => {
+  await pool.query("UPDATE app_settings SET excel_sync_switches = '{}', tier_prices_from_excel = true, retail_from_excel = true WHERE id = 1");
+  const PACK = ["items_per_pack", "pack_cost_usd", "pack_netto_kg", "size_l"];
+  const noPack = { pack_cost_usd: null, items_per_pack: null, pack_netto_kg: null, size_l: null };
+  // an upload without any pack data (an older bot): nothing is stored, the app's pack data is not locked
+  assert.equal((await sync({ customers: [], products: [product("NOPACK1", noPack)] })).status, 200);
+  const on = await getExcelSwitches();
+  let p = await prow("NOPACK1");
+  assert.deepEqual(PACK.filter((f) => excelLockedFields("product", p, on).includes(f)), []);
+  assert.ok(excelLockedFields("product", p, on).includes("unit_price_amd"), "the rest is locked as always");
+  const res = await apiRequest(`/api/products/${p.id}`, { method: "PATCH", cookie: adminCookie, body: { pack_cost_usd: 61, items_per_pack: 12 } });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  // the same product in an upload that carries pack data: locked
+  assert.equal((await sync({ customers: [], products: [product("NOPACK1")] })).status, 200);
+  p = await prow("NOPACK1");
+  assert.deepEqual(PACK.filter((f) => excelLockedFields("product", p, on).includes(f)), PACK);
+  assert.equal((await apiRequest(`/api/products/${p.id}`, { method: "PATCH", cookie: adminCookie, body: { pack_cost_usd: 62 } })).status, 409);
 });

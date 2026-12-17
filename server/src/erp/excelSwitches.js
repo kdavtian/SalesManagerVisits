@@ -74,15 +74,26 @@ export async function isExcelSwitchOn(key, db = pool) {
 // ---- the sync's side: Excel's values are kept beside the app's on every upload, whichever source is in charge ---------------------------
 // Exactly what the row says, like storeExcelTierPrices: a blank cell is stored blank, and a blank never counts as a difference and is
 // never applied (the sync itself never lets a blank stock, status or code change the app's value).
-// A product that is NOT in this upload (it left the workbook) loses its stored Excel stock and status: those two must say what the LAST
-// upload said, nothing older -- or turning the status switch on would bring back a product the app switched off after it left Excel, and
-// turning the stock on would date an old quantity as today's.
-export async function storeExcelProductValues(client, { erpIds, names, brands, units, families, stockQtys, actives, hcCodes, skus }) {
+// A product that is NOT in this upload (it left the workbook) loses EVERY stored Excel value (identity, codes, stock, status, the four
+// prices, the retail price, the pack data): the side columns must say what the LAST upload said, nothing older. Or turning the status
+// switch on would bring back a product the app switched off after it left Excel, turning the stock on would date an old quantity as
+// today's, and the "from Excel" lock below would keep a product locked that no sync writes any more (review 2026-12-17).
+// A blank side value is never a difference and is never applied (DIFFERS, tierPriceDifferences, retailDifferences).
+const PRODUCT_SIDE_COLUMNS = [
+  "erp_name", "erp_brand", "erp_unit", "erp_family", "erp_stock_qty", "erp_active", "erp_hc_code", "erp_sku",
+  "erp_unit_price_amd", "erp_bronze_price_amd", "erp_silver_price_amd", "erp_gold_price_amd", "erp_retail_price_amd",
+  "erp_pack_cost_usd", "erp_items_per_pack", "erp_pack_netto_kg", "erp_size_l",
+];
+export async function clearExcelValuesOfAbsentProducts(client, erpIds) {
   await client.query(
-    `UPDATE products SET erp_stock_qty = NULL, erp_active = NULL
-      WHERE erp_product_id IS NOT NULL AND NOT (erp_product_id = ANY($1::text[])) AND (erp_stock_qty IS NOT NULL OR erp_active IS NOT NULL)`,
+    `UPDATE products SET ${PRODUCT_SIDE_COLUMNS.map((c) => `${c} = NULL`).join(", ")}
+      WHERE erp_product_id IS NOT NULL AND NOT (erp_product_id = ANY($1::text[]))
+        AND (${PRODUCT_SIDE_COLUMNS.map((c) => `${c} IS NOT NULL`).join(" OR ")})`,
     [erpIds]
   );
+}
+export async function storeExcelProductValues(client, { erpIds, names, brands, units, families, stockQtys, actives, hcCodes, skus }) {
+  await clearExcelValuesOfAbsentProducts(client, erpIds);
   await client.query(
     `UPDATE products p SET erp_name = t.name, erp_brand = t.brand, erp_unit = t.unit, erp_family = t.family,
             erp_stock_qty = t.stock_qty, erp_active = t.active, erp_hc_code = t.hc_code, erp_sku = t.sku
@@ -107,7 +118,13 @@ export async function storeExcelPackValues(client, { erpIds, packCostUsd, itemsP
 
 // `erpIds` = EVERY customer of the upload, `tiers` = its tier or null (a blank or unknown tier): a customer whose tier Excel no longer
 // gives must not keep an old stored one. (A customer linked to another Excel customer loses it too: trigger in migration 251.)
+// A linked customer that is NOT in this upload (it left the workbook) loses its stored tier as well: no sync writes it any more, so it
+// must not stay "from Excel" (the lock below), count as a difference or be applied when the switch is turned on.
 export async function storeExcelCustomerTiers(client, { erpIds, tiers }) {
+  await client.query(
+    "UPDATE customers SET erp_tier = NULL WHERE erp_tier IS NOT NULL AND erp_customer_id IS NOT NULL AND NOT (erp_customer_id = ANY($1::text[]))",
+    [erpIds]
+  );
   await client.query(
     `UPDATE customers c SET erp_tier = t.tier
        FROM unnest($1::text[], $2::text[]) AS t(erp_customer_id, tier)
@@ -284,6 +301,102 @@ export async function listExcelSwitches(db = pool) {
     });
   }
   return { switches, last_sync_at: runs[0]?.at ?? null, paused: pause.paused };
+}
+
+// ---- the "from Excel" lock (plan step A2) ---------------------------------------------------------------------------------------------------
+// While a switch is ON, the fields the next Excel sync would overwrite cannot be edited in the app (the edit forms show them as "from
+// Excel"); while it is OFF they are editable as before. ONE rule: every writer of these fields asks here (the product PATCH and
+// deactivate, the bulk price edit, the HC code list, the price-list import, the purchase price alert, the customer PATCH and the
+// customer edit requests), and the same list goes to the forms as `excel_locked` on the product / customer they load.
+// A field is locked exactly when the sync writes it:
+//  - only for a record linked to Excel (products.erp_product_id / customers.erp_customer_id): the sync never writes the others;
+//  - where the sync never lets a blank Excel cell change the app's value (prices, retail, status, codes, stock, family, the customer's
+//    tier), only while Excel holds a value for it (the erp_* side column the sync keeps on every upload);
+//  - a record that left the workbook has no stored Excel value any more (the sync clears them: storeExcelProductValues,
+//    storeExcelCustomerTiers), so nothing of it is locked;
+//  - the pack data is written as the workbook has it, blank cells too, so all four pack fields are locked together while Excel holds
+//    any pack value for the product (it was in the last upload and the uploads carry pack data);
+//  - a competitor's tier is never touched by the sync, so marking a customer as competitor is always allowed (`free`).
+// name / brand / unit are NOT locked: a hand edit of those is a supported correction that sticks (products.manually_edited_at;
+// POST /products/:id/resync undoes it).
+const holds = (side) => (row) => row[side] !== null && row[side] !== undefined && String(row[side]).trim() !== "";
+// the sync skips a product's prices when the workbook row has no base price
+const holdsPrice = (side) => (row) => Number(row.erp_unit_price_amd) > 0 && holds(side)(row);
+const holdsPack = (row) => ["erp_pack_cost_usd", "erp_items_per_pack", "erp_pack_netto_kg", "erp_size_l"].some((side) => holds(side)(row));
+const LOCK_RULES = {
+  product: {
+    linked: (row) => holds("erp_product_id")(row),
+    fields: {
+      family: { key: "product_identity", when: holds("erp_family") },
+      unit_price_amd: { key: "product_prices", when: holdsPrice("erp_unit_price_amd") },
+      bronze_price_amd: { key: "product_prices", when: holdsPrice("erp_bronze_price_amd") },
+      silver_price_amd: { key: "product_prices", when: holdsPrice("erp_silver_price_amd") },
+      gold_price_amd: { key: "product_prices", when: holdsPrice("erp_gold_price_amd") },
+      retail_price_amd: { key: "product_retail", when: (row) => Number(row.erp_retail_price_amd) > 0 },
+      active: { key: "product_active", when: holds("erp_active") },
+      hc_code: { key: "product_codes", when: holds("erp_hc_code") },
+      sku: { key: "product_codes", when: holds("erp_sku") },
+      pack_cost_usd: { key: "product_pack", when: holdsPack },
+      items_per_pack: { key: "product_pack", when: holdsPack },
+      pack_netto_kg: { key: "product_pack", when: holdsPack },
+      size_l: { key: "product_pack", when: holdsPack },
+      stock_qty: { key: "product_stock", when: holds("erp_stock_qty") },
+    },
+  },
+  customer: {
+    linked: (row) => holds("erp_customer_id")(row),
+    fields: {
+      customer_tier: { key: "customer_tier", when: (row) => holds("erp_tier")(row) && row.customer_tier !== "competitor", free: (proposed) => proposed === "competitor" },
+    },
+  },
+};
+
+// The fields of this product / customer row the Excel sync is in charge of now. `row` = the stored row (with its erp_* columns),
+// `switches` = getExcelSwitches(). kind: "product" | "customer".
+export function excelLockedFields(kind, row, switches) {
+  const rules = LOCK_RULES[kind];
+  if (!rules || !row || !rules.linked(row)) return [];
+  return Object.entries(rules.fields)
+    .filter(([, rule]) => switches[rule.key] !== false && (!rule.when || rule.when(row)))
+    .map(([field]) => field);
+}
+
+// "The same value": what an edit form sends back for a field nobody touched. AMD prices are whole numbers on screen (a workbook price of
+// 6363.6364 comes back as 6364), numbers arrive as text or number, an emptied text field is null or "".
+const AMD_FIELDS = new Set(["unit_price_amd", "bronze_price_amd", "silver_price_amd", "gold_price_amd", "retail_price_amd"]);
+const NUMBER_FIELDS = new Set(["pack_cost_usd", "items_per_pack", "pack_netto_kg", "size_l", "stock_qty"]);
+const blank = (v) => v === null || v === undefined || (typeof v === "string" && v.trim() === "");
+function sameValue(field, current, proposed) {
+  if (blank(current) || blank(proposed)) return blank(current) && blank(proposed);
+  if (AMD_FIELDS.has(field)) return Number.isFinite(Number(proposed)) && Math.round(Number(current)) === Math.round(Number(proposed));
+  if (NUMBER_FIELDS.has(field)) return Number.isFinite(Number(proposed)) && Math.abs(Number(current) - Number(proposed)) < 1e-9;
+  if (typeof current === "boolean") return current === proposed;
+  // text: spaces at the ends aside (a SKU is stored without any: productSku.js cleanSku)
+  const text = (v) => (field === "sku" ? String(v).replace(/\s+/g, "") : String(v).trim());
+  return text(current) === text(proposed);
+}
+
+// The locked fields a request would really change (`changes` = { field: proposed value }; a field left out or sent with its current
+// value is no change: old phones send whole forms). Not empty = the request is refused whole.
+export function excelLockedChanges(kind, row, changes, switches) {
+  const free = (field) => LOCK_RULES[kind].fields[field].free?.(changes[field]) === true;
+  // A customer is judged by its Excel link AFTER the request: unlinked, or linked to another Excel customer (its stored Excel tier is
+  // cleared by the trigger of migration 251), in the same request = no longer written by the sync.
+  if (kind === "customer" && row && changes.erp_customer_id !== undefined) {
+    const linkAfter = String(changes.erp_customer_id ?? "").trim();
+    if (linkAfter !== String(row.erp_customer_id ?? "").trim()) row = { ...row, erp_customer_id: linkAfter || null, erp_tier: null };
+  }
+  return excelLockedFields(kind, row, switches).filter((field) => changes[field] !== undefined && !free(field) && !sameValue(field, row[field], changes[field]));
+}
+
+// The 409 body every writer answers with. The text is for an app older than the lock (it shows `error` as it is); the app of today
+// reads `code` + `fields` and says it in the person's language (api/core.js).
+export function excelLockedBody(fields) {
+  return {
+    error: `This data comes from Excel and cannot be changed in the app while its Excel sync is on: ${fields.join(", ")}. Admin or CEO: Settings > Excel sync.`,
+    code: "excel_locked",
+    fields,
+  };
 }
 
 // ---- for the routes that take Excel data outside the main sync ---------------------------------------------------------------------------

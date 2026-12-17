@@ -12,6 +12,7 @@ import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
 import { getsPurchasePriceAlerts, rolesWhere } from "../shared/roles.js";
 import { calculatedLandingAmd, getLandingSettings } from "./landingCalc.js";
+import { excelLockedBody, excelLockedChanges, excelLockedFields, getExcelSwitches } from "../erp/excelSwitches.js";
 
 // how far back an invoice may be dated and still alert: an older one is history (an old paper typed in late, a wider Excel sync window, an
 // old invoice fixed), not a purchase anybody needs to react to
@@ -346,19 +347,32 @@ export async function resolvePriceAlert(id, action, user, db = pool) {
     if (action === "applied") {
       const price = Number(a.suggested_silver_amd);
       if (!(price > 0)) throw new PriceAlertError("No suggested price for this product");
-      const { rows: [p] } = await client.query("SELECT id, silver_price_amd FROM products WHERE id = $1 FOR UPDATE", [a.product_id]);
+      const { rows: [p] } = await client.query("SELECT * FROM products WHERE id = $1 FOR UPDATE", [a.product_id]);
       if (!p) throw new PriceAlertError("Product not found", 404);
+      // The "from Excel" lock (erp/excelSwitches.js): while the Excel sync is in charge of this product's Silver price the next sync
+      // would bring Excel's price back, so the suggestion cannot be applied (the alert stays open; "Keep" still works).
+      const switches = await getExcelSwitches(client);
+      const lockedFields = excelLockedChanges("product", p, { silver_price_amd: price }, switches);
+      if (lockedFields.length) {
+        const body = excelLockedBody(lockedFields);
+        throw new PriceAlertError(body.error, 409, { code: body.code, fields: body.fields });
+      }
+      // locked but no locked change (the suggestion is Excel's price rounded): the alert is handled, the price is left exactly as Excel
+      // has it and no price-history row is written
+      const keepExcelPrice = excelLockedFields("product", p, switches).includes("silver_price_amd");
       // compared at the alert's precision (numeric(14, 2)): a Silver price of 6363.6364 is stored as 6363.64 in the alert
       const now = p.silver_price_amd === null ? null : Math.round(Number(p.silver_price_amd) * 100) / 100;
       const then = a.silver_amd === null ? null : Math.round(Number(a.silver_amd) * 100) / 100;
       if (now !== then) throw new PriceAlertError("The Silver price changed after this alert", 409, { code: "silver_changed", silver_now_amd: now });
       // no manually_edited_at: it would freeze the name / brand / unit against the Excel sync and protects no tier price (the sync writes
       // Silver every time); the price history row records the hand change (review 2026-12-10)
-      await client.query("UPDATE products SET silver_price_amd = $2, updated_at = now() WHERE id = $1", [p.id, price]);
-      await client.query(
-        `INSERT INTO product_price_history (product_id, price_type, old_value, new_value, changed_by, note) VALUES ($1, 'silver', $2, $3, $4, $5)`,
-        [p.id, now, price, user.id, `Purchase price change${a.invoice_no ? ` № ${a.invoice_no}` : ""}`.slice(0, 200)]
-      );
+      if (!keepExcelPrice) {
+        await client.query("UPDATE products SET silver_price_amd = $2, updated_at = now() WHERE id = $1", [p.id, price]);
+        await client.query(
+          `INSERT INTO product_price_history (product_id, price_type, old_value, new_value, changed_by, note) VALUES ($1, 'silver', $2, $3, $4, $5)`,
+          [p.id, now, price, user.id, `Purchase price change${a.invoice_no ? ` № ${a.invoice_no}` : ""}`.slice(0, 200)]
+        );
+      }
       await client.query("UPDATE purchase_price_alerts SET resolved = 'applied', resolved_at = now(), resolved_by = $2, applied_price_amd = $3 WHERE id = $1", [id, user.id, price]);
     } else {
       await client.query("UPDATE purchase_price_alerts SET resolved = 'kept', resolved_at = now(), resolved_by = $2 WHERE id = $1", [id, user.id]);

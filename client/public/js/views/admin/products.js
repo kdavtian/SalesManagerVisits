@@ -6,6 +6,7 @@ import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
 import { compareProducts } from "../../productSort.js";
 import { installInlineClearButton } from "../../searchBar.js";
+import { applyExcelLock, excelLockHintHtml, wireExcelLockHint, withoutExcelLocked } from "../../excelLock.js";
 
 export async function renderProductsSection(container) {
   container.innerHTML = `
@@ -157,6 +158,8 @@ export async function renderProductsSection(container) {
     activateDialog(overlay);
     const close = () => overlay.remove();
     overlay.addEventListener("click", (e) => e.target === overlay && close());
+    // Excel decides whether this product is sold: it cannot be switched off here (excelLock.js)
+    applyExcelLock(overlay, product, { '[data-act="delete"]': "active" });
     const errorEl = overlay.querySelector("#product-actions-error");
     overlay.querySelectorAll("[data-act]").forEach((btn) =>
       btn.addEventListener("click", async () => {
@@ -329,6 +332,7 @@ export async function renderProductsSection(container) {
               : ""
           }
           ${product ? `<button type="button" class="btn-link" id="open-full-card">${t("pa_edit_title")}</button>` : ""}
+          ${excelLockHintHtml(product)}
           <p class="form-error" id="product-form-error" hidden></p>
           <div class="sheet-actions">
             <button type="button" class="btn" id="cancel-product">${t("cancel")}</button>
@@ -383,6 +387,9 @@ export async function renderProductsSection(container) {
 
     const form = overlay.querySelector("#product-form");
     form.querySelectorAll(".amd-input").forEach((el) => bindAmdInput(el));
+    // the fields the Excel sync is in charge of: shown, not editable, never part of the save (excelLock.js)
+    applyExcelLock(form, product, { '[name="unit_price_amd"]': ["unit_price_amd", "bronze_price_amd"], '[name="retail_price_amd"]': "retail_price_amd", "#product-active-toggle": "active" });
+    wireExcelLockHint(form);
     const errorEl = overlay.querySelector("#product-form-error");
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -396,8 +403,10 @@ export async function renderProductsSection(container) {
       // submission with no visible error, which is what step="1" used to
       // do: reported as "net cost not showing" -- the save request never
       // even fired, and nothing on screen said why.
-      const standardPrice = parseAmd(data.get("unit_price_amd"));
-      const retailInput = data.get("retail_price_amd");
+      // read from the inputs, not the FormData: a field the Excel sync is in charge of is disabled, and a disabled input is not in it
+      const standardPrice = parseAmd(form.elements.unit_price_amd.value);
+      const retailInput = form.elements.retail_price_amd.value;
+      const priceLocked = form.elements.unit_price_amd.disabled;
       const netCostInput = data.get("net_cost_amd");
       const payload = {
         name: data.get("name"),
@@ -414,7 +423,15 @@ export async function renderProductsSection(container) {
       };
       try {
         if (product) {
-          await api.updateProduct(product.id, { ...payload, active, viscosity: String(data.get("viscosity") ?? "").trim() || null });
+          const changes = withoutExcelLocked(product, { ...payload, active, viscosity: String(data.get("viscosity") ?? "").trim() || null });
+          // The price field is the base AND the Bronze price: locked for either, neither is sent. And an empty retail price is "the
+          // standard price" only while that price is the person's to set: never a value derived from a locked one.
+          if (priceLocked) {
+            delete changes.unit_price_amd;
+            delete changes.bronze_price_amd;
+            if (parseAmd(retailInput) === null) delete changes.retail_price_amd;
+          }
+          await api.updateProduct(product.id, changes);
         } else {
           await api.createProduct(payload);
         }
@@ -617,7 +634,8 @@ export function openBulkPriceEditSheet(onDone) {
     submitBtn.disabled = true;
     try {
       const result = await api.previewBulkPriceUpdate(lastRequest);
-      previewCountEl.textContent = `${result.count} ${t("products_affected")}`;
+      // products whose price the Excel sync is in charge of are left out by the server (excelLock.js): said next to the count
+      previewCountEl.textContent = `${result.count} ${t("products_affected")}${result.excel_locked ? ` · ${t("exl_bulk_skipped").replace("{n}", result.excel_locked)}` : ""}`;
       previewListEl.innerHTML = result.changes.length
         ? result.changes
             .slice(0, 100)
@@ -719,7 +737,7 @@ export function openImportSheet(onDone) {
   }
 
   function renderPreview(result) {
-    const { newProducts, changedPrices, unchanged, duplicates, invalidRows, missingProducts } = result;
+    const { newProducts, changedPrices, unchanged, duplicates, invalidRows, missingProducts, excelLocked = [] } = result;
     previewEl.innerHTML = `
       <div class="card">
         ${summaryRow(t("import_new_products"), newProducts.length)}
@@ -727,6 +745,7 @@ export function openImportSheet(onDone) {
         ${summaryRow(t("import_unchanged"), unchanged.length)}
         ${duplicates.length ? summaryRow(t("import_duplicates"), duplicates.length) : ""}
         ${invalidRows.length ? summaryRow(t("import_invalid_rows"), invalidRows.length) : ""}
+        ${excelLocked.length ? summaryRow(t("exl_import_skipped"), excelLocked.length) : ""}
         ${summaryRow(t("import_missing_products"), missingProducts.length)}
       </div>
       ${
@@ -763,6 +782,17 @@ export function openImportSheet(onDone) {
           : ""
       }
       ${
+        // the rows left out because the Excel sync is in charge of their price (server: productImport.js excelLocked)
+        excelLocked.length
+          ? `<div class="card-list">
+              ${excelLocked
+                .slice(0, 30)
+                .map((r) => `<div class="card user-row"><div class="user-row-meta"><span>${t("row")} ${r.rowNumber}: ${escapeHtml(r.name)} · ${escapeHtml(t("exl_import_skipped"))}</span></div></div>`)
+                .join("")}
+            </div>`
+          : ""
+      }
+      ${
         invalidRows.length
           ? `<div class="card-list">
               ${invalidRows
@@ -786,7 +816,17 @@ export function openImportSheet(onDone) {
         previewEl.innerHTML = `<div class="card checkin-result result-success">
           <div class="result-icon">&#10003;</div>
           <p>${applied.created} ${t("import_new_products").toLowerCase()}, ${applied.updated} ${t("import_changed_prices").toLowerCase()}, ${applied.specialsCreated} ${t("promo_price_label").toLowerCase()}</p>
-        </div>`;
+        </div>
+        ${
+          // the rows the import left out because the Excel sync is in charge of their price (server: productImport.js)
+          applied.excelLocked?.length
+            ? `<div class="import-excel-locked" id="import-result-locked"><p class="muted">${escapeHtml(t("exl_import_result").replace("{n}", applied.excelLocked.length))}</p>
+                ${applied.excelLocked
+                  .slice(0, 50)
+                  .map((r) => `<div class="card user-row"><div class="user-row-meta"><span>${t("row")} ${r.rowNumber}: ${escapeHtml(r.name)}</span></div></div>`)
+                  .join("")}</div>`
+            : ""
+        }`;
         onDone();
       } catch (err) {
         applyBtn.disabled = false;

@@ -39,10 +39,10 @@ Analysis behind it: Claude Doc "Cost and margin calculator, data map and Excel s
 Each switch: On = Excel updates that data (fields show a "from Excel" lock). Off = the sync skips it and the app is the only editor;
 Excel's latest value is still kept in an `erp_*` side column, so differences can be shown and the switch can be turned back on.
 
-- [ ] **A1** Server + Settings screen: switch registry (`server/src/erp/excelSwitches.js`), `app_settings.excel_sync_switches`,
+- [x] **A1** Server + Settings screen: switch registry (`server/src/erp/excelSwitches.js`), `app_settings.excel_sync_switches`,
       side columns, every sync block gated, audit log + Telegram notice, differences count, preview before turning on.
       Product and customer-field switches (1-9) and raw-data switches (10-17, red warning). Manual Excel uploads obey the same switches.
-- [ ] **A2** "From Excel" lock on product and customer edit forms while the switch is on; editable while off.
+- [x] **A2** "From Excel" lock on product and customer edit forms while the switch is on; editable while off.
 - [ ] **A3** Differences screen per switch: Excel value next to app value, "take Excel's" per row.
 
 | # | Switch key | Data | Risk when off |
@@ -148,3 +148,6 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 ## Done log
 
 (one line per merged step: date, PR, version)
+
+- 2026-12-17 A1 Excel sync switches, PR #786, 1.671.0
+- 2026-12-17 A2 From-Excel lock on edit forms, PR #787, 1.672.0

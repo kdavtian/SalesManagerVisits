@@ -340,7 +340,7 @@ async function resolveAlert(req, res, action) {
     res.json(await resolvePriceAlert(id, action, req.user));
   } catch (err) {
     if (!(err instanceof PriceAlertError)) throw err;
-    res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.silver_now_amd !== undefined ? { silver_now_amd: err.silver_now_amd } : {}) });
+    res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.fields ? { fields: err.fields } : {}), ...(err.silver_now_amd !== undefined ? { silver_now_amd: err.silver_now_amd } : {}) });
   }
 }
 

@@ -20,6 +20,7 @@ import { yerevanToday } from "../../utils/yerevanDate.js";
 import { litersOfUnit } from "../../../../client/public/js/costModel.js";
 import { nameKey } from "../../shared/nameKey.js";
 import { NAME_KEY_SQL } from "../nameKeySql.js";
+import { getExcelSwitches } from "../../erp/excelSwitches.js";
 
 export const productDetailsRouter = Router();
 productDetailsRouter.use(requireAuth);
@@ -49,7 +50,10 @@ async function syncMainImagePath(client, productId) {
 
 productDetailsRouter.get("/:id", async (req, res, next) => {
   if (!isId(req.params.id)) return next();
-  const [product] = await fetchPricedProducts("WHERE p.id = $1", [Number(req.params.id)], req.user.role);
+  // excel_locked: the fields the Excel sync is in charge of, for the people who can edit the product (the edit card shows them as
+  // "from Excel"; erp/excelSwitches.js). Read on every open of the card, so a switch changed a minute ago is already in it.
+  const excelSwitches = canManageProducts(req.user.role) ? await getExcelSwitches() : null;
+  const [product] = await fetchPricedProducts("WHERE p.id = $1", [Number(req.params.id)], req.user.role, { excelSwitches });
   if (!product) return res.status(404).json({ error: "Product not found" });
   // Inactive products are only for product managers (same as the catalog list).
   if (!product.active && !canManageProducts(req.user.role)) return res.status(404).json({ error: "Product not found" });

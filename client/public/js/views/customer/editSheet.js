@@ -6,6 +6,7 @@ import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
 import { canCloseCustomers, canEditDirectly, canReviewCustomerEdits, isAdmin } from "../../state.js";
 import { collectSocialPayload, fetchCustomerSocial, saveCustomerSocial, socialFieldsHtml } from "./social.js";
+import { applyExcelLock, excelLockHintHtml, wireExcelLockHint, withoutExcelLocked } from "../../excelLock.js";
 
 export const EDIT_FIELDS = [
   { name: "name", labelKey: "name", type: "text" },
@@ -55,6 +56,7 @@ export async function openEditSheet(customer, navigate, onDone) {
         }).join("")}
         <p class="muted tin-lookup-status" id="tin-lookup-status" role="status" hidden></p>
         <div id="edit-social-section"></div>
+        ${excelLockHintHtml(customer)}
         <p class="form-error" id="edit-customer-error" hidden></p>
       </form>
       <div class="edit-sheet-danger-zone">
@@ -84,6 +86,13 @@ export async function openEditSheet(customer, navigate, onDone) {
   dockSheet(overlay, `customer-edit:${customer.id}`);
   activateDialog(overlay);
   activateTierSelector(overlay);
+  // the tier of a customer the Excel sync is in charge of: shown, not editable (excelLock.js)
+  // "Competitor" stays open: the sync never touches a competitor, so marking one is always allowed (and the customer's own tier, to
+  // take that tap back before saving)
+  if (applyExcelLock(overlay, customer, { ".tier-selector": "customer_tier" })) {
+    overlay.querySelectorAll(`.tier-selector .tier-btn[data-tier="competitor"], .tier-selector .tier-btn[data-tier="${customer.customer_tier}"]`).forEach((b) => (b.disabled = false));
+  }
+  wireExcelLockHint(overlay);
   activateCategorySelector(overlay);
 
   let socialData = null;
@@ -195,7 +204,9 @@ export async function openEditSheet(customer, navigate, onDone) {
       errorEl.hidden = false;
       return;
     }
-    const changes = { customer_tier: data.get("customer_tier") };
+    // a tier the Excel sync is in charge of is not part of the save (excelLock.js)
+    // (except marking the customer as a competitor, which the lock allows)
+    const changes = data.get("customer_tier") === "competitor" ? { customer_tier: "competitor" } : withoutExcelLocked(customer, { customer_tier: data.get("customer_tier") });
     for (const f of fields) {
       const raw = data.get(f.name);
       if (f.name === "phone") {

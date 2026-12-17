@@ -119,7 +119,9 @@ automatically by the ERP sync from the **HC_ID** column of the workbook's **Prod
 in KAD, and a value in the sheet overrides the one in KAD). It can also be set by hand: management sets it
 with `PATCH /api/products/:id {"hc_code":"000010"}` or in bulk with
 `POST /api/products/hc-codes {"mappings":[{"sku":"...","hc_code":"..."}]}` (unknown SKUs are
-returned, not created). Seed it from Lily's list of ~120 HC codes.
+returned, not created). Seed it from Lily's list of ~120 HC codes. Since 1.672.0, while the Excel sync
+switch "HC code and SKU" is on, a product whose code comes from the workbook keeps it: `PATCH` answers
+409 `excel_locked`, the bulk call returns such SKUs in `excel_locked_skus` (see `erp-sync-contract.md`).
 
 ## Tokens (admin) and revoking
 

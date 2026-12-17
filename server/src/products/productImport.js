@@ -8,6 +8,7 @@
 import ExcelJS from "exceljs";
 import { pool } from "../db/pool.js";
 import { normalizeErpText, normalizeErpUnitKey } from "../erp/erpTransform.js";
+import { excelLockedChanges, excelLockedFields, getExcelSwitches } from "../erp/excelSwitches.js";
 
 const COLUMN_ALIASES = {
   brand: ["brand"],
@@ -115,9 +116,8 @@ export async function parseImportFile(buffer) {
 // Classifies parsed rows against the current catalog. Pure/no DB writes --
 // used by both the preview endpoint and, as the first step, by apply.
 export async function classifyImportRows(rows) {
-  const { rows: existing } = await pool.query(
-    "SELECT id, sku, brand, name, unit, bronze_price_amd, retail_price_amd, net_cost_amd FROM products WHERE active"
-  );
+  // the whole row: the "from Excel" lock below reads the product's Excel side (erp/excelSwitches.js)
+  const [{ rows: existing }, switches] = await Promise.all([pool.query("SELECT * FROM products WHERE active"), getExcelSwitches()]);
   // a SKU two products share (the workbook's SKU is synced since 2026-11-27, and one Castrol code can sit on two sizes) matches nothing:
   // such a row falls back to the brand+name+unit identity below instead of silently updating whichever product came last (review)
   const skuCount = new Map();
@@ -145,6 +145,8 @@ export async function classifyImportRows(rows) {
   const unchanged = [];
   const duplicates = [];
   const invalidRows = [];
+  // rows that would change a price the Excel sync is in charge of: shown in the preview, never applied (the whole row is left out)
+  const excelLocked = [];
   const referencedIds = new Set();
 
   for (const row of rows) {
@@ -208,11 +210,32 @@ export async function classifyImportRows(rows) {
     const oldStandard = match.bronze_price_amd === null ? null : Number(match.bronze_price_amd);
     const oldRetail = match.retail_price_amd === null ? null : Number(match.retail_price_amd);
     const oldNetCost = match.net_cost_amd === null ? null : Number(match.net_cost_amd);
-    const newStandard = row.standard ?? oldStandard;
-    const newRetail = row.retail ?? oldRetail;
+    const fileStandard = row.standard ?? oldStandard;
+    const fileRetail = row.retail ?? oldRetail;
     const newNetCost = row.netCost ?? oldNetCost;
-    const priceChanged = newStandard !== oldStandard || newRetail !== oldRetail || newNetCost !== oldNetCost;
     const hasSpecial = row.special !== null && row.specialFrom && row.specialTo;
+
+    // The "from Excel" lock: the Standard price is the product's base and Bronze price, the Retail price its retail price. A row that
+    // would change one the Excel sync is in charge of is not applied at all (the next sync would bring Excel's price back).
+    const lockedFields = excelLockedChanges(
+      "product",
+      match,
+      { ...(fileStandard !== oldStandard ? { unit_price_amd: fileStandard, bronze_price_amd: fileStandard } : {}), ...(fileRetail !== oldRetail ? { retail_price_amd: fileRetail } : {}) },
+      switches
+    );
+    if (lockedFields.length) {
+      excelLocked.push({ rowNumber: row.rowNumber, productId: match.id, name: row.name, fields: lockedFields });
+      continue;
+    }
+    // A locked price that is no locked change (the file has Excel's price rounded: 6364 for 6363.6364) is UNCHANGED: it is never
+    // written, or the import would replace Excel's exact price with the rounded one. Each column on its own (review 2026-12-17).
+    const lockedNow = new Set(excelLockedFields("product", match, switches));
+    const writeUnit = fileStandard !== oldStandard && !lockedNow.has("unit_price_amd");
+    const writeBronze = fileStandard !== oldStandard && !lockedNow.has("bronze_price_amd");
+    const writeRetail = fileRetail !== oldRetail && !lockedNow.has("retail_price_amd");
+    const newStandard = writeUnit || writeBronze ? fileStandard : oldStandard;
+    const newRetail = writeRetail ? fileRetail : oldRetail;
+    const priceChanged = newStandard !== oldStandard || newRetail !== oldRetail || newNetCost !== oldNetCost;
 
     if (priceChanged || hasSpecial) {
       changedPrices.push({
@@ -225,6 +248,9 @@ export async function classifyImportRows(rows) {
         newRetail,
         oldNetCost,
         newNetCost,
+        writeUnit,
+        writeBronze,
+        writeRetail,
         special: hasSpecial ? row.special : null,
         specialFrom: hasSpecial ? row.specialFrom : null,
         specialTo: hasSpecial ? row.specialTo : null,
@@ -234,9 +260,11 @@ export async function classifyImportRows(rows) {
     }
   }
 
-  const missingProducts = existing.filter((p) => !referencedIds.has(p.id) && !newProducts.some((n) => n.sku && p.sku && n.sku === p.sku));
+  const missingProducts = existing
+    .filter((p) => !referencedIds.has(p.id) && !newProducts.some((n) => n.sku && p.sku && n.sku === p.sku))
+    .map(({ id, sku, brand, name, unit, bronze_price_amd, retail_price_amd, net_cost_amd }) => ({ id, sku, brand, name, unit, bronze_price_amd, retail_price_amd, net_cost_amd }));
 
-  return { newProducts, changedPrices, unchanged, duplicates, invalidRows, missingProducts };
+  return { newProducts, changedPrices, unchanged, duplicates, invalidRows, missingProducts, excelLocked };
 }
 
 // Applies a classified import inside one transaction -- new products are
@@ -271,9 +299,12 @@ export async function applyImportRows(classified, userId) {
 
     for (const c of classified.changedPrices) {
       if (c.newStandard !== c.oldStandard || c.newRetail !== c.oldRetail || c.newNetCost !== c.oldNetCost) {
+        // only the prices that changed are written, and never one the Excel sync is in charge of (classifyImportRows decides which:
+        // an untouched or locked Standard price must not rewrite the base price; erp/excelSwitches.js)
         await client.query(
-          "UPDATE products SET unit_price_amd = $1, bronze_price_amd = $1, retail_price_amd = $2, net_cost_amd = $3, updated_at = now(), manually_edited_at = now() WHERE id = $4",
-          [c.newStandard, c.newRetail, c.newNetCost, c.productId]
+          `UPDATE products SET unit_price_amd = CASE WHEN $5 THEN $1 ELSE unit_price_amd END, bronze_price_amd = CASE WHEN $6 THEN $1 ELSE bronze_price_amd END,
+                  retail_price_amd = CASE WHEN $7 THEN $2 ELSE retail_price_amd END, net_cost_amd = $3, updated_at = now(), manually_edited_at = now() WHERE id = $4`,
+          [c.newStandard, c.newRetail, c.newNetCost, c.productId, c.writeUnit === true, c.writeBronze === true, c.writeRetail === true]
         );
         if (c.newStandard !== c.oldStandard) {
           await client.query(
@@ -307,7 +338,9 @@ export async function applyImportRows(classified, userId) {
     }
 
     await client.query("COMMIT");
-    return { created, updated, specialsCreated };
+    // the rows left out because the Excel sync is in charge of their price: the result says so (count + names), not only the preview
+    const excelLocked = classified.excelLocked ?? [];
+    return { created, updated, specialsCreated, excelLockedCount: excelLocked.length, excelLocked };
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;

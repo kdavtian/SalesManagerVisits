@@ -595,7 +595,6 @@ export const enProducts = {
     pa_landing_estimated: "Estimated: pieces per box or weight is empty (1 piece a box, 0.9 kg a litre are used). Fill them for the exact figure.",
     pa_net_hint: "Typed by hand when there is no purchase price",
     pa_monthly_volume: "Sold a month (last 90 days)",
-    pa_excel_note: "This product comes from the Excel: the next sync brings back the Excel's prices and pack data.",
     pa_number_invalid: "Pieces per box must be a whole number; weight and price must be positive numbers.",
     pa_category: "Category",
     pa_photo: "Photo",
