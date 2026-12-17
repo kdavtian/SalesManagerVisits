@@ -10,6 +10,9 @@
   creator, which can be another file's temporary user; `tasks.creator_id` is ON DELETE CASCADE, so that file's clean-up deleted the task
   and the test found none; local CI 2026-10-29). `debtCollectionTasks.test.js` the same way: its tasks go to "the sales director" of the
   whole database, which can be another file's temporary user deleted mid-run (`tasks_creator_id_fkey` errors, CI on PR #519).
+- `orderReturns.test.js`: a cancelled packed order gives its put-back task to the OLDEST active warehouse manager of the whole database, which
+  can be another file's temporary user; `tasks.assignee_id` is ON DELETE CASCADE, so that file's clean-up deleted the task and the test
+  waited for it in vain ("condition not met in time", CI on PR #787; reproduced by deleting such a user mid-run).
 - `excelBalanceHandoffs.test.js`: switches the one `app_settings.excel_balance_mode` and moves `payments_cutover`, which every payments test reads.
 - `salesStrategy.test.js`: writes this week's Sales Expert pick, the strategy reports and runs (one per week for the whole database), which the
   weekly-picks test of `salesFunnel.test.js` counts as "already picked this week".

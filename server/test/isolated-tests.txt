@@ -56,3 +56,4 @@ test/integration/purchasePriceAlerts.test.js
 test/integration/excelSwitches.test.js
 # the Excel sync switches are company-wide: the "from Excel" lock is tested with them on and off
 test/integration/excelLock.test.js
+test/integration/orderReturns.test.js
