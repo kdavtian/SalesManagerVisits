@@ -31,7 +31,7 @@ requestsRouter.get("/:kind/:id", async (req, res) => {
   out.can_deny = out.can_decide && mayDeny(kind, req.user, facts);
   // margins and cost floors are for the people who see product costs (same rule as GET /api/orders/:id)
   if (kind === "discount" && !seesProductCosts(req.user.role)) {
-    out.details = { ...out.details, margin_pct: null, below_cost: false, below_landing: false, lines: out.details.lines.map((l) => ({ ...l, below_landing: false })) };
+    out.details = { ...out.details, margin_pct: null, below_cost: false, below_landing: false, no_cost_products: [], lines: out.details.lines.map((l) => ({ ...l, below_landing: false })) };
   }
   res.json(out);
 });

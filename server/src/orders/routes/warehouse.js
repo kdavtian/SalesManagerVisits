@@ -20,7 +20,7 @@ import { getDemandSettings } from "../../products/demandSettings.js";
 import { loadDemandInputs } from "../../products/demandInputs.js";
 import { NAME_DISPLAY_SQL, NAME_EQ_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
-import { displayNetCost } from "../discountPolicy.js";
+import { shownNetCost } from "../discountPolicy.js";
 import { getCostModel } from "../../products/costModelStore.js";
 import { getAppOrderSettings } from "../appOrders.js";
 import { orderWaiting } from "../../reports/opsReports.js";
@@ -229,7 +229,7 @@ warehouseRouter.get("/inventory", async (req, res) => {
        WHERE product_id IS NOT NULL
        GROUP BY product_id
      )
-     SELECT p.id, p.erp_product_id, p.name, p.brand, p.family, p.unit, p.stock_qty, p.bronze_price_amd, p.silver_price_amd,
+     SELECT p.id, p.erp_product_id, p.name, p.brand, p.family, p.unit, p.size_l, p.stock_qty, p.bronze_price_amd, p.silver_price_amd,
             COALESCE(NULLIF(p.silver_price_amd, 0), NULLIF(p.bronze_price_amd, 0)) AS wholesale_price_amd,
             p.landing_cost_amd, p.net_cost_amd, p.created_at,
             ${STOCK_FIGURE_COLUMNS},
@@ -277,7 +277,8 @@ warehouseRouter.get("/inventory", async (req, res) => {
     if (bucketMatches && !bucketMatches(forecast.status)) continue;
     const { qty_30d, qty_90d, last_sale_date, erp_product_id, back_on_shelf_qty, ...rest } = row;
     // Net cost per pack at the wholesale price (the workbook's own number is off for packs over 1 L): discountPolicy.js
-    if (rest.net_cost_amd != null) rest.net_cost_amd = Math.round(displayNetCost({ ...rest, unit_price_amd: rest.bronze_price_amd }, costRates));
+    // (also for a product with a landing cost but no Excel net cost; null = no cost data at all: costBasis)
+    rest.net_cost_amd = shownNetCost({ ...rest, unit_price_amd: rest.bronze_price_amd }, costRates);
     annotated.push({
       ...rest,
       stock_status: forecast.status,

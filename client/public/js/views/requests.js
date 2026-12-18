@@ -6,7 +6,7 @@
 // inline field, no dialog); Approve is one tap, except a payment: two taps, as on the Payments screen.
 import { api } from "../api.js";
 import { t } from "../i18n.js";
-import { escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, showToast } from "../util.js";
+import { escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, showToast, noCostNoteHtml } from "../util.js";
 import { refreshAllBadgesFromServer } from "../badges.js";
 import { promoTagHtml } from "../promoTag.js";
 import { approvalToast } from "../orderReturnSummary.js";
@@ -412,6 +412,7 @@ function discountHtml(d) {
         ${d.discount_amd > 0 ? row(t("req_subtotal"), escapeHtml(amd(d.subtotal_amd))) : ""}
         ${d.discount_amd > 0 ? row(t("req_discount"), `<strong class="req-discount">−${escapeHtml(amd(d.discount_amd))} (${escapeHtml(String(d.discount_pct))}%)</strong>`) : ""}
         ${d.margin_pct !== null && d.margin_pct !== undefined ? row(t("req_margin"), `<span class="${d.margin_pct < 0 ? "req-negative" : ""}">${escapeHtml(String(d.margin_pct))}%</span>`) : ""}
+        ${noCostNoteHtml(d.no_cost_products, { withMargin: d.margin_pct !== null && d.margin_pct !== undefined })}
       </div>
     </section>`;
 }

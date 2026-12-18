@@ -140,6 +140,7 @@ const LOADERS = {
     const subtotal = items.reduce((s, l) => s + Number(l.unit_price_amd) * Number(l.quantity), 0);
     const check = await orderCostCheck(db, items, subtotal, Number(o.total_amd), { customerId: o.customer_id });
     const belowLanding = new Set(check.belowLandingProductIds);
+    // lines whose product has no cost data at all (discountPolicy.js costBasis "none", or the product is gone): the approver is told the margin leaves them out
     const status = { pending: "pending", approved: "approved", rejected: "rejected" }[o.approval_status] ?? "closed";
     return {
       kind: "discount",
@@ -165,6 +166,7 @@ const LOADERS = {
         margin_pct: check.marginPct === null ? null : Math.round(check.marginPct * 10) / 10,
         below_cost: check.belowCost,
         below_landing: check.belowLanding,
+        no_cost_products: [...new Set(check.unknownCostLineIndexes.map((i) => items[i].product_name))],
         lines: items.map((l) => ({
           product_name: l.product_name,
           size: l.size,

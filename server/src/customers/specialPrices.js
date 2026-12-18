@@ -4,7 +4,7 @@
 // Each change keeps the old and new price, who and when, and what the product cost us at that moment: the net cost at the price
 // (orders/discountPolicy.js netCostAtPrice, the customer's sales channel) and the landing cost.
 import { pool } from "../db/pool.js";
-import { netCostAtPrice } from "../orders/discountPolicy.js";
+import { netCostAtPrice, hasNetCost } from "../orders/discountPolicy.js";
 import { getCostModel } from "../products/costModelStore.js";
 import { tierListPrice } from "../products/tierPricing.js";
 
@@ -33,7 +33,7 @@ export async function saveSpecialPrices({ customerId, changes, userId = null, so
     }
   }
   const ids = [...new Set(changes.map((c) => c.productId))];
-  const { rows: products } = await db.query("SELECT id, net_cost_amd, landing_cost_amd, unit, bronze_price_amd, silver_price_amd, unit_price_amd FROM products WHERE id = ANY($1)", [ids]);
+  const { rows: products } = await db.query("SELECT id, net_cost_amd, landing_cost_amd, unit, size_l, bronze_price_amd, silver_price_amd, unit_price_amd FROM products WHERE id = ANY($1)", [ids]);
   const productById = new Map(products.map((p) => [p.id, p]));
   // Lock the current values so two directors saving at once each record the old value the other one left.
   const { rows: current } = await db.query(
@@ -62,7 +62,7 @@ export async function saveSpecialPrices({ customerId, changes, userId = null, so
       );
     }
     const costPrice = newPrice ?? oldPrice;
-    const net = Number(product.net_cost_amd) > 0 && costPrice > 0 ? Math.round(netCostAtPrice(product, costPrice, channel, rates)) : null;
+    const net = hasNetCost(product) && costPrice > 0 ? Math.round(netCostAtPrice(product, costPrice, channel, rates)) : null;
     await db.query(
       `INSERT INTO customer_product_price_history (customer_id, product_id, old_price_amd, new_price_amd, net_cost_amd, landing_cost_amd, list_price_amd, source, changed_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
@@ -101,12 +101,16 @@ export async function specialPriceHistory(customerId, { productId = null, db = p
 /**
  * Management review list: the special prices of Gold customers that sit below net cost (at that price, the customer's channel) or above
  * the current Gold list price (= Silver), with today's costs. Optionally one customer.
+ * Each row says `no_cost_data: true` when its product has no cost data at all (no landing cost, no Excel net cost: discountPolicy.js
+ * costBasis "none"), so it could not be checked against cost. `withNoCost` (plan step B2) ALSO lists the special prices that are flagged
+ * for nothing else but have no cost data (below_net_cost / above_list false, no_cost_data true): the reviewer is told "No cost data for:
+ * ..." instead of reading their absence as "fine". Off by default, so a client that does not ask for them gets the list it always got.
  */
-export async function specialPricesToReview({ customerId = null, db = pool } = {}) {
+export async function specialPricesToReview({ customerId = null, withNoCost = false, db = pool } = {}) {
   const { rows } = await db.query(
     `SELECT cpp.customer_id, c.name AS customer_name, c.sales_channel, cpp.product_id, p.name AS product_name, p.brand, p.unit,
             cpp.price_amd, cpp.updated_at, u.name AS set_by_name,
-            p.net_cost_amd, p.landing_cost_amd, p.bronze_price_amd, p.silver_price_amd, p.unit_price_amd
+            p.net_cost_amd, p.landing_cost_amd, p.size_l, p.bronze_price_amd, p.silver_price_amd, p.unit_price_amd
        FROM customer_product_prices cpp
        JOIN customers c ON c.id = cpp.customer_id AND c.customer_tier = 'gold'
        JOIN products p ON p.id = cpp.product_id
@@ -119,12 +123,13 @@ export async function specialPricesToReview({ customerId = null, db = pool } = {
   for (const r of rows) {
     const price = Number(r.price_amd);
     const list = tierListPrice(r, "gold") || null;
-    const net = Number(r.net_cost_amd) > 0 && price > 0 ? Math.round(netCostAtPrice(r, price, r.sales_channel || null, rates)) : null;
+    const net = hasNetCost(r) && price > 0 ? Math.round(netCostAtPrice(r, price, r.sales_channel || null, rates)) : null;
     const landing = Number(r.landing_cost_amd) > 0 ? Number(r.landing_cost_amd) : null;
     const belowNet = net !== null && price < net - 0.5;
     const belowLanding = landing !== null && price > 0 && price < landing - 0.5;
     const aboveList = list !== null && price > list + 0.5;
-    if (!belowNet && !belowLanding && !aboveList) continue;
+    const noCost = !hasNetCost(r);
+    if (!belowNet && !belowLanding && !aboveList && !(withNoCost && noCost)) continue;
     out.push({
       customer_id: r.customer_id,
       customer_name: r.customer_name,
@@ -139,6 +144,7 @@ export async function specialPricesToReview({ customerId = null, db = pool } = {
       below_net_cost: belowNet || belowLanding,
       below_landing: belowLanding,
       above_list: aboveList,
+      no_cost_data: noCost,
       set_by_name: r.set_by_name ?? null,
       updated_at: r.updated_at,
     });

@@ -58,14 +58,18 @@ export async function setLandingRates(input, { userId = null } = {}) {
 
 const positive = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
 
-// Landing cost in AMD per item for one products row, or null when the pack data is incomplete.
+// Landing cost in AMD per item for one products row from its exact pack figures (purchase price, items per pack, pack weight), or null
+// when one of them is missing. Litres are NOT needed (owner, 2026-12-18: a filter, merch and other items without litres need no litres
+// field): without them the per-litre clearance adds nothing, everything else is computed as for any product.
 export function calculatedLandingAmd(row, rate, rates = null) {
   const packCostUsd = positive(row.pack_cost_usd);
   const items = positive(row.items_per_pack);
   const packKg = positive(row.pack_netto_kg);
-  const size = positive(row.size_l);
-  if (!packCostUsd || !items || !packKg || !size) return null;
-  const { amd } = landingCost({ brand: row.brand, size, items, packKg, packCostUsd }, { ...COST_RATES_DEFAULT, ...(rates ?? {}), rate });
+  if (!packCostUsd || !items || !packKg) return null;
+  return landingOf(row, { packCostUsd, items, packKg }, rate, rates);
+}
+function landingOf(row, { packCostUsd, items, packKg }, rate, rates) {
+  const { amd } = landingCost({ brand: row.brand, size: positive(row.size_l) ?? 0, items, packKg, packCostUsd }, { ...COST_RATES_DEFAULT, ...(rates ?? {}), rate });
   return Number.isFinite(amd) && amd > 0 ? Math.round(amd * 100) / 100 : null;
 }
 
@@ -73,23 +77,57 @@ export function calculatedLandingAmd(row, rate, rates = null) {
 export const KG_PER_LITER_ESTIMATE = 0.9;
 
 // The landing cost of a product whose card has the purchase price but not every pack figure (a product added in the app, not in the
-// Excel): one item per pack and ~0.9 kg a litre stand in for the missing ones. null without a price or a size.
+// Excel): one item per pack stands in for a missing count; a missing weight is ~0.9 kg a litre, or no weight at all for a product
+// without litres (freight and excise by weight are then 0: the estimate is the price with customs, ecology and import VAT).
+// null only without a purchase price: never "no landing cost" because the litres are missing.
 export function estimatedLandingAmd(row, rate, rates = null) {
+  const packCostUsd = positive(row.pack_cost_usd);
+  if (!packCostUsd) return null;
   const size = positive(row.size_l);
-  if (!positive(row.pack_cost_usd) || !size) return null;
   const items = positive(row.items_per_pack) ?? 1;
-  const packKg = positive(row.pack_netto_kg) ?? Math.round(size * items * KG_PER_LITER_ESTIMATE * 1000) / 1000;
-  return calculatedLandingAmd({ ...row, items_per_pack: items, pack_netto_kg: packKg }, rate, rates);
+  const packKg = positive(row.pack_netto_kg) ?? (size ? Math.round(size * items * KG_PER_LITER_ESTIMATE * 1000) / 1000 : 0);
+  return landingOf(row, { packCostUsd, items, packKg }, rate, rates);
 }
 
 /** The product card's live figures (form preview): the landing cost AMD from the purchase price, and whether it is an estimate. */
-// `excel`: the product comes from the Excel (no estimate for it, as applyLandingCosts). Calculation switched off: nothing.
-export async function landingPreview(row, db = pool, { excel = false } = {}) {
+// `excel`: the product comes from the Excel (no estimate for it, as applyLandingCosts). `hasWorkbook`: it has the workbook's own landing
+// cost (an app that does not say is taken to have one): without litres that figure stays, as in decideLanding. Calculation switched off: nothing.
+export async function landingPreview(row, db = pool, { excel = false, hasWorkbook = excel } = {}) {
   const settings = await getLandingSettings(db);
   if (!settings.enabled) return { landing_cost_amd: null, estimated: false, usd_rate: settings.rate };
-  const exact = calculatedLandingAmd(row, settings.rate, settings.rates);
+  const exact = hasWorkbook && !positive(row.size_l) ? null : calculatedLandingAmd(row, settings.rate, settings.rates);
   const amd = exact ?? (excel ? null : estimatedLandingAmd(row, settings.rate, settings.rates));
   return { landing_cost_amd: amd, estimated: amd != null && exact == null, usd_rate: settings.rate };
+}
+
+/**
+ * The landing cost of one products row and where it comes from (pure; applyLandingCosts writes it): { amount, source }.
+ * row: { brand, pack_cost_usd, items_per_pack, pack_netto_kg, size_l, landing_workbook_amd, erp_product_id, landing_cost_amd, landing_source };
+ * settings: { enabled, rate, rates } (getLandingSettings).
+ *  - exact pack figures -> 'calculated' (unless it is an outlier against the workbook's figure);
+ *  - a product with the workbook's figure but NO litres keeps the workbook's figure, as before litres became optional (plan step B2:
+ *    no Excel product's landing cost changes; before, a row without litres was never calculated);
+ *  - a product added in the app with a purchase price but a figure missing -> 'estimated';
+ *  - otherwise the workbook's figure, or nothing.
+ */
+export function decideLanding(row, settings) {
+  const workbook = positive(row.landing_workbook_amd);
+  const appMade = row.erp_product_id == null;
+  const keepsWorkbook = workbook && !positive(row.size_l);
+  const calc = settings.enabled && !keepsWorkbook ? calculatedLandingAmd(row, settings.rate, settings.rates) : null;
+  // The workbook computes at its own rate (377.5), so the comparison is made at that rate: only a data error shows as a big gap.
+  const likeWorkbook = calc && workbook ? calculatedLandingAmd(row, 377.5) : null;
+  const outlier = likeWorkbook && workbook && Math.abs(likeWorkbook / workbook - 1) > OUTLIER_SHARE;
+  if (calc && !outlier) return { amount: calc, source: "calculated" };
+  if (!workbook && appMade && settings.enabled) {
+    // only a product added in the app: an Excel product without its pack figures keeps the workbook's answer (the estimate's
+    // "1 piece a box" would make a 12-piece box's price the cost of one piece)
+    const estimate = estimatedLandingAmd(row, settings.rate, settings.rates);
+    if (estimate) return { amount: estimate, source: "estimated" };
+  }
+  // the calculation is switched off: an app-made product keeps the landing cost it has (nothing else would give it one)
+  if (!workbook && appMade && !settings.enabled) return { amount: row.landing_cost_amd ?? null, source: row.landing_source ?? null };
+  return { amount: workbook, source: workbook ? "workbook" : null };
 }
 
 // Decides landing_cost_amd + landing_source for products (all, the given ERP ids, or the given product ids) and writes them.
@@ -106,29 +144,10 @@ export async function applyLandingCosts(db = pool, erpIds = null, { productIds =
   const amounts = [];
   const sources = [];
   for (const row of rows) {
-    const workbook = positive(row.landing_workbook_amd);
-    const appMade = row.erp_product_id == null;
-    const calc = settings.enabled ? calculatedLandingAmd(row, settings.rate, settings.rates) : null;
-    // The workbook computes at its own rate (377.5), so the comparison is made at that rate: only a data error shows as a big gap.
-    const likeWorkbook = calc && workbook ? calculatedLandingAmd(row, 377.5) : null;
-    const outlier = likeWorkbook && workbook && Math.abs(likeWorkbook / workbook - 1) > OUTLIER_SHARE;
+    const { amount, source } = decideLanding(row, settings);
     ids.push(row.id);
-    if (calc && !outlier) {
-      amounts.push(calc);
-      sources.push("calculated");
-    } else if (!workbook && appMade && settings.enabled && estimatedLandingAmd(row, settings.rate, settings.rates)) {
-      // only a product added in the app: an Excel product without its pack figures keeps the workbook's answer (the estimate's
-      // "1 piece a box" would make a 12-piece box's price the cost of one piece)
-      amounts.push(estimatedLandingAmd(row, settings.rate, settings.rates));
-      sources.push("estimated");
-    } else if (!workbook && appMade && !settings.enabled) {
-      // the calculation is switched off: an app-made product keeps the landing cost it has (nothing else would give it one)
-      amounts.push(row.landing_cost_amd ?? null);
-      sources.push(row.landing_source ?? null);
-    } else {
-      amounts.push(workbook);
-      sources.push(workbook ? "workbook" : null);
-    }
+    amounts.push(amount);
+    sources.push(source);
   }
   if (ids.length) {
     await db.query(

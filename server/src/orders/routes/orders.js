@@ -820,6 +820,9 @@ ordersRouter.get("/:id", async (req, res) => {
       margin_pct: check.marginPct === null ? null : Math.round(check.marginPct * 10) / 10,
       below_cost: check.belowCost,
       below_landing: check.belowLanding,
+      // products with no cost data at all: not checked, left out of the margin (discountPolicy.js costBasis "none"); the approver is told
+      no_cost_product_ids: check.unknownCostProductIds,
+      no_cost_products: [...new Set(check.unknownCostLineIndexes.map((i) => items[i].product_name))], // also a line whose product is gone
       can_approve_discount: canApproveDiscountRole(req.user.role, check.belowCost, check.belowLanding),
     };
   }

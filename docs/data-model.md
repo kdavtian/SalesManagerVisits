@@ -131,6 +131,46 @@ old landing settings held another VAT %. With one stored VAT % both use it. When
 one `cost_model_log` row with `source = 'migration_vat'` (old 20, new x), which the History section of the Cost model screen shows with
 that sentence. With VAT 20 (or never changed) nothing differs and nothing is written.
 
+**Which products have a net cost (plan step B2, 1.675.0; `costBasis` in `server/src/orders/discountPolicy.js`, the one rule every check
+and screen asks).** The net cost is never read from one stored column:
+
+| Product has | Basis | Net cost used |
+|---|---|---|
+| a landing cost (litres or not) | `model` | computed at the price sold: landing + commission (customer's channel) + overhead + taxes. Excel's `net_cost_amd` plays no part, filled in or empty. Without litres (a filter, merch) the per-litre overhead items add nothing. |
+| no landing cost, but an Excel `net_cost_amd` above 0 | `excel` | that flat number |
+| neither (a stored net cost of exactly 0 counts as none) | `none` | unknown: not checked, left out of the margin, reported; shown as empty (`null`), never as 0 |
+
+Litres of a product = `products.size_l` when filled in, else the unit text (`productLiters` / `litersOfUnit` in `costModel.js`). The unit
+text counts only a number followed by a litre marker ("4L", "0,5 l", "1 liter", "4 լ", "500 ml", "4x1L"); "12 pcs", "5 kg", "set" are
+0 litres (before 1.675.0 any leading number was read as litres). **No product needs litres** (owner, 2026-12-18): not for the net cost,
+not for the landing cost, not on the product card (the field is hidden for Merch, optional for Grease and Other).
+
+What changed with 1.675.0, stated plainly:
+- Before, a product was checked only when `net_cost_amd` was filled in, so a new product, one missing from the workbook's cost sheet or
+  one whose Excel switch is off could be sold below its real net cost unnoticed. Now a landing cost is enough.
+- A product with a landing cost, an Excel net cost and **no litres** (unit "pcs", no `size_l`) used Excel's flat number; it now uses the
+  computed one, like every other product. Its shown net cost and its below-net-cost verdicts can move either way. A product with litres
+  and an Excel net cost keeps exactly the numbers it had. To list the products this touches on a database:
+  `SELECT id, name, unit, landing_cost_amd, net_cost_amd FROM products WHERE landing_cost_amd > 0 AND net_cost_amd > 0 AND COALESCE(size_l, 0) <= 0 AND unit !~* '\d\s*(l|ltr|lit(re|er)s?|լ|л)(\M|$)';`
+- A product whose unit text starts with a number that is not litres ("12 pcs") was computed as a 12-litre pack; it is now 0 litres.
+- A product with `size_l` different from the litres in its unit text now follows `size_l`.
+- An order line whose product row is gone is "no cost data" too (before, its revenue counted with no cost).
+
+Readers of the rule: the order discount check and order margin (`orderCostCheck`, which returns `unknownCostProductIds` and
+`unknownCostLineIndexes`), the campaign below-cost check, the special-price review and the cost kept in
+`customer_product_price_history`, the net cost shown on the Products page, the warehouse list and the price-list PDF.
+In product API answers `net_cost_amd` is the shown (computed) net cost and `net_cost_workbook_amd` the stored one (null = none stored);
+a form's net cost field holds the stored one only, and a PATCH that sends back the shown number (an older app's form) does not store it.
+Not covered (they read the stored column in SQL): the pivot report's "Net cost" / "Stock value at net cost" columns and the product
+payload sent to the website.
+
+**Landing cost without litres** (`decideLanding` in `server/src/products/landingCalc.js`). With a purchase price a product always gets a
+landing cost: exact (`calculated`) when pieces per pack and pack weight are known, litres or not; otherwise, for a product added in the
+app, an estimate (`estimated`: one piece a pack; weight = litres x 0.9, or no weight at all without litres, so freight and excise by
+weight are 0). A product that has the workbook's landing cost and no litres keeps the workbook's figure, as before; no landing cost that
+existed before 1.675.0 changes (test `landingNoLiters.test.js`). The demo site's made-up costs carry no overhead: its seed switches
+the overhead items off in the demo's own cost model (`scripts/demo-site.mjs`).
+
 On the phone (`client/public/js/companyCostModel.js`, `costModelCache.js`): the model is kept in memory and read again whenever the
 calculator, the product add/edit sheet or the Settings row opens (at most once per 15 s, one request at a time; a copy answered from
 the offline store is read again when the phone is back online). A trial in the calculator is the SET of values the person changed

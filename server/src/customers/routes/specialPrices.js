@@ -22,9 +22,10 @@ specialPricesRouter.get("/history/:customerId", async (req, res) => {
 });
 
 // Special prices below net cost or above the current list price: admin, CEO, sales director (?customer_id= for one customer).
+// ?no_cost=1 also lists the special prices whose product has no cost data at all (rows with no_cost_data true and no other flag; B2).
 specialPricesRouter.get("/review", async (req, res) => {
   if (!reviewsSpecialPrices(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   const customerId = req.query.customer_id != null && req.query.customer_id !== "" ? Number(req.query.customer_id) : null;
   if (customerId !== null && !Number.isInteger(customerId)) return res.status(400).json({ error: "Invalid customer id" });
-  res.json(await specialPricesToReview({ customerId }));
+  res.json(await specialPricesToReview({ customerId, withNoCost: req.query.no_cost === "1" }));
 });

@@ -1,7 +1,7 @@
 // Settings > Administration > Products: the product list, bulk price edit and the import sheet (moved out of admin.js with the
 // refactor tool, docs/architecture-roadmap.md step 6).
 import { api } from "../../api.js";
-import { activateDialog, bindAmdInput, compressImage, escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, parseAmd, yerevanToday } from "../../util.js";
+import { activateDialog, bindAmdInput, compressImage, escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, parseAmd, storedNetCost, yerevanToday } from "../../util.js";
 import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
 import { compareProducts } from "../../productSort.js";
@@ -323,7 +323,7 @@ export async function renderProductsSection(container) {
           }
           <label>${t("price_standard")}<input name="unit_price_amd" class="amd-input" inputmode="numeric" value="${product ? groupDigits(product.unit_price_amd) : ""}" required /></label>
           <label>${t("price_retail")}<input name="retail_price_amd" class="amd-input" inputmode="numeric" value="${product && product.retail_price_amd !== null ? groupDigits(product.retail_price_amd) : ""}" placeholder="${t("price_retail_hint")}" /></label>
-          <label>${t("net_cost")}<input name="net_cost_amd" class="amd-input" inputmode="numeric" value="${product && product.net_cost_amd !== null && product.net_cost_amd !== undefined ? groupDigits(product.net_cost_amd) : ""}" placeholder="${t("net_cost_hint")}" /></label>
+          <label>${t("net_cost")}<input name="net_cost_amd" class="amd-input" inputmode="numeric" value="${storedNetCost(product) != null ? groupDigits(storedNetCost(product)) : ""}" placeholder="${t("net_cost_hint")}" /></label>
           ${
             product
               ? `<label class="settings-toggle-row"><span>${t("active")}</span>

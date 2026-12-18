@@ -79,7 +79,7 @@ transaction (`LINKED_BOOKS` in `excelSwitches.js`). While they are off, debt and
       (`server/src/products/costModelStore.js`), history in `cost_model_log` (migration 253), `GET/PUT /api/settings/cost-model`.
       The old `app_settings.landing_usd_rate` / `landing_cost_rates` are still written as a copy (rollback to the previous release
       keeps working) but nothing reads them: to remove in Phase E.
-- [ ] **B2** Discount check covers products with no Excel net cost (uses the computed net value).
+- [x] **B2** Discount check covers products with no Excel net cost (uses the computed net value).
 - [ ] **B3** Product page "Cost" card: full breakdown (purchase price, freight, duties, excise, import VAT, clearance, other), source chip
       (Purchases / Calculated / Excel / Estimated), editable inputs for the allowed roles, change history.
 - [ ] **B4** Litres from `products.size_l` everywhere; honest labels (markup and margin), input limits, text fixes.
@@ -159,3 +159,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-17 A2 From-Excel lock on edit forms, PR #787, 1.672.0
 - 2026-12-17 A3 differences screen with "take Excel's" per record, PR #788, 1.673.0
 - 2026-12-17 B1 company cost model on the server, PR #789, 1.674.0
+- 2026-12-18 B2 discount and price checks cover products without an Excel net cost, PR #790, 1.675.0

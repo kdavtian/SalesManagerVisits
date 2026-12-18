@@ -52,6 +52,8 @@ Memory: the demo adds one Postgres and one Node container (roughly 300-400 MB). 
 ```
 The visitor opens the demo address and signs in with `gevorg@kad.demo` and the password you give them. Roles you can pass: `ceo` (default), `admin`, `operations_director`, `sales_director`, `sales_manager`, `warehouse_manager`, `delivery_manager`, `accountant`.
 
+Since 1.675.0 the demo has its own cost model (overhead items switched off: the real ones are in drams and would put every dollar-sized demo product far below net cost, now that net cost is computed for every product with a landing cost). A demo filled earlier needs `./deploy/demo.sh reset` once after that release.
+
 No automatic reset (owner, 2026-10-26): run `./deploy/demo.sh reset` yourself when you want a clean demo (it also removes every visitor login).
 
 ## Notes

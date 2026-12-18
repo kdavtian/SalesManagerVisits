@@ -54,9 +54,14 @@ test("family numbers: pieces and litres, days left in litres, months added, orde
   assert.equal(lineFigures(drum, landing).landingAmd, pieceLandingAmd(drum, 900, landing) * 0);
 });
 
-test("no price or no weight and litres: no landing cost, counted; the owner's rates change the result", () => {
+test("no price: no landing cost, counted; no weight and no litres (a filter): an estimate, not 'none'; the owner's rates change the result", () => {
+  // owner, 2026-12-18 (plan step B2): items without litres need no litres field -- before, a filter with a price had NO landing cost
   const filter = line({ product_id: 9, name: "Oil filter", unit: "pcs", brand: "Mann", order: 10, cost_usd: 3 });
-  assert.equal(pieceLandingAmd(filter, 3, { rate: 400, rates: {} }), null);
+  const filterLanding = pieceLandingAmd(filter, 3, { rate: 400, rates: {} });
+  assert.equal(filterLanding, landingCost({ brand: "Mann", size: 0, items: 1, packKg: 0, packCostUsd: 3 }, { ...COST_RATES_DEFAULT, rate: 400 }).amd);
+  assert.ok(filterLanding > 3 * 400, "the price with customs, ecology and import VAT; no freight or excise without a weight");
+  assert.equal(lineFigures(filter, { rate: 400, rates: {} }).landingEstimated, true);
+  assert.equal(pieceLandingAmd(filter, null, { rate: 400, rates: {} }), null);
   const oil = line({ product_id: 1, name: "GTX 4L", unit: "4L", liters_per_piece: 4, kg_per_piece: 3.5, order: 4 });
   assert.equal(pieceLandingAmd(oil, null, { rate: 400, rates: {} }), null);
   const f = familyFigures({ lines: [oil] }, { rate: 400, rates: {} });

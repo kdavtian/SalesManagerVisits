@@ -17,7 +17,7 @@ import { buildPricelistPdf, PDF_COLUMN_ORDER, PDF_INTERNAL_COLUMNS, OFFICE_PHONE
 import { parsePricelistWorkbook, matchGroupsToProducts } from "../pricelistImport.js";
 import { applyMatchedGroups } from "../pricelistApply.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
-import { litersOfUnit } from "../../../../client/public/js/costModel.js";
+import { productLiters } from "../../../../client/public/js/costModel.js";
 import { nameKey } from "../../shared/nameKey.js";
 import { NAME_KEY_SQL } from "../nameKeySql.js";
 import { getExcelSwitches } from "../../erp/excelSwitches.js";
@@ -65,7 +65,7 @@ productDetailsRouter.get("/:id", async (req, res, next) => {
     [product.id]
   );
   const monthlyQty = Math.round((sales.qty_90d / 3) * 10) / 10;
-  const liters = Number(product.size_l) > 0 ? Number(product.size_l) : litersOfUnit(product.unit);
+  const liters = productLiters(product);
   const extra = { monthly_qty: monthlyQty, monthly_liters: liters > 0 ? Math.round(monthlyQty * liters * 10) / 10 : null };
   // the supplier's name goes with the costs (supplier_id is a cost field)
   if (seesProductCosts(req.user.role) && product.supplier_id) {

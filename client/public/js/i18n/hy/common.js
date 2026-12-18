@@ -1784,6 +1784,8 @@ export const hyCommon = {
     req_below_cost: "Գինը զուտ ինքնարժեքից ցածր է",
     req_below_landing: "Գինը ներմուծման ինքնարժեքից ցածր է",
     req_below_landing_short: "ինքնարժեքից ցածր",
+    no_cost_data_for: "Ինքնարժեքի տվյալ չկա՝ {names}։",
+    no_cost_margin_hint: "Մարժան հաշվված է առանց դրանց։",
     req_payment_date: "Վճարման օր",
     req_manager: "Մենեջեր",
     req_in_handoff: "Գումարը փոխանցման մեջ է, որը սպասում է հաստատման",

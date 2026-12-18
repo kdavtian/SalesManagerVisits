@@ -239,10 +239,23 @@ export function priceForNetMargin({ landing, liters }, targetPct, rates = COST_R
   return null;
 }
 
-// "4L" / "0.5L" / "208 L" -> 4 / 0.5 / 208 (0 when the unit says nothing about litres)
+// "4L" / "0,5 l" / "208 L" / "1 liter" / "4 լ" / "500 ml" -> 4 / 0.5 / 208 / 1 / 4 / 0.5. Only a number FOLLOWED BY a litre marker counts
+// (L, l, ltr, litre(s), liter(s), Armenian լ / լիտր, Russian л; ml / մլ / мл are thousandths): "12 pcs", "5 kg", "set", "1 lb" say
+// nothing about litres -> 0 (before plan step B2 any leading number was read as litres, so "12 pcs" was a 12-litre pack).
+// A count in front multiplies: "4x1L" / "12 × 0,5 L" -> 4 / 6.
+const LITER_UNIT = /(?:(\d+)\s*[x×*х]\s*)?(\d+(?:[.,]\d+)?)\s*(ml|մլ|мл|lit(?:re|er)s?|ltr|l|լիտր|լ|л)(?![a-z\u0400-\u04ff\u0531-\u058f])/i;
 export function litersOfUnit(unit) {
-  const n = parseFloat(String(unit ?? "").replace(",", "."));
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  const m = LITER_UNIT.exec(String(unit ?? ""));
+  if (!m) return 0;
+  const n = Number(m[2].replace(",", ".")) * (m[1] ? Number(m[1]) : 1);
+  if (!Number.isFinite(n) || !(n > 0)) return 0;
+  return /^(ml|մլ|мл)$/i.test(m[3]) ? n / 1000 : n;
+}
+// The litres in one item of a product row: its own size field (products.size_l) when filled in, else what the unit text says; 0 for a
+// product without litres (a filter, merch) -- such a product needs none anywhere (owner, 2026-12-18).
+export function productLiters(product) {
+  const size = Number(product?.size_l);
+  return Number.isFinite(size) && size > 0 ? size : litersOfUnit(product?.unit);
 }
 
 // ---- The company cost model (docs/data-simplification-plan.md step B1, owner 2026-12-17) ------------------------------------------------
