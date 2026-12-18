@@ -45,6 +45,7 @@ import { visitPlansRouter } from "./field/routes/visitPlans.js";
 import { salesPerformanceRouter } from "./reports/routes/salesPerformance.js";
 import { productsRouter } from "./products/routes/products.js";
 import { productShortcutsRouter } from "./products/routes/productShortcuts.js";
+import { productCostRouter } from "./products/routes/productCost.js";
 import { productDetailsRouter } from "./products/routes/productDetails.js";
 import { companyProfileRouter } from "./system/routes/companyProfile.js";
 import { routeDistributionRouter } from "./field/routes/routeDistribution.js";
@@ -256,7 +257,7 @@ app.use("/api/erp-sync", express.json({ limit: "25mb" }), longWorkMiddleware, er
 app.use("/api/geocode", geocodeRouter);
 app.use("/api/visit-plans", express.json(), visitPlansRouter);
 app.use("/api/sales-performance", salesPerformanceRouter);
-app.use("/api/products", express.json(), productShortcutsRouter, productDetailsRouter, productsRouter);
+app.use("/api/products", express.json(), productShortcutsRouter, productDetailsRouter, productCostRouter, productsRouter);
 app.use("/api/company-profile", express.json(), companyProfileRouter);
 app.use("/api/route-distribution", express.json(), routeDistributionRouter);
 app.use("/api/route-plan-sets", express.json(), routePlanSetsRouter);

@@ -4,7 +4,7 @@ import path from "node:path";
 import { Router } from "express";
 import ExcelJS from "exceljs";
 import multer from "multer";
-import { pool, runLongWork } from "../../db/pool.js";
+import { inTransaction, pool, runLongWork } from "../../db/pool.js";
 import { requireAuth, requireProductManager } from "../../middleware/auth.js";
 import { seesProductCosts, canAddProducts } from "../../shared/roles.js";
 import { applyLandingCosts, landingPreview } from "../landingCalc.js";
@@ -331,17 +331,21 @@ productsRouter.post("/", requireProductAdder, async (req, res) => {
     );
     if (same[0]) return res.status(409).json({ error: "This product is already in the catalog", code: "duplicate", existing: same[0] });
   }
-  const { rows } = await pool.query(
-    `INSERT INTO products (name, sku, brand, unit, unit_price_amd, bronze_price_amd, retail_price_amd, net_cost_amd, silver_price_amd, family, hc_code, size_l,
-                           gold_price_amd, pack_cost_usd, items_per_pack, pack_netto_kg, supplier_id)
-     VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING *`,
-    [String(name).trim(), skuVal, brand ? String(brand).trim() : null, unit || null, price, retail, netCost, silver, family ? String(family).trim() : null, hc_code ? String(hc_code).trim() : null, sizeL,
-     extra.gold_price_amd ?? null, extra.pack_cost_usd ?? null, extra.items_per_pack ?? null, extra.pack_netto_kg ?? null, extra.supplier_id ?? null]
-  );
-  // the landing cost from the purchase price (exact with the pack figures, else an estimate), as the Excel sync does for its products
-  if (rows[0].pack_cost_usd) await applyLandingCosts(pool, null, { productIds: [rows[0].id] });
-  const { rows: saved } = await pool.query("SELECT * FROM products WHERE id = $1", [rows[0].id]);
-  res.status(201).json(redactProduct(saved[0], req.user.role, await getCostModel()));
+  // The product, its landing cost and the start of its cost history are ONE change (plan step B3): all or nothing.
+  const saved = await inTransaction(async (client) => {
+    const { rows } = await client.query(
+      `INSERT INTO products (name, sku, brand, unit, unit_price_amd, bronze_price_amd, retail_price_amd, net_cost_amd, silver_price_amd, family, hc_code, size_l,
+                             gold_price_amd, pack_cost_usd, items_per_pack, pack_netto_kg, supplier_id)
+       VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING *`,
+      [String(name).trim(), skuVal, brand ? String(brand).trim() : null, unit || null, price, retail, netCost, silver, family ? String(family).trim() : null, hc_code ? String(hc_code).trim() : null, sizeL,
+       extra.gold_price_amd ?? null, extra.pack_cost_usd ?? null, extra.items_per_pack ?? null, extra.pack_netto_kg ?? null, extra.supplier_id ?? null]
+    );
+    // the landing cost from the purchase price (exact with the pack figures, else an estimate), as the Excel sync does for its products;
+    // the cost history starts with the figures the product was made with, a purchase price or not (productCostLog.js)
+    await applyLandingCosts(client, null, { productIds: [rows[0].id], source: "edit", userId: req.user.id, inputsBefore: new Map([[rows[0].id, {}]]) });
+    return (await client.query("SELECT * FROM products WHERE id = $1", [rows[0].id])).rows[0];
+  });
+  res.status(201).json(redactProduct(saved, req.user.role, await getCostModel()));
 });
 
 productsRouter.use(requireProductManager);
@@ -574,18 +578,20 @@ productsRouter.patch("/:id", async (req, res) => {
   });
   values.push(req.params.id);
 
-  const { rows } = await pool.query(
-    `UPDATE products SET ${setClauses.join(", ")}, updated_at = now()${updates.some(([key]) => key === "stock_qty") ? ", stock_changed_at = now()" : ""}${updates.every(([key]) => DETAIL_FIELDS.has(key)) ? "" : ", manually_edited_at = now()"} WHERE id = $${values.length} RETURNING *`,
-    values
-  );
-  let after = rows[0];
-
-  await logPriceChanges(before, after, req.user.id);
-  // a changed purchase price or pack figure: the landing cost follows (exact, or an estimate when a pack figure is missing)
-  if (updates.some(([key]) => LANDING_INPUTS.has(key))) {
-    await applyLandingCosts(pool, null, { productIds: [after.id] });
-    after = (await pool.query("SELECT * FROM products WHERE id = $1", [after.id])).rows[0];
-  }
+  // The edit, its price history, the landing cost that follows and the cost history are ONE change (plan step B3): a failed history
+  // write leaves the product as it was, never a saved change with no history. Only `client` inside.
+  const after = await inTransaction(async (client) => {
+    const { rows } = await client.query(
+      `UPDATE products SET ${setClauses.join(", ")}, updated_at = now()${updates.some(([key]) => key === "stock_qty") ? ", stock_changed_at = now()" : ""}${updates.every(([key]) => DETAIL_FIELDS.has(key)) ? "" : ", manually_edited_at = now()"} WHERE id = $${values.length} RETURNING *`,
+      values
+    );
+    await logPriceChanges(before, rows[0], req.user.id, null, client);
+    // a changed purchase price or pack figure: the landing cost follows (exact, or an estimate when a pack figure is missing);
+    // the changed cost inputs and the landing cost go to the product's cost history (productCostLog.js)
+    if (!updates.some(([key]) => LANDING_INPUTS.has(key))) return rows[0];
+    await applyLandingCosts(client, null, { productIds: [rows[0].id], source: "edit", userId: req.user.id, inputsBefore: new Map([[before.id, before]]) });
+    return (await client.query("SELECT * FROM products WHERE id = $1", [rows[0].id])).rows[0];
+  });
 
   res.json({ ...after, excel_locked: excelLockedFields("product", after, switches) });
 });
@@ -620,7 +626,7 @@ productsRouter.post("/hc-codes", async (req, res) => {
 // Shared by the single-product PATCH above and the bulk price-update
 // endpoint below -- one place decides what counts as a loggable price
 // change, so neither path can silently skip the audit trail.
-async function logPriceChanges(before, after, userId, note = null) {
+async function logPriceChanges(before, after, userId, note = null, db = pool) {
   const entries = [];
   for (const [field, priceType] of Object.entries(PRICE_HISTORY_FIELD)) {
     const oldValue = before[field] === null ? null : Number(before[field]);
@@ -633,7 +639,7 @@ async function logPriceChanges(before, after, userId, note = null) {
     }
   }
   for (const entry of entries) {
-    await pool.query(
+    await db.query(
       `INSERT INTO product_price_history (product_id, price_type, old_value, new_value, changed_by, note)
        VALUES ($1, $2, $3, $4, $5, $6)`,
       entry

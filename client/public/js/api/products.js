@@ -70,6 +70,9 @@ export const productsApi = {
   getProductHoldingOrders: (id) => request(`/products/${id}/holding-orders`, { fresh: true }),
   getProductPriceHistory: (id) => request(`/products/${id}/price-history`),
   getProduct: (id) => request(`/products/${id}`),
+  // the product page's Cost card (plan step B3): breakdown, source, history; the live preview of an edit (saved by updateProduct)
+  getProductCost: (id) => request(`/products/${Number(id)}/cost`, { fresh: true }),
+  previewProductCost: (id, data) => json(`/products/${Number(id)}/cost/preview`, "POST", data),
   uploadProductPhoto: (id, formData) => request(`/products/${id}/images`, { method: "POST", body: formData }),
   updateProductPhoto: (id, imageId, data) => json(`/products/${id}/images/${imageId}`, "PATCH", data),
   deleteProductPhoto: (id, imageId) => request(`/products/${id}/images/${imageId}`, { method: "DELETE" }),

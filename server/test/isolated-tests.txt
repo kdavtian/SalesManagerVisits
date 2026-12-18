@@ -62,4 +62,6 @@ test/integration/excelDifferences.test.js
 # the company cost model (plan step B1) is one company-wide setting: a save recalculates the landing cost of every product and changes
 # the net cost every discount check of the database uses
 test/integration/costModel.test.js
+# the product Cost card (plan step B3) saves the company cost model, turns the Excel sync switches and runs Excel syncs
+test/integration/productCostCard.test.js
 test/integration/orderReturns.test.js

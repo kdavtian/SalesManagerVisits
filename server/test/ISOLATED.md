@@ -18,6 +18,8 @@
 - `excelBalanceHandoffs.test.js`: switches the one `app_settings.excel_balance_mode` and moves `payments_cutover`, which every payments test reads.
 - `costModel.test.js` (plan step B1): saves the company cost model (`app_settings.cost_model`, one row for the whole database); every save
   recalculates the landing cost of every product and changes the net cost that every discount check and special-price review reads.
+- `productCostCard.test.js` (plan step B3): saves the company cost model (every product's landing cost moves), turns the Excel sync
+  switches on and off and runs Excel syncs (which replace whole Excel mirror tables), to check the product cost history on each path.
 - `salesStrategy.test.js`: writes this week's Sales Expert pick, the strategy reports and runs (one per week for the whole database), which the
   weekly-picks test of `salesFunnel.test.js` counts as "already picked this week".
 - `speedBudget.test.js` (step 12): fills its database with 4,000 customers and 60,000 order lines to time the busiest endpoints; the

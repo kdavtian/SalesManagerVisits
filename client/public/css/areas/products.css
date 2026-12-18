@@ -736,3 +736,39 @@
 .ps-new-product { margin-top: 10px; min-height: 44px; }
 .pu-result-new { display: flex; align-items: center; gap: 6px; color: var(--accent); font-weight: 600; }
 .pu-result-new svg { width: 18px; height: 18px; flex: none; }
+
+/* The product page's Cost card (plan step B3, js/views/product/costCard.js): the landing cost as a big number with its source chip, a tap
+   opens how it is built; long Armenian labels wrap (never push the amount out at 320 px); every button a 44 px target. */
+.pcost-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.pcost-head .pd-card-title { margin: 0; }
+.pcost-chip { flex: none; }
+.pcost-main { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 56px; margin: 4px 0; padding: 6px 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pcost-main:disabled { cursor: default; }
+.pcost-main-text { display: flex; flex-direction: column; min-width: 0; }
+.pcost-amount { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.pcost-main-more { display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 45%; color: var(--accent); font-size: 0.85rem; text-align: right; }
+.pcost-chev { display: inline-flex; transition: transform 0.15s ease; }
+.pcost-chev svg { width: 16px; height: 16px; }
+.pcost-chev-open { transform: rotate(180deg); }
+.pcost-card .pd-row { align-items: baseline; }
+.pcost-label { min-width: 0; overflow-wrap: anywhere; }
+.pcost-label small { color: var(--text-dim); font-size: 0.75rem; white-space: nowrap; }
+.pcost-card .pd-amount, .pcost-preview .pd-amount { flex: none; white-space: nowrap; }
+.pcost-zero .pd-amount, .pcost-zero .pcost-label { opacity: 0.6; }
+.pcost-total { border-top: 1px solid var(--border); }
+.pcost-indent .pcost-label { padding-left: 12px; }
+.pcost-sub { margin: 12px 0 2px; font-size: 0.85rem; font-weight: 600; color: var(--text-dim); }
+.pcost-small { margin: 4px 0; font-size: 0.8rem; }
+.pcost-note { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0; padding: 6px 8px; border-radius: 8px; font-size: 0.85rem; overflow-wrap: anywhere; }
+.pcost-note .ui-svg, .pcost-note svg { flex: none; width: 16px; height: 16px; margin-top: 2px; }
+.pcost-note-warn { background: color-mix(in srgb, var(--warning) 14%, transparent); }
+.pcost-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.pcost-actions .btn { min-height: 44px; }
+.pcost-actions .btn svg { width: 16px; height: 16px; }
+.pcost-history { list-style: none; margin: 0; padding: 0; }
+.pcost-history li { padding: 8px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.pcost-history li:first-child { border-top: 0; }
+.pcost-h-change { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pcost-sheet-scroll { max-height: 70vh; overflow-y: auto; }
+.pcost-sheet form label { display: block; margin-bottom: 8px; }
+.pcost-preview { margin-top: 8px; }
