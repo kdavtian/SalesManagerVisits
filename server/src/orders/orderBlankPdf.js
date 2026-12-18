@@ -17,6 +17,7 @@ import PDFDocument from "pdfkit";
 import { formatPhone } from "../shared/phoneFormat.js";
 import { OFFICE_PHONE } from "../products/pricelistPdf.js";
 import { ASSETS_DIR } from "../shared/paths.js";
+import { productLiters, lineLiters as sizeTextLiters } from "../../../client/public/js/costModel.js";
 
 export { formatPhone };
 
@@ -114,10 +115,11 @@ export function formatSize(size) {
   return m ? `${m[1].replace(",", ".")} L` : raw;
 }
 
-// Litres of one line: quantity x package size, 0 for a non-litre unit.
+// Litres of one line: quantity x the piece's litres by the one rule (costModel.js): the product's size field, else its size / unit text
+// ("4", "4L", "4 L", "0,5 լ"); 0 for a non-litre unit ("12 pcs", "set").
 export function lineLiters(item) {
-  const m = String(item.size_l ?? "").trim().match(/^(\d+(?:[.,]\d+)?)\s*(?:l|L|լ|Լ)?$/);
-  return m ? Number(m[1].replace(",", ".")) * Number(item.quantity) : 0;
+  const each = productLiters({ size_l: item.product_size_l }) || sizeTextLiters(item.size_l);
+  return each * (Number(item.quantity) || 0);
 }
 
 export function formatLiters(total) {

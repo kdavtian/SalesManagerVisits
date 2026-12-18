@@ -16,7 +16,7 @@ export async function loadBlankOrders(ids, db = pool) {
     [ids]
   );
   const { rows: itemRows } = await db.query(
-    `SELECT oi.order_id, oi.brand, oi.product_name, p.unit AS size_l, oi.quantity, oi.unit_price_amd, oi.line_total_amd
+    `SELECT oi.order_id, oi.brand, oi.product_name, p.unit AS size_l, p.size_l AS product_size_l, oi.quantity, oi.unit_price_amd, oi.line_total_amd
      FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id
      WHERE oi.order_id = ANY($1) ORDER BY oi.id`,
     [ids]

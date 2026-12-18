@@ -7,6 +7,7 @@
 // the Castrol workbook sync owns those.
 import ExcelJS from "exceljs";
 import { parseLiters } from "../../../client/public/js/productSort.js";
+import { litersOfUnit } from "../../../client/public/js/costModel.js";
 
 const BRAND_WORDS = new Set(["castrol", "lotos", "orlen", "royal"]);
 const STOP_WORDS = new Set(["engine", "oil", "fully", "synthetic"]);
@@ -41,9 +42,9 @@ function isMergedSlave(cell) {
   return Boolean(cell.isMerged && cell.master && cell.master.address !== cell.address);
 }
 
+// the litres a size cell says ("4 լ", "0,5լ", "208 L"), by the one rule (costModel.js litersOfUnit); null when it names none
 function sizeLiters(text) {
-  const m = String(text || "").replace(",", ".").match(/([\d.]+)\s*[լլ]/u);
-  return m ? Number(m[1]) : null;
+  return litersOfUnit(text) || null;
 }
 
 // Splits the commercial sheet's technical text into description / specs /

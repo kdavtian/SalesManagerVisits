@@ -67,7 +67,7 @@ test("@smoke admin: source chip, breakdown, edit the box weight with a preview, 
   await expect(card.locator("#pcost-toggle")).toHaveAttribute("aria-expanded", "true");
   const detail = card.locator(".pcost-detail");
   await expect(detail).toBeVisible();
-  if (lang === "en") for (const part of ["Supplier price per item", "Transport (real)", "Customs", "Excise", "Import VAT", "Clearance costs"]) await expect(detail).toContainText(part);
+  if (lang === "en") for (const part of ["Supplier price per item", "Freight paid", "Customs", "Excise", "Import VAT", "Clearance costs"]) await expect(detail).toContainText(part); // B4: "Transport (real)" is now "Freight paid", as in the cost model's history
   await expect(detail.locator(".pcost-total")).toHaveCount(2); // landing cost and net cost
   // the whole-AMD parts on screen add up to the totals on screen (landing parts; net cost parts), and the landing total is the big number
   const sections = await detail.evaluate((el) => {

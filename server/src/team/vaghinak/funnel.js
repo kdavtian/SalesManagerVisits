@@ -9,6 +9,7 @@
 // Each customer also gets its progress towards the NEXT stage (0-100 %), and the funnel remembers every move up or down (funnel job).
 import { pool } from "../../db/pool.js";
 import { getVaghinakSettings, DEFAULTS as VAGHINAK_DEFAULTS } from "./settings.js";
+import { LITRE_RULE_VERSION } from "../../../../client/public/js/shared/liters.js";
 
 // Product group of a catalog product, from its workbook family -- the same rule as the app's catalog (client productBrowse.js productCategory):
 // the named non-engine families are their own group, Castrol ON is EV fluids, "Transmission oils" is Transmission, every other family is engine oil.
@@ -26,7 +27,8 @@ export const PRODUCT_GROUP_SQL = (family) => `(CASE
   ELSE 'Engine oil' END)`;
 
 // "4L" / "4" / "0.5L" -> litres; anything else 0 (the same rule as Ask KAD's sales tool).
-const SIZE_SQL = (col) => `(CASE WHEN regexp_replace(trim(${col}), '[Ll]$', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN regexp_replace(trim(${col}), '[Ll]$', '')::numeric ELSE 0 END)`;
+// an ERP line's litres: the one rule of migration 255 (line_liters; costModel.js lineLiters)
+const SIZE_SQL = (col) => `line_liters(${col})`;
 
 // (the numbers live with Vaghinak's other settings, editable on his page)
 export const FUNNEL_DEFAULTS = Object.fromEntries(Object.entries(VAGHINAK_DEFAULTS).filter(([k]) => k.startsWith("funnel")));
@@ -101,7 +103,9 @@ export async function recordFunnelMoves({ db = pool } = {}) {
   const { cfg, customers } = await computeFunnel({ db });
   const ids = customers.map((c) => c.id);
   const stages = customers.map((c) => c.stage);
-  const rules = JSON.stringify(cfg);
+  // the litre rule is part of the rules: litres decide the stage, so the first run after the rule changes (plan step B4) re-records the
+  // stages without logging moves, like a change of the numbers
+  const rules = JSON.stringify({ ...cfg, litre_rule: LITRE_RULE_VERSION });
   const client = await db.connect();
   try {
     await client.query("BEGIN");

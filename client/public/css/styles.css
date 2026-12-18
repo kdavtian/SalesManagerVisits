@@ -9205,7 +9205,7 @@ html[data-text-size="xlarge"] { font-size: 130%; }
 .cost-calc .cc-modes { margin: 12px 0 8px; }
 .cost-calc .cc-field { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; min-width: 0; }
 .cost-calc .cc-field > span { font-size: 0.78rem; color: var(--text-dim); }
-.cost-calc input[type="number"], .cost-calc input[type="search"] { width: 100%; min-height: 44px; box-sizing: border-box; font-size: 1rem; font-variant-numeric: tabular-nums; }
+.cost-calc input[type="number"], .cost-calc input.cc-num, .cost-calc input[type="search"] { width: 100%; min-height: 44px; box-sizing: border-box; font-size: 1rem; font-variant-numeric: tabular-nums; }
 .cost-calc .cc-price input { font-size: 1.35rem; font-weight: 700; }
 .cost-calc .cc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
 .cost-calc .cc-picked { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 6px 10px; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius); background: var(--bg-card); overflow-wrap: anywhere; }
@@ -9253,7 +9253,7 @@ html[data-text-size="xlarge"] { font-size: 130%; }
 .cost-calc .cc-set { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; margin-bottom: 10px; }
 .pd-calc-btn { margin-top: 10px; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
 .pd-calc-btn svg { width: 18px; height: 18px; }
-.cost-calc input[type="number"], .cost-calc input[type="search"] { padding: 0 12px; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius); background: var(--bg-card); color: var(--text); }
+.cost-calc input[type="number"], .cost-calc input.cc-num, .cost-calc input[type="search"] { padding: 0 12px; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius); background: var(--bg-card); color: var(--text); }
 .cost-calc .cc-tiers .chip { padding: 0 12px; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius); background: var(--bg-card); color: var(--text); font: inherit; font-size: 0.82rem; cursor: pointer; }
 .cost-calc .cc-tiers .chip b { font-variant-numeric: tabular-nums; }
 .cost-calc .cc-details summary { list-style: none; justify-content: space-between; }
@@ -9261,6 +9261,19 @@ html[data-text-size="xlarge"] { font-size: 130%; }
 .cost-calc .cc-details summary::after { content: "+"; font-size: 1.3rem; color: var(--text-dim); }
 .cost-calc .cc-picked .task-chip-x { flex: 0 0 auto; }
 .cost-calc .cc-caption { margin: 12px 0 -6px; font-size: 0.74rem; color: var(--text-dim); }
+/* B4 (1.677.0): a number outside its limits is named under its field; margin and markup against landing and net cost */
+.cost-calc input.cc-invalid { border-color: var(--danger, #b3261e); box-shadow: 0 0 0 1px var(--danger, #b3261e); }
+.cost-calc .cc-in-err { display: block; margin-top: 2px; font-size: 0.78rem; line-height: 1.3; color: var(--danger, #b3261e); }
+.cost-calc .cc-in-err[hidden] { display: none; }
+.cost-calc .cc-set-row { flex-wrap: wrap; }
+.cost-calc .cc-set-row > .cc-in-err { flex-basis: 100%; text-align: right; }
+.cost-calc .cc-item > .cc-in-err, .cost-calc .cc-add > .cc-in-err { grid-column: 1 / -1; }
+.cost-calc .cc-ratios { width: 100%; margin-top: 10px; border-collapse: collapse; font-size: 0.84rem; font-variant-numeric: tabular-nums; }
+.cost-calc .cc-ratios th { font-weight: 500; color: var(--text-dim); font-size: 0.74rem; text-align: right; padding: 4px; }
+.cost-calc .cc-ratios th[scope="row"] { text-align: left; color: var(--text); font-size: 0.8rem; }
+.cost-calc .cc-ratios td { text-align: right; padding: 6px 4px; border-top: 1px solid var(--border); font-weight: 700; }
+.cost-calc .cc-ratios th[scope="row"] { border-top: 1px solid var(--border); }
+.cost-calc .cc-ratio-note { margin: 4px 2px 0; font-size: 0.72rem; }
 
 /* ===== Debt balances card v3 (1.353.0): "ID • name" + total on top; under it visit / payment on the left, due info on the right ===== */
 .debt-balance-card.card { gap: 6px; text-align: left; }
@@ -9284,6 +9297,8 @@ input.ghost-active::placeholder { color: var(--text-dim); opacity: 0.75; }
 .cost-calc .cc-gear-dot { position: absolute; top: 7px; right: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--warning, #c77700); border: 2px solid var(--bg-card, #fff); }
 .cost-calc .cc-opts { display: grid; grid-template-columns: 1fr; gap: 0; margin-top: 4px; }
 .cost-calc .cc-channel select { width: 100%; min-height: 44px; box-sizing: border-box; font-size: 0.95rem; }
+/* B4: the channel list was white with pale text in the dark theme (unreadable): it takes the theme's colours like the other fields */
+.cost-calc .cc-channel select { padding: 0 10px; border: 1px solid var(--control-border, var(--border)); border-radius: var(--radius); background-color: var(--bg-card); color: var(--text); }
 .cost-calc .cc-method > span { display: flex; align-items: center; gap: 6px; }
 .cost-calc .cc-method .segmented { width: 100%; }
 .cost-calc .cc-method .segmented .chip { flex: 1; }
@@ -9304,6 +9319,9 @@ input.ghost-active::placeholder { color: var(--text-dim); opacity: 0.75; }
 .cost-calc .cc-level { cursor: pointer; }
 .cost-calc .cc-level:active { background: var(--bg); }
 .cost-calc .cc-level.cc-neg td { color: var(--danger, #b3261e); }
+/* B4: the last column is named ("Net margin", was a bare %): a little less padding keeps 5 columns inside 320 px */
+.cost-calc .cc-levels th { padding: 4px 3px; line-height: 1.15; vertical-align: bottom; }
+.cost-calc .cc-levels td { padding: 0 3px; }
 /* settings sheet */
 .sheet-overlay.cc-settings-overlay { z-index: 2050; }
 .cost-calc.cc-settings .cc-set-intro { margin: 6px 0 10px; font-size: 0.82rem; }

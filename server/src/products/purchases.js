@@ -5,6 +5,7 @@
 import { pool } from "../db/pool.js";
 import { APP_STOCK_SQL } from "../orders/appStock.js";
 import { checkInvoicePriceChanges, checkExcelPriceChanges, openAlertCounts } from "./purchasePriceAlerts.js";
+import { productLiters } from "../../../client/public/js/costModel.js";
 
 const USD_TOLERANCE = 0.05; // rounding in the workbook's own SUM column
 const lineKey = (l) => (l.product_id ? `p${l.product_id}` : `n${String(l.product_name ?? "").trim().toLowerCase()}`);
@@ -109,7 +110,7 @@ export async function savePurchase(body, userId, id = null, db = pool) {
       // a line without a catalogue product (an Excel line the app does not know, a product deleted later) keeps its own brand and litres
       const ownSize = Number(l.size_l);
       l.brand = p ? p.brand ?? null : l.brand ? String(l.brand).trim().slice(0, 80) : null;
-      l.size_l = p ? (Number(p.size_l) || Number(String(p.unit ?? "").replace(",", ".").match(/[\d.]+/)?.[0]) || null) : Number.isFinite(ownSize) && ownSize > 0 && ownSize <= 1000 ? ownSize : null;
+      l.size_l = p ? productLiters(p) || null : Number.isFinite(ownSize) && ownSize > 0 && ownSize <= 1000 ? ownSize : null;
     }
     const before = id ? await invoiceFacts(client, id) : null;
     // the prices the invoice had: the price check after the save looks only at a line whose price is new (purchasePriceAlerts.js)

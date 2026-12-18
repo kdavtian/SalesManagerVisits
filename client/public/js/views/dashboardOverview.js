@@ -3,6 +3,7 @@ import { escapeHtml, formatAmd, labelColon, formatDateDMY } from "../util.js";
 import { periodLabel, periodKey, periodAria, tapPeriod, periodDates } from "../periodButtons.js";
 import { t } from "../i18n.js";
 import { canonicalSpelling, nameKey } from "../shared/nameKey.js";
+import { productLiters } from "../shared/liters.js";
 
 // A dependency-free CSS bar chart, same technique as dashboard.js's
 // trendChartHtml -- this app has no charting library, so a handful of
@@ -315,13 +316,6 @@ function renderActualsOnlySalesSection(report, period, previous = false) {
   `;
 }
 
-// "1L" -> 1, "208L" -> 208; null for a unit that isn't a plain liter size
-// (filters, non-oil items) -- same pattern as orderCreate.js's sizeLiters,
-// not imported since that helper isn't exported.
-function sizeLiters(unit) {
-  const m = /^([\d.]+)\s*L$/i.exec((unit || "").trim());
-  return m ? parseFloat(m[1]) : null;
-}
 
 function formatLiters(value) {
   const n = Number(value) || 0;
@@ -349,8 +343,7 @@ function renderInventorySection(products) {
   const byBrand = new Map();
   for (const p of products) {
     const qty = Number(p.stock_qty) || 0;
-    const liters = sizeLiters(p.unit);
-    const lineLiters = liters !== null ? qty * liters : 0;
+    const lineLiters = qty * productLiters(p); // the one litre rule (size field, else unit text; 0 for a filter)
     const lineAmd = qty * (Number(p.unit_price_amd) || 0);
     totalLiters += lineLiters;
     totalAmd += lineAmd;

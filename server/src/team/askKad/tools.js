@@ -12,8 +12,8 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_DAYS = 366 * 5;
 const MAX_ROWS = 50;
 
-const SIZE = (col) =>
-  `(CASE WHEN regexp_replace(trim(${col}), '[Ll]$', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN regexp_replace(trim(${col}), '[Ll]$', '')::numeric ELSE 0 END)`;
+// an ERP line's litres: the one rule of migration 255 (line_liters; costModel.js lineLiters)
+const SIZE = (col) => `line_liters(${col})`;
 
 const day = (s) => new Date(`${s}T00:00:00Z`);
 const addDays = (s, n) => new Date(day(s).getTime() + n * 86400000).toISOString().slice(0, 10);

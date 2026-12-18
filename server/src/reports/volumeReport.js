@@ -111,9 +111,6 @@ export function resolveWindows(query, today = yerevanToday()) {
 // --- filters ---------------------------------------------------------------------------------------------------
 const list = (v) => String(v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
 
-const SIZE_SQL = (col) =>
-  `(CASE WHEN regexp_replace(trim(${col}), '[Ll]$', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN regexp_replace(trim(${col}), '[Ll]$', '')::numeric ELSE 0 END)`;
-
 // Builds the WHERE for the filtered temp table from the query string. Returns { where, params }.
 export function buildFilters(query) {
   const conds = [];
@@ -214,13 +211,13 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
        WITH src AS (
          SELECT 'erp'::text AS src, eol.order_date AS d, 'e:' || eol.erp_customer_id || ':' || eol.order_id AS order_key,
                 eol.erp_customer_id, c1.id AS cid,
-                eol.brand, eol.product_name, eol.product_id, eol.size_l, eol.qty, eol.sales_rep AS line_channel
+                eol.brand, eol.product_name, eol.product_id, eol.size_l, NULL::numeric AS own_liters, eol.qty, eol.sales_rep AS line_channel
            FROM erp_order_lines eol
            LEFT JOIN customers c1 ON c1.erp_customer_id = eol.erp_customer_id
           WHERE eol.order_date BETWEEN $1 AND $2 AND eol.erp_customer_id <> '10000'
          UNION ALL
          SELECT 'app', (o.created_at AT TIME ZONE 'Asia/Yerevan')::date, 'a:' || o.id, c0.erp_customer_id, c0.id,
-                oi.brand, oi.product_name, p0.erp_product_id, p0.unit, oi.quantity, NULL
+                oi.brand, oi.product_name, p0.erp_product_id, p0.unit, product_liters(p0.size_l, p0.unit), oi.quantity, NULL
            FROM order_items oi
            JOIN orders o ON o.id = oi.order_id
            JOIN customers c0 ON c0.id = o.customer_id
@@ -232,7 +229,9 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
        ), j AS (
          SELECT s.*, c.id AS c_id, c.name AS c_name, c.sales_channel, c.region, c.subregion, c.customer_tier,
                 ecd.customer_name AS ecd_name, ecd.assigned_sales_rep, p.family,
-                COALESCE(NULLIF(${SIZE_SQL("s.size_l")}, 0), ${SIZE_SQL("p.unit")}) AS size_n
+                -- litres by the one rule of migration 255 (plan step B4): the product's own litres (size field, else unit text), else the
+                -- line's own size text (an ERP line whose product the app does not know)
+                COALESCE(NULLIF(product_liters(p.size_l, p.unit), 0), NULLIF(s.own_liters, 0), line_liters(s.size_l)) AS size_n
            FROM src s
            LEFT JOIN customers c ON c.id = s.cid
            LEFT JOIN erp_customer_data ecd ON ecd.erp_customer_id = s.erp_customer_id

@@ -597,15 +597,11 @@ ordersRouter.get("/", async (req, res) => {
   params.push(pageSize + 1, offsetNum);
   const { rows } = await pool.query(
     `SELECT o.*, u.name AS user_name, c.name AS customer_name, c.sales_channel, c.erp_customer_id,
-       -- Total liters across this order's lines -- only lines linked to a
-       -- real catalog product count (product_id set), since a free-text
-       -- line has no unit to go by. Every current product's unit is a
-       -- plain "<number>L" string (e.g. "4L", "0.5L", "205L"), so stripping
-       -- the trailing L and casting is enough; a future non-liter unit
-       -- (e.g. "PCS") would need excluding here explicitly.
-       (SELECT COALESCE(SUM(oi.quantity * NULLIF(regexp_replace(p.unit, 'L$', ''), '')::numeric), 0)
+       -- Total liters across this order's lines: the product's litres by the one rule of migration 255 (product_liters: its size field,
+       -- else its unit text; 0 for a filter or merch). A free-text line has no product and counts 0.
+       (SELECT COALESCE(SUM(oi.quantity * product_liters(p.size_l, p.unit)), 0)
         FROM order_items oi JOIN products p ON p.id = oi.product_id
-        WHERE oi.order_id = o.id AND p.unit ~ '^[0-9.]+L$') AS total_liters,
+        WHERE oi.order_id = o.id) AS total_liters,
        (SELECT COUNT(*)::int FROM order_documents d WHERE d.order_id = o.id) AS document_count,
        ${VAGHINAK_CHECKED_SQL} AS vaghinak_checked,
        ${matchedProducts}

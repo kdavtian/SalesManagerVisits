@@ -7,7 +7,7 @@
 // and the customer sees progress (levels, streak, savings) that rewards ordering through the app.
 // All numbers live in app_settings.app_orders (App configuration); this file holds the pure rules and the SQL helpers.
 import { pool } from "../db/pool.js";
-import { parseLiters } from "../../../client/public/js/productSort.js";
+import { productLiters } from "../../../client/public/js/costModel.js";
 import { OFFICE_PHONE } from "../products/pricelistPdf.js";
 import { normalizePhoneForStorage } from "../shared/phoneFormat.js";
 import { tierListPrice } from "../products/tierPricing.js";
@@ -347,12 +347,26 @@ export async function appProgress(customerId, settings, now = new Date(), db = p
 }
 
 // ---- order limits ---------------------------------------------------------------------------------------------------------
-/** The most pieces of one product an app order may hold (by its pack size in litres), or null when limits are switched off. */
-export function maxQtyFor(unit, settings) {
+/** The most pieces of one product an app order may hold (by its pack size in litres), or null when limits are switched off. `product`:
+ * { size_l, unit } (its litres by the one rule, costModel.js productLiters), or a unit text alone (older callers). */
+export function maxQtyFor(product, settings) {
   if (!settings.limits_enabled) return null;
-  const liters = parseLiters(unit);
-  const own = liters == null ? undefined : settings.limits[String(liters)];
+  const liters = (product && typeof product === "object" ? productLiters(product) : productLiters({ unit: product })) || null;
+  const own = liters == null ? undefined : settings.limits[limitSizeKey(liters, settings.limits)];
   return Number.isInteger(own) ? own : settings.limit_default;
+}
+// The pack size in the limits table a product's litres belong to: the same size, else the nearest one within 10 % (a US quart, 0.946 L,
+// is the 1 L pack; before plan step B4 the unit text "1L" was read and the size field ignored), else none.
+const SIZE_TOLERANCE = 0.1;
+function limitSizeKey(liters, limits) {
+  if (limits?.[String(liters)] !== undefined) return String(liters);
+  let best = null;
+  for (const key of Object.keys(limits ?? {})) {
+    const size = Number(key);
+    if (!(size > 0) || Math.abs(liters - size) > size * SIZE_TOLERANCE) continue;
+    if (best === null || Math.abs(liters - size) < Math.abs(liters - Number(best))) best = key;
+  }
+  return best;
 }
 
 /** The first product whose quantity (all its lines together) is above its limit, or null. `items` = [{ product_id, quantity }]. */
@@ -364,9 +378,9 @@ export async function firstOverLimit(items, settings, db = pool) {
     if (Number.isInteger(id)) sums.set(id, (sums.get(id) ?? 0) + (Number(i.quantity) || 0));
   }
   if (!sums.size) return null;
-  const { rows } = await db.query("SELECT id, name, unit FROM products WHERE id = ANY($1)", [[...sums.keys()]]);
+  const { rows } = await db.query("SELECT id, name, unit, size_l FROM products WHERE id = ANY($1)", [[...sums.keys()]]);
   for (const p of rows) {
-    const max = maxQtyFor(p.unit, settings);
+    const max = maxQtyFor(p, settings);
     if (max !== null && sums.get(p.id) > max) return { product_id: p.id, name: p.name, max_qty: max, quantity: sums.get(p.id) };
   }
   return null;

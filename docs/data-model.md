@@ -140,10 +140,31 @@ and screen asks).** The net cost is never read from one stored column:
 | no landing cost, but an Excel `net_cost_amd` above 0 | `excel` | that flat number |
 | neither (a stored net cost of exactly 0 counts as none) | `none` | unknown: not checked, left out of the margin, reported; shown as empty (`null`), never as 0 |
 
-Litres of a product = `products.size_l` when filled in, else the unit text (`productLiters` / `litersOfUnit` in `costModel.js`). The unit
+Litres of a product = `products.size_l` when filled in, else the unit text (`productLiters` / `litersOfUnit` in `shared/liters.js`, re-exported by `costModel.js`). The unit
 text counts only a number followed by a litre marker ("4L", "0,5 l", "1 liter", "4 լ", "500 ml", "4x1L"); "12 pcs", "5 kg", "set" are
 0 litres (before 1.675.0 any leading number was read as litres). **No product needs litres** (owner, 2026-12-18): not for the net cost,
 not for the landing cost, not on the product card (the field is hidden for Merch, optional for Grease and Other).
+
+**One litre rule in SQL too** (migration 255, plan step B4, 1.677.0). `unit_liters(text)`, `product_liters(size_l, unit)` and
+`line_liters(size_text)` are the database twins of `litersOfUnit`, `productLiters` and `lineLiters` (`shared/liters.js`), kept equal by
+`test/integration/productLitersSql.test.js` on the table in `test/litreCases.js`. `line_liters` reads an ERP order line's own size text
+(`erp_order_lines.size_l`, the Excel's "Size, L" column): a plain number there is litres ("4", "0,5"), anything else goes through the unit
+rule. Readers: the sales report, the KPI feed, Ask KAD, Vaghinak (funnel, next steps), the customer card's Excel orders, Excel-only
+orders, Operations price realization (all `line_liters` on the line), the app orders list and the reps' progress
+(`product_liters(p.size_l, p.unit)`), the litres report and the pivot (the product's litres first, else the line's), the pivot's stock
+litres. Litre totals that moved with 1.677.0: a line "4 L" / "0,5L" was 0 L in the sales report, KPI, Ask KAD and Vaghinak; a line
+"0,5L" was 5 L per piece, "4x1L" 41 L and "12 pcs" 12 L in the customer card, Excel-only orders and price realization; an app order
+counted only units written exactly "4L" (not "4 L", not `size_l`); the litres report and the pivot now take the product's `size_l`
+before the line's text. Not changed on purpose: the litres a month per brand sent by the CEO bot (`perf_actuals_brand_monthly`,
+computed outside this app), the market reports' volume (`volumeActuals.js` `sizeOf` also reads kg for greases), the landing calculation
+(it needs the Excel `size_l` field itself), and the sort order of sizes (`productSort.js` `parseLiters`, a label order).
+
+**Margin and markup** (`marginOf` / `markupOf` in `costModel.js`): margin = (price − cost) / price, markup = (price − cost) / cost; every
+label says which cost (landing or net). The shops' retail − wholesale in the market reports is a markup (% of the wholesale price).
+**Input limits** (`INPUT_LIMITS`, `checkNumberInput`): price and landing above 0; purchase price per box above 0, up to 1,000,000 USD;
+pieces per box a whole number 1-10,000; box weight above 0, up to 10,000 kg; litres above 0, up to 1,000; a target margin 0 to below
+100 %; the company rates within `COST_MODEL_FIELDS`, an overhead item 0..`COST_ITEM_MAX`. The calculator, the Cost card, the product
+form and the server's product create / edit check the same numbers.
 
 What changed with 1.675.0, stated plainly:
 - Before, a product was checked only when `net_cost_amd` was filled in, so a new product, one missing from the workbook's cost sheet or

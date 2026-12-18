@@ -24,7 +24,7 @@ export async function priceRealization(db = pool, days = 90) {
   const { rows } = await db.query(
     `SELECT COALESCE(NULLIF(l.sales_rep, ''), '-') AS channel, count(*)::int AS lines,
             sum(l.revenue_amd)::float8 AS revenue,
-            sum(l.qty * NULLIF(regexp_replace(COALESCE(l.size_l, ''), '[^0-9.]', '', 'g'), '')::numeric)::float8 AS liters,
+            sum(l.qty * line_liters(l.size_l))::float8 AS liters, -- migration 255: one litre rule
             sum(l.qty * p.silver_price_amd) FILTER (WHERE p.silver_price_amd > 0)::float8 AS silver_value,
             sum(l.revenue_amd) FILTER (WHERE p.silver_price_amd > 0)::float8 AS revenue_vs_silver,
             sum(l.qty * p.landing_cost_amd) FILTER (WHERE p.landing_cost_amd > 0)::float8 AS cost,

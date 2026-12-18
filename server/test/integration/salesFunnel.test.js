@@ -111,6 +111,28 @@ test("the numbers have their own ranges; a rule change is not logged as customer
   }
 });
 
+test("a new litre rule (plan step B4) re-records the stages without logging moves; the next real change is logged again", async () => {
+  const c = await customer("bronze", { erp: "lr", expected: 100000 }); // 1 group -> stage 2; 2 groups -> stage 3 (share far below)
+  await line("lr", 1, 1, "4L");
+  await recordFunnelMoves();
+  const stage0 = (await pool.query("SELECT stage, since FROM customer_funnel_stage WHERE customer_id = $1", [c.id])).rows[0];
+  // as stored by the app before B4: the same numbers, no litre rule version
+  await pool.query("UPDATE customer_funnel_meta SET rules = rules - 'litre_rule' WHERE id = 1");
+  await line("lr", 2, 1, "1 L"); // a second product group: the stage changes (here because of a new line; after a deploy, because "1 L" now counts)
+  const before = (await pool.query("SELECT COUNT(*)::int AS n FROM customer_funnel_moves WHERE customer_id = $1", [c.id])).rows[0].n;
+  const run = await recordFunnelMoves();
+  assert.equal(run.moves, 0, "the first run after the rule changed logs no moves");
+  const stage1 = (await pool.query("SELECT stage, since FROM customer_funnel_stage WHERE customer_id = $1", [c.id])).rows[0];
+  assert.notEqual(stage1.stage, stage0.stage, "the stage is re-recorded");
+  assert.equal(stage1.since.getTime(), stage0.since.getTime(), "since when is kept");
+  assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM customer_funnel_moves WHERE customer_id = $1", [c.id])).rows[0].n, before);
+  assert.equal((await pool.query("SELECT rules->>'litre_rule' AS v FROM customer_funnel_meta WHERE id = 1")).rows[0].v.length > 0, true);
+  // the next run with the same rule logs a real change again
+  await pool.query("UPDATE customers SET customer_tier = 'potential', erp_customer_id = NULL WHERE id = $1", [c.id]);
+  await recordFunnelMoves();
+  assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM customer_funnel_moves WHERE customer_id = $1", [c.id])).rows[0].n, before + 1);
+});
+
 test("Monday picks: shadow stores the steps without tasks; once a week; live also gives tasks; management only", async () => {
   const { runWeeklyPicks } = await import("../../src/team/vaghinak/nextSteps.js");
   const hi = await customer("potential", { level: 4 });

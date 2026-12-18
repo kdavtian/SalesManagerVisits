@@ -85,7 +85,14 @@ transaction (`LINKED_BOOKS` in `excelSwitches.js`). While they are off, debt and
       on read by the same landing maths (`server/src/products/productCost.js`, `GET /api/products/:id/cost`, preview
       `POST .../cost/preview`), saved through the product edit (one writer, Excel lock), history in `product_cost_log` (migration 254,
       written by `applyLandingCosts`). Read: `seesProductCosts`; edit: `canManageProducts` (as the product edit). C3 reuses the card.
-- [ ] **B4** Litres from `products.size_l` everywhere; honest labels (markup and margin), input limits, text fixes.
+- [x] **B4** Litres from `products.size_l` everywhere; honest labels (markup and margin), input limits, text fixes. Done 1.677.0: one
+      litre rule (`shared/liters.js` `productLiters` / `lineLiters` / `litersOfUnit`, re-exported by `costModel.js`) and its SQL twin (migration 255: `product_liters`,
+      `line_liters`, `unit_liters`, parity-tested), read by every litre total (sales, KPI, customer card, operations, app orders, volume
+      report, pivot, warehouse, purchases, order blank); margin vs markup named with their cost (`marginOf` / `markupOf`); the calculator,
+      Cost card, product form and product edit share `INPUT_LIMITS` (inline error per field, "—" in the results).
+- [ ] **B4 follow-up** ERP lines linked to a product use the product's size everywhere (today only the volume report and the pivot do;
+      the other line readers take the line's own size text). Also move the readers left on their own rule to `shared/liters.js`:
+      `volumeActuals.js` `sizeOf` (accepts kg for greases), `pricelistPdf.js` `parseLiters`, the warehouse filters' `parseLiters`.
 - [ ] **B5** Overhead items recalculated monthly from the cash ledger; admin can freeze them.
 - [ ] **B6** "Propose this price" from the calculator -> CEO approval -> price list.
 
@@ -164,3 +171,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-17 B1 company cost model on the server, PR #789, 1.674.0
 - 2026-12-18 B2 discount and price checks cover products without an Excel net cost, PR #790, 1.675.0
 - 2026-12-18 B3 product Cost card with breakdown, source, edit and history, PR #791, 1.676.0
+- 2026-12-18 B4 litres from size_l everywhere, honest margin/markup labels, input limits, PR #792, 1.677.0

@@ -239,24 +239,62 @@ export function priceForNetMargin({ landing, liters }, targetPct, rates = COST_R
   return null;
 }
 
-// "4L" / "0,5 l" / "208 L" / "1 liter" / "4 լ" / "500 ml" -> 4 / 0.5 / 208 / 1 / 4 / 0.5. Only a number FOLLOWED BY a litre marker counts
-// (L, l, ltr, litre(s), liter(s), Armenian լ / լիտր, Russian л; ml / մլ / мл are thousandths): "12 pcs", "5 kg", "set", "1 lb" say
-// nothing about litres -> 0 (before plan step B2 any leading number was read as litres, so "12 pcs" was a 12-litre pack).
-// A count in front multiplies: "4x1L" / "12 × 0,5 L" -> 4 / 6.
-const LITER_UNIT = /(?:(\d+)\s*[x×*х]\s*)?(\d+(?:[.,]\d+)?)\s*(ml|մլ|мл|lit(?:re|er)s?|ltr|l|լիտր|լ|л)(?![a-z\u0400-\u04ff\u0531-\u058f])/i;
-export function litersOfUnit(unit) {
-  const m = LITER_UNIT.exec(String(unit ?? ""));
-  if (!m) return 0;
-  const n = Number(m[2].replace(",", ".")) * (m[1] ? Number(m[1]) : 1);
-  if (!Number.isFinite(n) || !(n > 0)) return 0;
-  return /^(ml|մլ|мл)$/i.test(m[3]) ? n / 1000 : n;
+// Litres: the one rule lives in shared/liters.js (litersOfUnit, productLiters, lineLiters), re-exported here for the old importers.
+export { litersOfUnit, productLiters, lineLiters } from "./shared/liters.js";
+
+// ---- margin and markup (plan step B4: one definition, honest names) ----------------------------------------------------------------------
+// Margin % = (price - cost) / price: the share of the selling price that is left. Markup % = (price - cost) / cost: how much is put on top
+// of the cost. Both are fractions here (0.25 = 25 %); null when the base is not a positive number. Every label names the cost it is
+// measured against (landing cost or net cost).
+export function marginOf(price, cost) {
+  const p = Number(price);
+  const c = Number(cost);
+  return Number.isFinite(p) && Number.isFinite(c) && p > 0 ? (p - c) / p : null;
 }
-// The litres in one item of a product row: its own size field (products.size_l) when filled in, else what the unit text says; 0 for a
-// product without litres (a filter, merch) -- such a product needs none anywhere (owner, 2026-12-18).
-export function productLiters(product) {
-  const size = Number(product?.size_l);
-  return Number.isFinite(size) && size > 0 ? size : litersOfUnit(product?.unit);
+export function markupOf(price, cost) {
+  const p = Number(price);
+  const c = Number(cost);
+  return Number.isFinite(p) && Number.isFinite(c) && c > 0 ? (p - c) / c : null;
 }
+
+// ---- input limits (plan step B4): the calculator, the product's Cost card and the server's product edit all check these -------------------
+// min / max inclusive unless minOpen / maxOpen; int = a whole number. The USD rate and the other company rates take COST_MODEL_FIELDS
+// (the server's validateCostModelPatch bounds), an overhead item 0..COST_ITEM_MAX of its unit.
+export const INPUT_LIMITS = Object.freeze({
+  price: Object.freeze({ min: 0, max: 100000000, minOpen: true }), // a selling price, AMD per item
+  landing: Object.freeze({ min: 0, max: 100000000, minOpen: true }), // a landing cost typed in the calculator, AMD per item
+  pack_cost_usd: Object.freeze({ min: 0, max: 1000000, minOpen: true }), // purchase price, USD per box
+  items_per_pack: Object.freeze({ min: 1, max: 10000, int: true }), // pieces per box
+  pack_netto_kg: Object.freeze({ min: 0, max: 10000, minOpen: true }), // box weight, kg
+  size_l: Object.freeze({ min: 0, max: 1000, minOpen: true }), // litres in one piece (a 1,000 L IBC tank is the largest pack)
+  target_pct: Object.freeze({ min: 0, max: 100, maxOpen: true }), // a target margin, % (100 % can never be reached)
+});
+
+/** A number as people type it: "1 234,5" / "1234.5" -> 1234.5; "" -> null; anything else -> NaN. */
+export function parseDecimal(raw) {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : NaN;
+  const s = String(raw ?? "").trim().replace(/[\s\u00a0]/g, "");
+  if (!s) return null;
+  if (!/^[+-]?(\d+([.,]\d*)?|[.,]\d+)$/.test(s)) return NaN;
+  return Number(s.replace(",", "."));
+}
+
+/**
+ * One typed value against its limits: { value, error } where error is null, "number" (not a number), "range" (outside min..max) or
+ * "whole" (must be a whole number). An empty field is { value: null, error: null } unless `required`.
+ */
+export function checkNumberInput(raw, limits, { required = false } = {}) {
+  const value = parseDecimal(raw);
+  if (value === null) return { value: null, error: required ? "number" : null };
+  if (!Number.isFinite(value)) return { value: null, error: "number" };
+  const { min = -Infinity, max = Infinity, minOpen = false, maxOpen = false, int = false } = limits ?? {};
+  if (value < min || value > max || (minOpen && value === min) || (maxOpen && value === max)) return { value: null, error: "range" };
+  if (int && !Number.isInteger(value)) return { value: null, error: "whole" };
+  return { value, error: null };
+}
+/** The limits of a company cost-model number (COST_MODEL_FIELDS), or of an overhead item of a kind. */
+export const costFieldLimits = (key) => (COST_MODEL_FIELDS[key] ? { min: COST_MODEL_FIELDS[key][0], max: COST_MODEL_FIELDS[key][1] } : null);
+export const costItemLimits = (kind) => ({ min: 0, max: COST_ITEM_MAX[kind] ?? COST_ITEM_MAX.pack });
 
 // ---- The company cost model (docs/data-simplification-plan.md step B1, owner 2026-12-17) ------------------------------------------------
 // The rates above are ONE company setting, kept on the server (app_settings.cost_model, server/src/products/costModelStore.js) and read

@@ -102,7 +102,7 @@ export const SOURCES = [
     key: "sales",
     label: L("Sales (Excel order lines)", "Վաճառք (Excel-ի պատվերի տողեր)"),
     from: `FROM erp_order_lines l LEFT JOIN customers c ON c.erp_customer_id = l.erp_customer_id ${CUSTOMER_JOIN}
-           LEFT JOIN LATERAL (SELECT p.family, p.size_l FROM products p WHERE p.erp_product_id = l.product_id ORDER BY p.id LIMIT 1) pp ON true`,
+           LEFT JOIN LATERAL (SELECT p.family, p.size_l, p.unit FROM products p WHERE p.erp_product_id = l.product_id ORDER BY p.id LIMIT 1) pp ON true`,
     // brand and product line as one spelling each: "Castrol" and "CASTROL" are one row (owner, 2026-12-11)
     joins: {
       brandName: NAME_SHOWN_JOIN("lbn", "brand", "l.brand"),
@@ -120,7 +120,8 @@ export const SOURCES = [
       {
         key: "liters",
         type: "number",
-        expr: "l.qty * COALESCE(pp.size_l, NULLIF(regexp_replace(COALESCE(l.size_l, ''), '[^0-9.]', '', 'g'), '')::numeric, 0)",
+        // the one litre rule (migration 255): the product's litres, else the line's own size text
+        expr: "l.qty * COALESCE(NULLIF(product_liters(pp.size_l, pp.unit), 0), line_liters(l.size_l))",
         label: L("Liters", "Լիտր"),
       },
       { key: "revenue", type: "number", expr: "l.revenue_amd", label: L("Revenue (AMD)", "Հասույթ (դր)") },
@@ -259,7 +260,7 @@ export const SOURCES = [
       { key: "active", type: "bool", expr: "COALESCE(p.active, false)", label: L("Active", "Ակտիվ") },
       { key: "commercial", type: "bool", expr: "COALESCE(p.is_commercial, false)", label: L("Commercial", "Կոմերցիոն") },
       { key: "stock", type: "number", expr: "COALESCE(p.stock_qty, 0)", label: L("Stock (pcs)", "Պաշար (հատ)") },
-      { key: "stock_liters", type: "number", expr: "COALESCE(p.stock_qty, 0) * COALESCE(p.size_l, 0)", label: L("Stock (L)", "Պաշար (լ)") },
+      { key: "stock_liters", type: "number", expr: "COALESCE(p.stock_qty, 0) * product_liters(p.size_l, p.unit)", label: L("Stock (L)", "Պաշար (լ)") },
       { key: "bronze", type: "number", expr: "p.bronze_price_amd", label: L("Bronze price", "Բրոնզե գին"), agg: "avg" },
       { key: "silver", type: "number", expr: "p.silver_price_amd", label: L("Silver price", "Արծաթե գին"), agg: "avg" },
       { key: "gold", type: "number", expr: "p.gold_price_amd", label: L("Gold price", "Ոսկե գին"), agg: "avg" },

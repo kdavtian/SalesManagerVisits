@@ -11,7 +11,7 @@ import { api } from "./api.js";
 import { t } from "./i18n.js";
 import { state } from "./state.js";
 import { canManageProducts, seesProductCosts } from "./shared/roles.js";
-import { netCost } from "./costModel.js";
+import { INPUT_LIMITS, checkNumberInput, netCost } from "./costModel.js";
 import { companyRates, loadCompanyCostModel } from "./companyCostModel.js";
 import { activateDialog, bindAmdInput, compressImage, escapeHtml, formatAmd, groupDigits, parseAmd, showToast, storedNetCost } from "./util.js";
 import { CATEGORY_LABEL_KEY } from "./productBrowse.js";
@@ -341,21 +341,26 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     const bronze = parseAmd(field("bronze").value);
     const items = decimal(field("items_per_pack").value);
     const kg = decimal(field("pack_netto_kg").value);
-    const usd = costs ? decimal(field("pack_cost_usd").value) : null;
+    const usdTyped = costs ? decimal(field("pack_cost_usd").value) : null;
+    const usd = usdTyped === 0 ? null : usdTyped; // a purchase price of 0 clears it (as before plan step B4)
     errorEl.hidden = true;
+    // the limits are checked only on what the person changed: an old or Excel-locked value outside them never blocks saving the rest
+    const stored = (key) => (p[key] === null || p[key] === undefined || p[key] === "" ? null : Number(p[key]));
+    const outOfLimits = (v, key) => v !== null && !(editing && v === stored(key)) && Boolean(checkNumberInput(v, INPUT_LIMITS[key]).error);
     const fail = (key) => {
       errorEl.textContent = t(key);
       errorEl.hidden = false;
     };
     // a size is needed for what is sold by the liter; merch (a stand, a cap), grease and "Other" (a filter) need none
-    if ((sizeVal === null && !sizeOptional()) || (sizeVal !== null && !(sizeVal > 0))) return fail("pa_size_invalid");
+    // (the limits are the server's too: costModel.js INPUT_LIMITS, plan step B4)
+    if ((sizeVal === null && !sizeOptional()) || outOfLimits(sizeVal, "size_l")) return fail("pa_size_invalid");
     if (!(bronze > 0) && cat !== "Merch") return fail("pa_price_invalid");
     // a name typed as "+ New" that is already known (another case or spacing) is the known one
     const known = (list, v) => list.find((x) => nameKey(x) === nameKey(v)) ?? String(v).replace(/\s+/g, " ").trim();
     const brandVal = known(brands, field("brand").value);
     if (!brandVal) return fail("pa_brand_missing");
     const lineVal = field("family").value.trim() ? known(linesOf(brandVal), field("family").value) : "";
-    if ((items !== null && !(items > 0 && Number.isInteger(items))) || (kg !== null && !(kg > 0)) || (usd !== null && !(usd >= 0))) return fail("pa_number_invalid");
+    if (outOfLimits(items, "items_per_pack") || outOfLimits(kg, "pack_netto_kg") || outOfLimits(usd, "pack_cost_usd")) return fail("pa_number_invalid");
     const payload = {
       brand: brandVal,
       name: field("name").value.replace(/\s+/g, " ").trim(),

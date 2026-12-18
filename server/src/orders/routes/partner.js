@@ -173,7 +173,7 @@ partnerRouter.get("/catalog", async (req, res) => {
       price: prices.get(p.id)?.price ?? 0,
       // a promo price: what the customer would otherwise pay (KAD OS may strike it through); absent otherwise
       ...(prices.get(p.id)?.promoId ? { regular_price: prices.get(p.id).regular, promo: true } : {}),
-      max_qty: maxQtyFor(p.unit, settings), // the most pieces of this product in one order (null = no limit)
+      max_qty: maxQtyFor(p, settings), // the most pieces of this product in one order (null = no limit)
     })),
   });
 });

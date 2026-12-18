@@ -14,8 +14,8 @@ import { yerevanToday } from "../../utils/yerevanDate.js";
 export const KPI_PERIODS = ["week", "month"];
 export const KPI_MODES = ["complete", "to_date"];
 const TOP_DEBTORS = 10;
-const SIZE = (col) =>
-  `(CASE WHEN regexp_replace(trim(${col}), '[Ll]$', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN regexp_replace(trim(${col}), '[Ll]$', '')::numeric ELSE 0 END)`;
+// an ERP line's litres: the one rule of migration 255 (line_liters; costModel.js lineLiters)
+const SIZE = (col) => `line_liters(${col})`;
 
 const iso = (d) => d.toISOString().slice(0, 10);
 const dayOf = (s) => new Date(`${s}T00:00:00Z`);

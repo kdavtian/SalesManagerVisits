@@ -1278,7 +1278,7 @@ customersRouter.get("/:id/erp-orders", async (req, res) => {
   const { rows } = await pool.query(
     `SELECT order_id, order_date, to_char(order_date, 'YYYY-MM-DD') AS date_key, sum(revenue_amd) AS total_amd,
             COALESCE(sum(qty), 0)::float8 AS items_qty,
-            COALESCE(sum(qty * NULLIF(regexp_replace(COALESCE(size_l, ''), '[^0-9.]', '', 'g'), '')::numeric), 0)::float8 AS liters,
+            COALESCE(sum(qty * line_liters(size_l)), 0)::float8 AS liters, -- migration 255: one litre rule
             array_remove(array_agg(DISTINCT NULLIF(trim(brand), '')), NULL) AS brands
      FROM erp_order_lines
      WHERE erp_customer_id = $1 ${dateFilter}
