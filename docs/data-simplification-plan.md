@@ -80,8 +80,11 @@ transaction (`LINKED_BOOKS` in `excelSwitches.js`). While they are off, debt and
       The old `app_settings.landing_usd_rate` / `landing_cost_rates` are still written as a copy (rollback to the previous release
       keeps working) but nothing reads them: to remove in Phase E.
 - [x] **B2** Discount check covers products with no Excel net cost (uses the computed net value).
-- [ ] **B3** Product page "Cost" card: full breakdown (purchase price, freight, duties, excise, import VAT, clearance, other), source chip
-      (Purchases / Calculated / Excel / Estimated), editable inputs for the allowed roles, change history.
+- [x] **B3** Product page "Cost" card: full breakdown (purchase price, freight, duties, excise, import VAT, clearance, other), source chip
+      (Purchases / Calculated / Excel / Estimated), editable inputs for the allowed roles, change history. Done 1.676.0: breakdown computed
+      on read by the same landing maths (`server/src/products/productCost.js`, `GET /api/products/:id/cost`, preview
+      `POST .../cost/preview`), saved through the product edit (one writer, Excel lock), history in `product_cost_log` (migration 254,
+      written by `applyLandingCosts`). Read: `seesProductCosts`; edit: `canManageProducts` (as the product edit). C3 reuses the card.
 - [ ] **B4** Litres from `products.size_l` everywhere; honest labels (markup and margin), input limits, text fixes.
 - [ ] **B5** Overhead items recalculated monthly from the cash ledger; admin can freeze them.
 - [ ] **B6** "Propose this price" from the calculator -> CEO approval -> price list.
@@ -160,3 +163,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-17 A3 differences screen with "take Excel's" per record, PR #788, 1.673.0
 - 2026-12-17 B1 company cost model on the server, PR #789, 1.674.0
 - 2026-12-18 B2 discount and price checks cover products without an Excel net cost, PR #790, 1.675.0
+- 2026-12-18 B3 product Cost card with breakdown, source, edit and history, PR #791, 1.676.0

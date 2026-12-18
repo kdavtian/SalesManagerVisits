@@ -27,6 +27,7 @@ import { refreshOrderRhythm } from "../../orders/orderRhythm.js";
 import { applyCashLedger } from "../../money/cashflow.js";
 import { snapshotTierPrices, logTierPriceChanges } from "../../products/priceSyncLog.js";
 import { applyLandingCosts, applyExcelRetail } from "../../products/landingCalc.js";
+import { readCostInputs, writeCostLog } from "../../products/productCostLog.js";
 import { getTierPricesFromExcel, storeExcelTierPrices } from "../../products/tierFromExcel.js";
 import { getExcelSwitches, MAIN_SYNC_KEYS, skipWhenSwitchedOff, storeExcelProductValues, storeExcelPackValues, storeExcelCustomerTiers } from "../excelSwitches.js";
 import { syncProductsAndWholesaleCustomersToPlatform } from "../platformSync.js";
@@ -514,6 +515,9 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
       // switch product_pack off: the app's pack data stays (the landing cost below is still calculated, from the app's own values);
       // only the products this run created take Excel's
       const packFor = sw.product_pack ? prodErpIds : createdIds;
+      // the cost inputs before Excel's, for the product's cost history (plan step B3). The history is never a reason for the sync to
+      // fail: its read and its write are optional steps (a savepoint each), so an error there is a warning and the sync goes on.
+      const packBefore = packSent && packFor.length ? await optionalSyncStep(client, "read product cost history inputs", () => readCostInputs(client, { erpIds: packFor }), syncWarnings) : null;
       if (packSent && packFor.length) {
         await client.query(
           `UPDATE products SET pack_cost_usd = t.pack_cost_usd, items_per_pack = t.items_per_pack, pack_netto_kg = t.pack_netto_kg, size_l = t.size_l
@@ -530,7 +534,8 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
           [prodErpIds, prodRetail]
         );
       }
-      await applyLandingCosts(client, prodErpIds);
+      const landed = await applyLandingCosts(client, prodErpIds, { source: "excel_sync", inputsBefore: packBefore, history: false, newErpIds: createdIds });
+      if (landed.log.length) await optionalSyncStep(client, "write product cost history", () => writeCostLog(client, landed.log, { source: "excel_sync" }), syncWarnings);
       if (sw.product_retail) excelRetailChanged = await applyExcelRetail(client, prodErpIds);
       // Tier prices and net cost come straight from the workbook (the trusted
       // source), so they refresh on every sync even for a product an admin

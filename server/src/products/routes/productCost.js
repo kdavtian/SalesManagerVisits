@@ -1,0 +1,40 @@
+// The product page's "Cost" card (docs/data-simplification-plan.md step B3). Rules and history: ../productCost.js, ../productCostLog.js.
+// Read by the roles that see product costs (roles.js seesProductCosts), exactly like the cost fields of GET /api/products/:id; the live
+// preview of an edit by the people who may edit the product (canManageProducts, the gate of PATCH /api/products/:id, which does the save:
+// one writer, the "from Excel" lock and the landing recalculation stay there). Mounted on /api/products before productsRouter.
+import { Router } from "express";
+import { requireAuth } from "../../middleware/auth.js";
+import { canManageProducts, seesProductCosts } from "../../shared/roles.js";
+import { CostInputError, previewProductCost, productCostBreakdown } from "../productCost.js";
+
+export const productCostRouter = Router();
+// (the login is checked per route, not router.use: this router sits in front of every /api/products request and must not add a session
+// lookup to the catalog's own requests)
+
+const isId = (v) => /^\d{1,9}$/.test(String(v));
+/** Who may change a product's cost inputs from the card: the product's editors who see its costs. */
+export const editsProductCost = (role) => canManageProducts(role) && seesProductCosts(role);
+const requireCostReader = (req, res, next) => (seesProductCosts(req.user.role) ? next() : res.status(403).json({ error: "Not allowed" }));
+const requireCostEditor = (req, res, next) => (editsProductCost(req.user.role) ? next() : res.status(403).json({ error: "Not allowed" }));
+
+// { source, landing_amd, breakdown, comparison, stale, net, inputs, excel_locked, history (newest 50), can_edit, ... }
+productCostRouter.get("/:id/cost", requireAuth, requireCostReader, async (req, res, next) => {
+  if (!isId(req.params.id)) return next();
+  const card = await productCostBreakdown(Number(req.params.id));
+  // an inactive product is for the product managers only, as on the product page itself
+  if (!card || (!card.active && !canManageProducts(req.user.role))) return res.status(404).json({ error: "Product not found" });
+  res.json({ ...card, can_edit: editsProductCost(req.user.role) });
+});
+
+// { pack_cost_usd?, items_per_pack?, pack_netto_kg?, size_l? } (null = empty) -> the card as it would be after saving them. Saves nothing.
+productCostRouter.post("/:id/cost/preview", requireAuth, requireCostEditor, async (req, res, next) => {
+  if (!isId(req.params.id)) return next();
+  try {
+    const card = await previewProductCost(Number(req.params.id), req.body ?? {});
+    if (!card) return res.status(404).json({ error: "Product not found" });
+    res.json(card);
+  } catch (err) {
+    if (err instanceof CostInputError) return res.status(400).json({ error: err.message });
+    throw err;
+  }
+});

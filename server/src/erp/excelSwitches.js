@@ -10,6 +10,7 @@
 import { pool } from "../db/pool.js";
 import { switchTierPricesIn, tierPriceDifferences } from "../products/tierFromExcel.js";
 import { applyLandingCosts, applyExcelRetailTo, retailDifferences, setLandingSetting } from "../products/landingCalc.js";
+import { readCostInputs } from "../products/productCostLog.js";
 import { notifyTelegram, escapeHtml } from "../shared/telegram.js";
 import { getSyncPause } from "./erpSyncPause.js";
 
@@ -195,6 +196,8 @@ export async function applyExcelValues(client, key, { userId = null, ids = null,
   if (PRODUCT_RULES[key]) {
     // only as a whole: the stock is never taken for single records (see below)
     if (key === "product_stock" && ids) throw new Error("the stock follows Excel only as a whole");
+    // the pack data before Excel's, for the product's cost history (plan step B3; written by applyLandingCosts below, one insert)
+    const packBefore = key === "product_pack" ? await readCostInputs(client, { productIds: ids }) : null;
     const { rows } = await client.query(
       `UPDATE products SET ${PRODUCT_RULES[key].set} WHERE (${PRODUCT_RULES[key].where}) AND ($1::int[] IS NULL OR id = ANY($1)) RETURNING id, erp_product_id`,
       [ids]
@@ -212,7 +215,9 @@ export async function applyExcelValues(client, key, { userId = null, ids = null,
       );
     }
     // the pack data decides the landing cost (landingCalc.js): recalculated for the products that changed, as the sync does
-    if (key === "product_pack" && rows.length) await applyLandingCosts(client, rows.map((r) => r.erp_product_id));
+    if (key === "product_pack" && rows.length) {
+      await applyLandingCosts(client, rows.map((r) => r.erp_product_id), { source: ids ? "take_excel" : "excel_sync", userId, inputsBefore: packBefore });
+    }
     return rows.map((r) => r.id);
   }
   if (key === "customer_tier") {

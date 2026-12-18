@@ -8,7 +8,7 @@ import { t } from "../i18n.js";
 import { state, canManageProducts, seesProductCosts } from "../state.js";
 import { canAddProducts, seesTierPrices } from "../shared/roles.js";
 import { icons } from "../icons.js";
-import { openCostCalculator } from "../costCalculator.js";
+import { productCostSection } from "./product/costCard.js";
 import { parseLiters, normalizeUnitLabel } from "../productSort.js";
 import { productMarketSection } from "./market/productCard.js";
 import { openAddProductSheet, openEditProductSheet, volumeText } from "../productAddSheet.js";
@@ -75,6 +75,21 @@ export async function renderProductDetail(root, navigate, productId) {
 
   const manage = canManageProducts();
   const costs = seesProductCosts();
+  // the Cost card (plan step B3): requested beside the product, painted into its own slot when it lands; its own module draws and wires it
+  let cost = costs ? productCostSection(product) : null;
+  // after a save on the Cost card: the product is read again (prices, net cost) and the page drawn again, with a fresh Cost card
+  async function reloadProduct() {
+    product = await api.getProduct(productId);
+    cost = productCostSection(product);
+    render();
+    cost.load(paintCost);
+  }
+  function paintCost() {
+    const slot = container.querySelector("#pd-cost");
+    if (!slot || !cost) return;
+    slot.outerHTML = cost.html();
+    cost.wire(container, { onSaved: reloadProduct });
+  }
   let activeImageId = product.images[0]?.id ?? null;
   let stockOn = readPref(STOCK_ON_KEY, "1") === "1";
   let stockUnit = readPref(STOCK_UNIT_KEY, "pcs") === "l" ? "l" : "pcs";
@@ -87,10 +102,6 @@ export async function renderProductDetail(root, navigate, productId) {
     const specs = Array.isArray(p.specs) ? p.specs : [];
     const approvals = Array.isArray(p.approvals) ? p.approvals : [];
     const hasSpecial = p.effective_special_amd != null;
-    const margin =
-      costs && Number(p.net_cost_amd) > 0 && Number(p.silver_price_amd) > 0
-        ? Math.round(((Number(p.silver_price_amd) - Number(p.net_cost_amd)) / Number(p.silver_price_amd)) * 1000) / 10
-        : null;
 
     container.innerHTML = `
       <div class="detail-header">
@@ -159,21 +170,7 @@ export async function renderProductDetail(root, navigate, productId) {
 
       <div id="pd-market">${market.html()}</div>
 
-      ${
-        costs
-          ? `<div class="card pd-card">
-              <h3 class="pd-card-title">${t("product_costs")}</h3>
-              ${p.supplier_name ? `<div class="pd-row"><span class="muted">${t("pa_supplier")}</span><span class="pd-amount">${escapeHtml(p.supplier_name)}</span></div>` : ""}
-              ${p.items_per_pack ? `<div class="pd-row"><span class="muted">${t("pa_items_per_pack")}</span><span class="pd-amount">${Number(p.items_per_pack)}</span></div>` : ""}
-              ${p.pack_netto_kg ? `<div class="pd-row"><span class="muted">${t("pa_pack_kg")}</span><span class="pd-amount">${Number(p.pack_netto_kg)}</span></div>` : ""}
-              ${p.pack_cost_usd ? `<div class="pd-row"><span class="muted">${t("pa_pack_cost_usd")}</span><span class="pd-amount">$${Number(p.pack_cost_usd).toFixed(2)}</span></div>` : ""}
-              ${priceRow(t("landing_cost"), p.landing_cost_amd)}
-              ${priceRow(t("net_cost"), p.net_cost_amd)}
-              ${margin != null ? `<div class="pd-row"><span class="muted">${t("col_silver")} / ${t("net_cost")}</span><span class="pd-amount">${margin}%</span></div>` : ""}
-              <button type="button" class="btn pd-calc-btn" id="pd-calc-btn">${icons.calculator} ${t("cc_open")}</button>
-            </div>`
-          : ""
-      }
+      ${costs ? cost.html() : ""}
 
       ${
         p.description || approvals.length || specs.length
@@ -218,7 +215,7 @@ export async function renderProductDetail(root, navigate, productId) {
       render();
       container.querySelector("#pd-stock-line")?.focus();
     });
-    container.querySelector("#pd-calc-btn")?.addEventListener("click", () => openCostCalculator({ product: p }));
+    cost?.wire(container, { onSaved: reloadProduct });
     // another size of this product (owner 2026-12-11: "Edge 0w30 4L ... same product, different SKU"): a new product with its brand, name,
     // line and supplier; the new size's page opens after saving
     container.querySelector("#pd-new-size")?.addEventListener("click", () =>
@@ -228,7 +225,9 @@ export async function renderProductDetail(root, navigate, productId) {
       container.querySelector("#edit-details-btn")?.addEventListener("click", openEditSheet);
       container.querySelector("#edit-card-btn")?.addEventListener("click", () =>
         openEditProductSheet(p.id, {
+          // the Cost card is read again too: the purchase figures may have changed
           onSaved: async () => {
+            if (costs) return reloadProduct();
             product = await api.getProduct(productId);
             render();
           },
@@ -442,6 +441,7 @@ export async function renderProductDetail(root, navigate, productId) {
   }
 
   render();
+  cost?.load(paintCost);
   // only the Market slot is painted when its data lands: the rest of the card (photos, focus, scroll) stays as it is
   market.load(() => {
     const slot = container.querySelector("#pd-market");

@@ -6,6 +6,7 @@
 import { pool } from "../db/pool.js";
 import { COST_MODEL_FIELDS, COST_RATES_DEFAULT, LANDING_RATE_KEYS, landingCost } from "../../../client/public/js/costModel.js";
 import { getCostModel, setCostModel } from "./costModelStore.js";
+import { costInputChanges, writeCostLog } from "./productCostLog.js";
 
 // A calculated value more than this far from the workbook's is not trusted (wrong pack data in Excel is far likelier than a real
 // 20 % difference: the model reproduces the workbook within about 3 % at the same rate); the workbook's value stays and Data quality lists it.
@@ -58,35 +59,52 @@ export async function setLandingRates(input, { userId = null } = {}) {
 
 const positive = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
 
-// Landing cost in AMD per item for one products row from its exact pack figures (purchase price, items per pack, pack weight), or null
-// when one of them is missing. Litres are NOT needed (owner, 2026-12-18: a filter, merch and other items without litres need no litres
-// field): without them the per-litre clearance adds nothing, everything else is computed as for any product.
-export function calculatedLandingAmd(row, rate, rates = null) {
+// The pack a products row is calculated with (costModel.js landingCost takes it): the EXACT pack figures (purchase price, items per pack,
+// pack weight), or null when one of them is missing. Litres are NOT needed (owner, 2026-12-18: a filter, merch and other items without
+// litres need no litres field): without them the per-litre clearance adds nothing, everything else is computed as for any product.
+// The Cost card (productCost.js) breaks down exactly this pack, so its parts always add up to the figure stored here.
+export function exactPack(row) {
   const packCostUsd = positive(row.pack_cost_usd);
   const items = positive(row.items_per_pack);
   const packKg = positive(row.pack_netto_kg);
   if (!packCostUsd || !items || !packKg) return null;
-  return landingOf(row, { packCostUsd, items, packKg }, rate, rates);
-}
-function landingOf(row, { packCostUsd, items, packKg }, rate, rates) {
-  const { amd } = landingCost({ brand: row.brand, size: positive(row.size_l) ?? 0, items, packKg, packCostUsd }, { ...COST_RATES_DEFAULT, ...(rates ?? {}), rate });
-  return Number.isFinite(amd) && amd > 0 ? Math.round(amd * 100) / 100 : null;
+  return { brand: row.brand, size: positive(row.size_l) ?? 0, items, packKg, packCostUsd };
 }
 
 // Oil weighs about 0.9 kg a litre: the weight of a pack when the product card leaves it empty (owner 2026-12-10: weight optional)
 export const KG_PER_LITER_ESTIMATE = 0.9;
 
-// The landing cost of a product whose card has the purchase price but not every pack figure (a product added in the app, not in the
-// Excel): one item per pack stands in for a missing count; a missing weight is ~0.9 kg a litre, or no weight at all for a product
-// without litres (freight and excise by weight are then 0: the estimate is the price with customs, ecology and import VAT).
-// null only without a purchase price: never "no landing cost" because the litres are missing.
-export function estimatedLandingAmd(row, rate, rates = null) {
+// The pack of a product whose card has the purchase price but not every pack figure (a product added in the app, not in the Excel): one
+// item per pack stands in for a missing count; a missing weight is ~0.9 kg a litre, or no weight at all for a product without litres
+// (freight and excise by weight are then 0: the estimate is the price with customs, ecology and import VAT). null only without a purchase
+// price: never "no landing cost" because the litres are missing.
+export function estimatePack(row) {
   const packCostUsd = positive(row.pack_cost_usd);
   if (!packCostUsd) return null;
   const size = positive(row.size_l);
   const items = positive(row.items_per_pack) ?? 1;
   const packKg = positive(row.pack_netto_kg) ?? (size ? Math.round(size * items * KG_PER_LITER_ESTIMATE * 1000) / 1000 : 0);
-  return landingOf(row, { packCostUsd, items, packKg }, rate, rates);
+  return { brand: row.brand, size: size ?? 0, items, packKg, packCostUsd };
+}
+
+/** The rates landingCost takes: the company's landing rates at the USD rate `rate`. */
+export const landingRatesAt = (rate, rates = null) => ({ ...COST_RATES_DEFAULT, ...(rates ?? {}), rate });
+
+/** The landing cost of a pack in AMD per item, rounded as it is stored (2 decimals), or null when it is not a positive number. */
+export function landingAmdOf(pack, rate, rates = null) {
+  if (!pack) return null;
+  const { amd } = landingCost(pack, landingRatesAt(rate, rates));
+  return Number.isFinite(amd) && amd > 0 ? Math.round(amd * 100) / 100 : null;
+}
+
+// Landing cost in AMD per item for one products row from its exact pack figures, or null when one of them is missing.
+export function calculatedLandingAmd(row, rate, rates = null) {
+  return landingAmdOf(exactPack(row), rate, rates);
+}
+
+// The landing cost of a product added in the app from its purchase price when a pack figure is missing (estimatePack).
+export function estimatedLandingAmd(row, rate, rates = null) {
+  return landingAmdOf(estimatePack(row), rate, rates);
 }
 
 /** The product card's live figures (form preview): the landing cost AMD from the purchase price, and whether it is an estimate. */
@@ -132,8 +150,19 @@ export function decideLanding(row, settings) {
 
 // Decides landing_cost_amd + landing_source for products (all, the given ERP ids, or the given product ids) and writes them.
 // A product with no workbook figure (added in the app) gets an estimate from its purchase price when a pack figure is missing
-// (landing_source 'estimated'). `db` is a pool or a transaction client. Returns { calculated, workbook }.
-export async function applyLandingCosts(db = pool, erpIds = null, { productIds = null } = {}) {
+// (landing_source 'estimated'). `db` is a pool or a transaction client. Returns { calculated, workbook, log }.
+// The product's cost history (plan step B3, productCostLog.js) is written here, in ONE insert: every landing cost the UPDATE really
+// changed (its RETURNING old/new, so two recalculations of the same change at once log it once) and, when the caller hands `inputsBefore`
+// (readCostInputs: the products' cost inputs before its own update), every cost input that changed.
+// `source` / `userId` say why and who (edit, excel_sync, cost_model, take_excel; recalc for anything else).
+// `history: false` = the rows are only returned (`log`), for a caller that writes them itself (the Excel sync, in an optional step).
+// `newErpIds` = products this call's caller has just created (the Excel sync): their first landing row has no old value, and is
+// logged once even when the creating insert already stored the final figure.
+export async function applyLandingCosts(
+  db = pool,
+  erpIds = null,
+  { productIds = null, source = "recalc", userId = null, inputsBefore = null, history = true, newErpIds = null } = {}
+) {
   const settings = await getLandingSettings(db);
   const { rows } = await db.query(
     `SELECT id, brand, pack_cost_usd, items_per_pack, pack_netto_kg, size_l, landing_workbook_amd, erp_product_id, landing_cost_amd, landing_source
@@ -143,22 +172,47 @@ export async function applyLandingCosts(db = pool, erpIds = null, { productIds =
   const ids = [];
   const amounts = [];
   const sources = [];
+  const log = [];
+  const created = new Set(newErpIds ?? []);
+  const createdRows = new Map();
   for (const row of rows) {
-    const { amount, source } = decideLanding(row, settings);
+    const decided = decideLanding(row, settings);
     ids.push(row.id);
-    amounts.push(amount);
-    sources.push(source);
+    amounts.push(decided.amount);
+    sources.push(decided.source);
+    for (const c of costInputChanges(inputsBefore?.get(row.id), row)) log.push({ product_id: row.id, field: c.field, old_value: c.old, new_value: c.new });
+    if (row.erp_product_id != null && created.has(row.erp_product_id)) createdRows.set(row.id, { row, decided });
   }
+  let changed = [];
   if (ids.length) {
-    await db.query(
+    // s = the rows as they were: what is logged is what this UPDATE changed, nothing a concurrent one already did
+    ({ rows: changed } = await db.query(
       `UPDATE products p SET landing_cost_amd = t.amount, landing_source = t.source
-         FROM unnest($1::int[], $2::numeric[], $3::text[]) AS t(id, amount, source)
-        WHERE p.id = t.id AND (p.landing_cost_amd IS DISTINCT FROM t.amount OR p.landing_source IS DISTINCT FROM t.source)`,
+         FROM unnest($1::int[], $2::numeric[], $3::text[]) AS t(id, amount, source),
+              (SELECT id, landing_cost_amd AS old FROM products) s
+        WHERE p.id = t.id AND s.id = p.id AND (p.landing_cost_amd IS DISTINCT FROM t.amount OR p.landing_source IS DISTINCT FROM t.source)
+        RETURNING p.id, s.old::float8 AS old_value, p.landing_cost_amd::float8 AS new_value, p.landing_source`,
       [ids, amounts, sources]
-    );
+    ));
   }
-  return { calculated: sources.filter((s) => s === "calculated").length, workbook: sources.filter((s) => s === "workbook").length };
+  const loggedLanding = new Set();
+  for (const r of changed) {
+    const isNew = createdRows.has(r.id);
+    if (!isNew && sameAmount(r.old_value, r.new_value)) continue; // only the source changed: no cost change to show
+    if (isNew && r.new_value === null) continue;
+    log.push({ product_id: r.id, field: "landing_cost_amd", old_value: isNew ? null : r.old_value, new_value: r.new_value, landing_source: r.landing_source });
+    loggedLanding.add(r.id);
+  }
+  // a new product whose creating insert already stored the final figure: its first landing cost is still a row of its history
+  for (const [id, { row, decided }] of createdRows) {
+    if (loggedLanding.has(id) || row.landing_cost_amd === null) continue;
+    log.push({ product_id: id, field: "landing_cost_amd", old_value: null, new_value: Number(row.landing_cost_amd), landing_source: decided.source });
+  }
+  if (history) await writeCostLog(db, log, { source, userId });
+  return { calculated: sources.filter((s) => s === "calculated").length, workbook: sources.filter((s) => s === "workbook").length, log };
 }
+
+const sameAmount = (a, b) => (a === null ? b === null : b !== null && Math.abs(a - b) < 1e-9);
 
 // Retail prices from Excel (owner, 2026-10-19: "yes, from Excel"): while retail_from_excel is on, every product whose workbook
 // Retail Price differs from the app's takes it (like bronze/silver/gold, a hand edit does not freeze it). Changes go to the price

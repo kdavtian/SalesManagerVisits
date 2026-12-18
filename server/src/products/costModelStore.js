@@ -217,7 +217,7 @@ export async function setCostModel(patch, { userId = null, source = "cost_model"
       );
       // every stored landing cost follows the new rates at once, no new workbook needed (as a new USD rate always did)
       if (changes.some((c) => c.key === "rate" || LANDING_RATE_KEYS.includes(c.key))) {
-        await applyLandingCosts(client);
+        await applyLandingCosts(client, null, { source: "cost_model", userId });
         recalculated = true;
       }
     }

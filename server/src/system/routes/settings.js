@@ -31,7 +31,7 @@ import { setCostModel } from "../../products/costModelStore.js";
 import { getLandingSettings, setLandingSetting, setLandingRates, landingRateDefaults, displayRates, applyLandingCosts, retailDifferences } from "../../products/landingCalc.js";
 import { ensureCurrentRound, ensureOnceRound } from "../../bonus/bonusChallengeRounds.js";
 import { ROLES, canPauseErpSync } from "../../shared/roles.js";
-import { pool } from "../../db/pool.js";
+import { inTransaction, pool } from "../../db/pool.js";
 import { buildAdminCounts } from "../adminCounts.js";
 import { getPlanSkipRecentVisitDays, setPlanSkipRecentVisitDays } from "../../utils/planSkipRecent.js";
 import {
@@ -319,18 +319,20 @@ settingsRouter.patch("/", requireAdmin, async (req, res) => {
   }
 
   if (req.body?.landing_calc_enabled !== undefined || req.body?.landing_usd_rate !== undefined) {
-    if (req.body.landing_calc_enabled !== undefined) {
-      if (typeof req.body.landing_calc_enabled !== "boolean") return res.status(400).json({ error: "landing_calc_enabled must be a boolean" });
-      await setLandingSetting("enabled", req.body.landing_calc_enabled);
+    if (req.body.landing_calc_enabled !== undefined && typeof req.body.landing_calc_enabled !== "boolean") {
+      return res.status(400).json({ error: "landing_calc_enabled must be a boolean" });
     }
-    if (req.body.landing_usd_rate !== undefined) {
-      const rate = Number(req.body.landing_usd_rate);
-      if (!Number.isFinite(rate) || rate < 100 || rate > 1000) return res.status(400).json({ error: "landing_usd_rate must be between 100 and 1000" });
-      // the USD rate is part of the company cost model (products/costModelStore.js): this older field writes the same store and history
-      await setCostModel({ rate }, { userId: req.user.id, source: "settings" });
-    }
-    // Every landing cost follows the new rate / switch at once, no new workbook needed.
-    await applyLandingCosts(pool);
+    const rate = req.body.landing_usd_rate !== undefined ? Number(req.body.landing_usd_rate) : null;
+    if (rate !== null && (!Number.isFinite(rate) || rate < 100 || rate > 1000)) return res.status(400).json({ error: "landing_usd_rate must be between 100 and 1000" });
+    // the USD rate is part of the company cost model (products/costModelStore.js): this older field writes the same store and history,
+    // and every landing cost follows it in that same transaction (setCostModel)
+    if (rate !== null) await setCostModel({ rate }, { userId: req.user.id, source: "settings" });
+    // Every landing cost follows the new rate / switch at once, no new workbook needed. The switch, the recalculation and the cost
+    // history are ONE change (plan step B3): all or nothing.
+    await inTransaction(async (client) => {
+      if (req.body.landing_calc_enabled !== undefined) await setLandingSetting("enabled", req.body.landing_calc_enabled, client);
+      await applyLandingCosts(client, null, { source: "cost_model", userId: req.user.id });
+    });
     const landing = await getLandingSettings();
     result.landing_calc_enabled = landing.enabled;
     result.landing_usd_rate = landing.rate;

@@ -177,6 +177,28 @@ the offline store is read again when the phone is back online). A trial in the c
 (`applyTrial` / `trialAfterEdit` in `costModel.js`), laid over the company values as they are now; a save sends only those values, with
 the version it was looking at, so it can never undo somebody else's change or reset the company to the built-in values.
 
+### Product cost card and cost history (migration 254, plan step B3, 1.676.0)
+
+`GET /api/products/:id/cost` (`server/src/products/productCost.js`, route `products/routes/productCost.js`; read by `seesProductCosts`, an
+inactive product only by `canManageProducts`): the product's landing cost as stored (`landing_amd`), where it comes from (`source`:
+`excel` = the workbook's figure, `calculated`, `estimated`, `none`; `purchases` is reserved for plan step C2), its parts per piece in AMD
+and USD (supplier price, legal and real transport, ecology, customs, excise, import VAT, clearance, other) computed on read by the SAME
+`landingCost` of `costModel.js` on the same pack `decideLanding` uses (`exactPack` / `estimatePack` in `landingCalc.js`) at the company
+cost model's rates. Every figure the card shows is whole AMD from the server (`landing_whole_amd`, each part's `amd`, the totals; the
+exact ones as `*_exact`), the parts rounded by largest remainder (`wholeParts`) so they add up to the total shown under them, and the
+client never rounds them again. For an Excel figure the calculation from the box figures is returned beside it as `comparison` (with why
+Excel's figure is used: no litres, more than 20 % apart, calculation off, or `stale` = today's rules would calculate it at the next
+recalculation). `stale: true` (+ `recalculated_amd`) when the stored figure or source is not what the rules give today. `net.net` IS
+`shownNetCost` of the row (the raw stored landing cost, one rounding: the number the lists show), with its whole-AMD parts (landing,
+commission, overhead items, VAT, profit tax) from `netCost` adding up to it, and `net_margin_pct` for every product with a net cost
+(Excel's flat one too). Nothing of it is stored.
+`POST /api/products/:id/cost/preview` (`canManageProducts` and `seesProductCosts`) returns the same for typed purchase figures without
+saving (a field from Excel keeps its stored value). The card saves through `PATCH /api/products/:id` (one writer; the "from Excel" lock).
+
+| Table | Purpose |
+|---|---|
+| `product_cost_log` | One row per changed cost input (`pack_cost_usd`, `items_per_pack`, `pack_netto_kg`, `size_l`) or landing cost (`landing_cost_amd`, with the new `landing_source`) of a product: `old_value`, `new_value`, `source` (`edit` = the product's edit or creation, `excel_sync` = the Excel sync or the `product_pack` switch turned on, `cost_model` = the company cost model or the landing settings changed, `take_excel` = taken on the differences screen, `recalc` = any other recalculation, `purchases` = reserved for C2), `changed_by`, `changed_at`. Written only by `applyLandingCosts` (`landingCalc.js`), in one insert per call; a writer that changes the cost inputs hands it their values before (`readCostInputs`). The landing rows are what its UPDATE really changed (`RETURNING` the old and new value), so two recalculations of the same change log it once. The product edit, the product creation (its first litres / pieces / weight, with or without a purchase price) and the older settings' landing switch write the change and its history in ONE transaction (`inTransaction`, `db/pool.js`): a failed history write saves nothing. The Excel sync writes the history in optional steps (a savepoint): a failure is a sync warning, never a failed sync. A product the sync creates gets one first landing row with no old value. Deleted with the product. Before 1.676.0 there is no history of cost inputs. |
+
 ### Excel sync switches (migration 251, `server/src/erp/excelSwitches.js`)
 
 `app_settings.excel_sync_switches` (JSONB; a key with `false` = off, a missing key = on) decides per kind of data whether the Excel sync
