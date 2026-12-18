@@ -16,12 +16,18 @@ import { icons } from "./icons.js";
 import { activateDialog, escapeHtml, formatDateTime, groupDigits, openInfoPopup, showToast, SALES_CHANNELS, channelDisplayLabel, salesChannelRule } from "./util.js";
 import {
   COST_MODEL_FIELDS,
+  INPUT_LIMITS,
   RATE_MARKET_HINT,
   applyTrial,
+  checkNumberInput,
   commissionPct,
+  costFieldLimits,
+  costItemLimits,
   costModelChanges,
   costModelPatch,
   landingCost,
+  marginOf,
+  markupOf,
   productLiters,
   netCost,
   normalizeCostModel,
@@ -138,10 +144,46 @@ function createCostSession() {
 const amd = (n) => (Number.isFinite(n) ? groupDigits(Math.round(n)) : "—");
 const usd = (n) => (Number.isFinite(n) ? n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—");
 const pct = (n) => (n == null || !Number.isFinite(n) ? "—" : `${(n * 100).toFixed(1)}%`);
-const readNum = (el) => {
-  const v = parseFloat(String(el.value).replace(",", "."));
-  return Number.isFinite(v) ? v : 0;
-};
+// ----- input limits (plan step B4): every number field is checked against costModel.js INPUT_LIMITS / the company model's ranges; a bad
+// value shows its reason under the field and the results show "—" instead of a number made from it --------------------------------------
+const fmtLimit = (n) => (Math.abs(n) >= 1000 ? groupDigits(n) : String(trim(n, 4)));
+/** The words for one check result (checkNumberInput), "" when the value is fine. */
+export function inputErrorText(error, limits) {
+  if (!error) return "";
+  if (error === "number") return t("cc_err_number");
+  if (error === "whole") return t("cc_err_whole");
+  const key = limits?.minOpen ? "cc_err_above" : limits?.maxOpen ? "cc_err_below" : "cc_err_range";
+  return t(key).replace("{min}", fmtLimit(limits?.min ?? 0)).replace("{max}", fmtLimit(limits?.max ?? 0));
+}
+// the error line under a field (created on first use), and aria-invalid on the field
+function showInputError(input, error, limits) {
+  const box = input.closest(".cc-set-row, .cc-item, td, .cc-add, .cc-field") ?? input.parentElement;
+  let el = box.querySelector(":scope > .cc-in-err");
+  const text = inputErrorText(error, limits);
+  if (!el && text) {
+    el = document.createElement("small");
+    el.className = "form-error cc-in-err";
+    el.setAttribute("role", "alert");
+    el.id = `${input.id || `cc-in-${Math.random().toString(36).slice(2, 8)}`}-err`;
+    box.appendChild(el);
+  }
+  if (el) {
+    el.textContent = text;
+    el.hidden = !text;
+  }
+  // the field's own validity too: app.js clears aria-invalid on every input of a VALID field, so the message must make it invalid
+  input.setCustomValidity(text);
+  if (text) input.setAttribute("aria-describedby", el.id);
+  input.toggleAttribute("aria-invalid", Boolean(text));
+  input.classList.toggle("cc-invalid", Boolean(text));
+}
+/** Check one field and show the result next to it: { value (null when empty or wrong), error }. */
+function checkInput(input, limits) {
+  if (!input) return { value: null, error: null };
+  const r = checkNumberInput(input.value, limits);
+  showInputError(input, r.error, limits);
+  return r;
+}
 const trim = (n, d = 6) => +Number(n).toFixed(d);
 const NEW_BRANDS = ["Castrol", "Royal", "Lotos", "Orlen", "Other"];
 const ITEM_UNITS = { pct: "cc_unit_pct", liter: "cc_unit_liter", pack: "cc_unit_pack" };
@@ -153,11 +195,12 @@ export function openCostCalculator({ products: given = [], product = null } = {}
   const session = createCostSession();
   let rates = session.rates; // the company values, or the trial typed over them (kept in step with the session below)
   let withFixed = store.withFixed !== false;
-  let targetPct = Number.isFinite(store.target) ? store.target : 10;
+  let targetPct = Number.isFinite(store.target) && store.target >= 0 && store.target < 100 ? store.target : 10;
+  let targetRaw = null; // the target field as typed while it is being edited (null = shows targetPct)
   let channel = typeof store.channel === "string" ? store.channel : ""; // "" = dearest case (no channel)
   let mode = product || products.length ? "catalog" : "new";
   let picked = product;
-  let landingOverride = null; // catalog mode: typed landing cost (null = the Excel value)
+  let landingOverride = null; // catalog mode: the landing cost as typed (text; null = the Excel value)
   const persist = () => saveStore({ withFixed, target: targetPct, channel });
 
   const overlay = document.createElement("div");
@@ -178,7 +221,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
       <div class="cc-opts">
         <label class="cc-field cc-channel"><span>${t("cc_channel")}</span>
           <select id="cc-channel">
-            <option value="">${t("cc_channel_none")}</option>
+            <option value="">${t("cc_channel_none").replace("{pct}", trim(commissionPct(null, rates), 2))}</option>
             ${SALES_CHANNELS.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(channelDisplayLabel(c))}</option>`).join("")}
           </select>
         </label>
@@ -214,8 +257,19 @@ export function openCostCalculator({ products: given = [], product = null } = {}
   );
 
   // ----- inputs (built once per mode; the results below repaint on every keystroke without touching the inputs) -----
-  const numField = (id, label, value, step = "any") =>
-    `<label class="cc-field"><span>${label}</span><input id="${id}" type="number" inputmode="decimal" step="${step}" min="0" value="${value ?? ""}" /></label>`;
+  // a number field: text with the decimal keyboard, so "0,5" is accepted as well as "0.5"; checked against its limits as typed
+  const numField = (id, label, value) =>
+    `<label class="cc-field"><span>${label}</span><input id="${id}" class="cc-num" type="text" inputmode="decimal" autocomplete="off" value="${escapeHtml(String(value ?? ""))}" /></label>`;
+  // the limits of each field of the calculator (costModel.js INPUT_LIMITS: the same the product's Cost card and the server use)
+  const FIELD_LIMITS = {
+    "cc-price": INPUT_LIMITS.price,
+    "cc-landing-in": INPUT_LIMITS.landing,
+    "cc-size": INPUT_LIMITS.size_l,
+    "cc-items": INPUT_LIMITS.items_per_pack,
+    "cc-kg": INPUT_LIMITS.pack_netto_kg,
+    "cc-cost": INPUT_LIMITS.pack_cost_usd,
+  };
+  const field = (id) => checkInput($(`#${id}`), FIELD_LIMITS[id]);
 
   function productLabel(p) {
     const hasSize = p.unit && String(p.name).toLowerCase().replace(/\s+/g, "").includes(String(p.unit).toLowerCase().replace(/\s+/g, ""));
@@ -237,7 +291,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
   const newPack = { size: "", items: "", packKg: "", packCostUsd: "" };
   let newBrand = "Castrol";
   let newPrice = "";
-  const priceField = (value) => `<label class="cc-field cc-price"><span>${t("cc_price")}</span><input id="cc-price" type="number" inputmode="decimal" step="any" min="0" value="${value || ""}" /></label>`;
+  const priceField = (value) => `<label class="cc-field cc-price"><span>${t("cc_price")}</span><input id="cc-price" class="cc-num" type="text" inputmode="decimal" autocomplete="off" value="${escapeHtml(String(value || ""))}" /></label>`;
 
   function paintInputs() {
     const box = $("#cc-inputs");
@@ -262,7 +316,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
         });
         bindCommon();
         $("#cc-landing-in").addEventListener("input", () => {
-          landingOverride = readNum($("#cc-landing-in"));
+          landingOverride = $("#cc-landing-in").value;
           paintResults();
         });
       } else {
@@ -311,7 +365,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
       );
       for (const [id, key] of [["cc-size", "size"], ["cc-items", "items"], ["cc-kg", "packKg"], ["cc-cost", "packCostUsd"]]) {
         $(`#${id}`).addEventListener("input", () => {
-          newPack[key] = readNum($(`#${id}`));
+          newPack[key] = $(`#${id}`).value; // as typed: checked (and shown wrong) on every repaint
           paintResults();
         });
       }
@@ -327,22 +381,27 @@ export function openCostCalculator({ products: given = [], product = null } = {}
   }
   function bindCommon() {
     $("#cc-price").addEventListener("input", () => {
-      if (mode === "new") newPrice = readNum($("#cc-price"));
+      if (mode === "new") newPrice = $("#cc-price").value;
       paintResults();
     });
   }
 
   // ----- results -----
+  // the numbers typed, each checked against its limits (a wrong one is named under its field): invalid = something cannot be used
   function current() {
-    const price = $("#cc-price") ? readNum($("#cc-price")) : 0;
+    const priceIn = field("cc-price");
+    const price = priceIn.value ?? 0;
     if (mode === "catalog") {
       if (!picked) return null;
-      const landingAmd = landingOverride ?? (Number(picked.landing_cost_amd) || 0);
+      const landingIn = field("cc-landing-in");
+      const landingAmd = landingOverride == null ? Number(picked.landing_cost_amd) || 0 : landingIn.value ?? 0;
       const liters = productLiters(picked);
-      return { price, landingAmd, liters, parts: null, landing: null, vatIn: null };
+      return { price, landingAmd, liters, parts: null, landing: null, vatIn: null, invalid: Boolean(priceIn.error || landingIn.error) };
     }
-    const landing = landingCost({ brand: newBrand, size: newPack.size, items: newPack.items, packKg: newPack.packKg, packCostUsd: newPack.packCostUsd }, rates);
-    return { price, landingAmd: landing.amd, liters: Number(newPack.size) || 0, landing, parts: landing, vatIn: landing.vat * rates.rate };
+    const [size, items, packKg, packCostUsd] = ["cc-size", "cc-items", "cc-kg", "cc-cost"].map(field);
+    const invalid = [priceIn, size, items, packKg, packCostUsd].some((r) => r.error);
+    const landing = landingCost({ brand: newBrand, size: size.value ?? 0, items: items.value ?? 0, packKg: packKg.value ?? 0, packCostUsd: packCostUsd.value ?? 0 }, rates);
+    return { price, landingAmd: landing.amd, liters: size.value ?? 0, landing, parts: landing, vatIn: landing.vat * rates.rate, invalid };
   }
   // the same pack under the other VAT method, for the one-line comparison
   const other = (c) => {
@@ -352,6 +411,9 @@ export function openCostCalculator({ products: given = [], product = null } = {}
 
   function paintResults() {
     paintMethod();
+    // "No channel (dearest case, 4%)": the percentage follows the company's commission rates
+    const none = $('#cc-channel option[value=""]');
+    if (none) none.textContent = t("cc_channel_none").replace("{pct}", trim(commissionPct(null, rates), 2));
     $("#cc-custom").hidden = !session.isTrial();
     const c = current();
     const res = $("#cc-results");
@@ -362,40 +424,61 @@ export function openCostCalculator({ products: given = [], product = null } = {}
       return;
     }
     const opts = { withFixed, channel: channel || null, vatIn: c.vatIn };
+    const fig = (k, v, x, cls = "") => `<div class="cc-fig ${cls}"><div class="cc-k">${k}</div><div class="cc-v">${v}</div><div class="cc-x">${x}</div></div>`;
+    const comm = commissionPct(channel || null, rates);
+    const caption = `<p class="cc-caption">${t("cc_caption")} · ${t("cc_commission")} <b>${trim(comm, 2)}%</b></p>`;
+    // a field holds a value that cannot be used (named under it): no number is made from it, every figure says "—"
+    if (c.invalid) {
+      res.innerHTML = `${caption}<div class="cc-figs">${fig(t("landing_cost"), "—", "")}${fig(t("net_cost"), "—", "")}${fig(t("cc_profit"), "—", "")}${fig(t("cc_net_margin"), "—", "", "cc-hero")}</div>
+        <p class="cc-warn" role="status">${t("cc_fix_inputs")}</p>`;
+      table.innerHTML = "";
+      return;
+    }
     const hasLanding = c.landingAmd > 0;
     const hasPrice = c.price > 0;
     const ok = hasLanding && hasPrice;
     const n = netCost({ landing: c.landingAmd, price: c.price, liters: c.liters }, rates, opts);
-    const fig = (k, v, x, cls = "") => `<div class="cc-fig ${cls}"><div class="cc-k">${k}</div><div class="cc-v">${v}</div><div class="cc-x">${x}</div></div>`;
     const perL = (v) => (c.liters > 0 ? `${amd(v / c.liters)} ${t("cc_per_l")}` : "");
     const excelNet = mode === "catalog" && picked && Number(picked.net_cost_workbook_amd) > 0 ? Number(picked.net_cost_workbook_amd) : null;
-    const comm = commissionPct(channel || null, rates);
+    // what is missing, in this mode's words: a catalog product needs its landing cost, a new product its box figures
+    const enterLanding = mode === "catalog" ? t("cc_enter_landing") : t("cc_enter_pack");
 
-    let html = `<p class="cc-caption">${t("cc_caption")} · ${t("cc_commission")} <b>${trim(comm, 2)}%</b></p><div class="cc-figs">
-      ${fig(t("landing_cost"), hasLanding ? amd(c.landingAmd) : "—", hasLanding ? [c.landing ? `$${usd(c.landing.usd)}` : "", perL(c.landingAmd)].filter(Boolean).join(" · ") : t("cc_enter_pack"))}
-      ${fig(t("net_cost"), ok ? amd(n.net) : "—", ok ? [perL(n.net), excelNet ? t("cc_excel_shows").replace("{amount}", amd(excelNet)) : ""].filter(Boolean).join(" · ") : hasPrice ? t("cc_enter_pack") : t("cc_enter_price"))}
-      ${fig(t("cc_profit"), ok ? amd(n.profit) : "—", ok ? [perL(n.profit), `${t("cc_margin")} ${pct(n.margin)}`].filter(Boolean).join(" · ") : "", ok && n.profit < 0 ? "cc-neg" : "")}
-      ${fig(t("cc_net_margin"), ok ? pct(n.netMargin) : "—", ok ? `${t("cc_of_price")}` : "", `cc-hero ${ok && n.netMargin < 0 ? "cc-neg" : ""}`)}
+    let html = `${caption}<div class="cc-figs">
+      ${fig(t("landing_cost"), hasLanding ? amd(c.landingAmd) : "—", hasLanding ? [c.landing ? `$${usd(c.landing.usd)}` : "", perL(c.landingAmd)].filter(Boolean).join(" · ") : enterLanding)}
+      ${fig(t("net_cost"), ok ? amd(n.net) : "—", ok ? [perL(n.net), excelNet ? t("cc_excel_shows").replace("{amount}", amd(excelNet)) : ""].filter(Boolean).join(" · ") : hasPrice ? enterLanding : t("cc_enter_price"))}
+      ${fig(t("cc_profit"), ok ? amd(n.profit) : "—", ok ? perL(n.profit) : "", ok && n.profit < 0 ? "cc-neg" : "")}
+      ${fig(t("cc_net_margin"), ok ? pct(n.netMargin) : "—", ok ? t("cc_net_margin_sub") : "", `cc-hero ${ok && n.netMargin < 0 ? "cc-neg" : ""}`)}
     </div>`;
+    // margin and markup, each against the cost it is measured on (plan step B4): margin = (price − cost) / price, markup = (price − cost) / cost
+    if (ok) {
+      const cell = (v) => `<td class="${v != null && v < 0 ? "cc-neg" : ""}">${pct(v)}</td>`;
+      html += `<table class="cc-ratios" aria-label="${escapeHtml(t("cc_ratios"))}">
+        <tr><th></th><th scope="col">${t("cc_ratio_margin")}</th><th scope="col">${t("cc_ratio_markup")}</th></tr>
+        <tr><th scope="row">${t("cc_ratio_landing")}</th>${cell(marginOf(c.price, c.landingAmd))}${cell(markupOf(c.price, c.landingAmd))}</tr>
+        <tr><th scope="row">${t("cc_ratio_net")}</th>${cell(marginOf(c.price, n.net))}${cell(markupOf(c.price, n.net))}</tr>
+      </table><p class="muted cc-ratio-note">${t("cc_ratio_note")}</p>`;
+    }
     if (ok) {
       const o = other(c);
       const d = o.net - n.net;
-      html += `<p class="cc-alt"><span class="muted">${t(rates.vatMode === "payer" ? "cc_alt_workbook" : "cc_alt_payer")}</span> <b>${amd(o.net)}</b> <span class="${d < 0 ? "cc-diff" : "cc-diff cc-neg"}">${d > 0 ? "+" : ""}${amd(d)}</span> · ${pct(o.netMargin)}</p>`;
+      html += `<p class="cc-alt"><span class="muted">${t(rates.vatMode === "payer" ? "cc_alt_workbook" : "cc_alt_payer")}</span> <b>${amd(o.net)}</b> <span class="${d < 0 ? "cc-diff" : "cc-diff cc-neg"}">${d > 0 ? "+" : ""}${amd(d)}</span> · ${t("cc_net_margin")} ${pct(o.netMargin)}</p>`;
     }
     if (ok && n.profit < 0) html += `<p class="cc-warn">${t("cc_below_cost").replace("{amount}", amd(-n.profit))}</p>`;
     if (ok && c.price < c.landingAmd) html += `<p class="cc-warn">${t("cc_below_landing")}</p>`;
 
     if (hasLanding) {
       const be = priceForNetMargin({ landing: c.landingAmd, liters: c.liters }, 0, rates, opts);
-      const target = priceForNetMargin({ landing: c.landingAmd, liters: c.liters }, targetPct, rates, opts);
+      const targetErr = targetRaw == null ? null : checkNumberInput(targetRaw, INPUT_LIMITS.target_pct).error;
+      const target = targetErr ? null : priceForNetMargin({ landing: c.landingAmd, liters: c.liters }, targetPct, rates, opts);
       const diff = target != null && hasPrice ? target - c.price : null;
+      const targetErrText = inputErrorText(targetErr, INPUT_LIMITS.target_pct);
       html += `<div class="cc-target">
         <div class="cc-target-top">
-          <label class="cc-field cc-target-in"><span>${t("cc_target")}</span><input id="cc-target" type="number" inputmode="decimal" step="any" value="${targetPct}" /></label>
+          <label class="cc-field cc-target-in"><span>${t("cc_target")}</span><input id="cc-target" class="cc-num${targetErr ? " cc-invalid" : ""}" type="text" inputmode="decimal" autocomplete="off" value="${escapeHtml(targetRaw ?? String(targetPct))}" ${targetErr ? 'aria-invalid="true" aria-describedby="cc-target-err"' : ""} />${targetErr ? `<small class="form-error cc-in-err" id="cc-target-err" role="alert">${escapeHtml(targetErrText)}</small>` : ""}</label>
           <div class="cc-presets">${[5, 10, 15, 20, 25].map((v) => `<button type="button" class="chip ${v === targetPct ? "chip-active" : ""}" data-preset="${v}">${v}%</button>`).join("")}</div>
         </div>
         <div class="cc-target-out">
-          <div><span class="muted">${t("cc_price_for_target").replace("{pct}", targetPct)}</span><strong>${target != null ? amd(target) : "—"}</strong>${diff != null ? `<span class="cc-diff ${diff > 0 ? "cc-neg" : ""}">${diff > 0 ? "+" : ""}${amd(diff)}</span>` : ""}${target != null && c.liters > 0 ? `<span class="muted">${perL(target)}</span>` : ""}</div>
+          <div><span class="muted">${t("cc_price_for_target").replace("{pct}", targetErr ? "—" : trim(targetPct, 2))}</span><strong>${target != null ? amd(target) : "—"}</strong>${diff != null ? `<span class="cc-diff ${diff > 0 ? "cc-neg" : ""}">${diff > 0 ? "+" : ""}${amd(diff)}</span>` : ""}${target != null && c.liters > 0 ? `<span class="muted">${perL(target)}</span>` : ""}</div>
           <div><span class="muted">${t("cc_breakeven")}</span><strong>${be != null ? amd(be) : "—"}</strong>${be != null && c.liters > 0 ? `<span class="muted">${perL(be)}</span>` : ""}</div>
         </div>
       </div>`;
@@ -405,7 +488,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
     const tiers = mode === "catalog" ? tierList() : [];
     if (hasLanding && tiers.length) {
       html += `<div class="cc-levels"><div class="cc-anat-title">${t("cc_levels")}</div><table>
-        <tr><th></th><th>${t("cc_price_short")}</th><th>${t("net_cost")}</th><th>${t("cc_profit")}</th><th>%</th></tr>
+        <tr><th></th><th>${t("cc_price_short")}</th><th>${t("net_cost")}</th><th>${t("cc_profit")}</th><th>${t("cc_net_margin")}</th></tr>
         ${tiers
           .map(([k, label, v]) => {
             const x = netCost({ landing: c.landingAmd, price: v, liters: c.liters }, rates, opts);
@@ -438,8 +521,12 @@ export function openCostCalculator({ products: given = [], product = null } = {}
     const tIn = $("#cc-target");
     if (tIn) {
       tIn.addEventListener("input", () => {
-        targetPct = readNum(tIn);
-        persist();
+        const r = checkNumberInput(tIn.value, INPUT_LIMITS.target_pct);
+        targetRaw = tIn.value;
+        if (!r.error && r.value != null) {
+          targetPct = r.value;
+          persist();
+        }
         const keep = tIn.value; // repaint only the numbers so the field keeps focus
         paintResults();
         const again = $("#cc-target");
@@ -450,6 +537,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
     res.querySelectorAll("[data-preset]").forEach((b) =>
       b.addEventListener("click", () => {
         targetPct = Number(b.dataset.preset);
+        targetRaw = null;
         persist();
         paintResults();
       })
@@ -588,8 +676,8 @@ function bindTrialBar(el, session) {
 // One changed value in words: its name, the old and the new value with the unit.
 const BRAND_LABEL = { Castrol: "Castrol", Royal: "Royal", Lotos: "Lotos + Orlen" };
 const RATE_LABELS = {
-  rate: ["cc_set_rate", "amd"], customs: ["cc_set_customs", "%"], eco: ["cc_set_eco", "%"], excise: ["cc_set_excise", "amd"], vat: ["cc_set_vat", "%"],
-  handling: ["cc_set_handling", "USD/L"], otherUsd: ["cc_set_other", "USD"], commDirector: ["cc_set_comm_director", "%"], commRep: ["cc_set_comm_rep", "%"],
+  rate: ["cc_set_rate", "amd"], customs: ["cc_set_customs", "%"], eco: ["cc_set_eco", "%"], excise: ["cc_set_excise", "amd_kg"], vat: ["cc_set_vat", "%"],
+  handling: ["cc_set_handling", "usd_l"], otherUsd: ["cc_set_other", "USD"], commDirector: ["cc_set_comm_director", "%"], commRep: ["cc_set_comm_rep", "%"],
   ptax: ["cc_set_ptax", "%"], vatTax: ["cc_set_vattax", "%"], vatShare: ["cc_set_vatshare", ""],
 };
 export function describeCostChange({ key, old: before, new: after }) {
@@ -604,7 +692,9 @@ export function describeCostChange({ key, old: before, new: after }) {
     return { label: it.labelKey ? t(it.labelKey) : it.label || key.slice(6), old: value(before), new: value(after) };
   }
   const freight = /^t(Real|Legal)(Castrol|Royal|Lotos|Other)$/.exec(key);
-  const number = (v, unit) => (v == null ? none : `${trim(v)}${unit ? ` ${unit === "amd" ? t("amd") : unit}` : ""}`);
+  // the unit after a value: AMD, AMD per kg (excise), USD per litre (clearance), % ...
+  const unitText = (unit) => (unit === "amd" ? t("amd") : unit === "amd_kg" ? `${t("amd")}/${t("cc_kg")}` : unit === "usd_l" ? `USD/${t("cc_l")}` : unit);
+  const number = (v, unit) => (v == null ? none : `${trim(v)}${unit ? ` ${unitText(unit)}` : ""}`);
   if (freight) {
     const brand = freight[2] === "Other" ? t("cc_brand_other") : BRAND_LABEL[freight[2]];
     return { label: `${t(freight[1] === "Real" ? "cc_freight_real" : "cc_freight_legal")} · ${brand}`, old: number(before, `USD/${t("cc_kg")}`), new: number(after, `USD/${t("cc_kg")}`) };
@@ -694,9 +784,10 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
   const openSections = new Set(["rate"]);
   let history = null; // the change history, read when its section is first opened (the roles that may edit)
 
-  const limits = (key) => (COST_MODEL_FIELDS[key] ? `min="${COST_MODEL_FIELDS[key][0]}" max="${COST_MODEL_FIELDS[key][1]}"` : 'min="0"');
-  const rateInput = (key, label, unit = "", step = "any") =>
-    `<label class="cc-field cc-set-row"><span>${label}</span><span class="cc-set-in"><input data-rate="${key}" type="number" inputmode="decimal" step="${step}" ${limits(key)} value="${trim(getRates()[key])}" />${unit ? `<em>${unit}</em>` : ""}</span></label>`;
+  // number fields as text with the decimal keyboard ("0,45" is accepted); the range of each is COST_MODEL_FIELDS (the server's bounds),
+  // checked as typed: a value outside it is named under the field and is not used
+  const rateInput = (key, label, unit = "") =>
+    `<label class="cc-field cc-set-row"><span>${label}</span><span class="cc-set-in"><input data-rate="${key}" class="cc-num" type="text" inputmode="decimal" autocomplete="off" value="${trim(getRates()[key])}" aria-label="${escapeHtml(label)}" />${unit ? `<em>${unit}</em>` : ""}</span></label>`;
   const section = (id, title, summary, body) =>
     `<details class="cc-sec" data-sec="${id}" ${openSections.has(id) ? "open" : ""}><summary><span>${title}</span><small>${summary}</small></summary><div class="cc-sec-body">${body}</div></details>`;
 
@@ -705,7 +796,7 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
     return `<div class="cc-item ${it.on === false ? "cc-item-off" : ""}" data-item="${escapeHtml(it.id)}">
       <label class="cc-item-on"><input type="checkbox" data-item-on ${it.on === false ? "" : "checked"} aria-label="${name}" /></label>
       <span class="cc-item-name">${name}${it.custom ? "" : `<small>${t(`${it.labelKey}_src`)}</small>`}</span>
-      <span class="cc-set-in cc-item-val"><input data-item-val type="number" inputmode="decimal" step="any" value="${trim(it.value, 4)}" aria-label="${name}" /><em>${t(ITEM_UNITS[it.kind])}</em></span>
+      <span class="cc-set-in cc-item-val"><input data-item-val class="cc-num" type="text" inputmode="decimal" autocomplete="off" value="${trim(it.value, 4)}" aria-label="${name}" /><em>${t(ITEM_UNITS[it.kind])}</em></span>
       ${it.custom ? `<button type="button" class="icon-btn cc-item-del" data-item-del aria-label="${t("delete")}">${icons.trash}</button>` : ""}
     </div>`;
   }
@@ -733,7 +824,7 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
         "duties",
         t("cc_sec_duties"),
         `${r.customs}% · ${r.eco}% · ${r.excise}/${t("cc_kg")}`,
-        `${rateInput("customs", t("cc_set_customs"), "%")}${rateInput("eco", t("cc_set_eco"), "%")}${rateInput("excise", t("cc_set_excise"), `${t("amd")}/${t("cc_kg")}`)}${rateInput("vat", t("cc_set_vat"), "%")}${rateInput("handling", t("cc_set_handling"), "USD/L")}${rateInput("otherUsd", t("cc_set_other"), "USD")}<p class="muted cc-note">${t("cc_set_duties_note")}</p>`
+        `${rateInput("customs", t("cc_set_customs"), "%")}${rateInput("eco", t("cc_set_eco"), "%")}${rateInput("excise", t("cc_set_excise"), `${t("amd")}/${t("cc_kg")}`)}${rateInput("vat", t("cc_set_vat"), "%")}${rateInput("handling", t("cc_set_handling"), `USD/${t("cc_l")}`)}${rateInput("otherUsd", t("cc_set_other"), "USD")}<p class="muted cc-note">${t("cc_set_duties_note")}</p>`
       )}
       ${section(
         "transport",
@@ -742,7 +833,7 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
         `<p class="muted cc-note">${t("cc_set_transport_note")}</p>
         <table class="cc-brandtbl"><tr><th></th><th>${t("cc_real")}<small>USD/${t("cc_kg")}</small></th><th>${t("cc_legal")}<small>USD/${t("cc_kg")}</small></th></tr>
         ${[["Castrol", "Castrol"], ["Royal", "Royal"], ["Lotos", "Lotos + Orlen"], ["Other", t("cc_brand_other")]]
-          .map(([k, label]) => `<tr><td>${label}</td><td><input data-rate="tReal${k}" type="number" inputmode="decimal" step="any" ${limits(`tReal${k}`)} value="${trim(r[`tReal${k}`])}" aria-label="${t("cc_real")} ${label}" /></td><td><input data-rate="tLegal${k}" type="number" inputmode="decimal" step="any" ${limits(`tLegal${k}`)} value="${trim(r[`tLegal${k}`])}" aria-label="${t("cc_legal")} ${label}" /></td></tr>`)
+          .map(([k, label]) => `<tr><td>${label}</td><td><input data-rate="tReal${k}" class="cc-num" type="text" inputmode="decimal" autocomplete="off" value="${trim(r[`tReal${k}`])}" aria-label="${t("cc_real")} ${label}" /></td><td><input data-rate="tLegal${k}" class="cc-num" type="text" inputmode="decimal" autocomplete="off" value="${trim(r[`tLegal${k}`])}" aria-label="${t("cc_legal")} ${label}" /></td></tr>`)
           .join("")}</table>`
       )}
       ${section(
@@ -761,7 +852,7 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
         <div class="cc-add">
           <input id="cc-add-name" type="text" maxlength="60" placeholder="${t("cc_add_name")}" aria-label="${t("cc_add_name")}" />
           <select id="cc-add-kind" aria-label="${t("cc_add_unit")}">${Object.entries(ITEM_UNITS).map(([k, key]) => `<option value="${k}">${t(key)}</option>`).join("")}</select>
-          <input id="cc-add-val" type="number" inputmode="decimal" step="any" placeholder="0" aria-label="${t("cc_add_value")}" />
+          <input id="cc-add-val" class="cc-num" type="text" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="${t("cc_add_value")}" />
           <button type="button" class="btn btn-primary" id="cc-add-btn">${t("cc_add_btn")}</button>
         </div>`
       )}
@@ -769,7 +860,7 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
         "taxes",
         t("cc_sec_taxes"),
         `${r.ptax}% · ${r.vatMode === "payer" ? t("cc_method_payer") : t("cc_method_workbook")}`,
-        `${rateInput("ptax", t("cc_set_ptax"), "%")}${rateInput("vatTax", t("cc_set_vattax"), "%")}${rateInput("vatShare", t("cc_set_vatshare"), "0–1", "0.01")}
+        `${rateInput("ptax", t("cc_set_ptax"), "%")}${rateInput("vatTax", t("cc_set_vattax"), "%")}${rateInput("vatShare", t("cc_set_vatshare"), "0–1")}
         <div class="cc-field"><span>${t("cc_method")}</span><div class="segmented" id="cc-s-method"><button type="button" class="chip ${r.vatMode === "workbook" ? "chip-active" : ""}" data-vat="workbook">${t("cc_method_workbook")}</button><button type="button" class="chip ${r.vatMode === "payer" ? "chip-active" : ""}" data-vat="payer">${t("cc_method_payer")}</button></div></div>
         <p class="muted cc-note">${t("cc_method_hint")}</p>`
       )}
@@ -825,7 +916,9 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
     );
     sheet.querySelectorAll("[data-rate]").forEach((inp) =>
       inp.addEventListener("input", () => {
-        setRates({ ...getRates(), [inp.dataset.rate]: readNum(inp) }, { typed: true });
+        const r = checkInput(inp, costFieldLimits(inp.dataset.rate));
+        if (r.error || r.value === null) return; // named under the field; the trial keeps the last good value
+        setRates({ ...getRates(), [inp.dataset.rate]: r.value }, { typed: true });
       })
     );
     sheet.querySelector("#cc-market")?.addEventListener("click", () => {
@@ -847,7 +940,11 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
         rowEl.classList.toggle("cc-item-off", !e.target.checked);
         updateItem(id, { on: e.target.checked });
       });
-      rowEl.querySelector("[data-item-val]").addEventListener("input", (e) => updateItem(id, { value: readNum(e.target) }));
+      rowEl.querySelector("[data-item-val]").addEventListener("input", (e) => {
+        const item = getRates().items.find((i) => i.id === id);
+        const r = checkInput(e.target, costItemLimits(item?.kind));
+        if (!r.error && r.value !== null) updateItem(id, { value: r.value });
+      });
       rowEl.querySelector("[data-item-del]")?.addEventListener("click", () => {
         const r = getRates();
         openSections.add("items");
@@ -860,9 +957,12 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
         sheet.querySelector("#cc-add-name").focus();
         return;
       }
+      const kind = sheet.querySelector("#cc-add-kind").value;
+      const v = checkInput(sheet.querySelector("#cc-add-val"), costItemLimits(kind));
+      if (v.error) return sheet.querySelector("#cc-add-val").focus();
       const r = getRates();
       openSections.add("items");
-      setRates({ ...r, items: [...r.items, { id: `c${Date.now()}`, label, kind: sheet.querySelector("#cc-add-kind").value, value: readNum(sheet.querySelector("#cc-add-val")), on: true, custom: true }] });
+      setRates({ ...r, items: [...r.items, { id: `c${Date.now()}`, label, kind, value: v.value ?? 0, on: true, custom: true }] });
     });
     // the built-in values as a trial (the roles that may save them as the company values)
     sheet.querySelector("#cc-reset")?.addEventListener("click", () => session.useBuiltIn());

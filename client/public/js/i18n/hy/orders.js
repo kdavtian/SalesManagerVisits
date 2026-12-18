@@ -136,7 +136,7 @@ export const hyOrders = {
     delivery_clear_signature: "Մաքրել",
     delivery_failed_btn: "Առաքումը ձախողվեց",
     delivery_confirm_btn: "Հաստատել առաքումը",
-    margin_label: "Մարժա ինքնարժեքից",
+    margin_label: "Մարժա զուտ արժեքից",
     below_cost_warning: "Տողերից մեկը ինքնարժեքից ցածր է։ Այս զեղչը կպահանջի ղեկավարության հաստատում։",
     credit_over_banner_prefix: "Պատվերը գերազանցում է վարկային սահմանը ",
     credit_over_banner_suffix: "-ով։ Հաստատումից առաջ անհրաժեշտ է տնօրենի թույլտվություն։",

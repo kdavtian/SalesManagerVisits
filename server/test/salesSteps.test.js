@@ -84,7 +84,7 @@ test("the pitch: the brand's line with most shops where we compare; gap and marg
   assert.deepEqual([...p.keys()], ["mobil"], "no product of ours to compare: no pitch");
   assert.deepEqual([p.get("mobil").gap_pct, p.get("mobil").margin_ours, p.get("mobil").margin_theirs, p.get("mobil").volume], [-5, 4000, 3000, 4]);
   const step = stepOf({ stage: 3, next: "more_share", progress: 50, share: 20 }, { competitor: "mobil", pitch: p.get("mobil") }, now);
-  assert.equal(taskTitleOf({ ...step, customer: { name: "Shop" } }).endsWith("Մարդատար 5W-30 4 լ՝ մենք 5%-ով էժան ենք, խանութի մարժան մեզ հետ 4,000 / նրանց հետ 3,000 դր"), true);
+  assert.equal(taskTitleOf({ ...step, customer: { name: "Shop" } }).endsWith("Մարդատար 5W-30 4 լ՝ մենք 5%-ով էժան ենք, խանութի հավելագինը մեզ հետ 4,000 / նրանց հետ 3,000 դր"), true); // B4: retail − wholesale is the shop's markup
   assert.equal(pitchHy(null), "");
   assert.equal(pitchHy({ gap_pct: null, margin_ours: null, margin_theirs: 5 }), "");
 });

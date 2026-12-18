@@ -7,6 +7,7 @@ import { appBadgeHtml } from "../orderDetailSheet.js";
 import { icons } from "../icons.js";
 import { FILTER_ICONS } from "../filterIcons.js";
 import { compareProducts, parseLiters, normalizeUnitLabel, normalizeProductKey } from "../productSort.js";
+import { productLiters } from "../costModel.js";
 import { installInlineClearButton } from "../searchBar.js";
 import { canonicalSpelling, nameKey as nameKeyOf, sameName } from "../shared/nameKey.js";
 
@@ -34,7 +35,7 @@ function inventoryQtyLabel(p) {
   const free = freeQty(p);
   if (free == null) return t("warehouse_stock_unknown");
   const qtyLabel = `${free} ${t("warehouse_pcs_suffix")}`;
-  const perUnitLiters = parseLiters(p.unit);
+  const perUnitLiters = productLiters(p) || null; // the one litre rule (size field, else unit text)
   if (perUnitLiters == null) return qtyLabel;
   return `${qtyLabel} | ${formatLitersCompact(perUnitLiters * free)}`;
 }
@@ -615,7 +616,7 @@ export async function renderWarehouse(root, navigate) {
     function sumRowIntoTotals(totals, p) {
       const pcs = freeQty(p) ?? 0; // free stock, the number each row shows
       totals.pcs += pcs;
-      const perUnitLiters = parseLiters(p.unit);
+      const perUnitLiters = productLiters(p) || null; // the one litre rule (size field, else unit text)
       if (perUnitLiters != null) totals.liters += perUnitLiters * pcs;
       if (p.wholesale_price_amd != null) totals.wholesaleAmd += Number(p.wholesale_price_amd) * pcs;
       if (p.landing_cost_amd != null) totals.lcAmd += Number(p.landing_cost_amd) * pcs;

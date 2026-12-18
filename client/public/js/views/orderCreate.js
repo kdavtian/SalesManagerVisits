@@ -19,6 +19,7 @@ import { NON_ENGINE_CATEGORIES, CATEGORY_LABEL_KEY, productCategory, isAvailable
 import { promoTagHtml } from "../promoTag.js";
 import { installInlineClearButton } from "../searchBar.js";
 import { canonicalSpelling, nameKey, sameName } from "../shared/nameKey.js";
+import { productLiters } from "../costModel.js";
 
 // Reps often open "Create order" several times a visit (once per checkin);
 // the catalog rarely changes minute to minute, so this reads from the
@@ -48,9 +49,9 @@ function sortProducts(products) {
 // 1L bottles are sold by the case (4), 4L/5L jugs by the pair, anything
 // larger (drums, barrels) one at a time -- matches how a rep actually
 // batches a shop order instead of always starting the stepper at 1.
-function defaultQtyForUnit(unit) {
-  const m = /^([\d.]+)\s*L$/i.exec((unit || "").trim());
-  const liters = m ? parseFloat(m[1]) : null;
+// The pack's litres by the one rule (costModel.js productLiters: the size field, else the unit text).
+function defaultQtyFor(product) {
+  const liters = productLiters(product);
   if (liters === 1) return 4;
   if (liters === 4 || liters === 5) return 2;
   return 1;
@@ -471,7 +472,7 @@ export async function renderOrderCreate(root, navigate, customerId, checkinId, o
     const line = cart.get(product.id);
     const qty = line?.quantity ?? 0;
     const price = line?.unit_price_amd ?? basePrice(product);
-    const warning = stockWarning(product, qty || defaultQtyForUnit(product.unit));
+    const warning = stockWarning(product, qty || defaultQtyFor(product));
     // out of stock = no FREE stock (server outOfStockProducts refuses the same; review 2026-11-23: the raw Excel number let the rep build an
     // order the server then refused on save)
     const outOfStock = product.stock_qty !== null && product.stock_qty !== undefined && (product.available_qty ?? product.stock_qty) <= 0;
@@ -556,7 +557,7 @@ export async function renderOrderCreate(root, navigate, customerId, checkinId, o
         return;
       }
       btn.addEventListener("click", () => {
-        changeQty(product, defaultQtyForUnit(product.unit));
+        changeQty(product, defaultQtyFor(product));
         after();
       });
     });

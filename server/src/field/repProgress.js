@@ -72,9 +72,9 @@ export async function computeRepProgress(period) {
     ),
     pool.query(
       `SELECT o.user_id, count(*)::int AS n, COALESCE(sum(o.total_amd), 0)::float8 AS amount,
-              COALESCE(sum((SELECT sum(oi.quantity * NULLIF(regexp_replace(p.unit, 'L$', ''), '')::numeric)
+              COALESCE(sum((SELECT sum(oi.quantity * product_liters(p.size_l, p.unit)) -- migration 255: one litre rule
                             FROM order_items oi JOIN products p ON p.id = oi.product_id
-                            WHERE oi.order_id = o.id AND p.unit ~ '^[0-9.]+L$')), 0)::float8 AS liters
+                            WHERE oi.order_id = o.id)), 0)::float8 AS liters
        FROM orders o
        WHERE o.created_at >= $1 AND o.created_at < $2 AND o.status NOT IN ('draft', 'cancelled', 'rejected')
        GROUP BY o.user_id`,

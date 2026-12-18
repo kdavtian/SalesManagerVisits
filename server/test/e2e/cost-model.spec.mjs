@@ -100,12 +100,13 @@ for (const width of [390, 320]) {
       await expect(royal()).toHaveValue("0.4");
       expect(await page.evaluate(() => "rates" in JSON.parse(localStorage.getItem("fv_cost_calc")))).toBe(false);
 
-      // 3. a value outside its range is named and cannot be saved
+      // 3. a value outside its range is named and cannot be saved. Since 1.677.0 (plan step B4) it is named next to the field as it is
+      //    typed and never becomes a trial value (before, it became one and only the save confirmation refused it)
       await royal().fill("9");
-      await page.locator("#cc-set-trial .cc-trial-save").click();
-      await expect(page.locator("#cc-save-error")).toBeVisible();
-      await expect(page.locator("#cc-save-go")).toBeDisabled();
-      await page.locator('.cc-confirm .sheet-actions [data-action="close"]').click();
+      await expect(settings.locator(".cc-in-err").first()).toBeVisible();
+      await expect(settings.locator(".cc-in-err").first()).toContainText("5");
+      await expect(royal()).toHaveAttribute("aria-invalid", "");
+      await expect(page.locator("#cc-set-trial")).toBeHidden(); // nothing to save: the company value stays in use
       expect((await storedModel()).tRealRoyal).toBeUndefined();
 
       // 4. "Save as company values": the confirmation lists the value old → new, then it is the company's

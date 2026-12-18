@@ -9,7 +9,8 @@ import { state, canManageProducts, seesProductCosts } from "../state.js";
 import { canAddProducts, seesTierPrices } from "../shared/roles.js";
 import { icons } from "../icons.js";
 import { productCostSection } from "./product/costCard.js";
-import { parseLiters, normalizeUnitLabel } from "../productSort.js";
+import { normalizeUnitLabel } from "../productSort.js";
+import { productLiters } from "../costModel.js";
 import { productMarketSection } from "./market/productCard.js";
 import { openAddProductSheet, openEditProductSheet, volumeText } from "../productAddSheet.js";
 import { nameKey } from "../shared/nameKey.js";
@@ -44,7 +45,7 @@ const CATEGORY_FAMILIES = new Set(["Engine Oil", "Transmission", "Hydraulic", "A
 function stockLineText(p, unit, pcsSuffix) {
   if (p.stock_qty == null) return null;
   const free = Math.max(Number(p.available_qty ?? p.stock_qty) || 0, 0);
-  const perUnit = parseLiters(p.unit);
+  const perUnit = productLiters(p) || null; // the one litre rule (size field, else unit text)
   const qty = unit === "l" && perUnit != null ? `${Math.round(free * perUnit * 10) / 10} L` : `${free} ${pcsSuffix}`;
   // the pack size only for oils ("4 L"): a filter's unit is "pcs", which the quantity already says
   const label = p.family && !CATEGORY_FAMILIES.has(nameKey(p.family)) ? p.family : p.name;
@@ -252,7 +253,7 @@ export async function renderProductDetail(root, navigate, productId) {
   function stockCardHtml(p) {
     const text = stockLineText(p, stockUnit, t("warehouse_pcs_suffix"));
     if (text == null) return "";
-    const hasLiters = parseLiters(p.unit) != null;
+    const hasLiters = productLiters(p) > 0;
     const zero = Math.max(Number(p.available_qty ?? p.stock_qty) || 0, 0) === 0;
     return `<div class="card pd-card pd-stock-card">
         <div class="pd-stock-head">

@@ -510,7 +510,7 @@ export const enSettings = {
     exs_product_codes: "HC code and SKU",
     exs_product_codes_desc: "The customs (HC) code and the SKU of products.",
     exs_product_pack: "Pack data",
-    exs_product_pack_desc: "Pack price in USD, items per pack, pack weight and litres (the landing cost is calculated from them).",
+    exs_product_pack_desc: "Purchase price per box (USD), pieces per box, box weight and litres (the landing cost is calculated from them).",
     exs_product_stock: "Stock",
     exs_product_stock_desc: "The stock quantity of products.",
     exs_customer_tier: "Customer tier",

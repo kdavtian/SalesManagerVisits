@@ -9,9 +9,9 @@ import { api } from "../../api.js";
 import { t } from "../../i18n.js";
 import { escapeHtml, formatAmd, formatDateTime, groupDigits, activateDialog, showToast } from "../../util.js";
 import { icons } from "../../icons.js";
-import { openCostCalculator } from "../../costCalculator.js";
+import { inputErrorText, openCostCalculator } from "../../costCalculator.js";
 import { applyExcelLock, excelLockHintHtml, excelLockTagHtml, isExcelLocked, wireExcelLockHint, withoutExcelLocked } from "../../excelLock.js";
-import { litersOfUnit } from "../../costModel.js";
+import { INPUT_LIMITS, checkNumberInput, litersOfUnit, parseDecimal } from "../../costModel.js";
 
 // source -> chip style; the chip always carries its word too (never colour alone)
 const SOURCE_BADGE = { purchases: "badge-accent", excel: "badge-info", calculated: "badge-success", estimated: "badge-warning", none: "badge-neutral" };
@@ -224,12 +224,6 @@ function openHistorySheet(rows) {
   sheetShell(t("pc_history_title"), `<div class="pcost-sheet-scroll">${historyHtml(rows)}</div>`);
 }
 
-const numberOf = (raw) => {
-  const s = String(raw ?? "").trim().replace(/\s/g, "").replace(",", ".");
-  if (!s) return null;
-  const n = Number(s);
-  return Number.isFinite(n) ? n : NaN;
-};
 
 /** The purchase figures, editable by the product's editors; the preview shows the landing cost a save would store. */
 function openCostEditSheet(product, d, { onSaved } = {}) {
@@ -238,7 +232,7 @@ function openCostEditSheet(product, d, { onSaved } = {}) {
     t("pc_edit_title"),
     `<form id="pcost-form" class="pcost-sheet-scroll" novalidate>
       ${INPUTS.map(
-        (i) => `<label>${escapeHtml(t(i.label))}<input name="${i.field}" inputmode="${i.mode}" autocomplete="off" value="${d.inputs?.[i.field] != null ? escapeHtml(String(Number(d.inputs[i.field]))) : ""}" placeholder="${escapeHtml(t("pa_optional"))}" /></label>`
+        (i) => `<label>${escapeHtml(t(i.label))}<input name="${i.field}" inputmode="${i.mode}" autocomplete="off" value="${d.inputs?.[i.field] != null ? escapeHtml(String(Number(d.inputs[i.field]))) : ""}" placeholder="${escapeHtml(t("pa_optional"))}" aria-describedby="pcost-err-${i.field}" /><small class="form-error pcost-in-err" id="pcost-err-${i.field}" role="alert" hidden></small></label>`
       ).join("")}
       ${excelLockHintHtml(record)}
       <div class="pcost-preview" aria-live="polite">
@@ -258,8 +252,30 @@ function openCostEditSheet(product, d, { onSaved } = {}) {
   const errorEl = overlay.querySelector("#pcost-error");
   const previewEl = overlay.querySelector("#pcost-preview-body");
   const saveBtn = overlay.querySelector("#pcost-save");
-  const values = () => Object.fromEntries(INPUTS.filter((i) => !isExcelLocked(record, i.field)).map((i) => [i.field, numberOf(form.querySelector(`[name="${i.field}"]`).value)]));
-  const invalid = (v) => Object.entries(v).some(([field, n]) => n !== null && (!(n > 0) || Number.isNaN(n) || (field === "items_per_pack" && !Number.isInteger(n))));
+  // each figure checked against the limits the server keeps too (costModel.js INPUT_LIMITS, plan step B4); a wrong one is named under its
+  // field. Empty = no value (a product without litres, a filter or merch, needs none). Only changed figures are checked.
+  let bad = false;
+  const values = () => {
+    bad = false;
+    const out = {};
+    for (const i of INPUTS.filter((x) => !isExcelLocked(record, x.field))) {
+      const input = form.querySelector(`[name="${i.field}"]`);
+      const stored = d.inputs?.[i.field] == null ? null : Number(d.inputs[i.field]);
+      let r = checkNumberInput(input.value, INPUT_LIMITS[i.field]);
+      // an untouched value is never refused: an old or Excel figure outside today's limits must not block saving the others
+      if (r.error && stored !== null && parseDecimal(input.value) === stored) r = { value: stored, error: null };
+      const err = overlay.querySelector(`#pcost-err-${i.field}`);
+      err.textContent = inputErrorText(r.error, INPUT_LIMITS[i.field]);
+      err.hidden = !r.error;
+      input.setCustomValidity(err.textContent); // app.js clears aria-invalid on every input of a valid field
+      input.toggleAttribute("aria-invalid", Boolean(r.error));
+      if (r.error) input.setAttribute("aria-describedby", err.id);
+      if (r.error) bad = true;
+      out[i.field] = r.value;
+    }
+    return out;
+  };
+  const invalid = () => bad;
   let seq = 0;
   let timer = null;
   const fail = (text) => {
@@ -270,7 +286,7 @@ function openCostEditSheet(product, d, { onSaved } = {}) {
     clearTimeout(timer);
     timer = setTimeout(async () => {
       const v = values();
-      if (invalid(v)) return fail(t("pa_number_invalid"));
+      if (invalid()) return fail(t("pa_number_invalid"));
       fail("");
       const mine = ++seq;
       try {
@@ -292,7 +308,7 @@ function openCostEditSheet(product, d, { onSaved } = {}) {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const v = values();
-    if (invalid(v)) return fail(t("pa_number_invalid"));
+    if (invalid()) return fail(t("pa_number_invalid"));
     // only what changed (an untouched figure is not written again: the history, the Excel lock)
     const changes = withoutExcelLocked(record, Object.fromEntries(Object.entries(v).filter(([field, n]) => (n ?? null) !== (d.inputs?.[field] ?? null))));
     // the unit text follows a changed size for a product sold by the litre, as in the product's edit card ("4L")

@@ -1,8 +1,8 @@
 // Smart purchase suggestions (owner, 2026-11-25): for every product that needs buying, how much to order from its supplier so the stock
 // lasts the lead time plus the cover days after the goods arrive -- in the quantities suppliers sell. Pure rules, no database: the route
 // (routes/purchases.js GET /suggestions) gathers the numbers, the screen (views/purchaseSuggestions.js) recomputes a line with the same
-// formulas when the owner changes a quantity with − / +. ONE file for the server and the phone app (like roles.js): no imports, it runs unchanged
-// in Node and in the browser; server/src/products/purchaseSuggestion.js re-exports it.
+// formulas when the owner changes a quantity with − / +. ONE file for the server and the phone app (like roles.js): its only import is
+// costModel.js (itself import-free), so it runs unchanged in Node and in the browser; server/src/products/purchaseSuggestion.js re-exports it.
 //
 // ORDER STEPS (owner, 2026-11-25):
 //   - a bottle (and anything else sold in packs, filters too) is bought in steps of 5 packs: 5, 10, 15, 20 packs ... (1 L: 12 a pack, so
@@ -36,12 +36,11 @@
 //   after receiving      = stock at arrival + order − still owed
 //   days after receiving = after receiving / daily   (counted from the day the goods arrive: today + lead time)
 //   runs out before arrival: the shelf is empty (or owes submitted orders) on some day before the goods come
-/** Litres in one piece: the Excel size when known, else read from the unit ("4 L", "208L", "1,5L"). Also used by stockForecast.js. */
+import { productLiters } from "../costModel.js";
+/** Litres in one piece by the one rule (costModel.js productLiters: the size field, else the unit text), null for a product without
+ * litres (a filter). Also used by stockForecast.js. */
 export function sizeLiters(product) {
-  const direct = Number(product?.size_l);
-  if (direct > 0) return direct;
-  const m = String(product?.unit ?? "").replace(",", ".").match(/(\d+(?:\.\d+)?)\s*l/i);
-  return m ? Number(m[1]) : null;
+  return productLiters(product) || null;
 }
 
 export const STEP_PACKS = 5;

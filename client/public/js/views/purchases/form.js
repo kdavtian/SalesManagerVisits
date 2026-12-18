@@ -14,6 +14,7 @@ import { searchProducts } from "../../productSearch.js";
 import { compareProducts, sortedBrands } from "../../productSort.js";
 import { nextInvoiceNo, parseAmount, priceChangePct } from "../../purchaseNumbers.js";
 import { orderStep } from "../../shared/purchaseSuggestion.js";
+import { productLiters } from "../../costModel.js";
 import { state } from "../../state.js";
 import { addsProductsInPurchases } from "../../shared/roles.js";
 import { groupByName } from "../../shared/nameKey.js";
@@ -28,7 +29,8 @@ const num = (v) => {
   const n = parseAmount(v);
   return Number.isFinite(n) ? n : 0;
 };
-const sizeOf = (p) => (p ? Number(p.size_l) || Number(String(p.unit ?? "").replace(",", ".").match(/[\d.]+/)?.[0]) || 0 : 0);
+// litres in one piece of a product: the one rule (costModel.js productLiters; "12 pcs" is not 12 L)
+const sizeOf = (p) => (p ? productLiters(p) : 0);
 const productLabel = (p) => `${p.brand ? `${p.brand} ` : ""}${p.name}${p.unit ? ` · ${p.unit}` : ""}`;
 const keyOfNo = (no) => String(no ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 

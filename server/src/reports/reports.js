@@ -61,7 +61,7 @@ export const REPORTS = [
     descriptionKey: "report_market_quality_description",
     defaultRoles: ["admin", "ceo", "operations_director", "sales_director"],
   },
-  // Competitor price index: medians per brand, line and volume beside our tiers, gaps, shop margins, trend (reports/market/priceIndex.js)
+  // Competitor price index: medians per brand, line and volume beside our tiers, gaps, shop markups, trend (reports/market/priceIndex.js)
   {
     key: "market_prices",
     nameKey: "report_market_prices_name",

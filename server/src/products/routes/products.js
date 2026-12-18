@@ -11,6 +11,7 @@ import { applyLandingCosts, landingPreview } from "../landingCalc.js";
 import { cleanSku, productWithSku } from "../productSku.js";
 import { shownNetCost } from "../../orders/discountPolicy.js";
 import { getCostModel } from "../costModelStore.js";
+import { INPUT_LIMITS, checkNumberInput } from "../../../../client/public/js/costModel.js";
 import { getEffectiveProductPricing } from "../pricingService.js";
 import { photoUpload, uploadDirPath } from "../../shared/upload.js";
 import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
@@ -286,7 +287,14 @@ productsRouter.post("/", requireProductAdder, async (req, res) => {
     if (v === undefined || v === null || v === "") continue;
     const n = Number(v);
     if (!Number.isFinite(n) || n < 0 || n > 1e9) return res.status(400).json({ error: `${key} must be a non-negative number` });
-    extra[key] = n > 0 ? n : null;
+    if (n === 0) {
+      extra[key] = null; // 0 = not known, as before
+      continue;
+    }
+    // the purchase figures within the limits the phone checks too (costModel.js INPUT_LIMITS, plan step B4); the same 400 as the edit
+    const limited = LIMITED_FIELDS.includes(key) ? limitError(key, v) : null;
+    if (limited) return res.status(400).json({ error: limited });
+    extra[key] = n;
   }
   if (body.supplier_id !== undefined && body.supplier_id !== null && body.supplier_id !== "") {
     const supplierId = Number(body.supplier_id);
@@ -312,8 +320,8 @@ productsRouter.post("/", requireProductAdder, async (req, res) => {
   }
   const silver = silver_price_amd !== undefined && silver_price_amd !== null && silver_price_amd !== "" ? Number(silver_price_amd) : null;
   if (silver !== null && (!Number.isFinite(silver) || silver < 0)) return res.status(400).json({ error: "silver_price_amd must be a non-negative number" });
-  const sizeL = size_l !== undefined && size_l !== null && size_l !== "" ? Number(size_l) : null;
-  if (sizeL !== null && (!Number.isFinite(sizeL) || sizeL <= 0)) return res.status(400).json({ error: "size_l must be a positive number" });
+  const sizeL = size_l !== undefined && size_l !== null && size_l !== "" ? strictNumber(size_l) : null;
+  if (sizeL !== null && limitError("size_l", sizeL)) return res.status(400).json({ error: limitError("size_l", sizeL) });
   const skuVal = cleanSku(sku);
   if (skuVal === undefined) return res.status(400).json({ error: "sku must be text up to 64 characters" });
   const skuOwner = await productWithSku(skuVal);
@@ -500,6 +508,22 @@ const NUMERIC_FIELDS = new Set([
   "pack_netto_kg",
   "supplier_id",
 ]);
+// A number as the API takes it: a JSON number, or a text that is a plain number ("4", "0.5"); anything else ("", "0,5", "1 234", "4L",
+// true) is NaN, so it is refused, never stored as NaN or 0 (plan step B4 review).
+function strictNumber(value) {
+  if (typeof value === "number") return value;
+  if (typeof value === "string" && /^\s*[+-]?(\d+(\.\d*)?|\.\d+)\s*$/.test(value)) return Number(value);
+  return NaN;
+}
+// The product fields with input limits (costModel.js INPUT_LIMITS, shared with the phone): the same check and 400 text on create and edit.
+// The Excel sync, "take the Excel's value" and the price-list import write these too and are not limited (the workbook is the source).
+const LIMITED_FIELDS = ["size_l", "pack_cost_usd", "items_per_pack", "pack_netto_kg"];
+function limitError(key, value) {
+  const lim = INPUT_LIMITS[key];
+  const n = strictNumber(value);
+  if (!checkNumberInput(Number.isFinite(n) ? n : "x", lim).error) return null;
+  return `${key} must be ${lim.int ? "a whole number" : "a number"} ${lim.minOpen ? "above" : "from"} ${lim.min} to ${lim.max}, or empty`;
+}
 const LANDING_INPUTS = new Set(["brand", "size_l", "pack_cost_usd", "items_per_pack", "pack_netto_kg"]);
 // Which editable fields count as a "price" for history-logging purposes --
 // bronze is the standard/trade price (see pricingService.getEffectiveProductPricing); Silver and Gold hand edits are
@@ -539,9 +563,14 @@ productsRouter.patch("/:id", async (req, res) => {
   // approvals: short list of strings; specs: [{label, value}] -- both capped
   // and trimmed so a malformed client cannot store junk.
   for (const [key, value] of updates) {
-    if (["size_l", "pack_cost_usd", "items_per_pack", "pack_netto_kg"].includes(key) && value !== null && !(Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) < 1e9)) {
-      return res.status(400).json({ error: `${key} must be a positive number or empty` });
+    // the purchase figures: the limits the calculator and the Cost card check too (costModel.js INPUT_LIMITS, plan step B4). Only the
+    // fields sent are checked; a value is a JSON number or a plain number text ("0,5", "1 234", "" are refused: the phone sends numbers).
+    if (LIMITED_FIELDS.includes(key) && value !== null) {
+      const error = limitError(key, value);
+      if (error) return res.status(400).json({ error });
     }
+    // any other number field: never NaN or Infinity in the database (Postgres keeps NaN in a numeric column, and NaN > 0 is true there)
+    if (NUMERIC_FIELDS.has(key) && value !== null && !Number.isFinite(Number(value))) return res.status(400).json({ error: `${key} must be a number` });
     if (key === "supplier_id" && value !== null) {
       const supplierId = Number(value);
       const ok = Number.isInteger(supplierId) && supplierId > 0 && supplierId <= 2147483647 && (await pool.query("SELECT 1 FROM suppliers WHERE id = $1", [supplierId])).rowCount;
@@ -574,6 +603,7 @@ productsRouter.patch("/:id", async (req, res) => {
       return m ? `${Number(m[1])}W-${Number(m[2])}` : null;
     }
     if (key === "sku") return cleanSku(value);
+    if (LIMITED_FIELDS.includes(key) && value !== null) return strictNumber(value); // checked above: a finite number within the limits
     return NUMERIC_FIELDS.has(key) && value !== null ? Number(value) : value;
   });
   values.push(req.params.id);

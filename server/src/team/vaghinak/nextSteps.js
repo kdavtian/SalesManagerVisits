@@ -13,7 +13,7 @@
 //                      - otherwise                   -> raise_share
 //   stage 4 our share  - our litres fell >= 30 % against the window before -> keep_loyal (else nothing to do)
 //   any stage          - fake or grey-imported Castrol on the shop's latest shelf -> replace_grey (market data, owner 2026-11-26)
-// raise_share_competitor carries the market facts of that brand (reports/market/priceIndex.js): our gap and the shop's margin with us vs
+// raise_share_competitor carries the market facts of that brand (reports/market/priceIndex.js): our gap and the shop's markup with us vs
 // with them, so the rep knows what to pitch.
 // A counterfeit-restricted customer gets no step (management first). Value: how close the customer is to the next stage, plus its size.
 import { pool } from "../../db/pool.js";
@@ -78,7 +78,7 @@ function baseStep(c, extra, now) {
 }
 
 // What to pitch against a competitor brand (pure, unit-tested): from the price index, the line and volume of that brand with most shops
-// where we have a product to compare; our gap (+ = we are dearer, Bronze vs their wholesale) and the shop's margin per pack with us vs them.
+// where we have a product to compare; our gap (+ = we are dearer, Bronze vs their wholesale) and the shop's markup per pack with us vs them (retail - wholesale, AMD).
 export function pitchesByBrand(index) {
   const out = new Map();
   for (const g of index?.groups ?? []) {
@@ -164,8 +164,7 @@ export async function computeNextSteps({ db = pool, now = new Date(), funnel = n
     ),
     // litres per month in the window before the current one (stage 4 loyalty check)
     db.query(
-      `SELECT c.id AS customer_id, COALESCE(SUM(l.qty * (CASE WHEN regexp_replace(trim(l.size_l), '[Ll]$', '') ~ '^[0-9]+(\\.[0-9]+)?$'
-                THEN regexp_replace(trim(l.size_l), '[Ll]$', '')::numeric ELSE 0 END)), 0)::float8 / ($2::float8 / 30) AS litres
+      `SELECT c.id AS customer_id, COALESCE(SUM(l.qty * line_liters(l.size_l)), 0)::float8 / ($2::float8 / 30) AS litres
        FROM customers c JOIN erp_order_lines l ON l.erp_customer_id = c.erp_customer_id
        WHERE c.id = ANY($1::int[]) AND l.order_date <= (now() AT TIME ZONE 'Asia/Yerevan')::date - $2::int
          AND l.order_date > (now() AT TIME ZONE 'Asia/Yerevan')::date - 2 * $2::int
@@ -253,13 +252,13 @@ export async function computeNextSteps({ db = pool, now = new Date(), funnel = n
   return steps.sort((a, b) => b.value - a.value);
 }
 
-// The pitch facts as a short Armenian tail: ". PCMO 5W-30 4 լ՝ մենք 5%-ով էժան ենք, խանութի մարժան մեզ հետ 4,000 / նրանց հետ 3,000 դր"
+// The pitch facts as a short Armenian tail: ". PCMO 5W-30 4 լ՝ մենք 5%-ով էժան ենք, խանութի հավելագինը մեզ հետ 4,000 / նրանց հետ 3,000 դր"
 const nf = (n) => Math.round(n).toLocaleString("en-US");
 export function pitchHy(p) {
   if (!p) return "";
   const parts = [];
   if (p.gap_pct != null) parts.push(p.gap_pct < 0 ? `մենք ${-p.gap_pct}%-ով էժան ենք` : p.gap_pct > 0 ? `մենք ${p.gap_pct}%-ով թանկ ենք` : "գինը նույնն է");
-  if (p.margin_ours != null && p.margin_theirs != null) parts.push(`խանութի մարժան մեզ հետ ${nf(p.margin_ours)} / նրանց հետ ${nf(p.margin_theirs)} դր`);
+  if (p.margin_ours != null && p.margin_theirs != null) parts.push(`խանութի հավելագինը մեզ հետ ${nf(p.margin_ours)} / նրանց հետ ${nf(p.margin_theirs)} դր`);
   if (!parts.length) return "";
   const vol = `${Number(p.volume).toLocaleString("en-US", { maximumFractionDigits: 3 })} ${p.unit === "kg" ? "կգ" : "լ"}`;
   return `. ${p.line_hy} ${vol}՝ ${parts.join(", ")}`;

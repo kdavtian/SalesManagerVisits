@@ -771,4 +771,7 @@
 .pcost-h-change { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pcost-sheet-scroll { max-height: 70vh; overflow-y: auto; }
 .pcost-sheet form label { display: block; margin-bottom: 8px; }
+.pcost-sheet .pcost-in-err { display: block; margin-top: 2px; font-size: 0.8rem; }
+.pcost-sheet .pcost-in-err[hidden] { display: none; }
+.pcost-sheet input[aria-invalid] { border-color: var(--danger, #b3261e); }
 .pcost-preview { margin-top: 8px; }
