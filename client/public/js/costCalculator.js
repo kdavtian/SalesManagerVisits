@@ -22,7 +22,7 @@ import {
   costModelChanges,
   costModelPatch,
   landingCost,
-  litersOfUnit,
+  productLiters,
   netCost,
   normalizeCostModel,
   priceForNetMargin,
@@ -338,7 +338,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
     if (mode === "catalog") {
       if (!picked) return null;
       const landingAmd = landingOverride ?? (Number(picked.landing_cost_amd) || 0);
-      const liters = litersOfUnit(picked.unit);
+      const liters = productLiters(picked);
       return { price, landingAmd, liters, parts: null, landing: null, vatIn: null };
     }
     const landing = landingCost({ brand: newBrand, size: newPack.size, items: newPack.items, packKg: newPack.packKg, packCostUsd: newPack.packCostUsd }, rates);

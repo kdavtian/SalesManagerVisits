@@ -54,7 +54,7 @@ export const customersApi = {
   saveCustomerProductPrices: (id, prices) => json(`/customers/${id}/product-prices`, "PUT", { prices }),
   // plan 1.2: the history of a Gold customer's special prices, and the management list of prices below net cost / above the list price
   getSpecialPriceHistory: (customerId, productId = null) => request(`/special-prices/history/${customerId}${productId ? `?product_id=${productId}` : ""}`, { fresh: true }),
-  getSpecialPricesToReview: (customerId = null) => request(`/special-prices/review${customerId ? `?customer_id=${customerId}` : ""}`, { fresh: true }),
+  getSpecialPricesToReview: (customerId = null) => request(`/special-prices/review?no_cost=1${customerId ? `&customer_id=${customerId}` : ""}`, { fresh: true }), // no_cost=1: also the prices with no cost data (B2)
   updateCustomer: async (id, data) => {
     const updated = await json(`/customers/${id}`, "PATCH", data);
     // Patch with what the server returned (falling back to what we sent) so

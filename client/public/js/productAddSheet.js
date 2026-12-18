@@ -13,7 +13,7 @@ import { state } from "./state.js";
 import { canManageProducts, seesProductCosts } from "./shared/roles.js";
 import { netCost } from "./costModel.js";
 import { companyRates, loadCompanyCostModel } from "./companyCostModel.js";
-import { activateDialog, bindAmdInput, compressImage, escapeHtml, formatAmd, groupDigits, parseAmd, showToast } from "./util.js";
+import { activateDialog, bindAmdInput, compressImage, escapeHtml, formatAmd, groupDigits, parseAmd, showToast, storedNetCost } from "./util.js";
 import { CATEGORY_LABEL_KEY } from "./productBrowse.js";
 import { displayNames, nameKey } from "./shared/nameKey.js";
 import { applyExcelLock, excelLockHintHtml, isExcelLocked, wireExcelLockHint, withoutExcelLocked } from "./excelLock.js";
@@ -27,6 +27,8 @@ export const uniqueNames = displayNames;
 // the families that are categories, not product lines
 const NOT_A_LINE = new Set(["engine oil", "transmission oils", "on"]);
 const NEW = "__new";
+// the categories whose products may have no litres (merch never shows the field)
+const NO_LITERS_CATEGORIES = new Set(["Merch", "Grease", "Other"]);
 // A chooser of known names (brand, product line) with "+ New ..." that opens a text field (owner 2026-12-11: the phone's own suggestion
 // list showed a different, mixed list each time). The text field `name` holds the value the form saves.
 function pickerHtml(name, label, values, current, { none, newLabel }) {
@@ -136,7 +138,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
           <label>${t("pa_category")}
             <select name="category">${PA_CATEGORIES.map((c) => `<option value="${c}"${c === category ? " selected" : ""}>${escapeHtml(t(CATEGORY_LABEL_KEY[c]))}</option>`).join("")}</select>
           </label>
-          <label>${t("pa_size_l")}<input name="size" inputmode="decimal" placeholder="4" value="${shown(size)}" /></label>
+          <label id="pa-size-wrap">${t("pa_size_l")}<input name="size" inputmode="decimal" placeholder="4" value="${shown(size)}" /></label>
         </div>
         <div id="pa-line-wrap">${pickerHtml("family", t("pa_family"), linesOf(p.brand), category === "Engine oil" && p.family && !NOT_A_LINE.has(nameKey(p.family)) ? p.family : "", { none: t("pa_no_line"), newLabel: t("pa_new_line") })}</div>
         <div class="pa-two">
@@ -152,7 +154,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
                 <div class="pd-row"><span class="muted">${t("net_cost")}</span><span class="pd-amount" id="pa-net">—</span></div>
                 <p class="muted pa-note" id="pa-landing-note" hidden></p>
               </div>
-              <label id="pa-net-wrap" hidden>${t("net_cost")}<input name="net_cost_amd" class="amd-input" inputmode="numeric" placeholder="${t("pa_net_hint")}" value="${p.net_cost_workbook_amd != null ? groupDigits(p.net_cost_workbook_amd) : p.net_cost_amd != null ? groupDigits(p.net_cost_amd) : ""}" /></label>`
+              <label id="pa-net-wrap" hidden>${t("net_cost")}<input name="net_cost_amd" class="amd-input" inputmode="numeric" placeholder="${t("pa_net_hint")}" value="${storedNetCost(p) != null ? groupDigits(storedNetCost(p)) : ""}" /></label>`
             : ""
         }
         <h3 class="pa-section">${t("product_prices")}</h3>
@@ -255,8 +257,16 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
   // ("Transmission oils", "ON" from the workbook; review 2026-12-11)
   const openedCategory = categoryEl.value;
   const openedLine = field("family").value;
+  // Litres (owner, 2026-12-18: items without litres need no litres field): merch has none, so the field is not shown; grease (sold by
+  // weight) and "Other" (filters, parts) may have none, so it is optional there; what is sold by the litre still needs its size.
+  const sizeHidden = () => categoryEl.value === "Merch";
+  const sizeOptional = () => NO_LITERS_CATEGORIES.has(categoryEl.value);
+  // the litres typed; a merch product keeps the size it has (the field is not on screen, so it is no change)
+  const sizeValue = () => (sizeHidden() ? (size ?? null) : decimal(field("size").value));
   const paintCategory = () => {
     overlay.querySelector("#pa-line-wrap").hidden = categoryEl.value !== "Engine oil";
+    overlay.querySelector("#pa-size-wrap").hidden = sizeHidden();
+    field("size").placeholder = sizeOptional() ? t("pa_optional") : "4";
   };
   categoryEl.addEventListener("change", paintCategory);
   paintCategory();
@@ -275,8 +285,8 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     if (!costs) return;
     landingEl.textContent = landing ? formatAmd(landing) : "—";
     const price = parseAmd(field("silver").value) ?? parseAmd(field("bronze").value);
-    const liters = decimal(field("size").value);
-    const net = landing && price > 0 && liters > 0 ? netCost({ landing, price, liters }, companyRates()).net : null;
+    // without litres too (a filter, merch): the per-litre overhead items then add nothing, as on the server (discountPolicy.js costBasis)
+    const net = landing && price > 0 ? netCost({ landing, price, liters: sizeValue() > 0 ? sizeValue() : 0 }, companyRates()).net : null;
     netEl.textContent = net ? formatAmd(Math.round(net)) : "—";
     // no purchase price: the net cost is typed by hand, as before (Merch, a product bought outside the model)
     netWrap.hidden = Boolean(landing);
@@ -288,11 +298,12 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
       const seq = ++previewSeq;
       const body = {
         brand: field("brand").value.trim(),
-        size_l: decimal(field("size").value),
+        size_l: sizeValue(),
         items_per_pack: decimal(field("items_per_pack").value),
         pack_netto_kg: decimal(field("pack_netto_kg").value),
         pack_cost_usd: decimal(field("pack_cost_usd").value),
         excel: Boolean(p.erp_product_id), // an Excel product gets no estimate (the server keeps the workbook's figure)
+        has_workbook: Number(p.landing_workbook_amd) > 0, // ... and, without litres, keeps the workbook's landing cost
       };
       if (!(body.pack_cost_usd > 0)) {
         // no purchase price: nothing to calculate; a product that never had one keeps the Excel's own landing cost
@@ -305,7 +316,8 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
         const r = await api.productCardPreview(body);
         if (seq !== previewSeq) return; // an older answer than the last thing typed
         landing = r.landing_cost_amd;
-        noteEl.textContent = r.estimated ? t("pa_landing_estimated") : "";
+        // without litres there is no "0.9 kg a litre": the note says what the estimate leaves out instead
+        noteEl.textContent = r.estimated ? t(body.size_l > 0 || body.pack_netto_kg > 0 ? "pa_landing_estimated" : "pa_landing_estimated_no_liters") : "";
         noteEl.hidden = !r.estimated;
       } catch {
         // offline or a slow answer: the figure is calculated again on save
@@ -316,6 +328,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
   if (costs) {
     for (const name of ["brand", "size", "items_per_pack", "pack_netto_kg", "pack_cost_usd"]) field(name).addEventListener("input", askPreview);
     for (const name of ["bronze", "silver"]) field(name).addEventListener("input", paintNet);
+    categoryEl.addEventListener("change", askPreview); // merch has no litres field: the figures follow the category
     paintNet();
     if (p.pack_cost_usd) askPreview();
   }
@@ -323,7 +336,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const sizeVal = decimal(field("size").value);
+    const sizeVal = sizeValue();
     const cat = categoryEl.value;
     const bronze = parseAmd(field("bronze").value);
     const items = decimal(field("items_per_pack").value);
@@ -334,8 +347,8 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
       errorEl.textContent = t(key);
       errorEl.hidden = false;
     };
-    // a size is needed for what is sold by the liter; merch (a stand, a cap) has none
-    if ((sizeVal === null && cat !== "Merch") || (sizeVal !== null && !(sizeVal > 0))) return fail("pa_size_invalid");
+    // a size is needed for what is sold by the liter; merch (a stand, a cap), grease and "Other" (a filter) need none
+    if ((sizeVal === null && !sizeOptional()) || (sizeVal !== null && !(sizeVal > 0))) return fail("pa_size_invalid");
     if (!(bronze > 0) && cat !== "Merch") return fail("pa_price_invalid");
     // a name typed as "+ New" that is already known (another case or spacing) is the known one
     const known = (list, v) => list.find((x) => nameKey(x) === nameKey(v)) ?? String(v).replace(/\s+/g, " ").trim();
@@ -375,7 +388,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
           silver_price_amd: p.silver_price_amd != null ? Number(p.silver_price_amd) : null, retail_price_amd: p.retail_price_amd != null ? Number(p.retail_price_amd) : null,
           hc_code: p.hc_code ?? null, items_per_pack: p.items_per_pack != null ? Number(p.items_per_pack) : null, pack_netto_kg: p.pack_netto_kg != null ? Number(p.pack_netto_kg) : null,
           pack_cost_usd: p.pack_cost_usd != null ? Number(p.pack_cost_usd) : null, gold_price_amd: p.gold_price_amd != null ? Number(p.gold_price_amd) : null,
-          supplier_id: p.supplier_id ?? null, net_cost_amd: p.net_cost_workbook_amd ?? p.net_cost_amd ?? null,
+          supplier_id: p.supplier_id ?? null, net_cost_amd: storedNetCost(p),
         };
         // brand, name and line: another case or spacing is not a change (it would lock the product against the Excel; review 2026-12-11)
         const sameName = (k, v) => ["brand", "name", "family"].includes(k) && nameKey(v) === nameKey(before[k]);

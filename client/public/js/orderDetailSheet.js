@@ -7,7 +7,7 @@
 import { api } from "./api.js";
 import { dockSheet } from "./dockSheet.js";
 import { reorderHash } from "./reorder.js";
-import { escapeHtml, formatAmd, formatPriceOrFree, activateDialog, formatDateTime, formatDateDMY, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, labelColon, tierBadgeHtml } from "./util.js";
+import { escapeHtml, formatAmd, formatPriceOrFree, activateDialog, formatDateTime, formatDateDMY, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, labelColon, tierBadgeHtml, noCostNoteHtml } from "./util.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { state } from "./state.js";
@@ -335,6 +335,12 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
     // a pending price change this person cannot approve (the accountant; below net cost for a director): it waits for someone else
     const waitKey = confirmBlock === "od_confirm_after_price_PENDING" ? (mayApprovePrice ? "od_confirm_after_price" : "od_confirm_wait_price_other") : confirmBlock;
 
+    // products of this order with no cost data at all (the server could not check them: pricing_check.no_cost_product_ids, plan step B2)
+    const noCostNames = () => {
+      if (order.pricing_check?.no_cost_products) return order.pricing_check.no_cost_products;
+      const ids = new Set(order.pricing_check?.no_cost_product_ids ?? []);
+      return ids.size ? order.items.filter((i) => ids.has(Number(i.product_id))).map((i) => i.product_name) : [];
+    };
     // "Price change waiting for you" (owner, 2026-12-07): what the rep asks for, in numbers, with the decision right under it.
     function decisionCardsHtml() {
       let html = "";
@@ -353,6 +359,7 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
           ${showsAmounts() ? row(t("total"), `<strong class="text-amount">${formatAmd(total)}</strong>`, off > 0 ? " od-decide-total" : "") : ""}
           ${margin != null ? row(t("req_margin"), `<strong class="${marginBad ? "od-decide-bad" : ""}">${margin}%</strong>`) : ""}
           ${order.pricing_check?.below_landing ? `<p class="od-decide-warn" role="note">⚠ ${escapeHtml(t("req_below_landing"))}</p>` : order.pricing_check?.below_cost ? `<p class="od-decide-warn" role="note">⚠ ${escapeHtml(t("below_cost_warning"))}</p>` : ""}
+          ${noCostNoteHtml(noCostNames(), { withMargin: margin != null })}
           <p class="od-decide-who">${escapeHtml(t("od_asked_by"))}${labelColon()}<strong>${escapeHtml(order.user_name || "")}</strong>${order.note ? `<br /><span class="od-decide-note">${escapeHtml(order.note)}</span>` : ""}</p>
           <div class="od-decide-acts">
             ${canApproveBoth ? `<button type="button" class="btn btn-primary od-decide-both" data-action="approve-both">${escapeHtml(t("od_approve_both"))}</button>` : ""}
@@ -430,6 +437,7 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
           : ""
       }
       ${order.pricing_check?.below_cost && !canApproveDiscount ? `<p class="order-stock-warning order-stock-danger">${t("below_cost_warning")}</p>` : ""}
+      ${!canApproveDiscount ? noCostNoteHtml(noCostNames(), { withMargin: order.pricing_check?.margin_pct != null }) : ""}
       ${showsAmounts() ? `<p class="order-detail-total"><span>${t("total")}${labelColon().trim()}</span> <span class="text-amount">${formatAmd(Number(order.total_amd))}</span></p>` : ""}
       ${returnSummaryHtml(order.returns_summary, { withAmounts: showsAmounts() })}
       ${order.credit_status === "pending" && !canApproveCredit ? `<p class="muted">${t("credit_status_pending_hint")}</p>` : ""}

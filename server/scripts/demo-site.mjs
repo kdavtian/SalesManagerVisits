@@ -18,6 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { uploadDirPath } from "../src/shared/upload.js";
 import { lockSignedOrders, createSignedActs, createPaymentSlip } from "../src/orders/signedActs.js";
+import { DEFAULT_COST_ITEMS } from "../../client/public/js/costModel.js";
 
 const DOMAIN = "kad.demo";
 
@@ -360,6 +361,15 @@ async function seed() {
         );
       }
     }
+
+    // The demo's cost model (plan step B2): a product with a landing cost has its net cost COMPUTED by the company cost model, and the
+    // built-in overhead items are the real company's, in drams (50 AMD a litre is 50 "dollars" a litre at the demo's dollar-sized prices:
+    // every product would show far below net cost). The made-up costs carry no overhead: the overhead items are switched off here, so
+    // net cost = landing + commission + taxes, a little above the landing cost as the demo always showed it.
+    await client.query(
+      `INSERT INTO app_settings (id, cost_model) VALUES (1, $1::jsonb) ON CONFLICT (id) DO UPDATE SET cost_model = EXCLUDED.cost_model`,
+      [JSON.stringify({ items: DEFAULT_COST_ITEMS.map((i) => ({ id: i.id, kind: i.kind, value: i.value, on: false })) })]
+    );
 
     // Electronic documents (owner, 2026-11-27: "so that users understand the whole feature"): every rep has a signature on the profile,
     // the last delivered order of each buying customer is signed by the customer (a delivery-acceptance act, the order locked), and most

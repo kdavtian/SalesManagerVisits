@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { landingCost, netCost, priceForNetMargin, litersOfUnit, commissionPct, brandKey, normalizeCostModel, costModelChanges, costModelPatch, applyTrial, trialAfterEdit, pruneTrial, defaultCostModel, COST_MODEL_FIELDS, COST_RATES_DEFAULT, DEFAULT_COST_ITEMS } from "../../client/public/js/costModel.js";
+import { landingCost, netCost, priceForNetMargin, litersOfUnit, productLiters, commissionPct, brandKey, normalizeCostModel, costModelChanges, costModelPatch, applyTrial, trialAfterEdit, pruneTrial, defaultCostModel, COST_MODEL_FIELDS, COST_RATES_DEFAULT, DEFAULT_COST_ITEMS } from "../../client/public/js/costModel.js";
 import { displayNetCost } from "../src/orders/discountPolicy.js";
 import { createRevalidatingCache } from "../../client/public/js/costModelCache.js";
 
@@ -160,6 +160,23 @@ test("what differs between two models: rates, the method, overhead items by id; 
   assert.deepEqual(costModelChanges(company, { ...company, tLegalCastrol: 0.216272 }), []);
 });
 
+test("litersOfUnit counts only a number followed by a litre marker; productLiters prefers the size field", () => {
+  const table = [
+    ["4L", 4], ["4 L", 4], ["4l", 4], ["0.5L", 0.5], ["0,5L", 0.5], ["0,5 l", 0.5], ["208 L", 208], ["208L drum", 208], ["20 ltr", 20], ["1 litre", 1],
+    ["5 litres", 5], ["1 liter", 1], ["60 liters", 60], ["4 լ", 4], ["4լ", 4], ["1 լիտր", 1], ["4 л", 4], ["500 ml", 0.5], ["250 մլ", 0.25],
+    ["4x1L", 4], ["12 × 0,5 L", 6], ["12x500ml", 6],
+    // no litre marker: nothing about litres (before B2 parseFloat read the leading number: "12 pcs" was a 12-litre pack)
+    ["pcs", 0], ["12 pcs", 0], ["1 pc", 0], ["5 kg", 0], ["0.4kg", 0], ["set", 0], ["2 sets", 0], ["1 lb", 0], ["10 lbs", 0], ["box", 0], ["L", 0], ["4", 0],
+    ["2 x 4", 0], ["0L", 0], ["հատ", 0], ["12 հատ", 0], ["шт", 0], ["", 0], [null, 0], [undefined, 0],
+  ];
+  for (const [unit, liters] of table) assert.equal(litersOfUnit(unit), liters, JSON.stringify(unit));
+  assert.equal(productLiters({ unit: "pcs", size_l: 4 }), 4);
+  assert.equal(productLiters({ unit: "4L", size_l: "1.00" }), 1, "the size field wins (a numeric comes back as text)");
+  assert.equal(productLiters({ unit: "4L", size_l: null }), 4);
+  assert.equal(productLiters({ unit: "4L", size_l: 0 }), 4);
+  assert.equal(productLiters({ unit: "pcs" }), 0);
+  assert.equal(productLiters(null), 0);
+});
 test("litersOfUnit reads 4L, 0.5L, 208 L", () => {
   assert.equal(litersOfUnit("4L"), 4);
   assert.equal(litersOfUnit("0.5L"), 0.5);

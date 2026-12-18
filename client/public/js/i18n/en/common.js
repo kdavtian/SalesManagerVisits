@@ -1783,6 +1783,8 @@ export const enCommon = {
     req_below_cost: "A price is below net cost",
     req_below_landing: "A price is below landing cost",
     req_below_landing_short: "below landing cost",
+    no_cost_data_for: "No cost data for: {names}.",
+    no_cost_margin_hint: "The margin leaves them out.",
     req_payment_date: "Paid on",
     req_manager: "Manager",
     req_in_handoff: "The cash is in a handoff that waits for confirmation",

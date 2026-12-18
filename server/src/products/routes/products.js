@@ -9,7 +9,7 @@ import { requireAuth, requireProductManager } from "../../middleware/auth.js";
 import { seesProductCosts, canAddProducts } from "../../shared/roles.js";
 import { applyLandingCosts, landingPreview } from "../landingCalc.js";
 import { cleanSku, productWithSku } from "../productSku.js";
-import { displayNetCost } from "../../orders/discountPolicy.js";
+import { shownNetCost } from "../../orders/discountPolicy.js";
 import { getCostModel } from "../costModelStore.js";
 import { getEffectiveProductPricing } from "../pricingService.js";
 import { photoUpload, uploadDirPath } from "../../shared/upload.js";
@@ -64,12 +64,11 @@ function redactProduct(row, role, rates) {
   if (!seesProductCosts(role)) {
     return Object.fromEntries(Object.entries(row).filter(([key]) => ALLOWED_FOR_ALL.has(key)));
   }
-  if (row.net_cost_amd != null) {
-    // The workbook's net cost (2.1.0) is wrong for packs over 1 L: show it per pack at the wholesale price instead
-    // (discountPolicy.js, costModel.js) and keep the workbook value next to it.
-    row.net_cost_workbook_amd = Number(row.net_cost_amd);
-    row.net_cost_amd = Math.round(displayNetCost(row, rates));
-  }
+  // The workbook's net cost (2.1.0) is wrong for packs over 1 L: show it per pack at the wholesale price instead (discountPolicy.js,
+  // costModel.js) and keep the workbook value next to it. A product with a landing cost but no Excel net cost shows the computed number
+  // too (plan step B2, costBasis); `net_cost_workbook_amd` is then null: it is what the net cost FIELD of a form holds, never the computed one.
+  row.net_cost_workbook_amd = row.net_cost_amd != null ? Number(row.net_cost_amd) : null;
+  row.net_cost_amd = shownNetCost(row, rates);
   return row;
 }
 
@@ -272,7 +271,7 @@ productsRouter.get("/card-suppliers", requireCostAdder, async (_req, res) => {
 productsRouter.post("/card-preview", requireCostAdder, async (req, res) => {
   const b = req.body ?? {};
   const num = (v) => (v === undefined || v === null || v === "" || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Number(v));
-  res.json(await landingPreview({ brand: b.brand ? String(b.brand).slice(0, 60) : null, size_l: num(b.size_l), items_per_pack: num(b.items_per_pack), pack_netto_kg: num(b.pack_netto_kg), pack_cost_usd: num(b.pack_cost_usd) }, undefined, { excel: b.excel === true }));
+  res.json(await landingPreview({ brand: b.brand ? String(b.brand).slice(0, 60) : null, size_l: num(b.size_l), items_per_pack: num(b.items_per_pack), pack_netto_kg: num(b.pack_netto_kg), pack_cost_usd: num(b.pack_cost_usd) }, undefined, { excel: b.excel === true, hasWorkbook: b.has_workbook === undefined ? b.excel === true : b.has_workbook === true }));
 });
 
 productsRouter.post("/", requireProductAdder, async (req, res) => {
@@ -519,6 +518,15 @@ productsRouter.patch("/:id", async (req, res) => {
   if (lockedChanges.length) return res.status(409).json(excelLockedBody(lockedChanges));
   const locked = excelLockedFields("product", before, switches);
   updates = updates.filter(([key]) => !locked.includes(key));
+  // The net cost the lists SHOW is computed (redactProduct: net_cost_amd), and the older admin form prefills its net cost field with it
+  // and sends it back with every save. The number the server itself showed, sent back, is no change: it is not stored as if it were
+  // Excel's or typed by hand (plan step B2; since then a product with nothing stored shows a computed number too).
+  const sentNet = updates.find(([key]) => key === "net_cost_amd")?.[1];
+  if (sentNet !== undefined && sentNet !== null && sentNet !== "" && Number.isFinite(Number(sentNet))) {
+    const shown = shownNetCost(before, await getCostModel());
+    const stored = before.net_cost_amd === null ? null : Number(before.net_cost_amd);
+    if (shown !== null && Math.abs(Number(sentNet) - shown) <= 1 && Number(sentNet) !== stored) updates = updates.filter(([key]) => key !== "net_cost_amd");
+  }
   if (!updates.length) return res.json({ ...before, excel_locked: locked });
 
   const setClauses = updates.map(([key], i) => `${key} = $${i + 1}`);

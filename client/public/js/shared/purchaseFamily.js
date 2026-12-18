@@ -37,8 +37,10 @@ export function groupFamilies(list, opts = {}) {
 }
 
 /**
- * The landing cost of ONE piece in AMD at a supplier price in USD, or null when it cannot be known (no price, or neither weight nor litres).
- * `landing` = { rate, rates } as GET /purchases/suggestions sends it. A weight estimated from the litres makes the result an estimate.
+ * The landing cost of ONE piece in AMD at a supplier price in USD, or null when it cannot be known (no price).
+ * `landing` = { rate, rates } as GET /purchases/suggestions sends it. A weight estimated from the litres makes the result an estimate; so
+ * does no weight at all (a filter, merch: owner 2026-12-18, such items need no litres) -- freight and excise by weight are then 0, as
+ * the server's estimatedLandingAmd (products/landingCalc.js).
  */
 export function pieceLandingAmd(l, costUsd, landing) {
   const cost = Number(costUsd);
@@ -46,7 +48,6 @@ export function pieceLandingAmd(l, costUsd, landing) {
   if (!(cost > 0) || !(rate > 0)) return null;
   const kg = Number(l.kg_per_piece);
   const liters = Number(l.liters_per_piece);
-  if (!(kg > 0) && !(liters > 0)) return null;
   const { amd } = landingCost(
     { brand: l.brand, size: liters > 0 ? liters : 0, items: 1, packKg: kg > 0 ? kg : 0, packCostUsd: cost },
     { ...COST_RATES_DEFAULT, ...(landing?.rates ?? {}), rate }
@@ -70,7 +71,7 @@ export function lineFigures(l, landing) {
     usd: price != null ? price * l.order : null,
     pieceLandingAmd: piece,
     landingAmd: piece != null ? piece * l.order : null,
-    landingEstimated: Boolean(l.kg_estimated),
+    landingEstimated: Boolean(l.kg_estimated) || (piece != null && !(Number(l.kg_per_piece) > 0)),
   };
 }
 

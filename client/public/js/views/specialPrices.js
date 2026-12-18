@@ -5,7 +5,7 @@
 // Submit (save). New orders for this customer pick these prices automatically.
 import { api } from "../api.js";
 import { t } from "../i18n.js";
-import { escapeHtml, groupDigits, bindAmdInput, tierBadgeHtml, showToast, openInfoPopup, formatDateTime } from "../util.js";
+import { escapeHtml, groupDigits, bindAmdInput, tierBadgeHtml, showToast, openInfoPopup, formatDateTime, noCostNoteHtml } from "../util.js";
 import { compareProducts, sortedBrands } from "../productSort.js";
 import { getProductCatalog } from "../productCatalog.js";
 import { searchProducts, debounce } from "../productSearch.js";
@@ -19,6 +19,11 @@ import { sameName } from "../shared/nameKey.js";
 
 const MERCH = "__merch__";
 const REVIEW = "__review__";
+// A review row the server lists only because its product has no cost data at all (no landing cost, no Excel net cost; plan step B2):
+// nothing to check, the reviewer is only told "No cost data for: ...".
+const onlyNoCost = (r) => Boolean(r.no_cost_data) && !r.below_net_cost && !r.above_list;
+// The flags of a review row: a price above the list whose product has no cost data says both (it could not be checked against cost).
+const reviewFlagTexts = (r) => [r.below_net_cost ? t("sp_flag_below_net") : null, r.above_list ? t("sp_flag_above_list") : null, r.no_cost_data ? t("sp_flag_no_cost") : null].filter(Boolean);
 
 export async function renderSpecialPrices(root, navigate, customerId) {
   root.innerHTML = `<div class="detail-view"><p class="loading-state" role="status">${t("loading")}</p></div>`;
@@ -56,6 +61,7 @@ export async function renderSpecialPrices(root, navigate, customerId) {
   // current list price, and opens the same list for every Gold customer.
   const reviews = reviewsSpecialPrices(state.user?.role);
   let toReview = new Map(); // product id -> review row
+  let noCostNames = []; // this customer's special prices that could not be checked against cost
   let searchQuery = "";
   let frequentIds = [];
   let everOrdered = [];
@@ -175,8 +181,7 @@ export async function renderSpecialPrices(root, navigate, customerId) {
   const reviewFlagsHtml = (p) => {
     const r = toReview.get(p.id);
     if (!r || isDirty(p)) return "";
-    return [r.below_net_cost ? t("sp_flag_below_net") : null, r.above_list ? t("sp_flag_above_list") : null]
-      .filter(Boolean)
+    return reviewFlagTexts(r)
       .map((text) => `<span class="badge badge-warning sp-flag">${escapeHtml(text)}</span>`)
       .join("");
   };
@@ -230,7 +235,7 @@ export async function renderSpecialPrices(root, navigate, customerId) {
     renderCategories(base);
     paintList(view.category ? base.filter((p) => productCategory(p) === view.category) : base);
     if (view.chip === REVIEW && !searchQuery.trim()) {
-      listEl.insertAdjacentHTML("afterbegin", `<p class="muted">${escapeHtml(t("sp_review_note"))}</p><button type="button" class="btn btn-block" id="sp-review-all">${t("sp_review_all")} ›</button>`);
+      listEl.insertAdjacentHTML("afterbegin", `<p class="muted">${escapeHtml(t("sp_review_note"))}</p>${noCostNoteHtml(noCostNames)}<button type="button" class="btn btn-block" id="sp-review-all">${t("sp_review_all")} ›</button>`);
       listEl.querySelector("#sp-review-all").addEventListener("click", openReviewAll);
     }
     updateBar();
@@ -271,18 +276,20 @@ export async function renderSpecialPrices(root, navigate, customerId) {
     }
     const groups = new Map();
     for (const r of rows) {
-      if (!groups.has(r.customer_id)) groups.set(r.customer_id, { name: r.customer_name, rows: [] });
-      groups.get(r.customer_id).rows.push(r);
+      if (!groups.has(r.customer_id)) groups.set(r.customer_id, { name: r.customer_name, rows: [], noCost: [] });
+      if (onlyNoCost(r)) groups.get(r.customer_id).noCost.push(r.product_name);
+      else groups.get(r.customer_id).rows.push(r);
     }
+    const flagged = rows.some((r) => !onlyNoCost(r));
     const line = (r) => {
-      const flags = [r.below_net_cost ? t("sp_flag_below_net") : null, r.above_list ? t("sp_flag_above_list") : null].filter(Boolean);
+      const flags = reviewFlagTexts(r);
       const facts = [`${t("sp_review_price")} ${groupDigits(r.price_amd)}`, r.net_cost_amd != null ? `${t("sp_history_net")} ${groupDigits(r.net_cost_amd)}` : null, r.list_price_amd != null ? `${t("tier_silver")} ${groupDigits(r.list_price_amd)}` : null].filter(Boolean);
       return `<div class="sp-review-item"><span>${escapeHtml(r.product_name)}${r.unit && !String(r.product_name).toLowerCase().includes(String(r.unit).toLowerCase()) ? ` <span class="muted">${escapeHtml(r.unit)}</span>` : ""}</span><span class="muted">${escapeHtml(facts.join(" · "))}</span><span>${flags.map((f) => `<span class="badge badge-warning sp-flag">${escapeHtml(f)}</span>`).join("")}</span></div>`;
     };
     body.querySelector(".loading-state").outerHTML = rows.length
       ? `<div class="sp-review-list">${[...groups.entries()]
-          .map(([id, g]) => `<section><button type="button" class="sp-review-customer" data-customer="${id}">${escapeHtml(g.name)} (${g.rows.length}) ›</button>${g.rows.map(line).join("")}</section>`)
-          .join("")}</div>`
+          .map(([id, g]) => `<section><button type="button" class="sp-review-customer" data-customer="${id}">${escapeHtml(g.name)}${g.rows.length ? ` (${g.rows.length})` : ""} ›</button>${g.rows.map(line).join("")}${noCostNoteHtml(g.noCost)}</section>`)
+          .join("")}</div>${flagged ? "" : `<p class="empty-state">${t("sp_review_none")}</p>`}`
       : `<p class="empty-state">${t("sp_review_none")}</p>`;
     body.querySelectorAll("[data-customer]").forEach((btn) =>
       btn.addEventListener("click", () => {
@@ -294,9 +301,12 @@ export async function renderSpecialPrices(root, navigate, customerId) {
   async function loadReview() {
     if (!reviews) return;
     try {
-      toReview = new Map((await api.getSpecialPricesToReview(customerId)).map((r) => [r.product_id, r]));
+      const rows = await api.getSpecialPricesToReview(customerId);
+      toReview = new Map(rows.filter((r) => !onlyNoCost(r)).map((r) => [r.product_id, r]));
+      noCostNames = rows.filter(onlyNoCost).map((r) => r.product_name);
     } catch {
       toReview = new Map(); // offline: the chip simply shows no number
+      noCostNames = [];
     }
   }
 
