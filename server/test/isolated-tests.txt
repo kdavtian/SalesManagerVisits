@@ -65,3 +65,5 @@ test/integration/costModel.test.js
 # the product Cost card (plan step B3) saves the company cost model, turns the Excel sync switches and runs Excel syncs
 test/integration/productCostCard.test.js
 test/integration/orderReturns.test.js
+# the cost model's overhead items re-measured from the cash ledger (plan step B5): the one cost model, the ledger, the sales lines, the staff
+test/integration/overheadLedger.test.js

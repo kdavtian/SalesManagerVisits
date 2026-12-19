@@ -53,6 +53,12 @@ export const systemApi = {
   getCostModel: () => request("/settings/cost-model", { fresh: true }),
   saveCostModel: (data) => json("/settings/cost-model", "PUT", data),
   costModelHistory: () => request("/settings/cost-model/history", { fresh: true }),
+  // the overhead items measured from the cash ledger every month (server/src/products/overheadFromLedger.js; admin, CEO, accountant)
+  getCostOverhead: () => request("/settings/cost-model/overhead", { fresh: true }),
+  recalcCostOverhead: () => json("/settings/cost-model/overhead/recalculate", "POST", {}),
+  freezeCostItem: (itemId, frozen) => json(`/settings/cost-model/overhead/items/${encodeURIComponent(itemId)}/freeze`, "PUT", { frozen }),
+  confirmCostProposal: (id) => json(`/settings/cost-model/overhead/proposals/${Number(id)}/confirm`, "POST", {}),
+  rejectCostProposal: (id) => json(`/settings/cost-model/overhead/proposals/${Number(id)}/reject`, "POST", {}),
   getSettings: () => request("/settings"),
   updateSettings: async (data) => {
     const result = await json("/settings", "PATCH", data);

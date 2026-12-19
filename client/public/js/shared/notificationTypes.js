@@ -98,6 +98,8 @@ export const NOTIFICATION_GROUPS = [
       { type: "market_price_drop", roles: ["admin", "ceo"] },
       // the 1st of a month: last month's market in bullets (reports/market/monthlyReport.js)
       { type: "market_monthly", roles: ["admin", "ceo"] },
+      // the 1st of a month: the cost model's overhead items re-measured from the cash ledger (products/overheadFromLedger.js)
+      { type: "cost_overhead", roles: ["admin", "ceo", "accountant"] },
     ],
   },
 ];

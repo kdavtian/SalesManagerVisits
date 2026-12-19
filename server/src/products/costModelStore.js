@@ -26,6 +26,7 @@ import {
   normalizeCostModel,
 } from "../../../client/public/js/costModel.js";
 import { applyLandingCosts } from "./landingCalc.js";
+import { LEDGER_SOURCES, freezeHandEdited } from "./overheadState.js";
 
 const BUILT_IN_ITEMS = new Map(DEFAULT_COST_ITEMS.map((i) => [i.id, i]));
 
@@ -149,13 +150,13 @@ export async function getCostModel(db = pool, { query = (sql) => db.query(sql) }
   return model;
 }
 
-/** The model with its version and who changed it last (for the screens). */
+/** The model with its version and who changed a value last (for the screens; a freeze is not a change of a value). */
 export async function getCostModelInfo(db = pool) {
   const [{ rows: settings }, { rows: last }] = await Promise.all([
     db.query("SELECT cost_model, cost_model_version FROM app_settings WHERE id = 1"),
     db.query(
-      `SELECT l.changed_at, u.name AS changed_by_name FROM cost_model_log l LEFT JOIN users u ON u.id = l.changed_by
-        ORDER BY l.changed_at DESC, l.id DESC LIMIT 1`
+      `SELECT l.changed_at, u.name AS changed_by_name, l.source FROM cost_model_log l LEFT JOIN users u ON u.id = l.changed_by
+        WHERE l.key NOT LIKE 'freeze.%' ORDER BY l.changed_at DESC, l.id DESC LIMIT 1`
     ),
   ]);
   return {
@@ -164,6 +165,7 @@ export async function getCostModelInfo(db = pool) {
     version: settings[0]?.cost_model_version ?? 0,
     changed_at: last[0]?.changed_at ?? null,
     changed_by_name: last[0]?.changed_by_name ?? null,
+    changed_source: last[0]?.source ?? null, // "ledger" with no name: the monthly measurement from the cash ledger
   };
 }
 
@@ -179,15 +181,23 @@ export async function listCostModelHistory({ limit = 200, db = pool } = {}) {
 }
 
 /**
- * THE one writer of the company cost model (the new screen and the two older settings endpoints all end here).
+ * THE one writer of the company cost model (the new screen, the two older settings endpoints and the monthly overhead measurement from
+ * the cash ledger, overheadFromLedger.js, all end here).
  * patch: { key: value | null } for any rate of COST_MODEL_FIELDS, vatMode, items (the whole list); null = back to the built-in value.
+ *   Or a function (before, client) => patch, called with the row locked: for a writer that changes a few items and must build the whole
+ *   list from the CURRENT values (the ledger job), so a save made meanwhile is never undone.
  * expectedVersion (optional): the version the person was looking at; another version in the database = 409, nothing saved.
+ * note (optional): a sentence written on every log row (the ledger job: the months it measured).
+ * inTransaction (optional): async (client, { before, model, changes, version }) => extra, run before COMMIT (the ledger job records its run
+ *   and proposals in the same transaction); its answer is returned as `extra`.
+ * An edit that is not the ledger's (source not in LEDGER_SOURCES) freezes every measured overhead item whose value it changed
+ * (overheadState.js freezeHandEdited), so the next monthly run does not overwrite a number typed by hand.
  * One transaction with the app_settings row locked: the model, one log row per changed value, the two older keys (rollback only) and,
  * when a landing rate or the USD rate moved, every product's stored landing cost. A failure leaves all of it as it was.
- * Returns { model, version, changes, recalculated }.
+ * Returns { model, version, changes, recalculated, frozen, extra }.
  */
-export async function setCostModel(patch, { userId = null, source = "cost_model", expectedVersion = null } = {}) {
-  const clean = validateCostModelPatch(patch);
+export async function setCostModel(patch, { userId = null, source = "cost_model", expectedVersion = null, note = null, inTransaction = null } = {}) {
+  let clean = typeof patch === "function" ? null : validateCostModelPatch(patch);
   if (expectedVersion !== null && expectedVersion !== undefined && !Number.isInteger(expectedVersion)) throw new CostModelError("version must be a whole number");
   const client = await pool.connect();
   try {
@@ -199,6 +209,7 @@ export async function setCostModel(patch, { userId = null, source = "cost_model"
       throw new CostModelError("The company cost values were changed by somebody else in the meantime. Reload and try again.", 409, "cost_model_changed");
     }
     const before = normalizeCostModel(rows[0].cost_model);
+    if (clean === null) clean = validateCostModelPatch(await patch(before, client));
     const stored = applyPatch(rows[0].cost_model, clean);
     const model = normalizeCostModel(stored);
     const changes = costModelChanges(before, model);
@@ -211,9 +222,9 @@ export async function setCostModel(patch, { userId = null, source = "cost_model"
         [JSON.stringify(stored), nextVersion, model.rate, JSON.stringify(Object.fromEntries(LANDING_RATE_KEYS.filter((k) => stored[k] !== undefined).map((k) => [k, stored[k]])))]
       );
       await client.query(
-        `INSERT INTO cost_model_log (key, old_value, new_value, changed_by, source, version)
-         SELECT t.key, t.old_value, t.new_value, $4, $5, $6 FROM unnest($1::text[], $2::jsonb[], $3::jsonb[]) AS t(key, old_value, new_value)`,
-        [changes.map((c) => c.key), changes.map((c) => JSON.stringify(c.old)), changes.map((c) => JSON.stringify(c.new)), userId, source, nextVersion]
+        `INSERT INTO cost_model_log (key, old_value, new_value, changed_by, source, version, note)
+         SELECT t.key, t.old_value, t.new_value, $4, $5, $6, $7 FROM unnest($1::text[], $2::jsonb[], $3::jsonb[]) AS t(key, old_value, new_value)`,
+        [changes.map((c) => c.key), changes.map((c) => JSON.stringify(c.old)), changes.map((c) => JSON.stringify(c.new)), userId, source, nextVersion, note]
       );
       // every stored landing cost follows the new rates at once, no new workbook needed (as a new USD rate always did)
       if (changes.some((c) => c.key === "rate" || LANDING_RATE_KEYS.includes(c.key))) {
@@ -221,9 +232,12 @@ export async function setCostModel(patch, { userId = null, source = "cost_model"
         recalculated = true;
       }
     }
+    // a number typed by hand for an item the ledger measures: frozen, so next month's run keeps it (plan step B5)
+    const frozen = LEDGER_SOURCES.includes(source) ? [] : await freezeHandEdited(client, changes, { userId });
+    const extra = inTransaction ? await inTransaction(client, { before, model, changes, version: nextVersion }) : undefined;
     await client.query("COMMIT");
     invalidateCostModelCache();
-    return { model, version: nextVersion, changes, recalculated };
+    return { model, version: nextVersion, changes, recalculated, frozen, extra };
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
