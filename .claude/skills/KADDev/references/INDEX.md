@@ -138,26 +138,27 @@ rebuild with `python3 .claude/skills/KADDev/build-index.py` after changing a ref
 - L62 Shared kit and navigation (0.95.0) - client/public/js/kit/ is the SAME kit as Field Visits (KADDev rule 60, kad-app-standard.md section 4).
 - L65 Rounds of 2026-11-05 / 06 (KAD OS 0.106.0 - 0.107.0) - Oil by the litre from its own pack (0.106.0, migration 063): a drum (>= 50 L) asks for litres on any tap; a bo
 
-## ops-runbook.md (21 KB, 123 lines)
+## ops-runbook.md (23 KB, 130 lines)
 - L3 Environment facts - One DigitalOcean droplet (Ubuntu 24.04), hostname castrol-ceo-bot, IP 164.92.171.41.
 - L9 App deploy (preferred, fast) - cd /opt/field-visits && ./deploy/deploy.sh
 - L21 Bot deploy - cd /opt/castrol-ceo-bot && sudo -u castrolbot git pull origin main && sudo systemctl restart castrol-ceo-bot &
 - L27 Handy prod SQL (always read-only first) - Version/flag: select bonusesenabled from appsettings where id=1;
 - L33 CI and PR flow - GitHub Actions: test (npm ci, check:version, migrate, npm test, verify:ui, audit) and e2e-smoke (Playwright).
-- L60 Local environment (for verification) - A brand-new container's Postgres has no password: su postgres -c "psql -c \"ALTER USER postgres PASSWORD 'post
-- L67 Lessons added 2026-10-05 - "dubious ownership" on the bot: git pull as castrolbot fails after any root-run git touched the repo.
-- L75 Lessons added 2026-10-08 - Deploy command to give the owner: no migration in the release -> cd /opt/field-visits && ./deploy/deploy.sh --
-- L89 Lessons added 2026-10-09 - Deploy commands: no migration -> cd /opt/field-visits && ./deploy/deploy.sh --fast; migration present (e.g.
-- L99 Lessons added 2026-10-10 - deploy.sh --fast still runs migrations (npm run migrate on every deploy) and verify:deployment; "fast" only sk
-- L109 Lessons added 2026-10-24 (the optimization round) - Tests that passed for months only because everything ran in one slow pass share global state; splitting CI exp
-- L116 Lessons added 2026-10-24 (features round) - Bot deploy is separate from the app deploy: cd /opt/castrol-ceo-bot && sudo -u castrolbot git pull origin main
+- L67 Local environment (for verification) - A brand-new container's Postgres has no password: su postgres -c "psql -c \"ALTER USER postgres PASSWORD 'post
+- L74 Lessons added 2026-10-05 - "dubious ownership" on the bot: git pull as castrolbot fails after any root-run git touched the repo.
+- L82 Lessons added 2026-10-08 - Deploy command to give the owner: no migration in the release -> cd /opt/field-visits && ./deploy/deploy.sh --
+- L96 Lessons added 2026-10-09 - Deploy commands: no migration -> cd /opt/field-visits && ./deploy/deploy.sh --fast; migration present (e.g.
+- L106 Lessons added 2026-10-10 - deploy.sh --fast still runs migrations (npm run migrate on every deploy) and verify:deployment; "fast" only sk
+- L116 Lessons added 2026-10-24 (the optimization round) - Tests that passed for months only because everything ran in one slow pass share global state; splitting CI exp
+- L123 Lessons added 2026-10-24 (features round) - Bot deploy is separate from the app deploy: cd /opt/castrol-ceo-bot && sudo -u castrolbot git pull origin main
 
-## optimization-ideas.md (9 KB, 62 lines)
+## optimization-ideas.md (10 KB, 67 lines)
 - L6 How an idea is written - N. <short name> - saves <minutes / taps / seconds / KB>; stays identical: <functionality, results, experience>
 - L12 Backlog (status: Suggested unless noted) - Owner answered "1, 2, 3, 4, 5, 6, 7, 8" on 2026-10-24 = all eight approved; built in the same round (Field Vis
 - L23 Ideas from the round that built these (Suggested) - [DONE 2026-10-24] Make the isolated bonus tests independent of the global switch - done without touching the t
 - L53 Ideas from the first-launch round (2026-10-25, Suggested) - [DONE 2026-10-26, 1.420.0] Load only the active language of the translations - saves about 55 KB compressed (a
 - L59 Desktop step 9 round (2026-10-28) - D1. One item style for every desktop dropdown menu (column picker + single-choice menus).
+- L63 KAD OS round (2026-12-09) - K1. [DONE 2026-12-10, KAD OS scripts/ci-stack.sh] One full test run for a chain of PRs (full browser run on th
 
 ## owner-model.md (18 KB, 97 lines)
 - L5 1. Who they are, in one paragraph - A hands-on distributor owner (Castrol/Lotos/Royal/Orlen, Armenia) who runs the company from the app on an iPho
