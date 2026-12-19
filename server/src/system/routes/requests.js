@@ -4,7 +4,7 @@ import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { seesProductCosts } from "../../shared/roles.js";
-import { decidableRequests, isRequestKind, mayDecide, mayApprove, mayDeny, mayView, paymentInHandover } from "../requests/rules.js";
+import { decidableRequests, isRequestKind, kindShownToApp, mayDecide, mayApprove, mayDeny, mayView, paymentInHandover } from "../requests/rules.js";
 import { loadRequest } from "../requests/queries.js";
 
 export const requestsRouter = Router();
@@ -12,13 +12,14 @@ requestsRouter.use(requireAuth);
 
 // Everything waiting that this person may decide, newest first.
 requestsRouter.get("/", async (req, res) => {
-  const items = await decidableRequests(pool, req.user);
+  const items = await decidableRequests(pool, req.user, { appVersion: req.get("X-App-Version") });
   res.json({ items: items.map(({ facts, ...rest }) => rest), total: items.length });
 });
 
 requestsRouter.get("/:kind/:id", async (req, res) => {
   const { kind } = req.params;
-  if (!isRequestKind(kind)) return res.status(404).json({ error: "Not found" });
+  // a kind this phone's app is too old to show (its card would break): "not found", which every app version shows as such
+  if (!isRequestKind(kind) || !kindShownToApp(kind, req.get("X-App-Version"))) return res.status(404).json({ error: "Not found" });
   const request = await loadRequest(pool, kind, Number(req.params.id));
   if (!request) return res.status(404).json({ error: "Not found" });
   if (!mayView(kind, req.user, request)) return res.status(403).json({ error: "Not allowed" });

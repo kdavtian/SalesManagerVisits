@@ -55,6 +55,8 @@ export async function storeExcelTierPrices(client, { erpIds, unit, bronze, silve
   );
 }
 
+// A product an approved price proposal took out of Excel's price sync (products.prices_from_excel false, plan step B6) is never changed or
+// listed here: its prices are the app's until it is handed back on the differences screen (erp/excelDifferences.js handBackToExcel).
 // Turning the switch on: every ACTIVE product takes Excel's stored prices (a price Excel leaves blank keeps the app's, as the sync does
 // for a hand-edited product). Inactive products (no longer sold, maybe no longer in the workbook) keep theirs: their stored Excel copy
 // can be old, and the differences list never showed them. Bronze / Silver / Gold changes go to the price history under the admin.
@@ -66,7 +68,7 @@ export async function applyExcelTierPrices(db, options = {}) {
 // the differences screen, erp/excelDifferences.js); `note` is the line of the price history.
 export async function applyExcelTierPricesTo(db, { userId = null, productIds = null, note = "Tier prices from Excel: on" } = {}) {
   const { rows: ids } = await db.query(
-    "SELECT erp_product_id FROM products WHERE active AND erp_product_id IS NOT NULL AND erp_unit_price_amd > 0 AND ($1::int[] IS NULL OR id = ANY($1))",
+    "SELECT erp_product_id FROM products WHERE active AND prices_from_excel AND erp_product_id IS NOT NULL AND erp_unit_price_amd > 0 AND ($1::int[] IS NULL OR id = ANY($1))",
     [productIds]
   );
   const erpIds = ids.map((r) => r.erp_product_id);
@@ -79,7 +81,7 @@ export async function applyExcelTierPricesTo(db, { userId = null, productIds = n
        silver_price_amd = COALESCE(erp_silver_price_amd, silver_price_amd),
        gold_price_amd = COALESCE(erp_gold_price_amd, gold_price_amd),
        updated_at = now()
-     WHERE erp_product_id = ANY($1) AND (
+     WHERE erp_product_id = ANY($1) AND prices_from_excel AND active AND (
        unit_price_amd IS DISTINCT FROM COALESCE(erp_unit_price_amd, unit_price_amd)
        OR bronze_price_amd IS DISTINCT FROM COALESCE(erp_bronze_price_amd, bronze_price_amd)
        OR silver_price_amd IS DISTINCT FROM COALESCE(erp_silver_price_amd, silver_price_amd)
@@ -103,7 +105,7 @@ export async function tierPriceDifferences(db = pool) {
             silver_price_amd::float8 AS app_silver, erp_silver_price_amd::float8 AS excel_silver,
             gold_price_amd::float8 AS app_gold, erp_gold_price_amd::float8 AS excel_gold
        FROM products
-      WHERE active AND erp_product_id IS NOT NULL AND erp_unit_price_amd > 0 AND (
+      WHERE active AND prices_from_excel AND erp_product_id IS NOT NULL AND erp_unit_price_amd > 0 AND (
         unit_price_amd IS DISTINCT FROM erp_unit_price_amd
         OR (erp_bronze_price_amd IS NOT NULL AND bronze_price_amd IS DISTINCT FROM erp_bronze_price_amd)
         OR (erp_silver_price_amd IS NOT NULL AND silver_price_amd IS DISTINCT FROM erp_silver_price_amd)

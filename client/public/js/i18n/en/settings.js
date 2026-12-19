@@ -563,4 +563,9 @@ export const enSettings = {
     exd_shown: "Shown: {a} of {n}",
     exd_refreshed: "The list was out of date and has been refreshed.",
     exd_kg: "{n} kg",
+    exd_app_set_count: "{n} with prices set in the app",
+    exd_app_set_title: "Prices set in the app",
+    exd_app_set_note: "An approved price proposal set these prices: Excel does not change them, whatever the switch says. \"Hand back to Excel\" makes the product follow the switch again (with the switch on, Excel's prices are taken now).",
+    exd_app_set_by: "Set: {who}, {d}",
+    exd_hand_back: "Hand back to Excel",
 };

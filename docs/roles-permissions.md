@@ -51,6 +51,9 @@ for what that implies.
 |---|---|---|
 | Create/edit products, set prices, manage promos, edit company profile | `canManageProducts` | `admin`, `ceo`, `operations_director`, `accountant`. Sales roles can browse/generate a pricelist but not touch master pricing. "New product" (1.526.0): brand, name, size L, family, Bronze / Silver / Retail, HC code; the same brand + name + size is refused unless confirmed; the Excel sync links to it later. |
 | See and type purchases (supplier invoices beside the Excel Purchase_IN) | `canManagePurchases` | `admin`, `ceo`, `operations_director`, `sales_director` (1.651.0: works on purchase drafts together with the CEO), `accountant` (1.526.0). Delete a purchase: `canDeletePurchases` = `admin`, `ceo`. |
+| Propose a new price from the cost calculator ("Propose this price", plan step B6, 1.680.0) | `canProposePrices` | Same as `seesProductCosts`: `admin`, `ceo`, `operations_director`, `sales_director`, `accountant`. `POST /api/price-proposals`, `GET /api/price-proposals/product/:id` (the one waiting); everyone else 403. A new proposal for the same product replaces the one waiting (logged). |
+| Approve / reject a price proposal | `canApprovePriceProposals` | `admin`, `ceo` (`APPROVALS.priceProposals`; admin can do whatever the CEO can). `POST /api/price-proposals/:id/approve` (`confirm_below_net_cost: true` required when a changed price is below its net cost), `.../reject` (reason required). An approver's own proposal applies at once on send ("approvers don't ask", 2026-11-19: same approval and logs, the proposer as decider; below net cost the sheet asks for the tick first); a proposer who is not an approver cannot decide. Approval writes the app's price and turns the Excel price sync off for that product (`prices_from_excel`, and `retail_price_from_excel` if retail was proposed). |
+| Hand a product's prices back to Excel | admin / CEO (the Excel switches router) | `POST /api/settings/excel-sync/product_prices/hand-back` from Settings > Excel sync > prices, "set in the app" list. Logged in `product_price_source_log`. |
 | Pause / resume the Excel sync | `canPauseErpSync` | `admin`, `ceo` (System health > Excel sync, 1.526.0). While paused the bot's syncs are refused (423) and change nothing. |
 
 ## Orders
@@ -131,6 +134,7 @@ Everything below is limited to `ceo` + `admin`; the sales director cannot do it.
 - Changing an order after the customer signed for it, and deleting / replacing documents others added (`canManageSignedDocuments`, `canChangeSignedOrder`).
 - The Pivot report over every data source (`usesPivot`).
 - Giving tasks to anyone in the company (`tasksAnyone`).
+- Approving or rejecting a price proposed from the cost calculator (`canApprovePriceProposals`, plan step B6, 1.680.0).
 - Performance plans: approving or rejecting a sales director's plan, revising an approved plan, closing a month (`isPerfCeo` rules; the operations director shares these).
 
 > The list above is also in code: the table `APPROVALS` in `client/public/js/shared/roles.js` (`ceoOnlyApprovals()` gives it). The rules for the items it covers read that table, and `server/test/approvalMatrix.test.js` checks every rule against it for every role. To change who approves something, change the table.

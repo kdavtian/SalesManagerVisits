@@ -468,11 +468,12 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
            -- name, brand, unit, family only while the product_identity switch is on ($15, excelSwitches.js); a NEW product always takes them
            name = CASE WHEN $15::boolean THEN EXCLUDED.name ELSE products.name END, brand = CASE WHEN $15::boolean THEN EXCLUDED.brand ELSE products.brand END,
            unit = CASE WHEN $15::boolean THEN EXCLUDED.unit ELSE products.unit END,
-           -- the four prices only while "Tier prices from Excel" is on ($14, tierFromExcel.js); a NEW product (the INSERT) always takes them
-           unit_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.unit_price_amd ELSE products.unit_price_amd END, family = CASE WHEN $15::boolean THEN EXCLUDED.family ELSE products.family END,
-           bronze_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.bronze_price_amd ELSE products.bronze_price_amd END,
-           silver_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.silver_price_amd ELSE products.silver_price_amd END,
-           gold_price_amd = CASE WHEN $14::boolean THEN EXCLUDED.gold_price_amd ELSE products.gold_price_amd END,
+           -- the four prices only while "Tier prices from Excel" is on ($14, tierFromExcel.js) AND the product follows it (prices_from_excel:
+           -- an approved price proposal takes ONE product out, products/priceProposals.js); a NEW product (the INSERT) always takes them
+           unit_price_amd = CASE WHEN $14::boolean AND products.prices_from_excel THEN EXCLUDED.unit_price_amd ELSE products.unit_price_amd END, family = CASE WHEN $15::boolean THEN EXCLUDED.family ELSE products.family END,
+           bronze_price_amd = CASE WHEN $14::boolean AND products.prices_from_excel THEN EXCLUDED.bronze_price_amd ELSE products.bronze_price_amd END,
+           silver_price_amd = CASE WHEN $14::boolean AND products.prices_from_excel THEN EXCLUDED.silver_price_amd ELSE products.silver_price_amd END,
+           gold_price_amd = CASE WHEN $14::boolean AND products.prices_from_excel THEN EXCLUDED.gold_price_amd ELSE products.gold_price_amd END,
            -- the quantity only while the product_stock switch is on ($16)
            stock_qty = CASE WHEN $16::boolean THEN COALESCE(EXCLUDED.stock_qty, products.stock_qty) ELSE products.stock_qty END,
            net_cost_amd = COALESCE(EXCLUDED.net_cost_amd, products.net_cost_amd),
@@ -543,13 +544,14 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
       // prices forever (reported: prices/LC/NC not updating). Name, brand,
       // family and stock stay gated by manually_edited_at above. A blank
       // sheet value never wipes an existing price. The four prices only
-      // while "Tier prices from Excel" is on ($8); net cost always; family while the product_identity switch is on ($9).
+      // while "Tier prices from Excel" is on ($8) and the product follows it (prices_from_excel, plan step B6); net cost always; family
+      // while the product_identity switch is on ($9).
       await client.query(
         `UPDATE products p SET
-           unit_price_amd = CASE WHEN $8::boolean THEN COALESCE(t.unit_price_amd, p.unit_price_amd) ELSE p.unit_price_amd END,
-           bronze_price_amd = CASE WHEN $8::boolean THEN COALESCE(t.bronze_price_amd, p.bronze_price_amd) ELSE p.bronze_price_amd END,
-           silver_price_amd = CASE WHEN $8::boolean THEN COALESCE(t.silver_price_amd, p.silver_price_amd) ELSE p.silver_price_amd END,
-           gold_price_amd = CASE WHEN $8::boolean THEN COALESCE(t.gold_price_amd, p.gold_price_amd) ELSE p.gold_price_amd END,
+           unit_price_amd = CASE WHEN $8::boolean AND p.prices_from_excel THEN COALESCE(t.unit_price_amd, p.unit_price_amd) ELSE p.unit_price_amd END,
+           bronze_price_amd = CASE WHEN $8::boolean AND p.prices_from_excel THEN COALESCE(t.bronze_price_amd, p.bronze_price_amd) ELSE p.bronze_price_amd END,
+           silver_price_amd = CASE WHEN $8::boolean AND p.prices_from_excel THEN COALESCE(t.silver_price_amd, p.silver_price_amd) ELSE p.silver_price_amd END,
+           gold_price_amd = CASE WHEN $8::boolean AND p.prices_from_excel THEN COALESCE(t.gold_price_amd, p.gold_price_amd) ELSE p.gold_price_amd END,
            net_cost_amd = COALESCE(t.net_cost_amd, p.net_cost_amd),
            family = CASE WHEN $9::boolean THEN COALESCE(t.family, p.family) ELSE p.family END
          FROM unnest($1::text[], $2::numeric[], $3::numeric[], $4::numeric[], $5::numeric[], $6::numeric[], $7::text[])

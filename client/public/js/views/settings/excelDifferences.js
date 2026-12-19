@@ -3,9 +3,11 @@
 // (the server applies Excel's stored value to it alone, by the rules of the switch: server/src/erp/excelDifferences.js). It works with
 // the switch on or off and never changes the switch. The stock is shown only: it follows Excel as a whole (its switch), because stock,
 // debt, sales and payments are calculated from each other. Admin and CEO (the server checks; this sheet is only reachable from their screen).
+// The prices switch also lists, above its differences, the products whose prices are SET IN THE APP (an approved price proposal, plan
+// step B6): Excel does not change them whatever the switch says, and "Hand back to Excel" makes one follow the switch again.
 import { api } from "../../api.js";
 import { t } from "../../i18n.js";
-import { activateDialog, escapeHtml, formatAmd } from "../../util.js";
+import { activateDialog, escapeHtml, formatAmd, formatDateTime } from "../../util.js";
 
 const PAGE = 100;
 const VIEW_ONLY = new Set(["product_stock"]);
@@ -48,11 +50,31 @@ function cardHtml(item, canTake, { busy = false, error = "" } = {}) {
     </li>`;
 }
 
+// A product whose prices are set in the app: its prices (the app's → Excel's), who set them and when, and "Hand back to Excel".
+function appSetCardHtml(item, { busy = false, error = "" } = {}) {
+  const lines = item.fields
+    .map((f) => {
+      const [app, excel] = pair(f);
+      return `<li class="exd-field">
+          <span class="exd-field-name muted">${escapeHtml(t(`exl_f_${f.field}`))}</span>
+          <span class="exd-values"><span class="exd-app">${escapeHtml(app)}</span> <span class="exd-arrow" aria-hidden="true">→</span><span class="visually-hidden">${escapeHtml(t("exd_becomes"))}</span> <b class="exd-excel">${escapeHtml(excel)}</b></span>
+        </li>`;
+    })
+    .join("");
+  const who = item.set_at ? `<span class="exd-set-by muted">${escapeHtml(t("exd_app_set_by").replace("{who}", item.set_by_name || "—").replace("{d}", formatDateTime(item.set_at)))}</span>` : "";
+  return `<li class="exd-card exd-card-app" data-app-id="${item.id}">
+      <span class="exd-label">${escapeHtml(item.label)}</span>${who}
+      <ul class="exd-fields">${lines}</ul>
+      <button type="button" class="btn exd-take" data-handback="${item.id}"${busy ? " disabled" : ""}>${t(busy ? "exd_taking" : "exd_hand_back")}</button><p class="form-error exd-error" role="alert"${error ? "" : " hidden"}>${escapeHtml(error)}</p>
+    </li>`;
+}
+
 // `s` = the switch row ({ key, differences }); onClose runs after the sheet closed when a record was taken (the caller reloads its list).
 export function openExcelDifferences(s, onClose) {
   const name = t(`exs_${s.key}`);
   const canTake = !VIEW_ONLY.has(s.key);
   let items = [];
+  let appSet = []; // the prices switch only: products whose prices are set in the app
   let total = s.differences ?? 0;
   let taken = false;
   let closed = false;
@@ -104,11 +126,16 @@ export function openExcelDifferences(s, onClose) {
     const top = sheetEl.scrollTop;
     paintCount();
     const note = notice ? `<p class="exd-refreshed" role="status">${escapeHtml(notice)}</p>` : "";
+    const app = appSet.length
+      ? `<section class="exd-app-set"><h3 class="exd-sub">${escapeHtml(t("exd_app_set_title"))}</h3><p class="exd-note muted">${escapeHtml(t("exd_app_set_note"))}</p>
+          <ul class="exd-list">${appSet.map((i) => appSetCardHtml(i, { busy: busy.has(`a${i.id}`), error: errors.get(`a${i.id}`) })).join("")}</ul></section>`
+      : "";
     if (!items.length) {
-      body.innerHTML = `${note}<p class="empty-state exd-empty">${t("exd_empty")}</p>`;
+      body.innerHTML = `${note}${app}${appSet.length && !total ? "" : `<p class="empty-state exd-empty">${t("exd_empty")}</p>`}`;
+      if (!overlay.contains(document.activeElement)) sheetEl.focus({ preventScroll: true });
       return;
     }
-    body.innerHTML = `${note}<ul class="exd-list">${items.map((i) => cardHtml(i, canTake, { busy: busy.has(i.id), error: errors.get(i.id) })).join("")}</ul>
+    body.innerHTML = `${note}${app}<ul class="exd-list">${items.map((i) => cardHtml(i, canTake, { busy: busy.has(i.id), error: errors.get(i.id) })).join("")}</ul>
       ${total > items.length ? `<p class="exd-shown muted">${escapeHtml(t("exd_shown").replace("{a}", items.length).replace("{n}", total))}</p><button type="button" class="btn exd-more" id="exd-more"${loadingMore ? " disabled" : ""}>${t("load_more")}</button><p class="form-error exd-error" id="exd-more-error" role="alert"${moreError ? "" : " hidden"}>${escapeHtml(moreError)}</p>` : ""}`;
     body.querySelector("#exd-more")?.addEventListener("click", loadMore);
     sheetEl.scrollTop = top;
@@ -124,6 +151,7 @@ export function openExcelDifferences(s, onClose) {
       const data = await api.excelDifferences(s.key, { limit: PAGE, offset: 0 });
       if (closed || mine !== loads) return;
       items = data.items;
+      appSet = Array.isArray(data.app_set) ? data.app_set : [];
       total = data.total;
       notice = message;
       moreError = "";
@@ -169,6 +197,34 @@ export function openExcelDifferences(s, onClose) {
     paint();
     if (moreError) body.querySelector("#exd-more")?.focus();
   }
+
+  // "Hand back to Excel": the product follows the prices switch again (where the switch is on, Excel's prices are taken now)
+  body.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-handback]");
+    if (!btn || btn.disabled) return;
+    const id = Number(btn.dataset.handback);
+    const k = `a${id}`;
+    if (busy.has(k)) return;
+    busy.add(k);
+    errors.delete(k);
+    paint();
+    try {
+      await api.handBackPricesToExcel([id]);
+    } catch (err) {
+      busy.delete(k);
+      if (closed) return;
+      errors.set(k, err.message);
+      paint();
+      body.querySelector(`[data-handback="${id}"]`)?.focus();
+      return;
+    }
+    busy.delete(k);
+    taken = true;
+    window.dispatchEvent(new Event("app-preferences-changed"));
+    if (closed) return onClose?.();
+    // both lists may change (a product handed back with the switch off now differs from Excel): read them again
+    load();
+  });
 
   body.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-take]");

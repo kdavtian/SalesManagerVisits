@@ -223,8 +223,9 @@ export async function applyExcelRetail(db = pool, erpIds = null) {
 
 // Where the app's retail price and Excel's differ, as the differences list shows it (retailDifferences below): an ACTIVE product linked
 // to Excel whose price on screen (its retail price, or its standard price while it has none) is not Excel's. `p` = the products alias.
+// A product whose retail price an approved price proposal set (retail_price_from_excel false, plan step B6) is the app's: never listed or applied.
 const RETAIL_LISTED = (p) =>
-  `${p}.active AND ${p}.erp_product_id IS NOT NULL AND ${p}.erp_retail_price_amd > 0 AND COALESCE(${p}.retail_price_amd, ${p}.unit_price_amd) IS DISTINCT FROM ${p}.erp_retail_price_amd`;
+  `${p}.active AND ${p}.retail_price_from_excel AND ${p}.erp_product_id IS NOT NULL AND ${p}.erp_retail_price_amd > 0 AND COALESCE(${p}.retail_price_amd, ${p}.unit_price_amd) IS DISTINCT FROM ${p}.erp_retail_price_amd`;
 
 // The same, returning the ids of the products changed.
 //  - the Excel sync's own path (erpIds = the products of the upload): every product of the upload whose stored retail price is not
@@ -236,7 +237,7 @@ export async function applyExcelRetailTo(db = pool, { erpIds = null, productIds 
   const { rows } = await db.query(
     `UPDATE products p SET retail_price_amd = p.erp_retail_price_amd, updated_at = now()
        FROM (SELECT id, retail_price_amd AS old FROM products) s
-      WHERE p.id = s.id AND ${listedOnly ? RETAIL_LISTED("p") : "p.erp_retail_price_amd > 0 AND p.retail_price_amd IS DISTINCT FROM p.erp_retail_price_amd"}
+      WHERE p.id = s.id AND ${listedOnly ? RETAIL_LISTED("p") : "p.retail_price_from_excel AND p.erp_retail_price_amd > 0 AND p.retail_price_amd IS DISTINCT FROM p.erp_retail_price_amd"}
         AND ($1::text[] IS NULL OR p.erp_product_id = ANY($1)) AND ($2::int[] IS NULL OR p.id = ANY($2))
       RETURNING p.id, s.old AS old_value, p.retail_price_amd AS new_value`,
     [erpIds, productIds]

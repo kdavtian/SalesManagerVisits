@@ -22,6 +22,7 @@ const RULES = {
   tasksAnyone: R.tasksAnyone,
   partnerDocuments: R.canManagePartnerDocuments,
   specialPriceReview: R.reviewsSpecialPrices,
+  priceProposals: R.canApprovePriceProposals,
 };
 
 test("every rule that reads the table agrees with it, for every role", () => {
@@ -42,7 +43,7 @@ test("the sales director approves anything on an order; the operations director 
 test("what only the CEO (and admin) decide: the list the owner was given", () => {
   assert.deepEqual(
     R.ceoOnlyApprovals().map((a) => a.key).sort(),
-    ["appOrderPerks", "cashDesks", "cashWithoutHandover", "cashflowManagement", "countedPaymentVoid", "fuel", "pivot", "routePlanSuggestions", "signedDocuments", "staffRules", "tasksAnyone"]
+    ["appOrderPerks", "cashDesks", "cashWithoutHandover", "cashflowManagement", "countedPaymentVoid", "fuel", "pivot", "priceProposals", "routePlanSuggestions", "signedDocuments", "staffRules", "tasksAnyone"]
   );
   assert.equal(R.canReviewCustomerEdits("sales_director"), true);
 });

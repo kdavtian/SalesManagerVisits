@@ -10,6 +10,8 @@
 // them in sections with the full methodology. A number changed here is a trial ("what if"): it lives only in the open calculator, an
 // amber bar says so, Reset puts the company values back. Admin, CEO and accountant can save the trial as the company values (a
 // confirmation lists every value old -> new first); Settings > Finance > Cost model opens the same sheet with the change history.
+// "Propose {price} as the base price" (catalog mode, plan step B6) sends the chosen price to the CEO / admin for approval
+// (priceProposalSheet.js); approved, it becomes the product's price and Excel stops changing that product's prices.
 import { api } from "./api.js";
 import { t, getLang } from "./i18n.js";
 import { icons } from "./icons.js";
@@ -39,6 +41,8 @@ import {
 } from "./costModel.js";
 import { changedByText, companyCostInfo, companyRates, loadCompanyCostModel, saveCompanyCostModel } from "./companyCostModel.js";
 import { createLedgerPanel, measuredItemsToFreeze } from "./costOverheadLedger.js";
+import { state } from "./state.js";
+import { canProposePrices } from "./shared/roles.js";
 
 // each direction's commission kind from the admin panel (the same map the server's discount check uses)
 function loadCommissionKinds() {
@@ -460,6 +464,10 @@ export function openCostCalculator({ products: given = [], product = null } = {}
         <tr><th scope="row">${t("cc_ratio_net")}</th>${cell(marginOf(c.price, n.net))}${cell(markupOf(c.price, n.net))}</tr>
       </table><p class="muted cc-ratio-note">${t("cc_ratio_note")}</p>`;
     }
+    // "Propose this price" (plan step B6): this price as the product's new base price, to the CEO and admin (priceProposalSheet.js)
+    if (ok && mode === "catalog" && picked && canProposePrices(state.user?.role)) {
+      html += `<button type="button" class="btn btn-has-icon cc-propose" id="cc-propose">${icons.send || ""}<span>${escapeHtml(t("pp_propose_btn").replace("{price}", amd(c.price)))}</span></button>`;
+    }
     if (ok) {
       const o = other(c);
       const d = o.net - n.net;
@@ -520,6 +528,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
     }
     res.innerHTML = html;
 
+    $("#cc-propose")?.addEventListener("click", async () => (await import("./priceProposalSheet.js")).openPriceProposalSheet({ product: picked, base: c.price }));
     const tIn = $("#cc-target");
     if (tIn) {
       tIn.addEventListener("input", () => {

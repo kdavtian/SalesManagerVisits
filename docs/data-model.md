@@ -286,6 +286,25 @@ writes it. Two older switches keep their own columns: `tier_prices_from_excel` (
 The raw-data switches (`customer_debt`, `sales_lines`, `customer_payments`, `cash_ledger`, `sales_results`, `brand_volume`, `purchases`,
 `daily_report`) have no side copy: while one is off its mirror table stays as it was, and the next sync after it is turned on refills it.
 
+### Price proposals and prices set in the app (migration 257, plan step B6, 1.680.0)
+
+A price proposed from the cost calculator (`server/src/products/priceProposals.js`, route `products/routes/priceProposals.js`, rules
+`client/public/js/shared/priceProposal.js`). Approved, it writes the product's prices (price history through `productPriceWriter.js`)
+and turns the Excel price sync off for that product: `products.prices_from_excel` (base / Bronze / Silver / Gold) and
+`products.retail_price_from_excel` (retail, only when the proposal set it), both `true` by default. While `false`, the Excel sync, the tier
+prices from Excel and the from-Excel lock leave those prices alone, whatever the company switch says; Excel's values are still kept in
+the `erp_*` side columns. "Hand back to Excel" (Settings > Excel sync > prices) sets both back to `true` and, where the company switch is
+on, takes Excel's prices now (`excel_take_log`, key `product_prices`; a price-history line for every price it changes, the base price
+included). An approval clears `prices_from_excel` only when the base, Bronze, Silver or Gold price changes, `retail_price_from_excel` only
+when the retail price changes. Lock order of every proposal path: the product, then the proposal. A product edit that sends a price also
+sends `prices_seen` (the prices its form loaded): 409 when the stored ones differ (`productPriceWriter.js` `guardPriceEdit`).
+
+| Table | Purpose |
+|---|---|
+| `price_proposals` | One proposal: `product_id`, `status` (`pending` / `approved` / `rejected` / `superseded`), the proposed `unit_price_amd` (required) and `bronze_` / `silver_` / `gold_` / `retail_price_amd` (NULL = unchanged), the product's prices when proposed (`old_*_price_amd`: approval is refused with 409 if they changed since), `note`, `proposed_by` / `proposed_at`, `decided_by` / `decided_at`, `decision_reason`, `below_net_cost_confirmed` (the approver ticked "I approve a price below net cost"), `superseded_by`. At most one `pending` per product (partial unique index). |
+| `price_proposal_log` | Every step of a proposal: `action` (`proposed` / `superseded` / `approved` / `rejected`), `detail` (JSONB), `acted_by`, `acted_at`. |
+| `product_price_source_log` | Every change of a product's `prices_from_excel` / `retail_price_from_excel`: the new values, `reason` (`proposal_approved` / `handed_back`), `proposal_id`, `changed_by`, `changed_at`. |
+
 ## Team Performance
 
 | Table | Purpose |

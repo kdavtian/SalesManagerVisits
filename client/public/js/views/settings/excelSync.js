@@ -29,6 +29,8 @@ export async function renderExcelSyncSection(container) {
     const name = t(`exs_${s.key}`);
     // every switch with something to compare opens its differences (the server counts only those: differences is null for the rest)
     const diff = s.differences > 0 ? `<button type="button" class="exs-diff exs-diff-link" data-diff="${s.key}">${escapeHtml(t("exs_differ").replace("{n}", s.differences))}</button>` : "";
+    // the prices switch: the products whose prices are set in the app (an approved price proposal, plan step B6) open the same sheet
+    const appSet = s.app_set > 0 ? `<button type="button" class="exs-diff exs-diff-link exs-app-set-link" data-diff="${s.key}">${escapeHtml(t("exd_app_set_count").replace("{n}", s.app_set))}</button>` : "";
     const last = s.changed_at
       ? `<span class="exs-last muted">${escapeHtml(t(s.on ? "exs_last_on" : "exs_last_off").replace("{who}", s.changed_by_name || "—").replace("{d}", formatDateTime(s.changed_at)))}</span>`
       : "";
@@ -37,7 +39,7 @@ export async function renderExcelSyncSection(container) {
           <span class="exs-name">${escapeHtml(name)}</span>
           <span class="exs-desc muted">${escapeHtml(t(`exs_${s.key}_desc`))}</span>
           ${s.linked ? `<span class="exs-linked muted">${t("exs_linked_tag")}</span>` : ""}
-          ${diff}${last}
+          ${diff}${appSet}${last}
         </div>
         <button type="button" class="toggle-switch exs-toggle" role="switch" aria-checked="${s.on}" aria-label="${escapeHtml(name)}" data-toggle="${s.key}"><span class="toggle-thumb"></span></button>
       </div>`;

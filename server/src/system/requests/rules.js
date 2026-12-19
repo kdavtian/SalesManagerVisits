@@ -12,13 +12,15 @@ import {
   canApproveBonusRewards,
   canConfirmOrders,
   canApproveCompetitorBrands,
+  canApprovePriceProposals,
 } from "../../shared/roles.js";
 import { canApproveDiscountRole } from "../../orders/discountPolicy.js";
 import { approvalBlock, mayRejectPayment } from "../../money/cashRoute.js";
 import { pendingRequests } from "./queries.js";
+import { compareVersions, parseVersion } from "../../middleware/appVersion.js";
 
 // The kinds, in the order the Requests list groups them.
-export const REQUEST_KINDS = ["discount", "return", "customer_edit", "payment", "cashflow", "visit_plan", "perf_plan", "bonus_claim", "competitor_brand"];
+export const REQUEST_KINDS = ["discount", "return", "customer_edit", "payment", "cashflow", "visit_plan", "perf_plan", "bonus_claim", "competitor_brand", "price_proposal"];
 
 export const isRequestKind = (kind) => REQUEST_KINDS.includes(kind);
 
@@ -55,6 +57,9 @@ export function mayDecide(kind, user, facts = {}) {
       return canApproveBonusRewards(user.role) && user.id !== facts.claimantId;
     case "competitor_brand":
       return canApproveCompetitorBrands(user.role);
+    // a price proposed from the cost calculator (plan step B6): the CEO and admin, their own proposals included
+    case "price_proposal":
+      return canApprovePriceProposals(user.role);
     default:
       return false;
   }
@@ -95,9 +100,18 @@ export function cleanReason(value) {
 const ANY_FACTS = { belowCost: false, belowLanding: false, submittedByRole: "sales_director", claimantId: -1 };
 export const decidableKinds = (user) => REQUEST_KINDS.filter((kind) => mayDecide(kind, user, ANY_FACTS));
 
-// Every request waiting that THIS person may decide, newest first (the Requests list and its badge).
-export async function decidableRequests(db, user) {
-  const kinds = decidableKinds(user);
+// A kind an older app cannot show (its list skips it, its card breaks): left out of the list, the badge and the card for a phone that says
+// (X-App-Version, client api/core.js) it is older. No header (the CEO bot, scripts) or an unreadable one: everything, as before.
+const KIND_SINCE_APP = { price_proposal: [1, 680, 0] };
+export function kindShownToApp(kind, appVersion) {
+  const since = KIND_SINCE_APP[kind];
+  const phone = since ? parseVersion(appVersion) : null;
+  return !phone || compareVersions(phone, since) >= 0;
+}
+
+// Every request waiting that THIS person may decide, newest first (the Requests list and its badge). appVersion = the phone's X-App-Version.
+export async function decidableRequests(db, user, { appVersion = null } = {}) {
+  const kinds = decidableKinds(user).filter((kind) => kindShownToApp(kind, appVersion));
   if (!kinds.length) return [];
   // only a role that decides SOME discounts (the operations director: not below net cost) needs each order's cost check
   const discountNeedsCheck = !mayDecide("discount", user, { belowCost: true, belowLanding: true });

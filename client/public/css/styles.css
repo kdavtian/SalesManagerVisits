@@ -9306,6 +9306,9 @@ input.ghost-active::placeholder { color: var(--text-dim); opacity: 0.75; }
 .cost-calc .cc-figs { margin-top: 6px; }
 .cost-calc .cc-alt { margin: 8px 2px 0; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
 .cost-calc .cc-alt b { font-weight: 700; }
+/* "Propose this price" under the calculator's results (plan step B6, priceProposalSheet.js) */
+.cost-calc .cc-propose { width: 100%; min-height: 44px; margin-top: 12px; white-space: normal; line-height: 1.2; }
+.cost-calc .cc-propose svg { width: 18px; height: 18px; flex: none; }
 .cost-calc .cc-target { display: block; }
 .cost-calc .cc-target-top { display: grid; grid-template-columns: 1fr; gap: 8px; }
 .cost-calc .cc-presets { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
@@ -10939,6 +10942,40 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
 .req-totals { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 0.5px solid var(--border); }
 .req-discount, .req-negative { color: var(--danger); }
 .req-warn { margin: 0; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); font-weight: 600; }
+/* A price proposal (plan step B6): the sheet of the calculator (priceProposalSheet.js) and the request card (views/requests.js) read the
+   same rows: the price, old -> new, then margin / markup on the landing and the net cost; a price below its net cost is red. Long
+   Armenian words wrap; nothing scrolls sideways at 320 px. */
+.pp-sheet { overflow-wrap: anywhere; }
+.pp-title { margin-bottom: 2px; }
+.pp-product { margin: 0 0 4px; }
+.pp-intro, .pp-legend { margin: 0 0 8px; font-size: 0.85rem; line-height: 1.35; }
+.pp-waiting { margin: 0 0 10px; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--cat-orange, #c77700) 14%, transparent); font-size: 0.85rem; }
+.pp-rows { display: flex; flex-direction: column; gap: 8px; margin: 0 0 10px; padding: 0; list-style: none; }
+.pp-row { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; }
+.pp-row-same { opacity: 0.75; }
+.pp-row-below { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, var(--bg-card)); }
+.pp-name { font-weight: 700; font-size: 0.9rem; }
+.pp-values { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.pp-old { color: var(--text-dim); }
+.pp-new { font-size: 1.05rem; }
+.pp-input { flex: 1 1 110px; min-width: 0; max-width: 180px; min-height: 44px; font-size: 1rem; font-variant-numeric: tabular-nums; }
+.pp-figs { display: flex; flex-direction: column; gap: 2px; font-size: 0.8rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.pp-fig { overflow-wrap: anywhere; }
+.pp-ratio { white-space: nowrap; }
+.pp-figs b { color: var(--text); }
+.pp-figs b.pp-neg, .pp-below { color: var(--danger); }
+.pp-below { font-size: 0.8rem; font-weight: 700; }
+.pp-in-err { margin: 0; }
+.pp-note-field { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; font-size: 0.9rem; }
+.pp-note-field textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.pp-error { margin: 0 0 10px; }
+.pp-sheet .pp-confirm { margin: 0 0 10px; }
+.pp-actions { display: flex; gap: 8px; }
+.pp-actions .btn { flex: 1 1 0; min-height: 44px; white-space: normal; line-height: 1.2; }
+.pp-confirm { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--danger); border-radius: 10px; color: var(--danger); font-weight: 600; cursor: pointer; }
+.pp-confirm input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--danger); }
+.pp-card .req-hint { margin: 0; font-size: 0.85rem; }
+.pp-chip { white-space: normal; text-align: left; }
 .req-change { display: flex; flex-direction: column; gap: 2px; padding: 6px 0; border-top: 0.5px solid var(--border); }
 .req-change:first-of-type { border-top: 0; }
 .req-change-label { color: var(--text-dim); font-size: 0.85rem; }
