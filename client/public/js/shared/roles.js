@@ -407,7 +407,7 @@ export function collectsCashInField(role) {
 }
 export function validHandoffRecipientRoles(fromRole) {
   if (collectsCashInField(fromRole)) return ["sales_director", "accountant"];
-  if (fromRole === "sales_director" || fromRole === "ceo" || fromRole === "operations_director") return ["accountant"];
+  if (fromRole === "sales_director" || fromRole === "admin" || fromRole === "ceo" || fromRole === "operations_director") return ["accountant"];
   return [];
 }
 
@@ -794,7 +794,7 @@ export function reviewsPlaces(role) {
 // A pin correction applied at once for any customer (routes/editRequests.js canAutoApprovePin; a rep's only for their own customers,
 // admin edits directly anyway).
 export function movesAnyPinAtOnce(role) {
-  return role === "ceo" || role === "operations_director" || role === "sales_director";
+  return role === "admin" || role === "ceo" || role === "operations_director" || role === "sales_director";
 }
 // Vaghinak (vaghinak/engine.js): management sees his pulse, questions and feed; the settings are the owner's circle.
 export function isVaghinakManagement(role) {

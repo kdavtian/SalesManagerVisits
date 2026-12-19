@@ -8,7 +8,7 @@ for what that implies.
 
 | Role | Who |
 |---|---|
-| `admin` | Technical/system administrator. Treated as a CEO-equivalent superset throughout — can always unblock a stuck workflow. |
+| `admin` | Technical/system administrator. A CEO-equivalent superset throughout — can always unblock a stuck workflow. Owner, 2026-12-19: "ALWAYS admin is top: what the CEO can do, admin can also do." `server/test/roles.test.js` ("admin can do everything the CEO can") fails any rule that lets the CEO do something and not admin (1.679.0 added admin to `movesAnyPinAtOnce` and to the cash hand-over to the accountant). |
 | `ceo` | Full company-wide visibility and final approval authority on performance plans and cash custody. |
 | `sales_director` | Manages a team of sales managers; reviews orders, reassigns customers, plans routes for others. |
 | `sales_manager` | Field rep. The only role scoped to "own data only" by default. |
