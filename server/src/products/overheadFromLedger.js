@@ -202,6 +202,10 @@ export async function measureFromLedger({ today = yerevanToday(), db = pool } = 
   const client = await pool.connect();
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    // TRUNCATE is not MVCC-safe: the ERP sync empties and reloads erp_order_lines, and a snapshot taken before that TRUNCATE reads the
+    // table as empty. Locking it BEFORE the first query (which takes the snapshot) makes the sync's TRUNCATE wait for this measurement
+    // (Codex review on PR #794; PostgreSQL docs, LOCK). The other tables the sync truncates are not read here.
+    await client.query("LOCK TABLE erp_order_lines IN ACCESS SHARE MODE");
     const out = await measureInSnapshot(today, client);
     await client.query("COMMIT");
     return out;
