@@ -192,8 +192,32 @@ export async function payrollCommission(months, db = pool) {
   return out;
 }
 
-/** Everything one measurement needs, read from the database (outside any transaction). */
+/**
+ * Everything one measurement needs, read from ONE database snapshot: an ERP sync that commits during the measurement (it replaces
+ * erp_order_lines) must not mix sales from before it with commission or spend from after it (Codex review on PR #793). Given a pool,
+ * the reads run on one client inside a REPEATABLE READ READ ONLY transaction; given a client, the caller owns the snapshot.
+ */
 export async function measureFromLedger({ today = yerevanToday(), db = pool } = {}) {
+  if (db !== pool) return measureInSnapshot(today, db);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    // TRUNCATE is not MVCC-safe: the ERP sync empties and reloads erp_order_lines, and a snapshot taken before that TRUNCATE reads the
+    // table as empty. Locking it BEFORE the first query (which takes the snapshot) makes the sync's TRUNCATE wait for this measurement
+    // (Codex review on PR #794; PostgreSQL docs, LOCK). The other tables the sync truncates are not read here.
+    await client.query("LOCK TABLE erp_order_lines IN ACCESS SHARE MODE");
+    const out = await measureInSnapshot(today, client);
+    await client.query("COMMIT");
+    return out;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function measureInSnapshot(today, db) {
   const window = windowFor(today);
   const [model, rules] = await Promise.all([getCostModel(db), overheadRules(db)]);
   const resolved = await resolveCategories(rules, db);
