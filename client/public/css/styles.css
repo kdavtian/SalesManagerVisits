@@ -9353,6 +9353,53 @@ input.ghost-active::placeholder { color: var(--text-dim); opacity: 0.75; }
 .cost-calc .cc-item-val input { width: 88px; padding: 0 8px; }
 .cost-calc .cc-item-del { width: 44px; height: 44px; grid-column: 3; justify-self: end; }
 .cost-calc .cc-item:has(.cc-item-del) { grid-template-columns: 44px minmax(0, 1fr) auto 44px; }
+/* a phone (up to 480 px): the item's name gets the whole row and the switch, value and unit go on the row under it, so a long (Armenian)
+   word is never broken inside -- beside the value it was ~110 px at 320 px and ~150 px at 390 px (1.678.0) */
+@media (max-width: 480px) {
+  .cost-calc .cc-item, .cost-calc .cc-item:has(.cc-item-del) { grid-template-columns: 44px minmax(0, 1fr) auto auto; grid-template-areas: "name name name name" "on . val del"; padding-top: 8px; }
+  .cost-calc .cc-item-name { grid-area: name; overflow-wrap: normal; padding: 0 2px; }
+  .cost-calc .cc-item-on { grid-area: on; }
+  .cost-calc .cc-item-val { grid-area: val; }
+  .cost-calc .cc-item-del { grid-area: del; }
+  .cost-calc .cc-item > .cc-led-line { padding-left: 2px; }
+}
+/* ===== Overhead items measured from the cash ledger (1.678.0, plan step B5): source line per item, the ledger box, proposals ===== */
+.cost-calc .cc-item > .cc-led-line { grid-column: 1 / -1; }
+.cost-calc .cc-led-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 0 0 8px 52px; font-size: 0.78rem; }
+.cost-calc .cc-led-chip { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: 999px; font-weight: 700; font-size: 0.72rem;
+  border: 1px solid var(--border); color: var(--text-dim); background: var(--bg); }
+.cost-calc .cc-led-chip-ledger { color: var(--success); border-color: color-mix(in srgb, var(--success) 50%, transparent); background: color-mix(in srgb, var(--success) 10%, var(--bg-card)); }
+.cost-calc .cc-led-chip-frozen { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: color-mix(in srgb, var(--accent) 10%, var(--bg-card)); }
+.cost-calc .cc-led-chip-pending { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 55%, transparent); background: color-mix(in srgb, var(--warning) 12%, var(--bg-card)); }
+.cost-calc .cc-led-text { display: flex; flex-direction: column; flex: 1 1 120px; min-width: 0; color: var(--text-dim); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cost-calc .cc-led-hand { font-size: 0.72rem; }
+.cost-calc .cc-led-period { white-space: nowrap; }
+.cost-calc .cc-led-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.cost-calc .cc-led-acts .btn { min-height: 44px; padding: 6px 12px; font-size: 0.8rem; line-height: 1.2; }
+.cost-calc .cc-led-freeze[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.cost-calc .cc-led { margin: 8px 0 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg); }
+.cost-calc .cc-led-title { margin: 0 0 4px; font-size: 0.9rem; }
+.cost-calc .cc-led-last { margin: 6px 0; font-size: 0.8rem; overflow-wrap: anywhere; }
+.cost-calc .cc-led-warn { margin: 6px 0; padding: 8px 10px; border-radius: 10px; font-size: 0.8rem; color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--warning) 55%, transparent); background: color-mix(in srgb, var(--warning) 12%, var(--bg-card)); }
+.cost-calc .cc-led-pending { margin: 8px 0; }
+.cost-calc .cc-led-props { list-style: none; margin: 6px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--bg-card); }
+.cost-calc .cc-led-prop { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px; border-top: 1px solid var(--border); }
+.cost-calc .cc-led-prop:first-child { border-top: 0; }
+.cost-calc .cc-led-prop-text { display: flex; flex-direction: column; flex: 1 1 150px; min-width: 0; font-size: 0.84rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cost-calc .cc-led-prop-text s { color: var(--text-dim); }
+.cost-calc .cc-led-prop-fx { color: var(--warning); font-size: 0.74rem; }
+.cost-calc .cc-led-prop-acts { display: flex; gap: 8px; flex: 1 1 auto; justify-content: flex-end; }
+.cost-calc .cc-led-prop-acts .btn { min-height: 44px; padding: 8px 14px; flex: 1 1 auto; min-width: 0; }
+.cost-calc .cc-led-recalc { min-height: 44px; width: 100%; margin: 6px 0 4px; }
+.cost-calc .cc-led-error[hidden] { display: none; }
+.cc-led-how-doc .cc-led-how-fx { margin: 6px 0 10px; padding: 8px 10px; border-radius: 10px; font-size: 0.84rem; color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--warning) 55%, transparent); background: color-mix(in srgb, var(--warning) 12%, var(--bg-card)); }
+.cc-led-how-doc .cc-led-cats { margin: 4px 0 10px; padding-left: 20px; }
+.cc-led-how-doc .cc-led-how-rows { margin: 0; }
+.cc-led-how-doc .cc-led-how-rows div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 6px 0; border-top: 1px solid var(--border); }
+.cc-led-how-doc .cc-led-how-rows dt { color: var(--text-dim); }
+.cc-led-how-doc .cc-led-how-rows dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
 .cost-calc .cc-add { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
 .cost-calc .cc-add input, .cost-calc .cc-add select { min-height: 44px; box-sizing: border-box; width: 100%; }
 .cost-calc .cc-add .btn { min-height: 44px; }
@@ -9369,7 +9416,7 @@ input.ghost-active::placeholder { color: var(--text-dim); opacity: 0.75; }
 .cost-calc .cc-trial-actions .btn { min-height: 44px; padding: 8px 14px; flex: 1 1 auto; min-width: 0; line-height: 1.2; }
 .cost-calc.cc-settings .cc-trial { position: sticky; top: 0; z-index: 2; }
 .cost-calc .cc-last { margin: -4px 0 10px; font-size: 0.78rem; }
-.sheet-overlay.cc-confirm-overlay { z-index: 2060; }
+.sheet-overlay.cc-confirm-overlay, .sheet-overlay.cc-led-how-overlay { z-index: 2060; }
 .cost-calc .cc-changes { list-style: none; margin: 8px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
 .cost-calc .cc-change { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; padding: 10px 12px; border-top: 1px solid var(--border); font-size: 0.86rem; }
 .cost-calc .cc-change:first-child { border-top: 0; }

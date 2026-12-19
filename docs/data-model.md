@@ -117,7 +117,7 @@ review and the calculator on every device. Phones keep no rates: what a person t
 
 | Table | Purpose |
 |---|---|
-| `cost_model_log` | One row per changed value of the company cost model: `key` (a rate name, `vatMode`, or `items.<id>`), `old_value`, `new_value` (JSONB), `changed_by`, `changed_at`, `source` (`cost_model` = the Cost model screen, `settings` = the old Settings fields, `migration_vat` = the one row migration 253 may write), `version`, `note` (a sentence, only on the migration's row). |
+| `cost_model_log` | One row per changed value of the company cost model: `key` (a rate name, `vatMode`, or `items.<id>`), `old_value`, `new_value` (JSONB), `changed_by`, `changed_at`, `source` (`cost_model` = the Cost model screen, `settings` = the old Settings fields, `migration_vat` = the one row migration 253 may write; since 1.678.0 `ledger` / `ledger_confirmed` = measured from the cash ledger, `freeze` / `hand_edit` on `freeze.<id>` rows), `version`, `note` (a sentence: the migration's row, and the months a ledger row measured). |
 
 `app_settings.landing_usd_rate` and `landing_cost_rates` (the source before 1.674.0) are seeded into `cost_model` by migration 253 and
 still written as a copy by `setCostModel()`, so the previous release keeps working after a rollback; nothing reads them (Phase E removes them).
@@ -130,6 +130,52 @@ old landing settings held another VAT %. With one stored VAT % both use it. When
 253 says so: a `NOTICE` line in the `npm run migrate` output ("VAT x from the old landing settings now also applies to net cost") and
 one `cost_model_log` row with `source = 'migration_vat'` (old 20, new x), which the History section of the Cost model screen shows with
 that sentence. With VAT 20 (or never changed) nothing differs and nothing is written.
+
+### Overhead items measured from the cash ledger (migration 256, plan step B5, 1.678.0)
+
+The overhead items of the cost model (`cost_model.items`) are measured again on the 1st of every month (job `cost-overhead-ledger`, from
+10:00 Yerevan, caught up until the 3rd) and on "Recalculate now" (admin, CEO, accountant). Maths: `server/src/products/overheadMeasure.js`
+(pure); loaders and the run: `overheadFromLedger.js`; mapping and freeze: `overheadState.js`. The values are still written only by
+`setCostModel()` (one writer: version, history, cache).
+
+**Exact definitions.**
+- Window: the last 12 FULL calendar months before the month of the run, Yerevan calendar (run on 2027-01-01 -> 2026-01-01 .. 2026-12-31).
+- Spend of an item: money out (`cash_entries.amount_amd < 0`, as a positive number, AMD) in its categories and every subcategory below
+  them (recursive over `cash_categories.parent_id`). Never counted: categories of kind or section `internal` / `owner`, and financing
+  categories below a mapped one (a loan's principal); a financing category counts only when it is mapped by its own name (`interest`).
+  The walk stops at such a category: nothing below it counts either, however deep.
+- Dollar rows without a rate (`cash_entries.fx_missing`, stored at 0 AMD) are not in the spend; the run counts the money-out ones per
+  item (`measured.<item>.fx_missing_rows`, shown in "How measured"), and such an item always waits for a person, even within 25 %.
+  Money in (refunds) never reduces a cost.
+- A mapping name is looked up in `cash_categories` (lower-case name), else in `cash_category_aliases` (a renamed or removed category
+  leaves its old name there), so a rename or merge on the Cashflow screen keeps the mapping working.
+- Sales: `SUM(erp_order_lines.revenue_amd)` by `order_date`, VAT-inclusive selling prices, every line (the Sales report's revenue).
+  Litres: `SUM(qty * line_liters(size_l))` (migration 255, the Sales report's litres).
+- % of the price items: spend / sales x 100. AMD-per-litre items: spend / litres. Both rounded to 2 decimals.
+- Payroll (`subtract_commission`): spend minus the commissions paid, month by month: the app's Payroll commission
+  (`money/payroll.js`, % x collected or sales of the person's directions, each day's rule, rounded per person) for a month in which at
+  least one person on that month's payroll has a % rule; otherwise the cost model's rates on that month's sales by direction
+  (`commissionPct`: SM = director + rep, CVO / PCO / OEM = director, KF / CAS none; the line's Sales Rep, else the customer's channel; a
+  line without either takes the dearest case). The run's breakdown says which months came from where. A negative result is not applied.
+- Not enough data: a month of the 12 without any ledger row, a month without sales, or no litres at all: nothing is applied, the run is
+  recorded as `not_enough_data`.
+- Timing of the scheduled run: the 1st from 10:00 (Yerevan), caught up on the 2nd and 3rd. It first checks last month has landed: a
+  ledger row on or after its 25th, and sales (an Excel order line in its last 4 days or later, or an Excel sync after it ended); if not,
+  it records `waiting_for_data` and measures nothing. A `waiting_for_data` or `not_enough_data` run is tried again once a day (`run_on`)
+  until the 7th; only a `done` run takes the window's slot. The editors are told once: when the run measured, or on the 7th if not.
+- A value a person rejected is not proposed or applied again for the same item and window (another value may be).
+- Apply: a frozen item is measured and shown, never changed. |measured - current| / current <= 25 % applies at once
+  (`cost_model_log` source `ledger`, `changed_by` null for the job or the person who pressed "Recalculate now", `note` = the months);
+  more than 25 % (or from 0) becomes a pending proposal; confirming applies it (source `ledger_confirmed`, by the person).
+- A value typed by hand (any save that is not the ledger's, the old phone's payload included) for a measured item freezes that item in
+  the same transaction (`freeze.<id>` row, source `hand_edit`), and closes its pending proposal. Switching an item on / off does not.
+  A freeze or unfreeze by a person is a `freeze.<id>` row with source `freeze` (old / new `true` / `false`; it does not bump the version).
+
+| Table | Purpose |
+|---|---|
+| `cost_overhead_rules` | One row per overhead item: `categories` (lower-case cash-category names; empty = typed by hand), `subtract_commission`, `frozen`, `frozen_reason` (`manual` / `hand_edit`), `frozen_by`, `frozen_at`. Default mapping (owner, 2026-12-19): payroll <- salary (minus commissions), office <- office + other, marketing <- marketing, finance <- interest, fuel <- fuel, maintenance <- maintenance; payroll_tax, ecology_fee, vehicle_dep not measured. Its own table, not inside `cost_model`: an old phone's save sends the whole item list and would wipe a flag stored there, and a freeze must not bump `cost_model_version`. |
+| `cost_overhead_runs` | One row per measurement: `period_from` / `period_to`, `trigger` (`schedule` / `manual`), `run_by`, `ran_at`, `run_on` (the Yerevan day it counts for), `status` (`done` / `not_enough_data` / `waiting_for_data`), `measured` (per item: categories found, spend, commission, base, value, problem), `breakdown` (months, totals, sales / litres / commission / spend by month), `outcome` (per item: apply / pending / frozen / unchanged / rejected / manual / not_enough_data / no_category / problem). One `done` `schedule` run per window (unique index). |
+| `cost_overhead_proposals` | A measured value that moved more than 25 % (or has dollar rows without a rate): `run_id`, `item_id`, `old_value`, `new_value`, `status` (`pending` / `confirmed` / `rejected` / `superseded`), `decided_by`, `decided_at`. At most one pending per item; a newer run, a freeze or a hand edit supersedes it. A `rejected` row keeps that value from being proposed again in its window. Lock order of every writer: the `app_settings` row, then `cost_overhead_rules`, then the proposals (`overheadState.js` `lockCostModelRow`). |
 
 **Which products have a net cost (plan step B2, 1.675.0; `costBasis` in `server/src/orders/discountPolicy.js`, the one rule every check
 and screen asks).** The net cost is never read from one stored column:

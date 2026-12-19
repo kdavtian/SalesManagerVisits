@@ -16,6 +16,7 @@ import { icons } from "./icons.js";
 import { activateDialog, escapeHtml, formatDateTime, groupDigits, openInfoPopup, showToast, SALES_CHANNELS, channelDisplayLabel, salesChannelRule } from "./util.js";
 import {
   COST_MODEL_FIELDS,
+  DEFAULT_COST_ITEMS,
   INPUT_LIMITS,
   RATE_MARKET_HINT,
   applyTrial,
@@ -36,7 +37,8 @@ import {
   setChannelCommissionKinds,
   trialAfterEdit,
 } from "./costModel.js";
-import { companyCostInfo, companyRates, loadCompanyCostModel, saveCompanyCostModel } from "./companyCostModel.js";
+import { changedByText, companyCostInfo, companyRates, loadCompanyCostModel, saveCompanyCostModel } from "./companyCostModel.js";
+import { createLedgerPanel, measuredItemsToFreeze } from "./costOverheadLedger.js";
 
 // each direction's commission kind from the admin panel (the same map the server's discount check uses)
 function loadCommissionKinds() {
@@ -686,6 +688,13 @@ export function describeCostChange({ key, old: before, new: after }) {
     const name = (v) => (v === "payer" ? t("cc_method_payer") : v === "workbook" ? t("cc_method_workbook") : none);
     return { label: t("cc_method"), old: name(before), new: name(after) };
   }
+  if (key.startsWith("freeze.")) {
+    // plan step B5: an overhead item frozen (the monthly ledger run keeps it) or handed back to the ledger
+    const id = key.slice(7);
+    const builtIn = DEFAULT_COST_ITEMS.find((i) => i.id === id);
+    const state = (v) => (v === true ? t("cc_led_frozen_yes") : v === false ? t("cc_led_frozen_no") : none);
+    return { label: builtIn ? t(builtIn.labelKey) : id, old: state(before), new: state(after) };
+  }
   if (key.startsWith("items.")) {
     const it = after || before || {};
     const value = (i) => (i ? `${trim(i.value, 4)} ${t(ITEM_UNITS[i.kind] || "cc_unit_pct")}${i.on === false ? ` (${t("cc_item_off")})` : ""}` : none);
@@ -732,6 +741,10 @@ function openSaveConfirm(session) {
       <div class="cc-title"><h2>${t("cc_save_title")}</h2></div>
       <p class="muted cc-set-intro">${t("cc_save_intro")}</p>
       <ul class="cc-changes" id="cc-save-list">${changeRowsHtml(changes)}</ul>
+      ${(() => {
+        const freezing = measuredItemsToFreeze(session, changes);
+        return freezing.length ? `<p class="cc-led-warn" id="cc-save-freeze">${escapeHtml(t("cc_led_will_freeze"))}: ${escapeHtml(freezing.join(", "))}</p>` : "";
+      })()}
       <p class="form-error cc-save-error" id="cc-save-error" role="alert" ${shown ? "" : "hidden"}>${escapeHtml(shown)}</p>
       <div class="sheet-actions"><button type="button" class="btn" data-action="close">${t("cancel")}</button><button type="button" class="btn btn-primary" id="cc-save-go" ${busy || !changes.length || invalid.length ? "disabled" : ""}>${t("save")}</button></div>`;
     sheet.querySelectorAll('[data-action="close"]').forEach((b) => b.addEventListener("click", () => overlay.remove()));
@@ -783,6 +796,9 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
   const sheet = overlay.querySelector(".sheet");
   const openSections = new Set(["rate"]);
   let history = null; // the change history, read when its section is first opened (the roles that may edit)
+  // plan step B5: where each overhead item comes from (the cash ledger, by hand, frozen, waiting), for the roles that may edit
+  const ledger = createLedgerPanel({ session, repaint: () => overlay.isConnected && !typing && paint() });
+  let ledgerVersion = session.info?.version; // the company version the sources were last read for
 
   // number fields as text with the decimal keyboard ("0,45" is accepted); the range of each is COST_MODEL_FIELDS (the server's bounds),
   // checked as typed: a value outside it is named under the field and is not used
@@ -798,6 +814,7 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
       <span class="cc-item-name">${name}${it.custom ? "" : `<small>${t(`${it.labelKey}_src`)}</small>`}</span>
       <span class="cc-set-in cc-item-val"><input data-item-val class="cc-num" type="text" inputmode="decimal" autocomplete="off" value="${trim(it.value, 4)}" aria-label="${name}" /><em>${t(ITEM_UNITS[it.kind])}</em></span>
       ${it.custom ? `<button type="button" class="icon-btn cc-item-del" data-item-del aria-label="${t("delete")}">${icons.trash}</button>` : ""}
+      ${ledger.itemHtml(it)}
     </div>`;
   }
 
@@ -848,6 +865,7 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
         summaryOfItems(),
         `<label class="cc-check"><input type="checkbox" id="cc-fixed" ${getWithFixed() ? "checked" : ""} /> <span>${t("cc_include_overhead")}</span></label>
         <p class="muted cc-note">${t("cc_set_items_note")}</p>
+        ${ledger.panelHtml()}
         <div class="cc-items">${(r.items || []).map(itemRow).join("")}</div>
         <div class="cc-add">
           <input id="cc-add-name" type="text" maxlength="60" placeholder="${t("cc_add_name")}" aria-label="${t("cc_add_name")}" />
@@ -868,6 +886,7 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
       ${session.canEdit ? section("history", t("cc_history"), t("cc_history_sub"), `<div id="cc-history">${historyHtml()}</div>`) : ""}
       <div class="sheet-actions">${session.canEdit ? `<button type="button" class="btn" id="cc-reset">${t("cc_reset")}</button>` : ""}<button type="button" class="btn btn-primary" data-action="close">${t("done")}</button></div>`;
     bind();
+    ledger.bind(sheet);
     paintTrial = bindTrialBar(sheet.querySelector("#cc-set-trial"), session);
   }
   let paintTrial = () => {};
@@ -876,7 +895,7 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
   function lastChangedHtml() {
     const info = session.info;
     if (!info?.changed_at) return "";
-    return `<p class="muted cc-last" id="cc-last">${escapeHtml(t("cc_last_changed").replace("{who}", info.changed_by_name || "—").replace("{d}", formatDateTime(info.changed_at, { year: true })))}</p>`;
+    return `<p class="muted cc-last" id="cc-last">${escapeHtml(t("cc_last_changed").replace("{who}", changedByText(info.changed_by_name, info.changed_source)).replace("{d}", formatDateTime(info.changed_at, { year: true })))}</p>`;
   }
   function historyHtml() {
     if (history === null) return `<p class="muted cc-note">${t("loading")}</p>`;
@@ -886,8 +905,14 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
       .map((h) => {
         const c = describeCostChange({ key: h.key, old: h.old_value, new: h.new_value });
         // the one row the update to the company cost model wrote itself (migration 253): it says what it means
-        const note = h.source === "migration_vat" ? `<small class="cc-change-note">${escapeHtml(t("cc_history_vat_note").replace("{v}", c.new))}</small>` : "";
-        return `<li class="cc-change"><span class="cc-change-name">${escapeHtml(c.label)}<small>${escapeHtml(h.changed_by_name || "—")} · ${escapeHtml(formatDateTime(h.changed_at, { year: true }))}</small>${note}</span><span class="cc-change-val"><s>${escapeHtml(c.old)}</s> → <b>${escapeHtml(c.new)}</b></span></li>`;
+        const sourceNote = { ledger: "cc_history_src_ledger", ledger_confirmed: "cc_history_src_ledger_confirmed", hand_edit: "cc_history_src_hand_edit" }[h.source];
+        const note =
+          h.source === "migration_vat"
+            ? `<small class="cc-change-note">${escapeHtml(t("cc_history_vat_note").replace("{v}", c.new))}</small>`
+            : sourceNote
+              ? `<small class="cc-change-note">${escapeHtml(t(sourceNote))}</small>`
+              : "";
+        return `<li class="cc-change"><span class="cc-change-name">${escapeHtml(c.label)}<small>${escapeHtml(changedByText(h.changed_by_name, h.source))} · ${escapeHtml(formatDateTime(h.changed_at, { year: true }))}</small>${note}</span><span class="cc-change-val"><s>${escapeHtml(c.old)}</s> → <b>${escapeHtml(c.new)}</b></span></li>`;
       })
       .join("")}</ul>`;
   }
@@ -993,8 +1018,14 @@ function openCostSettings(session, { getWithFixed, setWithFixed }, { standalone 
     if (history !== null) history = null; // a save adds history rows: read again when the section is next opened
     paint();
     if (openSections.has("history")) loadHistory();
+    // the company values changed (a save by hand may have frozen an item, somebody confirmed a value): the sources are read again
+    if (session.info?.version !== ledgerVersion) {
+      ledgerVersion = session.info?.version;
+      ledger.load();
+    }
   });
   paint();
+  ledger.load();
 }
 
 // The methodology: what the numbers mean, where they come from, what is estimated, and the Armenian-law notes.

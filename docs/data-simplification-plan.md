@@ -93,7 +93,16 @@ transaction (`LINKED_BOOKS` in `excelSwitches.js`). While they are off, debt and
 - [ ] **B4 follow-up** ERP lines linked to a product use the product's size everywhere (today only the volume report and the pivot do;
       the other line readers take the line's own size text). Also move the readers left on their own rule to `shared/liters.js`:
       `volumeActuals.js` `sizeOf` (accepts kg for greases), `pricelistPdf.js` `parseLiters`, the warehouse filters' `parseLiters`.
-- [ ] **B5** Overhead items recalculated monthly from the cash ledger; admin can freeze them.
+- [x] **B5** Overhead items recalculated monthly from the cash ledger; admin can freeze them. Done 1.678.0: on the 1st (job
+      `cost-overhead-ledger`, from 10:00 Yerevan) and on "Recalculate now" the mapped items are measured over the last 12 full months
+      (`server/src/products/overheadMeasure.js` maths, `overheadFromLedger.js` loaders + run, `overheadState.js` mapping and freeze;
+      migration 256). Within 25 % applies through `setCostModel` (source `ledger`), more waits as a proposal that admin / CEO / accountant
+      confirm (`ledger_confirmed`) or reject; a frozen item is measured, never changed; a value typed by hand for a measured item freezes it.
+      Not enough data (a month without ledger rows or sales) applies nothing; the scheduled run waits until last month's ledger and sales
+      are in (retried daily until the 7th); dollar rows without a rate and a value rejected before never apply on their own.
+      Notification `cost_overhead` to admin, CEO, accountant.
+- [ ] **B5 follow-up** Edit the category -> item mapping in Settings (owner: "should be customizable later"). The mapping is already
+      data (`cost_overhead_rules.categories`, `subtract_commission`); today it is shown read-only in "How measured".
 - [ ] **B6** "Propose this price" from the calculator -> CEO approval -> price list.
 
 ## Phase C. Real landed cost from purchases (moving weighted average)
@@ -172,3 +181,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-18 B2 discount and price checks cover products without an Excel net cost, PR #790, 1.675.0
 - 2026-12-18 B3 product Cost card with breakdown, source, edit and history, PR #791, 1.676.0
 - 2026-12-18 B4 litres from size_l everywhere, honest margin/markup labels, input limits, PR #792, 1.677.0
+- 2026-12-19 B5 overhead items re-measured monthly from the cash ledger, freeze, 25 % confirmation, PR #793, 1.678.0

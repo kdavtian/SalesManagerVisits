@@ -32,6 +32,8 @@ async function resetModel({ rate = 366, landingRates = {} } = {}) {
   await pool.query("INSERT INTO app_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
   await pool.query("UPDATE app_settings SET cost_model = '{}'::jsonb, cost_model_version = 0, landing_usd_rate = $1, landing_cost_rates = $2::jsonb, landing_calc_enabled = true WHERE id = 1", [rate, JSON.stringify(landingRates)]);
   await deleteOwnLog();
+  // plan step B5: a hand edit of a measured overhead item freezes it; every test starts with no item frozen
+  await pool.query("UPDATE cost_overhead_rules SET frozen = false, frozen_reason = NULL, frozen_by = NULL, frozen_at = NULL");
   invalidateCostModelCache();
 }
 const storedRow = async () => (await pool.query("SELECT cost_model, cost_model_version, landing_usd_rate, landing_cost_rates FROM app_settings WHERE id = 1")).rows[0];
@@ -64,6 +66,7 @@ test.after(async () => {
     JSON.stringify(saved.cost_model), saved.cost_model_version, saved.landing_usd_rate, JSON.stringify(saved.landing_cost_rates), saved.landing_calc_enabled,
   ]);
   await deleteOwnLog();
+  await pool.query("UPDATE cost_overhead_rules SET frozen = false, frozen_reason = NULL, frozen_by = NULL, frozen_at = NULL");
   invalidateCostModelCache();
   await cleanupAll();
   await stopTestServer();
@@ -113,7 +116,9 @@ test("a save changes only what was sent, is stored as the difference from the bu
 
   const history = await apiRequest(`${URL_}/history`, { cookie: cookies.admin });
   assert.equal(history.status, 200);
-  assert.equal(history.data.history.length, 6);
+  // six changed values, and (plan step B5) office -- measured from the cash ledger -- frozen because its value was typed by hand
+  assert.equal(history.data.history.length, 7);
+  assert.deepEqual(res.data.frozen, ["office"]);
   const byKey = new Map(history.data.history.map((h) => [h.key, h]));
   assert.equal(byKey.get("customs").old_value, 5);
   assert.equal(byKey.get("customs").new_value, 7.5);
@@ -125,6 +130,9 @@ test("a save changes only what was sent, is stored as the difference from the bu
   assert.equal(byKey.get("items.office").new_value.value, 5);
   assert.equal(byKey.get("items.rent1").old_value, null);
   assert.equal(byKey.get("items.rent1").new_value.label, "Warehouse rent");
+  assert.equal(byKey.get("freeze.office").old_value, false);
+  assert.equal(byKey.get("freeze.office").new_value, true);
+  assert.equal(byKey.get("freeze.office").source, "hand_edit");
 
   // the same values again: nothing changes, nothing is logged, the version stays
   const same = await put("ceo", { customs: 7.5, commRep: 3 }, 1);
@@ -139,7 +147,9 @@ test("a save changes only what was sent, is stored as the difference from the bu
   assert.deepEqual(back.data.model, JSON.parse(JSON.stringify(defaultCostModel())));
   assert.deepEqual((await storedRow()).cost_model, {});
   assert.equal(back.data.changed_by_name, "Cost admin");
-  assert.equal((await apiRequest(`${URL_}/history`, { cookie: cookies.ceo })).data.history.length, 12);
+  // six more values; office was frozen by the first edit already, so no second freeze row
+  assert.equal((await apiRequest(`${URL_}/history`, { cookie: cookies.ceo })).data.history.length, 13);
+  assert.deepEqual(back.data.frozen, []);
 });
 
 test("strict validation: unknown keys, values outside their range, things that are not numbers; nothing is saved", async () => {

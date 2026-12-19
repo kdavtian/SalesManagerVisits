@@ -40,6 +40,7 @@ import { recordStockDay } from "../products/stockHistory.js";
 import { checkPriceDrops } from "../reports/market/priceAlerts.js";
 import { checkMonthlyMarketReport } from "../reports/market/monthlyReport.js";
 import { syncChannelOwnersJob } from "../team/channelOwners.js";
+import { checkMonthlyOverhead } from "../products/overheadFromLedger.js";
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -87,6 +88,8 @@ export const JOBS = [
   { name: "market-price-drop", everyMs: HOUR, run: (now) => checkPriceDrops(now) },
   // the 1st of a month from 10:00: last month's market summary for admin / CEO (reports/market/monthlyReport.js)
   { name: "market-monthly-report", everyMs: HOUR, run: (now) => checkMonthlyMarketReport(now) },
+  // the 1st of a month from 10:00: the overhead items of the cost model re-measured from the cash ledger (products/overheadFromLedger.js)
+  { name: "cost-overhead-ledger", everyMs: HOUR, run: (now) => checkMonthlyOverhead(now) },
   { name: "overdue-visit-reminders", everyMs: 2 * HOUR, run: () => checkOverdueReminders(), ...needsPush },
   // a finished day's weekly-route-rule customers are frozen for pay (from 23:30), so a later rule change does not rewrite it (plannedCustomers.js)
   // a Staff channel row that starts or ends today changes the channel's owner without anybody saving (team/channelOwners.js)

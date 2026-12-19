@@ -10,6 +10,10 @@
 import { api } from "./api.js";
 import { costModelChanges, defaultCostModel, normalizeCostModel } from "./costModel.js";
 import { createRevalidatingCache } from "./costModelCache.js";
+import { t } from "./i18n.js";
+
+/** Who made a change of the company values: the person's name, "Cash ledger" for the monthly measurement (no person), else "—". */
+export const changedByText = (name, source) => name || (source === "ledger" ? t("cc_led_by_ledger") : "—");
 
 const shape = (res) => ({
   model: normalizeCostModel(res?.model),
@@ -18,6 +22,9 @@ const shape = (res) => ({
   can_edit: res?.can_edit === true,
   changed_at: res?.changed_at ?? null,
   changed_by_name: res?.changed_by_name ?? null,
+  changed_source: res?.changed_source ?? null,
+  // plan step B5, for the roles that may edit: the overhead items measured from the cash ledger and the frozen ones
+  ledger: res?.ledger && typeof res.ledger === "object" ? { measured: [...(res.ledger.measured ?? [])], frozen: [...(res.ledger.frozen ?? [])] } : null,
 });
 
 // api/core.js says "fv:offline-copy" when a read was answered from the offline store instead of the server
@@ -32,7 +39,8 @@ const cache = createRevalidatingCache({
     const res = await api.getCostModel();
     return { value: shape(res), offline: offlineAnswers !== before };
   },
-  differs: (a, b) => a.version !== b.version || a.can_edit !== b.can_edit || costModelChanges(a.model, b.model).length > 0,
+  differs: (a, b) =>
+    a.version !== b.version || a.can_edit !== b.can_edit || costModelChanges(a.model, b.model).length > 0 || JSON.stringify(a.ledger) !== JSON.stringify(b.ledger),
   onChange: () => window.dispatchEvent(new Event("cost-model-updated")),
 });
 
