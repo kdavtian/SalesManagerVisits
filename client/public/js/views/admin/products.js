@@ -429,10 +429,12 @@ export async function renderProductsSection(container) {
           // price, and saving a rename must not write the standard field over it). The standard field is the base price; Bronze follows
           // it only while the two were the same. A retail price left as shown is not sent.
           const standardChanged = !samePriceShown(standardPrice, product.unit_price_amd);
-          const bronzeFollows = product.bronze_price_amd === null || product.bronze_price_amd === undefined || samePriceShown(Math.round(Number(product.unit_price_amd)), product.bronze_price_amd);
+          // (a product still following Excel's prices keeps the old rule: Bronze = the standard field)
+          const bronzeFollows = product.prices_from_excel !== false || product.bronze_price_amd === null || product.bronze_price_amd === undefined || samePriceShown(Math.round(Number(product.unit_price_amd)), product.bronze_price_amd);
           if (!standardChanged) delete changes.unit_price_amd;
           if (!standardChanged || !bronzeFollows) delete changes.bronze_price_amd;
-          if (samePriceShown(parseAmd(retailInput), product.retail_price_amd)) delete changes.retail_price_amd;
+          // the retail price it would save (an empty field is "the standard price") is sent only when it differs from the stored one
+          if (samePriceShown(payload.retail_price_amd, product.retail_price_amd)) delete changes.retail_price_amd;
           // The price field is the base AND the Bronze price: locked for either, neither is sent. And an empty retail price is "the
           // standard price" only while that price is the person's to set: never a value derived from a locked one.
           if (priceLocked) {

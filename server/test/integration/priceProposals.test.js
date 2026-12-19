@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createProduct, apiRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { excelLockedFields, getExcelSwitches } from "../../src/erp/excelSwitches.js";
-import { tierPriceDifferences } from "../../src/products/tierFromExcel.js";
+import { applyExcelTierPricesTo, tierPriceDifferences } from "../../src/products/tierFromExcel.js";
 import { getCostModel } from "../../src/products/costModelStore.js";
 import { netCostAtPrice } from "../../src/orders/discountPolicy.js";
 import { ROLES, canApprovePriceProposals, canProposePrices } from "../../src/shared/roles.js";
@@ -416,4 +416,44 @@ test("an app older than 1.680.0 is not shown price proposals: not in its list or
   assert.equal((await badge("1.680.0")) - (await badge("1.679.0")) >= 1, true);
   assert.equal((await apiRequest(`/api/requests/price_proposal/${r.data.id}`, { cookie: cookies.ceo, headers: { "X-App-Version": "1.679.0" } })).status, 404);
   assert.equal((await apiRequest(`/api/requests/price_proposal/${r.data.id}`, { cookie: cookies.ceo, headers: { "X-App-Version": "1.680.0" } })).status, 200);
+});
+
+// Two races (Codex review of #796): a write that read the product before another change committed must not overwrite that change.
+// The first change holds the product's row lock while the second write starts, then commits.
+async function holdingProduct(id, sql, params, during) {
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query("SELECT 1 FROM products WHERE id = $1 FOR UPDATE", [id]);
+    await c.query(sql, params);
+    const pending = during();
+    await wait(300);
+    await c.query("COMMIT");
+    return await pending;
+  } finally {
+    c.release();
+  }
+}
+
+test("a product edit that read the prices before another price change committed: 409, the newer price kept", async () => {
+  const p = await appProduct();
+  const seen = { unit: 5000, bronze: 4900, silver: 4750, gold: 4500, retail: p.retail_price_amd === null ? null : Number(p.retail_price_amd) };
+  const res = await holdingProduct(p.id, "UPDATE products SET bronze_price_amd = 7777 WHERE id = $1", [p.id], () =>
+    apiRequest(`/api/products/${p.id}`, { method: "PATCH", cookie: cookies.admin, body: { silver_price_amd: 4800, prices_seen: seen } })
+  );
+  assert.deepEqual([res.status, res.data.code], [409, "prices_changed"], JSON.stringify(res.data));
+  const now = await byId(p.id);
+  assert.deepEqual([Number(now.bronze_price_amd), Number(now.silver_price_amd)], [7777, 4750]);
+});
+
+test("the tier-price switch turned on while an approval takes the product out of Excel's sync: the approved prices stay", async () => {
+  assert.equal((await sync([excelRow("RC")])).status, 200);
+  const p = await prow("RC");
+  await pool.query("UPDATE products SET bronze_price_amd = 9700 WHERE id = $1", [p.id]); // differs from Excel's, so the switch would write it
+  const changed = await holdingProduct(p.id, "UPDATE products SET prices_from_excel = false, bronze_price_amd = 10780 WHERE id = $1", [p.id], () =>
+    applyExcelTierPricesTo(pool, { productIds: [p.id] })
+  );
+  assert.deepEqual(changed, []);
+  const now = await byId(p.id);
+  assert.deepEqual([now.prices_from_excel, Number(now.bronze_price_amd)], [false, 10780]);
 });

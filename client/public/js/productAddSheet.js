@@ -411,11 +411,13 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
         // the prices: only what the person changed, against what the field SHOWED (a whole number; plan step B6 review). The Bronze field
         // is the base price too only while the two were the same (an approved price proposal can set them apart); an untouched Bronze
         // field never writes the base price.
-        for (const [f, typed] of [["bronze_price_amd", bronze], ["silver_price_amd", parseAmd(field("silver").value)], ["gold_price_amd", costs ? parseAmd(field("gold").value) : undefined], ["retail_price_amd", parseAmd(field("retail").value)]]) {
-          if (typed !== undefined && samePriceShown(typed, p[f])) delete changes[f];
+        // The value each field would save (an empty Silver is "as Bronze") is compared, not the raw field. A product still following
+        // Excel's prices keeps the old rule: the base price = the Bronze field.
+        for (const f of ["bronze_price_amd", "silver_price_amd", "gold_price_amd", "retail_price_amd"]) {
+          if (payload[f] !== undefined && samePriceShown(payload[f], p[f])) delete changes[f];
         }
         const bronzeTyped = !samePriceShown(bronze, p.bronze_price_amd);
-        const baseFollows = p.bronze_price_amd === null || p.bronze_price_amd === undefined || samePriceShown(Math.round(Number(p.bronze_price_amd)), p.unit_price_amd);
+        const baseFollows = p.prices_from_excel !== false || p.bronze_price_amd === null || p.bronze_price_amd === undefined || samePriceShown(Math.round(Number(p.bronze_price_amd)), p.unit_price_amd);
         if (!bronzeTyped || !baseFollows) delete changes.unit_price_amd;
         if (isExcelLocked(p, "size_l")) delete changes.unit;
         if (active !== (p.active !== false) && !isExcelLocked(p, "active")) changes.active = active;

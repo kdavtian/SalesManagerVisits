@@ -81,7 +81,7 @@ export async function applyExcelTierPricesTo(db, { userId = null, productIds = n
        silver_price_amd = COALESCE(erp_silver_price_amd, silver_price_amd),
        gold_price_amd = COALESCE(erp_gold_price_amd, gold_price_amd),
        updated_at = now()
-     WHERE erp_product_id = ANY($1) AND (
+     WHERE erp_product_id = ANY($1) AND prices_from_excel AND active AND (
        unit_price_amd IS DISTINCT FROM COALESCE(erp_unit_price_amd, unit_price_amd)
        OR bronze_price_amd IS DISTINCT FROM COALESCE(erp_bronze_price_amd, bronze_price_amd)
        OR silver_price_amd IS DISTINCT FROM COALESCE(erp_silver_price_amd, silver_price_amd)

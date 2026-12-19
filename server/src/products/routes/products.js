@@ -23,7 +23,9 @@ import { canConfirmOrders, canDeliverOrders, canRecordOrders } from "../../share
 import { NAME_EQ_SQL } from "../nameKeySql.js";
 import { nameKey } from "../../shared/nameKey.js";
 import { excelLockedBody, excelLockedChanges, excelLockedFields, getExcelSwitches } from "../../erp/excelSwitches.js";
-import { PRICE_HISTORY_FIELD, guardPriceEdit, logPriceChanges } from "../productPriceWriter.js";
+import { EDIT_PRICE_FIELDS, PRICE_HISTORY_FIELD, guardPriceEdit, logPriceChanges } from "../productPriceWriter.js";
+
+const samePrice = (a, b) => (a === null || a === undefined ? null : Number(a)) === (b === null || b === undefined ? null : Number(b));
 
 // In-memory (not disk) -- an import workbook is parsed and discarded, never
 // served back, so there's no reason to write it to disk first.
@@ -615,18 +617,33 @@ productsRouter.patch("/:id", async (req, res) => {
 
   // The edit, its price history, the landing cost that follows and the cost history are ONE change (plan step B3): a failed history
   // write leaves the product as it was, never a saved change with no history. Only `client` inside.
-  const after = await inTransaction(async (client) => {
-    const { rows } = await client.query(
-      `UPDATE products SET ${setClauses.join(", ")}, updated_at = now()${updates.some(([key]) => key === "stock_qty") ? ", stock_changed_at = now()" : ""}${updates.every(([key]) => DETAIL_FIELDS.has(key)) ? "" : ", manually_edited_at = now()"} WHERE id = $${values.length} RETURNING *`,
-      values
-    );
-    await logPriceChanges(before, rows[0], req.user.id, null, client);
-    // a changed purchase price or pack figure: the landing cost follows (exact, or an estimate when a pack figure is missing);
-    // the changed cost inputs and the landing cost go to the product's cost history (productCostLog.js)
-    if (!updates.some(([key]) => LANDING_INPUTS.has(key))) return rows[0];
-    await applyLandingCosts(client, null, { productIds: [rows[0].id], source: "edit", userId: req.user.id, inputsBefore: new Map([[before.id, before]]) });
-    return (await client.query("SELECT * FROM products WHERE id = $1", [rows[0].id])).rows[0];
-  });
+  // The stale-price check is made again on the LOCKED row (product first, the same lock order as the price proposals): a price change
+  // committed between the first read and this UPDATE (an approval, another edit) answers 409 instead of being overwritten.
+  const sendsPrice = updates.some(([key]) => EDIT_PRICE_FIELDS.includes(key));
+  let after;
+  try {
+    after = await inTransaction(async (client) => {
+      const locked = (await client.query("SELECT * FROM products WHERE id = $1 FOR UPDATE", [req.params.id])).rows[0];
+      if (!locked) throw Object.assign(new Error("Product not found"), { status: 404 });
+      if (sendsPrice && (guardPriceEdit(locked, req.body ?? {}).conflict || EDIT_PRICE_FIELDS.some((f) => !samePrice(locked[f], before[f])) || locked.prices_from_excel !== before.prices_from_excel)) {
+        throw Object.assign(new Error("Prices changed since you opened this; reopen it"), { status: 409, code: "prices_changed" });
+      }
+      const { rows } = await client.query(
+        `UPDATE products SET ${setClauses.join(", ")}, updated_at = now()${updates.some(([key]) => key === "stock_qty") ? ", stock_changed_at = now()" : ""}${updates.every(([key]) => DETAIL_FIELDS.has(key)) ? "" : ", manually_edited_at = now()"} WHERE id = $${values.length} RETURNING *`,
+        values
+      );
+      await logPriceChanges(locked, rows[0], req.user.id, null, client);
+      // a changed purchase price or pack figure: the landing cost follows (exact, or an estimate when a pack figure is missing);
+      // the changed cost inputs and the landing cost go to the product's cost history (productCostLog.js)
+      if (!updates.some(([key]) => LANDING_INPUTS.has(key))) return rows[0];
+      await applyLandingCosts(client, null, { productIds: [rows[0].id], source: "edit", userId: req.user.id, inputsBefore: new Map([[before.id, before]]) });
+      return (await client.query("SELECT * FROM products WHERE id = $1", [rows[0].id])).rows[0];
+    });
+  } catch (err) {
+    if (err.status === 404) return res.status(404).json({ error: err.message });
+    if (err.code === "prices_changed") return res.status(409).json({ error: err.message, code: "prices_changed" });
+    throw err;
+  }
 
   res.json({ ...after, excel_locked: excelLockedFields("product", after, switches) });
 });
