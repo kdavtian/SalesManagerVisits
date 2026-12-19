@@ -207,7 +207,7 @@ test("validHandoffRecipientRoles: the exact custody chain", () => {
   assert.deepEqual(validHandoffRecipientRoles("ceo"), ["accountant"]);
   assert.deepEqual(validHandoffRecipientRoles("operations_director"), ["accountant"]);
   assert.deepEqual(validHandoffRecipientRoles("accountant"), [], "the terminal role is never a sender");
-  assert.deepEqual(validHandoffRecipientRoles("admin"), []);
+  assert.deepEqual(validHandoffRecipientRoles("admin"), ["accountant"], "owner 2026-12-19: whatever the CEO can do, admin can do");
 });
 
 test("isTerminalHandoffRole: accountant only", () => {
@@ -350,4 +350,24 @@ test("canEditCustomerPotential: management any customer, a sales manager only th
 test("canApproveCompetitorBrands: admin and CEO only", async () => {
   const { canApproveCompetitorBrands } = await import("../src/shared/roles.js");
   for (const [role, yes] of [["admin", true], ["ceo", true], ["sales_director", false], ["sales_manager", false], ["accountant", false]]) assert.equal(canApproveCompetitorBrands(role), yes, role);
+});
+
+// Owner, 2026-12-19: "ALWAYS admin is top. So what can do ceo, can also do admin." Every rule of a role that lets the CEO do something
+// lets admin do it too: every exported function of one role, every approval list. A new rule that forgets admin fails here.
+test("admin can do everything the CEO can", async () => {
+  const roles = await import("../src/shared/roles.js");
+  for (const [name, fn] of Object.entries(roles)) {
+    if (typeof fn !== "function" || fn.length !== 1) continue;
+    let ceo;
+    let admin;
+    try {
+      ceo = fn("ceo");
+      admin = fn("admin");
+    } catch {
+      continue;
+    }
+    if (ceo === true) assert.equal(admin, true, `${name}: the CEO may, so admin must`);
+    if (Array.isArray(ceo)) for (const v of ceo) assert.ok(Array.isArray(admin) && admin.includes(v), `${name}: admin must get everything the CEO gets (${v})`);
+  }
+  for (const [key, a] of Object.entries(roles.APPROVALS)) if (a.roles.includes("ceo")) assert.ok(a.roles.includes("admin"), `APPROVALS.${key}: the CEO approves, so admin must`);
 });
