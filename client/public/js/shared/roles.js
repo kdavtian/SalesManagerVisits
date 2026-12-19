@@ -21,6 +21,8 @@ export const APPROVALS = {
   orderPricingAny: { roles: ["admin", "ceo", "sales_director"], about: "Approve any discount, price change, line below net cost or below landing cost on an order" },
   orderPricingAboveNetCost: { roles: ["operations_director"], about: "Approve an order discount while every line stays at or above net cost" },
   specialPriceReview: { roles: ["admin", "ceo", "sales_director"], about: "See the review list of Gold special prices below net cost or above the list price" },
+  // products (docs/data-simplification-plan.md step B6, owner 2026-12-19)
+  priceProposals: { roles: ["admin", "ceo"], about: "Approve or reject a price proposed from the cost calculator (it writes the product's prices and takes them out of Excel's price sync)" },
   returns: { roles: ["admin", "ceo", "operations_director", "sales_director", "accountant"], about: "Approve an order return or cancellation" },
   // customers
   customerEdits: { roles: ["admin", "ceo", "operations_director", "sales_director"], about: "Approve a customer card edit request, tier changes included" },
@@ -213,6 +215,16 @@ export function seesProductCosts(role) {
 // costs (seesProductCosts) reads it and may try other numbers in the calculator, which are never saved.
 export function canEditCostModel(role) {
   return role === "admin" || role === "ceo" || role === "accountant";
+}
+
+// "Propose this price" from the cost calculator (plan step B6, owner 2026-12-19): everybody who can open the calculator (seesProductCosts).
+export function canProposePrices(role) {
+  return seesProductCosts(role);
+}
+// Approve / reject a price proposal: the CEO and admin (APPROVALS priceProposals). A proposer who is not one of them cannot approve their own;
+// admin and the CEO may approve their own (owner: what the CEO can do, admin can do too).
+export function canApprovePriceProposals(role) {
+  return approves("priceProposals", role);
 }
 
 // Landing / net cost may be PRINTED into a pricelist PDF (an internal sheet)

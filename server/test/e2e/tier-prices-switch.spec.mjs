@@ -35,7 +35,7 @@ test("@smoke admin turns Tier prices from Excel off after seeing the differences
     if (shots) await page.screenshot({ path: `${shots}/excel-sync-${width}.png`, fullPage: false });
 
     // the differences sheet, from the row's "N differ from Excel" line (since 1.673.0 the sheet of step A3: excel-differences.spec.mjs)
-    await row.locator(".exs-diff-link").click();
+    await row.locator(".exs-diff-link:not(.exs-app-set-link)").click();
     const sheet = page.locator(".exd-sheet");
     await expect(sheet).toBeVisible();
     const item = sheet.locator(".exd-card", { hasText: "EDGE 5W-30 Tier" });

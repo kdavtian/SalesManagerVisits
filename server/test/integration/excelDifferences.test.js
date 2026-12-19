@@ -435,7 +435,8 @@ for (const [key, kind, listedCases] of [["product_retail", "retail", ["plain", "
     assert.equal(on.status, 200);
     assert.equal(on.data.changed, listedCases.length, "turning on changed exactly the records the count showed");
     assert.equal(await count(key), 0);
-    assert.deepEqual((await differences(key)).data, { total: 0, items: [] });
+    // (the prices switch also lists the products set in the app by a price proposal, plan step B6: none here)
+    assert.deepEqual((await differences(key)).data, key === "product_prices" ? { total: 0, items: [], app_set: [] } : { total: 0, items: [] });
     for (const name of Object.keys(switched)) {
       const got = await priceRow(switched[name]);
       assert.deepEqual(got, await priceRow(takes[name]), `${name}: the switch wrote what the single take wrote`);

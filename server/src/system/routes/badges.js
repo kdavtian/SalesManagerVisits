@@ -75,7 +75,7 @@ badgesRouter.get("/", async (req, res) => {
     accountingBadgeCount(req.user),
 
     // every approval waiting that this person may decide (the Requests screen, owner 2026-11-08)
-    decidableRequests(pool, req.user),
+    decidableRequests(pool, req.user, { appVersion: req.get("X-App-Version") }),
 
     // supplier price changes nobody acted on yet (products/purchasePriceAlerts.js): the Home Purchases tile (owner 2026-12-10, idea 1)
     canManagePurchases(role)

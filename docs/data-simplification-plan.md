@@ -103,7 +103,18 @@ transaction (`LINKED_BOOKS` in `excelSwitches.js`). While they are off, debt and
       Notification `cost_overhead` to admin, CEO, accountant.
 - [ ] **B5 follow-up** Edit the category -> item mapping in Settings (owner: "should be customizable later"). The mapping is already
       data (`cost_overhead_rules.categories`, `subtract_commission`); today it is shown read-only in "How measured".
-- [ ] **B6** "Propose this price" from the calculator -> CEO approval -> price list.
+- [x] **B6** "Propose this price" from the calculator -> CEO approval -> price list. Done 1.680.0 (PR #796): the calculator's "Propose
+      {price} as the base price" opens a sheet (`priceProposalSheet.js`, rules in `shared/priceProposal.js`): Bronze / Silver / Gold follow
+      today's ratio to the base (whole AMD, editable), retail only if typed, old -> new with margin / markup on the landing and the net
+      cost, red below the net cost, a note. Proposers = the calculator's roles (`canProposePrices`), approvers admin and CEO
+      (`APPROVALS.priceProposals`); one pending per product (a new one supersedes it, logged). It is a request (`price_proposal`, badge,
+      push to CEO + admin, decision to the proposer). Approval (`server/src/products/priceProposals.js`, migration 257) writes the prices
+      in one transaction with price history (`productPriceWriter.js`), sets the product's `prices_from_excel` (and `retail_price_from_excel` if
+      retail was proposed) to false so the Excel sync, the tier prices from Excel and the lock leave it alone (logged in
+      `product_price_source_log`), tells the sales team "prices changed"; 409 when already decided or the prices changed since; a changed
+      price below the net cost needs the approver's tick (server-checked). Settings > Excel sync > prices lists "set in the app" products
+      with "Hand back to Excel"; the product card shows "Price set in the app (not from Excel)" to cost-seeing roles. An approver's own
+      proposal applies at once (2026-11-19 rule). Product edit forms send only the prices changed, with `prices_seen` (409 when stale).
 
 ## Phase C. Real landed cost from purchases (moving weighted average)
 
@@ -182,3 +193,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-18 B3 product Cost card with breakdown, source, edit and history, PR #791, 1.676.0
 - 2026-12-18 B4 litres from size_l everywhere, honest margin/markup labels, input limits, PR #792, 1.677.0
 - 2026-12-19 B5 overhead items re-measured monthly from the cash ledger, freeze, 25 % confirmation, PR #793, 1.678.0
+- 2026-12-19 B6 "Propose this price" from the calculator -> CEO / admin approval -> app price with Excel price sync off for that product, PR #796, 1.680.0

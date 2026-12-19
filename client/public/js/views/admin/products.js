@@ -7,6 +7,7 @@ import { icons } from "../../icons.js";
 import { compareProducts } from "../../productSort.js";
 import { installInlineClearButton } from "../../searchBar.js";
 import { applyExcelLock, excelLockHintHtml, wireExcelLockHint, withoutExcelLocked } from "../../excelLock.js";
+import { samePriceShown, withPricesSeen } from "../../shared/priceProposal.js";
 
 export async function renderProductsSection(container) {
   container.innerHTML = `
@@ -424,6 +425,14 @@ export async function renderProductsSection(container) {
       try {
         if (product) {
           const changes = withoutExcelLocked(product, { ...payload, active, viscosity: String(data.get("viscosity") ?? "").trim() || null });
+          // only the prices the person changed (plan step B6 review: an approved price proposal can set Bronze apart from the base
+          // price, and saving a rename must not write the standard field over it). The standard field is the base price; Bronze follows
+          // it only while the two were the same. A retail price left as shown is not sent.
+          const standardChanged = !samePriceShown(standardPrice, product.unit_price_amd);
+          const bronzeFollows = product.bronze_price_amd === null || product.bronze_price_amd === undefined || samePriceShown(Math.round(Number(product.unit_price_amd)), product.bronze_price_amd);
+          if (!standardChanged) delete changes.unit_price_amd;
+          if (!standardChanged || !bronzeFollows) delete changes.bronze_price_amd;
+          if (samePriceShown(parseAmd(retailInput), product.retail_price_amd)) delete changes.retail_price_amd;
           // The price field is the base AND the Bronze price: locked for either, neither is sent. And an empty retail price is "the
           // standard price" only while that price is the person's to set: never a value derived from a locked one.
           if (priceLocked) {
@@ -431,7 +440,8 @@ export async function renderProductsSection(container) {
             delete changes.bronze_price_amd;
             if (parseAmd(retailInput) === null) delete changes.retail_price_amd;
           }
-          await api.updateProduct(product.id, changes);
+          // with the prices this sheet was opened with: a price changed meanwhile refuses the save (409, reopen)
+          await api.updateProduct(product.id, withPricesSeen(product, changes));
         } else {
           await api.createProduct(payload);
         }

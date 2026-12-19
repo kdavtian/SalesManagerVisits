@@ -4,7 +4,7 @@ import { Router } from "express";
 import { requireAuth } from "../../middleware/auth.js";
 import { canPauseErpSync } from "../../shared/roles.js";
 import { isExcelSwitchKey, listExcelSwitches, needsRiskConfirm, setExcelSwitch } from "../excelSwitches.js";
-import { MAX_PAGE, canTakeExcelValues, isComparableKey, listExcelDifferences, takeExcelValues } from "../excelDifferences.js";
+import { MAX_PAGE, canTakeExcelValues, handBackToExcel, isComparableKey, listExcelDifferences, takeExcelValues } from "../excelDifferences.js";
 import { mirrorProductsToPlatform } from "../platformMirror.js";
 
 export const excelSwitchesRouter = Router();
@@ -53,4 +53,16 @@ excelSwitchesRouter.post("/:key/take-excel", async (req, res) => {
   const result = await takeExcelValues(key, [...new Set(ids)], { userId: req.user.id });
   if (result.changed > 0 && key.startsWith("product_")) mirrorProductsToPlatform();
   res.json({ key, changed: result.changed, ids: result.ids });
+});
+
+// { ids: [product id, ...] } (1 to 200): products whose prices are set in the app (an approved price proposal, plan step B6) follow Excel's
+// price sync again; where the company switch is on, Excel's stored prices are taken now (../excelDifferences.js handBackToExcel).
+excelSwitchesRouter.post("/product_prices/hand-back", async (req, res) => {
+  const ids = req.body?.ids;
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_PAGE || !ids.every((id) => Number.isInteger(id) && id > 0 && id <= 2147483647)) {
+    return res.status(400).json({ error: `ids must be 1 to ${MAX_PAGE} product ids (whole numbers)`, code: "bad_ids" });
+  }
+  const result = await handBackToExcel([...new Set(ids)], { userId: req.user.id });
+  if (result.changed > 0) mirrorProductsToPlatform();
+  res.json({ changed: result.changed, ids: result.ids });
 });

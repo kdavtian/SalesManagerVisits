@@ -67,3 +67,5 @@ test/integration/productCostCard.test.js
 test/integration/orderReturns.test.js
 # the cost model's overhead items re-measured from the cash ledger (plan step B5): the one cost model, the ledger, the sales lines, the staff
 test/integration/overheadLedger.test.js
+# B6 price proposals: runs Excel syncs (the side columns of every product) and reads / turns the company-wide price switches
+test/integration/priceProposals.test.js

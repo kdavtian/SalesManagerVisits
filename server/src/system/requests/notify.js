@@ -22,6 +22,7 @@ export const KIND_TITLE_HY = {
   perf_plan: "Աշխատանքային պլան",
   bonus_claim: "Բոնուսի պահանջ",
   competitor_brand: "Նոր մրցակից բրենդ",
+  price_proposal: "Գնի առաջարկ",
 };
 
 export const amdText = (v) => `${Math.round(Number(v) || 0).toLocaleString("en-US")} դր`;
@@ -70,6 +71,8 @@ const FIELD_HY = {
   sales_channel: "Վաճառքի ալիք", credit_term_days: "Վարկի ժամկետ", payment_method: "Վճարման եղանակ",
 };
 
+const PRICE_HY = { unit_price_amd: "Բազային գին", bronze_price_amd: "Bronze", silver_price_amd: "Silver", gold_price_amd: "Gold", retail_price_amd: "Մանրածախ" };
+
 // The request's own facts as push lines: the customer (name + ERP id), the amount, and what the kind needs said.
 // costs: the "below net / landing cost" line, only for people who see product costs (seesProductCosts).
 export function requestLines(request, { costs = true } = {}) {
@@ -87,6 +90,11 @@ export function requestLines(request, { costs = true } = {}) {
     perf_plan: [d.month ? `Ամիս՝ ${d.month}` : null],
     bonus_claim: [d.challenge ? `Մրցույթ՝ ${d.challenge}` : null],
     competitor_brand: [d.name ? `Բրենդ՝ ${d.name}` : null],
+    price_proposal: [
+      d.product?.label ? `Ապրանք՝ ${d.product.label}` : null,
+      ...(d.rows ?? []).filter((r) => r.changed).map((r) => `${PRICE_HY[r.field] ?? r.field}՝ ${r.old === null ? "—" : amdText(r.old)} → ${amdText(r.new)}`),
+      !costs ? null : d.any_below_net_cost ? "Գինը զուտ ինքնարժեքից ցածր է" : null,
+    ],
   }[request.kind] ?? [];
   return [
     request.customer ? `Հաճախորդ՝ ${request.customer.name}${request.customer.erp_id ? ` · ID ${request.customer.erp_id}` : ""}` : null,

@@ -159,6 +159,7 @@ export async function renderProductDetail(root, navigate, productId) {
 
       <div class="card pd-card">
         <h3 class="pd-card-title">${t("product_prices")}</h3>
+        ${costs && (p.prices_from_excel === false || p.retail_price_from_excel === false) ? `<p class="pd-chips"><span class="badge badge-info pp-chip">${t("pp_chip_app_price")}</span></p>` : ""}
         ${hasSpecial ? `<div class="pd-row"><span class="muted">${t("price_special_period")}</span><span class="pd-amount pd-amount-strong">${formatAmd(p.effective_special_amd)}</span></div>
           <p class="muted pd-note">${t("valid_through")} ${escapeHtml(p.special_valid_to)}</p>` : ""}
         ${seesTierPrices(state.user?.role) ? `${priceRow(t("col_bronze"), p.bronze_price_amd ?? p.unit_price_amd)}

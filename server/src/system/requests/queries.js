@@ -5,6 +5,7 @@ import { orderCostCheck, effectiveDiscountPct } from "../../orders/discountPolic
 import { getAccountantDirectApproval } from "../../money/cashRoute.js";
 import { CASH_COUNTED_SQL } from "../../money/cashCustody.js";
 import { changedOnly } from "../../customers/editChanges.js";
+import { PENDING_PROPOSALS_SQL, loadProposalRequest } from "../../products/priceProposals.js";
 
 const n = (v) => (v === null || v === undefined ? null : Number(v));
 
@@ -50,6 +51,8 @@ const PENDING_SQL = {
                             NULL::numeric AS amount_amd, b.name AS extra
                      FROM competitor_brands b LEFT JOIN users u ON u.id = b.requested_by
                      WHERE b.status = 'pending'`,
+  // a price proposed from the cost calculator (plan step B6; products/priceProposals.js)
+  price_proposal: PENDING_PROPOSALS_SQL,
 };
 
 // A payment: where its cash is decides who may approve it (money/cashRoute.js approvalBlock, one route for cash). The App configuration
@@ -464,6 +467,9 @@ const LOADERS = {
       source_url: null,
     };
   },
+
+  // the comparison old -> new with margins and net cost (products/priceProposals.js, plan step B6)
+  price_proposal: (db, id) => loadProposalRequest(db, id),
 };
 
 // The approvers a request's push goes to: every active person whose role may decide it (rules.js decides; this only lists the people).

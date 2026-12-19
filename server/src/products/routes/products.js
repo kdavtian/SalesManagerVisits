@@ -23,6 +23,7 @@ import { canConfirmOrders, canDeliverOrders, canRecordOrders } from "../../share
 import { NAME_EQ_SQL } from "../nameKeySql.js";
 import { nameKey } from "../../shared/nameKey.js";
 import { excelLockedBody, excelLockedChanges, excelLockedFields, getExcelSwitches } from "../../erp/excelSwitches.js";
+import { PRICE_HISTORY_FIELD, guardPriceEdit, logPriceChanges } from "../productPriceWriter.js";
 
 // In-memory (not disk) -- an import workbook is parsed and discarded, never
 // served back, so there's no reason to write it to disk first.
@@ -57,6 +58,8 @@ export const PRODUCT_COST_FIELDS = [
   // decide between Excel and the app read them, so they travel with the management fields (a rep's product list does not grow)
   "erp_name", "erp_brand", "erp_unit", "erp_family", "erp_stock_qty", "erp_active", "erp_hc_code", "erp_sku",
   "erp_pack_cost_usd", "erp_items_per_pack", "erp_pack_netto_kg", "erp_size_l",
+  // per-product "price set in the app, Excel sync off" (migration 257, plan step B6: an approved price proposal): management only
+  "prices_from_excel", "retail_price_from_excel",
 ];
 const ALLOWED_FOR_ALL = new Set(PRODUCT_FIELDS_FOR_ALL);
 
@@ -525,10 +528,7 @@ function limitError(key, value) {
   return `${key} must be ${lim.int ? "a whole number" : "a number"} ${lim.minOpen ? "above" : "from"} ${lim.min} to ${lim.max}, or empty`;
 }
 const LANDING_INPUTS = new Set(["brand", "size_l", "pack_cost_usd", "items_per_pack", "pack_netto_kg"]);
-// Which editable fields count as a "price" for history-logging purposes --
-// bronze is the standard/trade price (see pricingService.getEffectiveProductPricing); Silver and Gold hand edits are
-// logged under the same 'silver' / 'gold' types the Excel sync uses (priceSyncLog.js), with the user who changed them.
-const PRICE_HISTORY_FIELD = { bronze_price_amd: "standard", retail_price_amd: "retail", silver_price_amd: "silver", gold_price_amd: "gold" };
+// Which editable fields count as a "price" for history-logging purposes: ../productPriceWriter.js (shared with the price proposals).
 
 productsRouter.patch("/:id", async (req, res) => {
   let updates = Object.entries(req.body ?? {}).filter(([key]) => EDITABLE_FIELDS.includes(key));
@@ -541,6 +541,11 @@ productsRouter.patch("/:id", async (req, res) => {
   // The "from Excel" lock (erp/excelSwitches.js): a field the Excel sync is in charge of cannot be changed here, and then nothing of
   // the request is saved. A locked field sent with its current value (an older app sends the whole form) is no change: it is left out
   // of the UPDATE, so a rounded price is not written over the workbook's exact one.
+  // prices from a form opened before another change (productPriceWriter.js guardPriceEdit): 409, reopen; an older app's derived price dropped
+  const guard = guardPriceEdit(before, req.body ?? {});
+  if (guard.conflict) return res.status(409).json({ error: "Prices changed since you opened this; reopen it", code: "prices_changed" });
+  updates = updates.filter(([key]) => !guard.drop.includes(key));
+
   const switches = await getExcelSwitches();
   const lockedChanges = excelLockedChanges("product", before, Object.fromEntries(updates), switches);
   if (lockedChanges.length) return res.status(409).json(excelLockedBody(lockedChanges));
@@ -652,30 +657,6 @@ productsRouter.post("/hc-codes", async (req, res) => {
   }
   res.json({ updated, unknown_skus: unknown, excel_locked_skus: lockedSkus });
 });
-
-// Shared by the single-product PATCH above and the bulk price-update
-// endpoint below -- one place decides what counts as a loggable price
-// change, so neither path can silently skip the audit trail.
-async function logPriceChanges(before, after, userId, note = null, db = pool) {
-  const entries = [];
-  for (const [field, priceType] of Object.entries(PRICE_HISTORY_FIELD)) {
-    const oldValue = before[field] === null ? null : Number(before[field]);
-    const newValue = after[field] === null ? null : Number(after[field]);
-    // AMD prices are whole numbers on screen: the edit sheet sends a workbook price such as 6363.6364 back rounded (6364) on any
-    // save, so a change that is only that rounding is not a hand price edit and would show as "6,364 -> 6,364" in the trail.
-    const sameWhole = oldValue !== null && newValue !== null && Math.round(oldValue) === Math.round(newValue);
-    if (oldValue !== newValue && !sameWhole) {
-      entries.push([after.id, priceType, oldValue, newValue, userId, note]);
-    }
-  }
-  for (const entry of entries) {
-    await db.query(
-      `INSERT INTO product_price_history (product_id, price_type, old_value, new_value, changed_by, note)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      entry
-    );
-  }
-}
 
 // Full price-change trail for one product -- standard/retail edits and
 // special-price create/cancel events, newest first.
@@ -971,4 +952,3 @@ productsRouter.post(
   }
 );
 
-export { logPriceChanges };

@@ -310,6 +310,8 @@ export async function listExcelSwitches(db = pool) {
     getSyncPause(db),
   ]);
   const last = new Map(log.map((r) => [r.key, r]));
+  // the products whose prices are set in the app (an approved price proposal, plan step B6; listed on the prices switch's sheet)
+  const appSet = (await db.query("SELECT count(*)::int AS n FROM products WHERE NOT prices_from_excel OR NOT retail_price_from_excel")).rows[0].n;
   const switches = [];
   for (const s of EXCEL_SWITCHES) {
     switches.push({
@@ -320,6 +322,7 @@ export async function listExcelSwitches(db = pool) {
       linked: LINKED_BOOKS.includes(s.key) ? LINKED_BOOKS : undefined,
       on: state[s.key],
       differences: await countExcelDifferences(s.key, db),
+      ...(s.key === "product_prices" ? { app_set: appSet } : {}),
       changed_at: last.get(s.key)?.changed_at ?? null,
       changed_by_name: last.get(s.key)?.changed_by_name ?? null,
     });
@@ -344,8 +347,9 @@ export async function listExcelSwitches(db = pool) {
 // name / brand / unit are NOT locked: a hand edit of those is a supported correction that sticks (products.manually_edited_at;
 // POST /products/:id/resync undoes it).
 const holds = (side) => (row) => row[side] !== null && row[side] !== undefined && String(row[side]).trim() !== "";
-// the sync skips a product's prices when the workbook row has no base price
-const holdsPrice = (side) => (row) => Number(row.erp_unit_price_amd) > 0 && holds(side)(row);
+// the sync skips a product's prices when the workbook row has no base price, and a product an approved price proposal took out of Excel's
+// price sync (products.prices_from_excel / retail_price_from_excel false, plan step B6): the app is in charge of its prices, whatever the switch
+const holdsPrice = (side) => (row) => row.prices_from_excel !== false && Number(row.erp_unit_price_amd) > 0 && holds(side)(row);
 const holdsPack = (row) => ["erp_pack_cost_usd", "erp_items_per_pack", "erp_pack_netto_kg", "erp_size_l"].some((side) => holds(side)(row));
 const LOCK_RULES = {
   product: {
@@ -356,7 +360,7 @@ const LOCK_RULES = {
       bronze_price_amd: { key: "product_prices", when: holdsPrice("erp_bronze_price_amd") },
       silver_price_amd: { key: "product_prices", when: holdsPrice("erp_silver_price_amd") },
       gold_price_amd: { key: "product_prices", when: holdsPrice("erp_gold_price_amd") },
-      retail_price_amd: { key: "product_retail", when: (row) => Number(row.erp_retail_price_amd) > 0 },
+      retail_price_amd: { key: "product_retail", when: (row) => row.retail_price_from_excel !== false && Number(row.erp_retail_price_amd) > 0 },
       active: { key: "product_active", when: holds("erp_active") },
       hc_code: { key: "product_codes", when: holds("erp_hc_code") },
       sku: { key: "product_codes", when: holds("erp_sku") },

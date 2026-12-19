@@ -46,6 +46,7 @@ import { salesPerformanceRouter } from "./reports/routes/salesPerformance.js";
 import { productsRouter } from "./products/routes/products.js";
 import { productShortcutsRouter } from "./products/routes/productShortcuts.js";
 import { productCostRouter } from "./products/routes/productCost.js";
+import { priceProposalsRouter } from "./products/routes/priceProposals.js";
 import { productDetailsRouter } from "./products/routes/productDetails.js";
 import { companyProfileRouter } from "./system/routes/companyProfile.js";
 import { routeDistributionRouter } from "./field/routes/routeDistribution.js";
@@ -240,6 +241,7 @@ app.use("/api/dashboard", express.json(), dashboardRouter);
 app.use("/api/settings/excel-sync", express.json(), excelSwitchesRouter);
 // the company cost model (Settings > Finance > Cost model, and the calculator): mounted before /api/settings for the same reason
 app.use("/api/settings/cost-model", express.json(), costModelRouter);
+app.use("/api/price-proposals", express.json(), priceProposalsRouter);
 app.use("/api/settings", express.json(), settingsRouter);
 app.use("/api/edit-requests", express.json(), editRequestsRouter);
 app.use("/api/pin-review", express.json(), pinReviewRouter);

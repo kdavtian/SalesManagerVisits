@@ -70,7 +70,7 @@ for (const width of [390, 320]) {
 
       // (pictures only: the prices sheet, money as AMD)
       if (shots) {
-        await page.locator('.exs-row[data-key="product_prices"] .exs-diff-link').click();
+        await page.locator('.exs-row[data-key="product_prices"] .exs-diff-link:not(.exs-app-set-link)').click();
         await expect(sheet.locator(`.exd-card[data-id="${a}"]`)).toBeVisible();
         await page.waitForTimeout(400); // the sheet slides in
         await sheet.locator(`.exd-card[data-id="${a}"]`).scrollIntoViewIfNeeded();

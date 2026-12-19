@@ -10,6 +10,7 @@
 import { api } from "./api.js";
 import { t } from "./i18n.js";
 import { state } from "./state.js";
+import { samePriceShown, withPricesSeen } from "./shared/priceProposal.js";
 import { canManageProducts, seesProductCosts } from "./shared/roles.js";
 import { INPUT_LIMITS, checkNumberInput, netCost } from "./costModel.js";
 import { companyRates, loadCompanyCostModel } from "./companyCostModel.js";
@@ -407,9 +408,19 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
           delete changes.bronze_price_amd;
           if (parseAmd(field("silver").value) === null) delete changes.silver_price_amd;
         }
+        // the prices: only what the person changed, against what the field SHOWED (a whole number; plan step B6 review). The Bronze field
+        // is the base price too only while the two were the same (an approved price proposal can set them apart); an untouched Bronze
+        // field never writes the base price.
+        for (const [f, typed] of [["bronze_price_amd", bronze], ["silver_price_amd", parseAmd(field("silver").value)], ["gold_price_amd", costs ? parseAmd(field("gold").value) : undefined], ["retail_price_amd", parseAmd(field("retail").value)]]) {
+          if (typed !== undefined && samePriceShown(typed, p[f])) delete changes[f];
+        }
+        const bronzeTyped = !samePriceShown(bronze, p.bronze_price_amd);
+        const baseFollows = p.bronze_price_amd === null || p.bronze_price_amd === undefined || samePriceShown(Math.round(Number(p.bronze_price_amd)), p.unit_price_amd);
+        if (!bronzeTyped || !baseFollows) delete changes.unit_price_amd;
         if (isExcelLocked(p, "size_l")) delete changes.unit;
         if (active !== (p.active !== false) && !isExcelLocked(p, "active")) changes.active = active;
-        saved = Object.keys(changes).length ? await api.updateProduct(p.id, changes) : p;
+        // with the prices this card was opened with: a price changed meanwhile refuses the save (409, reopen)
+        saved = Object.keys(changes).length ? await api.updateProduct(p.id, withPricesSeen(p, changes)) : p;
       } else {
         saved = await api.createProduct({ ...payload, allow_duplicate: confirmDuplicate });
         // the photo goes up right after the product exists (the server keeps it as the main photo)

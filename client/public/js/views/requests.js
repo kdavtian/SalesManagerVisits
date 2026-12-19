@@ -11,8 +11,9 @@ import { refreshAllBadgesFromServer } from "../badges.js";
 import { promoTagHtml } from "../promoTag.js";
 import { approvalToast } from "../orderReturnSummary.js";
 import { excelLeftOutText } from "../excelLock.js";
+import { proposalComparisonHtml } from "../priceProposalView.js";
 
-const KINDS = ["discount", "return", "customer_edit", "payment", "cashflow", "visit_plan", "perf_plan", "bonus_claim", "competitor_brand"];
+const KINDS = ["discount", "return", "customer_edit", "payment", "cashflow", "visit_plan", "perf_plan", "bonus_claim", "competitor_brand", "price_proposal"];
 
 const BACK_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>`;
 
@@ -30,9 +31,12 @@ const DECIDE = {
   perf_plan: { approve: (r) => api.approvePerfPlan(r.id), deny: (r, reason) => api.rejectPerfPlan(r.id, reason) },
   bonus_claim: { approve: (r) => api.approveBonusRewardClaim(r.id, r.version), deny: (r, reason) => api.rejectBonusRewardClaim(r.id, reason, r.version) },
   competitor_brand: { approve: (r) => api.approveCompetitorBrand(r.id), deny: (r, reason) => api.denyCompetitorBrand(r.id, reason) },
+  // a price proposed from the cost calculator (plan step B6): the "below net cost" tick goes with the approval (the server checks it)
+  price_proposal: { approve: (r) => api.approvePriceProposal(r.id, r.details?.confirm_below === true), deny: (r, reason) => api.rejectPriceProposal(r.id, reason) },
 };
 // what each decision changes elsewhere in the app, so those screens and badges catch up at once
-const CHANGED_EVENTS = { discount: "orders-changed", customer_edit: "edit-requests-changed", visit_plan: "plans-changed", payment: "payments-changed" };
+// (an approved price proposal changes the catalogue's prices: the kept copies of the price lists are dropped)
+const CHANGED_EVENTS = { discount: "orders-changed", customer_edit: "edit-requests-changed", visit_plan: "plans-changed", payment: "payments-changed", price_proposal: "app-preferences-changed" };
 
 const amd = (v) => (v === null || v === undefined ? "" : formatAmd(Math.round(Number(v))));
 const row = (label, value, cls = "") => `<div class="req-row ${cls}"><span class="req-row-label">${escapeHtml(label)}</span><span class="req-row-value">${value}</span></div>`;
@@ -169,6 +173,11 @@ export function renderRequestCard(root, navigate, kind, id) {
         x.setAttribute("aria-pressed", String(x === b));
       });
     });
+    // a price proposal with a price below its net cost: the approver's tick, sent with the approval
+    cardEl.querySelector("#req-pp-confirm")?.addEventListener("change", (e) => {
+      r.details.confirm_below = e.target.checked;
+      if (e.target.checked) view.querySelector(".req-bar-error")?.remove();
+    });
     cardEl.querySelector(".req-source")?.addEventListener("click", (e) => {
       e.preventDefault();
       navigate(String(r.source_url).replace(/^\/?#?/, "#"));
@@ -246,6 +255,12 @@ export function renderRequestCard(root, navigate, kind, id) {
             approveBtn.textContent = t("req_approve");
           }
         }, 3000);
+        return;
+      }
+      // a price below its net cost is approved only with the tick (the server refuses it otherwise): said next to the button
+      if (kind === "price_proposal" && request.details?.any_below_net_cost && request.details.confirm_below !== true) {
+        paintBar("buttons", t("pp_tick_required"));
+        view.querySelector("#req-pp-confirm")?.focus();
         return;
       }
       decide("approve");
@@ -376,6 +391,8 @@ function detailsHtml(r) {
           ${row(t("req_brand_visits"), escapeHtml(String(d.visits ?? 0)))}
           <p class="muted req-hint">${escapeHtml(t("req_brand_hint"))}</p>
         </section>`;
+    case "price_proposal":
+      return priceProposalHtml(r);
     case "bonus_claim":
       return `
         <section class="card req-section">
@@ -385,6 +402,23 @@ function detailsHtml(r) {
     default:
       return "";
   }
+}
+
+// A price proposal (plan step B6): the product, old -> new per price with margins on the landing and the net cost, and, while it waits
+// for this person, the "I approve a price below net cost" tick when a changed price is below its net cost.
+function priceProposalHtml(r) {
+  const d = r.details ?? {};
+  const deciding = r.status === "pending" && r.can_decide;
+  return `
+    <section class="card req-section pp-card">
+      ${row(t("pp_product"), `<strong>${escapeHtml(d.product?.label ?? "")}</strong>`)}
+      ${d.prices_changed ? `<p class="req-warn" role="note">⚠ ${escapeHtml(t("pp_prices_changed"))}</p>` : ""}
+      ${d.no_cost_data ? `<p class="muted req-hint">${escapeHtml(t("pp_no_cost"))}</p>` : ""}
+      ${proposalComparisonHtml(d.rows ?? [])}
+      ${d.any_below_net_cost && deciding ? `<label class="pp-confirm"><input type="checkbox" id="req-pp-confirm"${d.confirm_below ? " checked" : ""} /> <span>${escapeHtml(t("pp_confirm_below"))}</span></label>` : ""}
+      ${r.status === "approved" && d.below_net_cost_confirmed ? `<p class="muted req-hint">${escapeHtml(t("pp_confirmed_below"))}</p>` : ""}
+      <p class="muted req-hint">${escapeHtml(t(r.status === "approved" ? "pp_after_approved" : "pp_after_hint"))}</p>
+    </section>`;
 }
 
 function discountHtml(d) {
