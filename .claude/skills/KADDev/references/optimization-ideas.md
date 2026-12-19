@@ -59,3 +59,8 @@ Owner answered "1, 2, 3, 4, 5, 6, 7, 8" on 2026-10-24 = all eight approved; buil
 ## Desktop step 9 round (2026-10-28)
 - D1. One item style for every desktop dropdown menu (column picker + single-choice menus). **DONE 1.455.0** (owner: "1, 2").
 - D2. Dropdown chips instead of native selects in the Staff and Settings forms (`deskSelectChips`). **DONE 1.455.0**.
+
+## KAD OS round (2026-12-09)
+- K1. [DONE 2026-12-10, KAD OS `scripts/ci-stack.sh`] **One full test run for a chain of PRs** (full browser run on the last commit, fast run on each earlier one): saves about 10 minutes per extra PR, same proof (main ends equal to the fully tested commit).
+- K2. [DONE 2026-12-10, KAD OS 0.290.0] **Supplier statement "Send"**: a real PDF (jsPDF + a 36 KB Armenian/Latin/Cyrillic font, loaded only on that screen) handed to the share sheet (Telegram, Viber, Mail); a browser without one downloads it. Saves about 2 minutes per statement.
+- K3. [DONE 2026-12-10, KAD OS 0.291.0, differently] **Browser tests faster.** The idea was to split desktop and phone; measured first, they already ran in 4 groups. The real cost was 11 tests failing on main and timing out twice at 30 s each, hidden by a broken failure check. Fixing them and the check: the browser stage takes 448 s instead of 600 s.

@@ -56,6 +56,13 @@ cd /opt/castrol-ceo-bot && sudo -u castrolbot git pull origin main && sudo syste
 - **Private repos and Actions minutes**: KAD OS, the bot and KD-Mozg are private and get no Actions minutes (owner 2026-11-08: no paid GitHub, "always merge"):
   every job fails in about 2 s with no runner and no log (`runner_id: 0`), `main` included. Not a code problem and nothing to ask the owner:
   run the repo's local CI (`bash scripts/local-ci.sh --e2e`) and merge when it passes (KADDev rule 3).
+- **A chain of PRs (several features, one PR each) = ONE full run** (owner 2026-12-10, optimization 1; KAD OS `bash scripts/ci-stack.sh`):
+- **A CI check reads exit codes, never coloured log text** (KAD OS 2026-12-10). `local-ci.sh` once looked for "N failed" in a Playwright log full of colour codes; it never matched, so red browser groups counted as PASS for 3 days and 11 broken tests reached main. Rules: each parallel job writes its exit code; log lines are read through an ANSI-stripping `plain()`; a "rerun" counts only if it ran and passed tests; before trusting a new check, break a test on purpose and see it FAIL. When a screen change lands (button order, message place), update its browser tests in the same PR.
+  the full `local-ci.sh --e2e` (~12 min) runs once on the LAST commit of the chain (all the changes together), every earlier commit gets the
+  fast run (static + unit + integration, ~1.5 min); one line per commit. Then ship the PRs in order: push the first commit, PR, merge, rebase
+  the rest onto the new `main` (`git rebase --onto origin/main <old sha>`), repeat; say in each PR comment which runs it had. At the end
+  `git diff <tested tip> origin/main` must be empty (main = the code the full run proved). A fix in the middle of the chain = a fixup commit,
+  `rebase --autosquash`, and the whole chain runs again. Field Visits keeps its GitHub CI per PR.
 
 ## Local environment (for verification)
 - A brand-new container's Postgres has no password: `su postgres -c "psql -c \"ALTER USER postgres PASSWORD 'postgres'\""` once, then the
