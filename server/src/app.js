@@ -5,6 +5,7 @@
 // the thin "run this for real" entrypoint; this file is the "build the
 // app" one. See test/integration/testServer.js for how tests use this.
 import "dotenv/config";
+import { isLockTimeout } from "./db/txRetry.js";
 import { requireCurrentApp } from "./middleware/appVersion.js";
 // Express 5 (see package.json) catches a rejected promise from an async
 // route handler natively and forwards it to the error-handling middleware
@@ -40,6 +41,7 @@ import { opsApiRouter } from "./reports/routes/opsApi.js";
 import { erpSyncRouter } from "./erp/routes/erpSync.js";
 import { excelSwitchesRouter } from "./erp/routes/excelSwitches.js";
 import { costModelRouter } from "./products/routes/costModel.js";
+import { landingFromPurchasesRouter } from "./products/routes/landingFromPurchases.js";
 import { geocodeRouter } from "./customers/routes/geocode.js";
 import { visitPlansRouter } from "./field/routes/visitPlans.js";
 import { salesPerformanceRouter } from "./reports/routes/salesPerformance.js";
@@ -241,6 +243,7 @@ app.use("/api/dashboard", express.json(), dashboardRouter);
 app.use("/api/settings/excel-sync", express.json(), excelSwitchesRouter);
 // the company cost model (Settings > Finance > Cost model, and the calculator): mounted before /api/settings for the same reason
 app.use("/api/settings/cost-model", express.json(), costModelRouter);
+app.use("/api/settings/landing-from-purchases", express.json(), landingFromPurchasesRouter);
 app.use("/api/price-proposals", express.json(), priceProposalsRouter);
 app.use("/api/settings", express.json(), settingsRouter);
 app.use("/api/edit-requests", express.json(), editRequestsRouter);
@@ -519,6 +522,9 @@ app.use((err, req, res, next) => {
     noteDbFailure(err);
     return sendDbUnavailable(res);
   }
+  // a write that waited longer than its lock_timeout (the cost ledger's postings: 10 s, products/costLayers.js lockLedger; an Excel sync
+  // holding the products): nothing was saved; a coded 409 the phone shows as "try again in a minute", keeping the typing (2nd review of C2)
+  if (isLockTimeout(err) && !res.headersSent) return res.status(409).json({ error: "The Excel sync is running; try again in a minute", code: "busy" });
   console.error(err);
   const status = typeof err.status === "number" && err.status >= 400 && err.status < 500 ? err.status : 500;
   const message = status === 500 ? "Internal server error" : err.message || "Bad request";

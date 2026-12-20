@@ -1820,6 +1820,7 @@ export const hyCommon = {
     // an Excel upload refused because its Excel sync switch is off (api/core.js, code excel_switch_off)
     excel_switch_off_error: "Այս տվյալի համար Excel-ի համաժամացումն անջատված է (Կարգավորումներ → Excel-ի համաժամացում)։ Ֆայլը բեռնելու համար միացրեք այն։",
     cost_model_changed_error: "Այդ ընթացքում մեկ ուրիշը փոխել է ընկերության արժեքները։ Ստուգեք ցուցակը և նորից պահպանեք։",
+    ledger_busy_error: "Excel-ի համաժամեցումն ընթացքի մեջ է. փորձեք մեկ րոպեից։ Ոչինչ չի պահպանվել, մուտքագրածը մնում է։",
     // the "from Excel" lock on edit forms (excelLock.js; server: erp/excelSwitches.js, code excel_locked)
     exl_from_excel: "Excel-ից",
     exl_hint: "Կողպեքով դաշտերը գալիս են Excel-ից և փոխվում են այնտեղ։",

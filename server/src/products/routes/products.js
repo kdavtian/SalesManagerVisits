@@ -1,5 +1,6 @@
 import { sendProductImage } from "../productImageSend.js";
 import fs from "node:fs";
+import { lockProductsInOrder } from "../productLocks.js";
 import path from "node:path";
 import { Router } from "express";
 import ExcelJS from "exceljs";
@@ -669,7 +670,11 @@ productsRouter.post("/hc-codes", async (req, res) => {
     const free = found.filter((p) => !excelLockedChanges("product", p, { hc_code: hcCode }, switches).length);
     if (free.length < found.length) lockedSkus.push(m.sku);
     if (!free.length) continue;
-    const { rowCount } = await pool.query("UPDATE products SET hc_code = $2, updated_at = now() WHERE id = ANY($1::int[])", [free.map((p) => p.id), hcCode]);
+    // several rows at once: in id order first, in one transaction (productLocks.js; 2nd review of C2)
+    const rowCount = await inTransaction(async (client) => {
+      await lockProductsInOrder(client, free.map((p) => p.id));
+      return (await client.query("UPDATE products SET hc_code = $2, updated_at = now() WHERE id = ANY($1::int[])", [free.map((p) => p.id), hcCode])).rowCount;
+    });
     updated += rowCount;
   }
   res.json({ updated, unknown_skus: unknown, excel_locked_skus: lockedSkus });

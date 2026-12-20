@@ -302,6 +302,7 @@ export function paintSettingsMarkup(ctx) {
           <div class="card settings-list-group">
           ${ctx.admin ? settingsToggleRow({ icon: ICON.bolt, label: t("landing_calc_label"), value: "", id: "toggle-landing-calc", checked: true, color: "orange" }) : ""}
           ${ctx.canEditCostModel ? settingsRow({ icon: ICON.coins, label: t("cc_model_title"), value: `<span id="cost-model-last">${t("cc_model_row_sub")}</span>`, id: "row-cost-model", color: "green" }) : ""}
+          ${ctx.canEditCostModel ? settingsRow({ icon: ICON.chart, label: t("lfp_title"), value: `<span id="lfp-row-value"></span>`, id: "row-landing-from-purchases", color: "teal" }) : ""}
         </div>`
             : ""
         }

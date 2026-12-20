@@ -739,6 +739,16 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
     }
     const onCostModelChanged = () => (root.isConnected && root.contains(row) ? paintCostModelRow() : window.removeEventListener("app-preferences-changed", onCostModelChanged));
     window.addEventListener("app-preferences-changed", onCostModelChanged);
+    // "Landed cost from purchases" (plan step C2): the cost ledger's switch, beside the cost model; the row says off (shadow) / on since
+    const lfpRow = root.querySelector("#row-landing-from-purchases");
+    const paintLfp = (s) => {
+      const el = root.querySelector("#lfp-row-value");
+      if (el && s) import("./settings/landingFromPurchases.js").then((m) => (el.textContent = m.landingFromPurchasesValue(s)));
+    };
+    api.getLandingFromPurchases().then(paintLfp).catch(() => {});
+    lfpRow.addEventListener("click", (e) => {
+      openAdminSection(root, e.currentTarget, t("lfp_title"), async (c) => (await import("./settings/landingFromPurchases.js")).renderLandingFromPurchases(c, { onChanged: paintLfp }));
+    });
   }
 
   if (canManageProducts()) {

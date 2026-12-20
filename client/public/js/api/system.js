@@ -55,6 +55,9 @@ export const systemApi = {
   getCostModel: () => request("/settings/cost-model", { fresh: true }),
   saveCostModel: (data) => json("/settings/cost-model", "PUT", data),
   costModelHistory: () => request("/settings/cost-model/history", { fresh: true }),
+  // "Landed cost from purchases" (plan step C2; server products/routes/landingFromPurchases.js): the switch and what the cost ledger holds
+  getLandingFromPurchases: () => request("/settings/landing-from-purchases", { fresh: true }),
+  setLandingFromPurchases: (on) => json("/settings/landing-from-purchases", "PUT", { on }),
   // the overhead items measured from the cash ledger every month (server/src/products/overheadFromLedger.js; admin, CEO, accountant)
   getCostOverhead: () => request("/settings/cost-model/overhead", { fresh: true }),
   recalcCostOverhead: () => json("/settings/cost-model/overhead/recalculate", "POST", {}),

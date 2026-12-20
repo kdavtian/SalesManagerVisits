@@ -60,10 +60,18 @@ export const RETURNS_BACK_SQL = `COALESCE((SELECT SUM(ri.quantity) FROM order_re
 // `i` = purchase_invoices, `p` = products.
 export const ARRIVED_WINDOW_DAYS = 14;
 const INVOICE_KEY = (col) => `lower(regexp_replace(trim(${col}), '\\s+', ' ', 'g'))`;
+// the Excel holds this purchase invoice (same number and date)
+const IN_EXCEL_PURCHASES = `EXISTS (SELECT 1 FROM erp_purchase_lines e WHERE e.invoice_date = i.invoice_date AND ${INVOICE_KEY("e.invoice_no")} = ${INVOICE_KEY("i.invoice_no")})`;
 export const ARRIVED_NOT_IN_EXCEL_COND = `(i.status = 'arrived' AND i.arrived_at IS NOT NULL AND i.arrived_at > now() - interval '${ARRIVED_WINDOW_DAYS} days'
      AND i.invoice_date > (now() AT TIME ZONE 'Asia/Yerevan')::date - ${ARRIVED_WINDOW_DAYS}
      AND i.arrived_at > COALESCE(p.stock_changed_at, '-infinity'::timestamptz)
-     AND NOT EXISTS (SELECT 1 FROM erp_purchase_lines e WHERE e.invoice_date = i.invoice_date AND ${INVOICE_KEY("e.invoice_no")} = ${INVOICE_KEY("i.invoice_no")}))`;
+     AND NOT ${IN_EXCEL_PURCHASES})`;
+// The pieces of an arrived purchase that the app's stock (APP_STOCK_SQL) HOLDS: added as "not in Excel yet" (the condition above), or inside
+// Excel's own stock (Excel holds the invoice, or Excel's stock of the product changed after the goods arrived). Outside both (an invoice
+// dated before the window, not in Excel, the Excel stock unchanged since) the pieces are in neither. The cost ledger takes exactly these
+// pieces out of the stock a receipt found (products/costLayers.js; second review of C2: an old-dated invoice was taken out though never in).
+export const ARRIVED_IN_APP_STOCK_COND = `(${ARRIVED_NOT_IN_EXCEL_COND} OR (i.status = 'arrived' AND i.arrived_at IS NOT NULL
+     AND (i.arrived_at <= COALESCE(p.stock_changed_at, '-infinity'::timestamptz) OR ${IN_EXCEL_PURCHASES})))`;
 export const ARRIVED_NOT_IN_EXCEL_SQL = `COALESCE((SELECT SUM(COALESCE(l.received_qty, l.qty)) FROM purchase_lines l JOIN purchase_invoices i ON i.id = l.invoice_id
               WHERE l.product_id = p.id AND ${ARRIVED_NOT_IN_EXCEL_COND}), 0)`;
 // An order HOLDS stock (it is subtracted from the Excel stock to get what can still be sold) while it is open, packed and out, or delivered in

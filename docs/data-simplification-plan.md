@@ -169,12 +169,57 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       of the product: Codex review of #798 + independent review); piece counts on the form and the receiving sheet and the weight read
       "1,500" as 1500 (`parseCount`; never after a leading 0: "0,250" = 0.25) with the value as read shown beside it, the USD price and
       the rate keep "15,24" as a decimal.
-- [ ] **C2** `product_cost_layers` (product, receipt, qty, landed unit cost, parts jsonb, stock before, average before, average after):
+- [x] **C2** `product_cost_layers` (product, receipt, qty, landed unit cost, parts jsonb, stock before, average before, average after):
       the cost ledger. Posting a purchase writes a layer and moves `products.landing_cost_amd` (source = `purchases`).
       Editing or deleting a posted purchase replays the product's layers from that date. Only in-app purchases, on "arrived" (C-1);
       a cost typed later replays that purchase and every later average with a logged reason (C-6); the app's average replaces
       Excel's landing cost from a product's first in-app receipt, Excel's value shown beside it for 2 months (C-3); below-average sales
-      warn only (C-7).
+      warn only (C-7). Done 1.683.0 (PR #800): migration 259 (`product_cost_layers`, `product_cost_openings`, `product_cost_avg_log`,
+      sequence `product_cost_layer_seq`, `app_settings.landing_from_purchases` / `_since` / `_by` / `_at` / `landing_ledger_from`). The
+      rule `server/src/products/costLedger.js` (pure: new average = (stock before x average before + qty x landed unit) / (stock before +
+      qty), stock before <= 0 = the landed unit, whole AMD only on the product; replay ordered by (posted_on, seq, line_no) only), the SQL
+      `server/src/products/costLayers.js`. A purchase posts when it is arrived (the form or the warehouse count; qty = the counted pieces,
+      else the invoice's), and replays on every later change of it: edit, back from arrived, delete, extra cost added / edited / removed
+      (each a reason in `product_cost_avg_log`, with who). Landed unit = the supplier's price per piece (the invoice's) + the line's share
+      of the extra costs (C1; import VAT as the company setting says) over the pieces RECEIVED (open question 4). The chain runs in the
+      order the goods came in: (posted_on, arrived_at, seq, line_no). A purchase with no USD rate writes "pending" layers at arrival (they
+      hold their pieces, the average does not move; the sheet says "Needs the USD rate"); the rate saved prices them. Stock: each layer
+      keeps the shelf it found at arrival without its own pieces and without every other layer's (`stock_base`: app stock,
+      `APP_STOCK_SQL`, not `products.stock_qty`, which is Excel's and misses a receipt made in the app the same day; the pieces taken out
+      are exactly those the app's stock holds of each purchase, `ARRIVED_IN_APP_STOCK_COND` in `orders/appStock.js`, the same SQL: an
+      invoice dated before the 14-day window that Excel does not hold is in neither, second review); stock before = that
+      base + the pieces of the layers before it as they are now, so an edit, a delete or a late rate moves every later shelf by exactly
+      its pieces and a receipt is never counted twice (independent review: the late-rate case gave B 150 / 950, C 200 / 961.9; now
+      100 / 933.3 and 150 / 950, the same day in either order too). The purchase's cost inputs are a key on its layers: a re-post with the
+      same inputs (a note, the invoice number) keeps the stored landed costs even after a product card's weight changed; changed inputs
+      are computed with today's data. A line added to (or switched to another product on) a purchase that arrived earlier takes the
+      same base, measured now: its stock before is the shelf now minus the pieces of the layers after it, i.e. the shelf at its arrival
+      but for the sales since (approximation: there is no stock history to know them; second review, item 7). The first layer starts from the product's landing cost at that moment (`product_cost_openings`,
+      "implicit"; C4 makes the opening explicit). Locks, one order (`costLayers.js lockLedger`): purchase row -> `erp_order_lines`
+      ACCESS SHARE (the stock reads it; the Excel sync takes it ACCESS EXCLUSIVE and then every product, both at the start of its
+      transaction, before any TRUNCATE: second review, a sync and a posting deadlocked and the sync could be the victim) -> ledger
+      advisory lock -> products FOR NO KEY UPDATE by id (`products/productLocks.js`; the purchase form locks the products of the
+      purchase before and after the edit before writing its lines, so the lines' FOR KEY SHARE never comes first; NO KEY because the purchase lines' foreign key holds FOR KEY SHARE: the review's six purchases of
+      different suppliers re-saved at once got 125 of 150 answers 500 "deadlock" with FOR UPDATE) -> layers; the Excel sync, take-Excel
+      / hand-back (`excelDifferences.js`), the Excel switches, the price import, the multi-row hc_code update and `applyLandingCosts`
+      (cost model save, settings) take the products in the same id order first. A posting waits at most 10 s for a lock
+      (`lock_timeout`): then a coded 409 `busy`, "The Excel sync is running; try again in a minute", the form keeps the typing; every
+      writer of a purchase (save, receive, extra costs, delete) runs its transaction once more on a deadlock / serialization failure
+      (`db/txRetry.js`; the price alert after a save runs once). Purchases whose FIRST arrival (`purchase_invoices.first_arrived_at`) is
+      before the ledger started are never posted, also when moved back and marked Arrived again (`landing_ledger_from` = the
+      migration's moment). Staged: the company switch "Landed cost from purchases" (Settings > Administration > Finance,
+      `canEditCostModel`: admin, CEO, accountant) is OFF at first: the layers are kept in the shadow (`applied = false`), the purchase
+      sheet says "Would move the average: X -> Y" per line and the Settings section lists the products it would change (two short lines
+      of intro, the formula behind "?"). On: every product with a priced layer takes its average (`landing_source = 'purchases'`, a
+      `product_cost_log` row with source `purchases`), `applyLandingCosts` and the Excel sync leave it alone but keep
+      `landing_workbook_amd` up to date; the Cost card says "Purchases" with "Excel: X" beside it; the data-quality check "landing
+      without pack data" leaves these products out. Off again: each product gets back the value it had before the ledger (the opening),
+      then Excel / the formula recompute it where they can. Nothing in the app writes `landing_includes_import_vat` yet: whoever adds a
+      writer for it must replay every arrived purchase in the ledger (their landed costs include or leave out import VAT by it). The below-landing order check reads `products.landing_cost_amd`, so it
+      follows the average with no change (warn / approval as before).
+      **Release note (owner):** after the deploy nothing changes for product costs; purchases that arrive from now on are counted in the
+      shadow and each purchase sheet shows what it would do to the average. When the numbers look right, turn it on in Settings >
+      Finance > "Landed cost from purchases" (it says how many products change first). Turning it off puts Excel's figures back.
 - [ ] **C3** Tap on the landing cost -> "How this cost was built": every receipt (date, qty, supplier price, each cost share,
       landed unit cost), stock before, average before and after.
 - [ ] **C4** Opening layer for every product from today's stock and today's landing cost, so the average starts from a true base.
@@ -211,6 +256,9 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 1. Channel change mid-month: documents dated before the change stay with the old channel. Default: yes.
 2. ~~Shared cost distribution defaults as in the Phase C table.~~ Answered 2026-12-20: yes, with import VAT included (decision C-5).
 3. ~~Sales below the new average cost after a dearer receipt: warn only (as today).~~ Answered 2026-12-20: yes (decision C-7).
+4. Short or over delivery (80 of 100 pieces came): the supplier's price per piece stays the invoice's, and the purchase's extra costs
+   (freight, customs, import VAT ...) of that line are carried by the pieces that came, so none of them falls out of the ledger
+   (80 of 100 at 1,000 dr + 8,000 dr freight = 1,100 dr a piece). Default in C2 (1.683.0); to confirm with the owner.
 
 ## Done log
 
@@ -227,3 +275,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-19 B6 "Propose this price" from the calculator -> CEO / admin approval -> app price with Excel price sync off for that product, PR #796, 1.680.0
 - 2026-12-20 C1 extra costs on a purchase (kind, amount, currency, rate, distribution), exact allocation, landed cost preview, PR #798, 1.681.0
 - 2026-12-20 C1 follow-up: line weight on the purchase form, "Type their weight", line weight / count kept on their own line through an edit, thousands in piece counts, PR #799, 1.682.0
+- 2026-12-20 C2 cost ledger: moving average landed cost from arrived purchases, replay on edits and later costs, shadow mode and the Settings switch, PR #800, 1.683.0

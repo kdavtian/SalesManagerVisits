@@ -927,11 +927,12 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
       saveBtn.disabled = false;
       // someone saved this purchase meanwhile (its lines were written again): nothing was saved; the typing is kept as the draft and
       // comes back when the purchase is opened again (review of 1.682.0)
-      if (err.status === 409 && err.body?.code === "purchase_changed") {
+      // ... or the Excel sync held the products too long (code busy, second review of C2): nothing saved, the typing kept as the draft
+      if (err.status === 409 && (err.body?.code === "purchase_changed" || err.body?.code === "busy")) {
         clearTimeout(saveTimer);
         saveTimer = null;
         writeDraft(draftKey, snapshot());
-        errorEl.textContent = t("pu_err_changed");
+        errorEl.textContent = err.body?.code === "busy" ? err.message : t("pu_err_changed");
         errorEl.hidden = false;
         errorEl.scrollIntoView?.({ block: "center" });
         return;

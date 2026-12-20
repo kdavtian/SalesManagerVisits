@@ -8,6 +8,7 @@
 // lines, payments and the cash ledger are linked books (LINKED_BOOKS) and products.synced_at dates the whole Excel stock, so the stock
 // follows Excel only as a whole (its switch).
 import { pool } from "../db/pool.js";
+import { lockProductsInOrder } from "../products/productLocks.js";
 import { applyExcelTierPricesTo, tierPriceDifferences } from "../products/tierFromExcel.js";
 import { applyExcelRetailTo, retailDifferences } from "../products/landingCalc.js";
 import { logPriceChanges } from "../products/productPriceWriter.js";
@@ -135,7 +136,8 @@ export async function handBackToExcel(productIds, { userId = null } = {}) {
     await client.query("BEGIN");
     await client.query("INSERT INTO app_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
     await client.query("SELECT id FROM app_settings WHERE id = 1 FOR UPDATE");
-    await client.query("SELECT id FROM products WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE", [productIds]);
+    // the products in id order, FOR NO KEY UPDATE, as every other writer of many products takes them (productLocks.js; 2nd review of C2)
+    await lockProductsInOrder(client, productIds);
     const listed = await appSetPriceProducts(client, { ids: productIds });
     if (!listed.length) {
       await client.query("COMMIT");
@@ -192,7 +194,9 @@ export async function takeExcelValues(key, ids, { userId = null } = {}) {
     await client.query("BEGIN");
     await client.query("INSERT INTO app_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
     await client.query("SELECT id FROM app_settings WHERE id = 1 FOR UPDATE");
-    await client.query(`SELECT id FROM ${key === "customer_tier" ? "customers" : "products"} WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`, [ids]);
+    // products in id order, FOR NO KEY UPDATE, as every other writer of many products (productLocks.js; 2nd review of C2)
+    if (key === "customer_tier") await client.query("SELECT id FROM customers WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE", [ids]);
+    else await lockProductsInOrder(client, ids);
     const listed = await differingItems(key, client, { ids });
     const listedIds = listed.map((item) => item.id);
     let changed = [];
