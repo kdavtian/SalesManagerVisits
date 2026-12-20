@@ -33,6 +33,8 @@ const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? String(v) : nu
 const fail = (res, err) => {
   // the same supplier's same invoice number and date again: 409 with the one that exists (the form shows "open it" and "Save anyway")
   if (err instanceof PurchaseError && err.code === "duplicate") return res.status(409).json({ error: err.message, code: "duplicate", existing_id: err.existingId });
+  // a line id the purchase no longer has: someone saved it meanwhile; nothing was saved, the form keeps the typing (1.682.0)
+  if (err instanceof PurchaseError && err.code === "purchase_changed") return res.status(409).json({ error: err.message, code: "purchase_changed" });
   if (err instanceof PurchaseError) return res.status(400).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
   throw err;
 };

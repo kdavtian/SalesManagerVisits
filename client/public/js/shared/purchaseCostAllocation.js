@@ -42,20 +42,39 @@ export const MAX_COST_AMD = 1e13;
 /**
  * A typed cost amount, as a person writes money (review 2026-12-20: "150,000" AMD was read as 150): a space, or a comma followed by
  * exactly three digits, separates thousands ("150,000" -> 150000, "1 500" -> 1500, "1,234,567" -> 1234567); any other comma is the decimal
- * mark ("15,24" -> 15.24); with both a comma and a dot the last one is the decimal mark ("1,500.50", "1.500,50"). null when empty, NaN for
- * text that is not a number (never a silent 0).
+ * mark ("15,24" -> 15.24); with both a comma and a dot the last one is the decimal mark ("1,500.50", "1.500,50"). A thousands group never
+ * follows a leading 0 (review of 1.682.0: "0,250" kg is 0.25, never 250; "0 500" is not a number). null when empty, NaN for text that is
+ * not a number (never a silent 0).
  */
+const GROUPED = (sep) => new RegExp(`^-?[1-9]\\d{0,2}(${sep}\\d{3})+$`);
+const BY_COMMA = GROUPED(",");
+const BY_DOT = GROUPED("\\.");
+const BY_SPACE = GROUPED(" ");
 export function parseCostAmount(value) {
   if (typeof value === "number") return value;
-  const text = String(value ?? "").replace(/[\s\u00a0\u202f]/g, "");
-  if (text === "") return null;
+  const raw = String(value ?? "").replace(/[\u00a0\u202f]/g, " ").trim();
+  if (raw === "") return null;
+  // spaces inside the number: only as thousands groups of the whole part ("1 500", "1 500,50"), never "0 500" or "15 24"
+  if (/\s/.test(raw) && !BY_SPACE.test(raw.split(/[.,](?=\d*$)/)[0].replace(/\s+/g, " "))) return Number.NaN;
+  const text = raw.replace(/\s/g, "");
   let clean = text;
   const comma = text.lastIndexOf(",");
   const dot = text.lastIndexOf(".");
-  if (comma >= 0 && dot >= 0) clean = comma > dot ? text.replace(/\./g, "").replace(",", ".") : text.replace(/,/g, "");
-  else if (comma >= 0) clean = /^-?\d{1,3}(,\d{3})+$/.test(text) ? text.replace(/,/g, "") : (text.match(/,/g) ?? []).length === 1 ? text.replace(",", ".") : "x";
+  if (comma >= 0 && dot >= 0) {
+    // the last mark is the decimal one; the whole part before it must be properly grouped by the other
+    const whole = text.slice(0, Math.max(comma, dot));
+    if (!(comma > dot ? BY_DOT : BY_COMMA).test(whole)) return Number.NaN;
+    clean = comma > dot ? text.replace(/\./g, "").replace(",", ".") : text.replace(/,/g, "");
+  } else if (comma >= 0) clean = BY_COMMA.test(text) ? text.replace(/,/g, "") : (text.match(/,/g) ?? []).length === 1 ? text.replace(",", ".") : "x";
   return /^-?\d*\.?\d+$|^-?\d+\.$/.test(clean) ? Number(clean) : Number.NaN;
 }
+
+/**
+ * A typed piece count or weight in kg (the purchase form's packs and line weight, the pieces counted on arrival; 1.682.0): the same reading
+ * as a typed cost, so "1,500" pieces is 1500, never 1.5; "12,5" kg is still 12.5. The USD price and the rate keep their own reading
+ * (purchaseNumbers.js parseAmount: "15,24" there is a decimal).
+ */
+export const parseCount = parseCostAmount;
 
 /**
  * A cost row as typed (the sheet and the API): { kind, amount, currency, rate, distribution, note }. Returns { cost } with the clean row, or

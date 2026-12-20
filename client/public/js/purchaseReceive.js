@@ -6,7 +6,7 @@ import { api } from "./api.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { activateDialog, escapeHtml, groupDigits, showToast } from "./util.js";
-import { parseAmount } from "./purchaseNumbers.js";
+import { parseCount } from "./shared/purchaseCostAllocation.js";
 
 export function openReceiveSheet(purchase, { onDone } = {}) {
   const overlay = document.createElement("div");
@@ -40,7 +40,7 @@ export function openReceiveSheet(purchase, { onDone } = {}) {
     const l = lines[Number(row.dataset.i)];
     const input = row.querySelector("[data-got]");
     const paint = () => {
-      const v = parseAmount(input.value);
+      const v = parseCount(input.value);
       row.classList.toggle("pu-receive-diff", Number.isFinite(v) && Math.abs(v - l.qty) > 0.0005);
       input.setAttribute("aria-invalid", String(!(v === null || (Number.isFinite(v) && v >= 0))));
     };
@@ -54,7 +54,7 @@ export function openReceiveSheet(purchase, { onDone } = {}) {
     const body = { lines: [], note: overlay.querySelector("#pu-receive-note").value.trim() || null };
     for (const row of overlay.querySelectorAll(".pu-receive-row")) {
       const l = lines[Number(row.dataset.i)];
-      const v = parseAmount(row.querySelector("[data-got]").value);
+      const v = parseCount(row.querySelector("[data-got]").value);
       if (v === null) {
         body.lines.push({ id: l.id, received_qty: l.qty });
         continue;

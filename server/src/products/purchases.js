@@ -37,6 +37,8 @@ function cleanLines(lines) {
     if (!Number.isFinite(qty) || qty <= 0) throw new PurchaseError("Every line needs a positive number of packs");
     if (!Number.isFinite(cost) || cost < 0) throw new PurchaseError("Every line needs a USD price per pack (0 or more)");
     if (productId !== null && !Number.isInteger(productId)) throw new PurchaseError("product_id must be a whole number");
+    // the stored line this one is (the form sends it on an edit since 1.682.0): its count on arrival and its weight stay with it
+    const lineId = Number.isInteger(Number(l?.id)) && Number(l.id) > 0 ? Number(l.id) : null;
     // the line's total kg (plan step C1): not sent (an older app, the form) = the stored weight stays; null / "" = cleared
     let weight;
     if (l?.weight_kg === null || l?.weight_kg === "") weight = null;
@@ -45,7 +47,7 @@ function cleanLines(lines) {
       weight = Math.round(Number(l.weight_kg) * 1000) / 1000;
       if (!Number.isFinite(weight) || weight < 0.001 || weight > 1e8) throw new PurchaseError("weight_kg must be a positive number of kg (at least 0.001)", { field: "weight_kg" });
     }
-    return { product_id: productId, qty, cost_usd: cost, product_name: l?.product_name ? String(l.product_name).trim().slice(0, 200) : null, brand: l?.brand ?? null, size_l: l?.size_l ?? null, weight_kg: weight };
+    return { id: lineId, product_id: productId, qty, cost_usd: cost, product_name: l?.product_name ? String(l.product_name).trim().slice(0, 200) : null, brand: l?.brand ?? null, size_l: l?.size_l ?? null, weight_kg: weight };
   });
 }
 
@@ -68,6 +70,7 @@ export async function savePurchase(body, userId, id = null, db = pool, { weights
   if (rawRate !== null && (!Number.isFinite(rawRate) || rawRate <= 0 || rawRate > 10000)) throw new PurchaseError("usd_rate must be a positive number");
   const lines = cleanLines(body?.lines);
   if (!weightsAllowed) for (const l of lines) l.weight_kg = undefined;
+  if (!id) for (const l of lines) l.id = null; // a new purchase has no stored lines to name
   let invoiceId = id;
   let priceLinesBefore = null;
   const client = await db.connect();
@@ -128,25 +131,32 @@ export async function savePurchase(body, userId, id = null, db = pool, { weights
     if (id) priceLinesBefore = (await client.query("SELECT product_id, cost_usd::float8 AS cost_usd FROM purchase_lines WHERE invoice_id = $1 AND product_id IS NOT NULL", [id])).rows;
     // the office marks it Arrived from the form: who and when, as the receiving screen would
     const becomesArrived = status === "arrived" && (!current || current.status !== "arrived");
-    const counted = new Map();
-    const weighed = new Map();
+    // The lines are written again on an edit; what only the stored lines hold (the pieces counted on arrival, a typed weight) moves to the
+    // new line that IS that stored line: by its id when the form sends one (1.682.0), else by position among the lines of the same product.
+    // The position queue holds EVERY stored line of the product, with or without a value (Codex review of #798: a queue of only the lines
+    // that had a value moved the second line's weight and count onto the first line of the same product on any edit).
+    const oldById = new Map();
+    const oldQueue = new Map();
     if (id) {
-      // the pieces counted on arrival stay with their product through an edit (the lines are written again)
-      const { rows: old } = await client.query("SELECT product_id, product_name, received_qty FROM purchase_lines WHERE invoice_id = $1 AND received_qty IS NOT NULL ORDER BY id", [id]);
-      for (const o of old) {
-        const k = lineKey(o);
-        if (!counted.has(k)) counted.set(k, []);
-        counted.get(k).push(o.received_qty);
-      }
-      // so does a typed line weight (plan step C1), unless the edit sends one
-      const { rows: kg } = await client.query(
-        "SELECT product_id, product_name, weight_kg::float8 AS kg, qty::float8 AS qty FROM purchase_lines WHERE invoice_id = $1 AND weight_kg IS NOT NULL ORDER BY id",
+      const { rows: old } = await client.query(
+        "SELECT id, product_id, product_name, qty::float8 AS qty, cost_usd::float8 AS cost_usd, received_qty, weight_kg::float8 AS kg FROM purchase_lines WHERE invoice_id = $1 ORDER BY id",
         [id]
       );
-      for (const o of kg) {
+      for (const o of old) {
+        oldById.set(o.id, o);
         const k = lineKey(o);
-        if (!weighed.has(k)) weighed.set(k, []);
-        weighed.get(k).push({ kg: o.kg, qty: o.qty });
+        if (!oldQueue.has(k)) oldQueue.set(k, []);
+        oldQueue.get(k).push(o);
+      }
+      // A line id that is not a line of this purchase as it is NOW (someone saved it meanwhile, which writes the lines again; an edit draft
+      // kept from before), names another product, or comes twice: the form's picture of the purchase is out of date. Nothing is saved
+      // (independent review of 1.682.0: a stale id moved line A's weight and count onto line B). The form says so and keeps the typing.
+      const seen = new Set();
+      for (const l of lines) {
+        if (l.id === null) continue;
+        const o = oldById.get(l.id);
+        if (!o || seen.has(l.id) || lineKey(o) !== lineKey(l)) throw new PurchaseError("This purchase was changed meanwhile; reopen it", { code: "purchase_changed" });
+        seen.add(l.id);
       }
       const { rowCount } = await client.query(
         `UPDATE purchase_invoices SET invoice_no = $2, invoice_date = $3, supplier_id = $4, usd_rate = $5, note = $6, updated_by = $7, updated_at = now(),
@@ -167,10 +177,34 @@ export async function savePurchase(body, userId, id = null, db = pool, { weights
       );
       invoiceId = rows[0].id;
     }
+    // A client that names its lines (any line carries an id; every id was checked above) gives a line without one nothing: it is a new line.
+    // An older client names none: each line takes a stored line of its product that has the same quantity and price (the line it most
+    // likely is: deleting the first of two lines of a product must not hand the second one the first one's empty values; review of
+    // 1.682.0), else the next stored line of its product in order.
+    const byIdAware = lines.some((l) => l.id !== null);
+    const claimed = new Set();
+    const take = (o) => {
+      claimed.add(o.id);
+      return o;
+    };
+    const stored = lines.map((l) => (l.id !== null ? take(oldById.get(l.id)) : null));
+    if (!byIdAware) {
+      const same = (a, b) => Math.abs(Number(a) - Number(b)) < 1e-9;
+      for (const [i, l] of lines.entries()) {
+        const o = (oldQueue.get(lineKey(l)) ?? []).find((x) => !claimed.has(x.id) && same(x.qty, l.qty) && same(x.cost_usd, l.cost_usd));
+        if (o) stored[i] = take(o);
+      }
+      for (const [i, l] of lines.entries()) {
+        if (stored[i]) continue;
+        const o = (oldQueue.get(lineKey(l)) ?? []).find((x) => !claimed.has(x.id));
+        if (o) stored[i] = take(o);
+      }
+    }
     const weightChanges = [];
-    for (const l of lines) {
-      const got = counted.get(lineKey(l))?.shift() ?? null;
-      const kept = weighed.get(lineKey(l))?.shift() ?? null;
+    for (const [i, l] of lines.entries()) {
+      const o = stored[i];
+      const got = o?.received_qty ?? null;
+      const kept = o && o.kg !== null ? { kg: o.kg, qty: o.qty } : null;
       // a kept weight is the line's TOTAL kg: a changed quantity scales it (review 2026-12-20: 100 pcs at 380 kg edited to 50 pcs is 190 kg)
       const scaled = kept ? Math.max(0.001, Math.round(((kept.kg * l.qty) / kept.qty) * 1000) / 1000) : null;
       const kg = l.weight_kg === undefined ? scaled : l.weight_kg;
