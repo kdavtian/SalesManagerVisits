@@ -1,4 +1,4 @@
-const CACHE_VERSION = "field-visits-v700";
+const CACHE_VERSION = "field-visits-v701";
 // Map tiles are kept in IndexedDB (TILE_DB below), not in Cache Storage (1.468.0). On iPhone, Safari's Cache Storage costs every launch
 // time for EVERY entry stored in ANY of the app's caches, even when the launch only reads the start page from another cache: measured on
 // WebKit, 5,000 stored tiles delayed the start page by ~0.16 s on a fast computer (a phone is several times slower), before the white
@@ -328,9 +328,11 @@ const APP_SHELL = [
   "/js/views/purchases.js",
   "/js/views/purchaseSuggestions.js",
   "/js/shared/purchaseSuggestion.js",
+  "/js/shared/purchaseCostAllocation.js",
   "/js/shared/purchaseFamily.js",
   "/js/views/purchases/draftChangesSheet.js",
   "/js/views/purchases/draftsSheet.js",
+  "/js/views/purchases/extraCosts.js",
   "/js/views/purchases/form.js",
   "/js/views/purchases/importSheet.js",
   "/js/views/purchases/priceAlerts.js",

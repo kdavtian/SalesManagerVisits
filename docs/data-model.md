@@ -305,6 +305,29 @@ sends `prices_seen` (the prices its form loaded): 409 when the stored ones diffe
 | `price_proposal_log` | Every step of a proposal: `action` (`proposed` / `superseded` / `approved` / `rejected`), `detail` (JSONB), `acted_by`, `acted_at`. |
 | `product_price_source_log` | Every change of a product's `prices_from_excel` / `retail_price_from_excel`: the new values, `reason` (`proposal_approved` / `handed_back`), `proposal_id`, `changed_by`, `changed_at`. |
 
+### Extra costs of a purchase (plan step C1, 1.681.0, migration 258)
+
+The costs of a purchase besides the supplier's price, typed on the purchase (`server/src/products/purchaseCosts.js`, the only SQL of these
+tables; route `products/routes/purchaseCosts.js`, mounted inside the purchases router; sharing rule
+`client/public/js/shared/purchaseCostAllocation.js`, re-exported by `server/src/products/purchaseCostAllocation.js`). C1 stores them and
+shows the landed cost per piece as a preview (`GET /api/purchases/:id/landed-preview`); no product's cost changes until C2.
+
+| Table / column | Purpose |
+|---|---|
+| `purchase_costs` | One extra cost: `invoice_id` (cascade with the purchase), `kind` (`freight`, `unloading`, `local_transport`, `storage`, `customs_duty`, `eco_fee`, `excise`, `import_vat`, `broker`, `bank_fee`, `certificates`, `other`), `amount` (> 0, in its `currency`: `AMD` / `USD` / `EUR`), `rate` (AMD for 1 unit of the currency; required unless AMD), `distribution` (`weight` / `value` / `qty` / `liters`; the kind's default when not chosen: freight, unloading, local transport, storage and excise by weight; customs duty, eco fee, import VAT, broker, bank, certificates and other by value), `note`, `created_by` / `created_at`, `updated_by` / `updated_at`, `client_ref` (unique: a retried add makes one row). The shares are computed on read, never stored. |
+| `purchase_lines.weight_kg` | Total kg of the line when typed (NULL = not typed; kept through an edit of the purchase that does not send it). Empty: the product's Pack Netto kg / Items per Pack x qty ("from the product card"), else litres x 0.9 x qty ("estimated"), else unknown (`lineWeight`, using `pieceKg` of `shared/purchaseSuggestion.js`). |
+| `app_settings.landing_includes_import_vat` | Import VAT is part of the landed cost (default `true`, owner 2026-12-20). Off: import VAT is still shared and shown as its own part, but left out of the landed cost. C1 only stores and shows it. |
+| `purchase_log` actions `cost_add` / `cost_edit` / `cost_delete` | Who added, changed (before -> after) or removed a cost; shown in the purchase's History. |
+
+Sharing: each cost becomes whole AMD (amount x rate, rounded), is split by its basis (value = qty x USD price x the invoice's rate), each
+share rounded down and the drams left over given to the largest remainders, so the shares add up to the typed total to the last dram. A
+basis that is zero on every line falls back to value (value to quantity) and the preview says so. When only SOME lines have no weight, a
+cost shared by weight is first split between the weighed and the unweighed lines by value, then by weight and by value inside them
+(`partial_fallback` = how many lines took it by value; the preview shows a warning). Amounts are read as money (`parseCostAmount`:
+"150,000" = 150000, "15,24" = 15.24) and checked after rounding to the column (amount >= 0.01, rate >= 0.0001, AMD total 1 .. 1e13).
+A line weight is taken only from `canEditPurchaseCosts` roles (anyone else's is ignored); an edit that does not send it keeps it, scaled
+to a changed quantity; every weight change is in the purchase's history (`details.weights` of the update entry).
+
 ## Team Performance
 
 | Table | Purpose |

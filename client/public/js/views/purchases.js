@@ -17,6 +17,7 @@ import { openImportSheet } from "./purchases/importSheet.js";
 import { openPriceAlertsSheet, priceAlertsHint, priceAlertsHtml, wirePriceAlerts } from "./purchases/priceAlerts.js";
 import { openScorecardSheet, scoreLineText, adviceHtml } from "./purchases/scorecardSheet.js";
 import { openDraftsSheet, draftHash } from "./purchases/draftsSheet.js";
+import { costLogBits, extraCostsHtml, showsExtraCosts, wireExtraCosts } from "./purchases/extraCosts.js";
 
 // "coming" (P5): the purchases Ordered / On the way; they are not yet bought stock, so the KPIs and supplier cards leave them out
 const STATUSES = ["", "coming", "match", "diff", "app_only", "excel_only"];
@@ -498,6 +499,11 @@ function wireFiles(sheet, app, onChanged) {
   }
   wire();
 }
+// the history of an invoice, folded (an empty holder when there is none yet, so a first entry has a place)
+const logHtml = (log = []) =>
+  log.length
+    ? `<details class="pu-log" data-pu-log><summary>${t("pu_history")} <span class="muted">(${log.length})</span></summary><ol>${log.map(logItemHtml).join("")}</ol></details>`
+    : `<div data-pu-log hidden></div>`;
 // one entry of the history: when, who, what (the totals before -> after of an edit; the fields that changed)
 function logItemHtml(g) {
   const when = new Date(g.at);
@@ -514,10 +520,13 @@ function logItemHtml(g) {
     }
   } else if (g.action === "create" && d.after) bits.push(`${usd(d.after.usd)} · ${groupDigits(d.after.packs)} ${t("pu_total_packs").toLowerCase()}`);
   else if ((g.action === "file_add" || g.action === "file_delete") && d.files?.length) bits.push(d.files.filter(Boolean).map(escapeHtml).join(", "));
+  else if (g.action.startsWith("cost_")) bits.push(...costLogBits(g));
   else if (g.action === "receive") {
     for (const x of d.differences ?? []) bits.push(`${escapeHtml(x.product)}: ${groupDigits(x.received)} / ${groupDigits(x.invoiced)}`);
     if (d.note) bits.push(escapeHtml(d.note));
   }
+  // line weights typed, cleared or scaled to a new quantity (plan step C1)
+  for (const w of d.weights ?? []) bits.push(`${escapeHtml(w.product)}: ${t("pu_log_field_weight")} ${w.before === null ? "—" : groupDigits(w.before)} → ${w.after === null ? "—" : groupDigits(w.after)}`);
   return `<li><span class="muted">${escapeHtml(stamp)} · ${escapeHtml(g.user_name || "—")}</span> <strong>${t(`pu_log_${g.action}`)}</strong>${bits.length ? `<br /><span class="pu-log-what">${bits.join(" · ")}</span>` : ""}</li>`;
 }
 
@@ -595,8 +604,9 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
       ${notes.length ? `<p class="pu-excel-notes"><span class="muted">${t("pu_excel_notes")}:</span> ${notes.map(escapeHtml).join(" · ")}</p>` : ""}
       ${block(t("pu_app_side"), app?.lines, "app")}
       ${block(t("pu_excel_side"), excel, "excel")}
+      ${app && showsExtraCosts() ? extraCostsHtml() : ""}
       ${app ? `<section class="pu-files" id="pu-files">${filesHtml(app.files)}</section>` : ""}
-      ${app?.log?.length ? `<details class="pu-log"><summary>${t("pu_history")} <span class="muted">(${app.log.length})</span></summary><ol>${app.log.map(logItemHtml).join("")}</ol></details>` : ""}
+      ${app ? logHtml(app.log) : ""}
       <p class="form-error" id="pu-sheet-error" hidden></p>
       <div class="sheet-actions sheet-actions-floating">
         ${canDelete ? `<button type="button" class="btn btn-danger" id="pu-del">${t("pu_delete")}</button>` : ""}
@@ -606,6 +616,19 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
       </div>`;
     sheet.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", close));
     if (app) wireFiles(sheet, app, onSaved);
+    // the extra costs and the landed cost per piece (plan step C1); a saved cost shows in the history at once
+    const costsEl = sheet.querySelector("#pu-costs");
+    if (costsEl) {
+      wireExtraCosts(costsEl, app, {
+        onChanged: async () => {
+          const fresh = await api.getPurchase(app.id).catch(() => null);
+          if (!fresh) return;
+          app.log = fresh.log;
+          const holder = sheet.querySelector("[data-pu-log]");
+          if (holder) holder.outerHTML = logHtml(app.log);
+        },
+      });
+    }
     const alertsEl = sheet.querySelector("#pu-price-alerts");
     if (alertsEl) {
       wirePriceAlerts(alertsEl, priceAlerts, () => onSaved?.());

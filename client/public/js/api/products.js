@@ -19,6 +19,11 @@ export const productsApi = {
   getExcelPurchase: (invoiceNo, date, supplier = "") => request(`/purchases/excel-invoice?${new URLSearchParams({ invoice_no: invoiceNo, date, ...(supplier ? { supplier } : {}) }).toString()}`, { fresh: true }),
   savePurchase: (id, data) => json(id ? `/purchases/${id}` : "/purchases", id ? "PUT" : "POST", data),
   deletePurchase: (id) => request(`/purchases/${id}`, { method: "DELETE" }),
+  // the extra costs of a purchase and the landed cost per unit they give (plan step C1; server products/routes/purchaseCosts.js)
+  getPurchaseLandedPreview: (id) => request(`/purchases/${id}/landed-preview`, { fresh: true }),
+  addPurchaseCost: (id, data) => json(`/purchases/${id}/costs`, "POST", data),
+  updatePurchaseCost: (id, costId, data) => json(`/purchases/${id}/costs/${costId}`, "PATCH", data),
+  deletePurchaseCost: (id, costId) => request(`/purchases/${id}/costs/${costId}`, { method: "DELETE" }),
   listSuppliers: () => request("/purchases/suppliers", { fresh: true }),
   // adds a supplier, or makes an existing one active again (the same name, any case): the row the product card can choose
   addSupplier: (name) => json("/purchases/suppliers", "POST", { name }),

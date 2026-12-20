@@ -10,7 +10,7 @@ import { uploadDirPath } from "../../shared/upload.js";
 import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { canManagePurchases, canDeletePurchases, canManageProducts } from "../../shared/roles.js";
+import { canManagePurchases, canDeletePurchases, canManageProducts, canEditPurchaseCosts } from "../../shared/roles.js";
 import { pool, runLongWork } from "../../db/pool.js";
 import { savePurchase, listPurchases, getPurchase, listSuppliers, getExcelInvoice, excelStatus, productHistory, applyExcelPurchases, PurchaseError, invoiceFacts, logPurchase, exportPurchaseRows } from "../purchases.js";
 import { parsePurchaseWorkbook } from "../purchaseExcel.js";
@@ -20,16 +20,20 @@ import { buildPurchaseSuggestions } from "../purchaseSuggestionsData.js";
 import { buildSupplierScorecard } from "../supplierScorecard.js";
 import { cleanDraft, cleanChanges, listDrafts, getDraft, saveDraft, changeLines, listChanges, deleteDraft, userName, DraftError, DraftConflict } from "../suggestionDrafts.js";
 import { markHere, forgetDraft } from "../draftPresence.js";
+import { purchaseCostsRouter } from "./purchaseCosts.js";
 
 export const purchasesRouter = Router();
 purchasesRouter.use(requireAuth);
 purchasesRouter.use((req, res, next) => (canManagePurchases(req.user.role) ? next() : res.status(403).json({ error: "Not allowed" })));
 
+// the extra costs of a purchase and its landed-cost preview (plan step C1): /:id/costs, /:id/landed-preview
+purchasesRouter.use(purchaseCostsRouter);
+
 const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? String(v) : null);
 const fail = (res, err) => {
   // the same supplier's same invoice number and date again: 409 with the one that exists (the form shows "open it" and "Save anyway")
   if (err instanceof PurchaseError && err.code === "duplicate") return res.status(409).json({ error: err.message, code: "duplicate", existing_id: err.existingId });
-  if (err instanceof PurchaseError) return res.status(400).json({ error: err.message });
+  if (err instanceof PurchaseError) return res.status(400).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
   throw err;
 };
 const workbookUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024, files: 1 } });
@@ -360,7 +364,8 @@ purchasesRouter.get("/:id", async (req, res) => {
 
 purchasesRouter.post("/", async (req, res) => {
   try {
-    const id = await savePurchase(req.body, req.user.id);
+    // line weights (plan step C1) only from those who type the purchase costs; anyone else's are ignored
+    const id = await savePurchase(req.body, req.user.id, null, undefined, { weightsAllowed: canEditPurchaseCosts(req.user.role) });
     res.status(201).json(await getPurchase(id));
   } catch (err) {
     fail(res, err);
@@ -371,7 +376,7 @@ purchasesRouter.put("/:id", async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid id" });
   try {
-    await savePurchase(req.body, req.user.id, id);
+    await savePurchase(req.body, req.user.id, id, undefined, { weightsAllowed: canEditPurchaseCosts(req.user.role) });
     res.json(await getPurchase(id));
   } catch (err) {
     if (err instanceof PurchaseError && err.message === "Purchase not found") return res.status(404).json({ error: err.message });

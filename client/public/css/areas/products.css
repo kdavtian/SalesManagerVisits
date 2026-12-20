@@ -775,3 +775,51 @@
 .pcost-sheet .pcost-in-err[hidden] { display: none; }
 .pcost-sheet input[aria-invalid] { border-color: var(--danger, #b3261e); }
 .pcost-preview { margin-top: 8px; }
+/* Purchases > invoice > Extra costs and the landed cost per piece (plan step C1) */
+.pcost { margin: 4px 0 8px; }
+.pcost-title { display: flex; align-items: center; gap: 6px; }
+.pcost-list { padding: 0 12px; }
+.pcost-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; width: 100%; min-height: 52px; padding: 8px 0; border: 0; border-top: 1px solid var(--border); background: none; color: inherit; font: inherit; text-align: left; font-variant-numeric: tabular-nums; }
+.pcost-list > .pcost-row:first-child { border-top: 0; }
+button.pcost-row { cursor: pointer; }
+button.pcost-row:active { background: var(--bg-card-pressed); }
+button.pcost-row svg { width: 16px; height: 16px; color: var(--text-dim); }
+.pcost-row-main { display: flex; flex-direction: column; gap: 2px; flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+.pcost-row-main .muted { font-size: 0.78rem; }
+/* a long amount ("1,000,000 USD × 403.27") goes under the name at 320 px instead of squeezing it (review 2026-12-20) */
+.pcost-row-sum { display: flex; flex-direction: column; align-items: flex-end; flex: 0 1 auto; margin-left: auto; white-space: nowrap; text-align: right; }
+.pcost-row-sum > svg { position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
+button.pcost-row .pcost-row-sum { position: relative; padding-right: 22px; }
+.pcost-row-sum .muted { font-size: 0.78rem; }
+.pcost-row-total { font-weight: 700; justify-content: space-between; min-height: 44px; }
+.pcost-none { margin: 0; padding: 12px 0; }
+.pcost-add { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; margin: 8px 0 0; }
+.pcost-add svg { width: 18px; height: 18px; }
+.pcost-notes { margin: 8px 0 0; padding: 0 0 0 18px; font-size: 0.8rem; color: var(--text-dim); display: flex; flex-direction: column; gap: 4px; }
+.pcost-lines { padding: 0 12px; }
+.pcost-line { border-top: 1px solid var(--border); }
+.pcost-line:first-child { border-top: 0; }
+.pcost-line summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; padding: 8px 0; cursor: pointer; list-style: none; font-variant-numeric: tabular-nums; }
+.pcost-line summary::-webkit-details-marker { display: none; }
+.pcost-line-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; font-size: 0.88rem; }
+.pcost-line-qty { font-size: 0.78rem; }
+.pcost-line-landed { flex: 0 0 auto; white-space: nowrap; }
+.pcost-parts { list-style: none; margin: 0 0 10px; padding: 0; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+.pcost-parts li { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
+.pcost-parts li > span:last-child { text-align: right; white-space: nowrap; }
+.pcost-parts .pcost-parts-total { font-weight: 700; border-top: 1px solid var(--border); padding-top: 6px; }
+.pcost-out { color: var(--text-dim); }
+.pcost-est { color: var(--warning); }
+.pcost-group { margin: 6px 0 4px; font-size: 0.78rem; }
+.pcost-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 12px; }
+@media (min-width: 420px) { .pcost-grid { grid-template-columns: minmax(0, 1fr) auto; } }
+.pcost-label { font-size: 0.8rem; color: var(--text-dim); }
+.pcost-sheet .pu-chip { justify-content: center; }
+.pcost-seg .pu-chip { align-items: center; min-width: 56px; }
+.pcost-amd { margin: -4px 0 8px; min-height: 1em; font-variant-numeric: tabular-nums; }
+.pcost-sheet .sheet-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.pcost-sheet .sheet-actions .btn { min-height: 44px; }
+.pcost-warn { margin: 8px 0 0; padding: 10px 12px; border-radius: var(--radius); border: 1px solid var(--warning); background: color-mix(in srgb, var(--warning) 14%, var(--bg-card)); color: var(--text); font-size: 0.85rem; font-weight: 600; }
+.pcost-warn p { display: flex; gap: 8px; align-items: flex-start; margin: 0; }
+.pcost-warn p + p { margin-top: 6px; }
+.pcost-warn svg { flex: 0 0 auto; width: 18px; height: 18px; color: var(--warning); }
