@@ -880,7 +880,7 @@ export const enProducts = {
     pch_shadow: "“Landed cost from purchases” is off (Settings > Finance): the purchases below are counted, the cost in use stays as it is.",
     pch_not_priced: "Not used yet: no purchase of this product has its USD rate.",
     pch_excel_until: "Excel: {amd} (shown for comparison through {date})",
-    pch_empty: "No purchases counted yet; the cost is Excel's.",
+    pch_empty: "No purchases counted yet; the cost shown above stays as it is.",
     pch_opening: "Start",
     pch_opening_avg: "Average before the first purchase",
     pch_opening_none: "No cost before the first purchase: its own cost became the average.",
