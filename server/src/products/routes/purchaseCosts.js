@@ -5,6 +5,7 @@
 import { Router } from "express";
 import { canEditPurchaseCosts, seesProductCosts } from "../../shared/roles.js";
 import { addPurchaseCost, deletePurchaseCost, landedPreview, listPurchaseCosts, PurchaseCostError, purchaseExists, updatePurchaseCost } from "../purchaseCosts.js";
+import { purchaseLedger } from "../costLayers.js";
 
 export const purchaseCostsRouter = Router();
 // requireAuth already ran in the purchases router this one is mounted in (running it twice would read the user twice on every purchase
@@ -43,7 +44,8 @@ purchaseCostsRouter.get("/:id/landed-preview", async (req, res) => {
   const id = idOf(req.params.id);
   const preview = id ? await landedPreview(id) : null;
   if (!preview) return res.status(404).json({ error: "Purchase not found" });
-  res.json(preview);
+  // the cost ledger (plan step C2): the purchase's state and, per line, the average before -> after (or "would be" while it is shadow)
+  res.json({ ...preview, ledger: await purchaseLedger(id) });
 });
 
 purchaseCostsRouter.post("/:id/costs", async (req, res) => {

@@ -1,12 +1,15 @@
 // The extra costs of a purchase (plan step C1, owner 2026-12-20): freight, customs, excise, import VAT, broker ... typed on the purchase,
 // each with its currency, rate and distribution rule (migration 258 purchase_costs), and the landed cost per unit they give
-// (shared/purchaseCostAllocation.js). C1 changes no product's cost: the preview is for reading; C2 posts it when the purchase arrives.
+// (shared/purchaseCostAllocation.js). The preview is for reading; an arrived purchase is posted to the cost ledger (costLayers.js, plan
+// step C2), so a cost added, changed or removed later replays its products' averages in the same transaction.
 // Every add / edit / delete is written in the purchase's history (purchase_log cost_add / cost_edit / cost_delete) with who and when.
 // The only SQL of these tables; the route (routes/purchaseCosts.js) reads the request and calls these.
 import { pool } from "../db/pool.js";
 import { allocatePurchaseCosts, cleanPurchaseCost, lineWeight } from "./purchaseCostAllocation.js";
 import { productLiters } from "../../../client/public/js/shared/liters.js";
 import { invoiceFacts, logPurchase } from "./purchases.js";
+import { postPurchase } from "./costLayers.js";
+import { withTxRetry } from "../db/txRetry.js";
 
 export class PurchaseCostError extends Error {
   constructor(message, { status = 400, field = null, code = null } = {}) {
@@ -59,22 +62,25 @@ export async function listPurchaseCosts(invoiceId, db = pool) {
   return rows;
 }
 
-// Runs fn(client) in a transaction with the purchase locked; 404 when it does not exist.
+// Runs fn(client) in a transaction with the purchase locked; 404 when it does not exist. A transaction that lost a deadlock to another
+// writer of the same products (the cost ledger replays them) runs once more, whole (txRetry.js; review of plan step C2).
 async function onInvoice(invoiceId, fn, db = pool) {
-  const client = await db.connect();
-  try {
-    await client.query("BEGIN");
-    const { rows: [inv] } = await client.query("SELECT id FROM purchase_invoices WHERE id = $1 FOR UPDATE", [invoiceId]);
-    if (!inv) throw new PurchaseCostError("Purchase not found", { status: 404 });
-    const out = await fn(client);
-    await client.query("COMMIT");
-    return out;
-  } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw err;
-  } finally {
-    client.release();
-  }
+  return withTxRetry(async () => {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows: [inv] } = await client.query("SELECT id FROM purchase_invoices WHERE id = $1 FOR UPDATE", [invoiceId]);
+      if (!inv) throw new PurchaseCostError("Purchase not found", { status: 404 });
+      const out = await fn(client);
+      await client.query("COMMIT");
+      return out;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  });
 }
 
 /**
@@ -103,6 +109,8 @@ export async function addPurchaseCost(invoiceId, body, user, db = pool) {
       throw err;
     }
     await logPurchase(client, { invoiceId, action: "cost_add", userId: user.id, facts: await invoiceFacts(client, invoiceId), details: { cost: cost } });
+    // a cost typed after the purchase arrived replays it and every later average (decision C-6; plan step C2)
+    await postPurchase(client, invoiceId, { userId: user.id, reason: "cost_added" });
     return { cost: await oneCost(client, row.id), created: true };
   }, db);
 }
@@ -128,6 +136,7 @@ export async function updatePurchaseCost(invoiceId, costId, body, user, db = poo
     const after = logged(cost);
     if (JSON.stringify(before) !== JSON.stringify(after)) {
       await logPurchase(client, { invoiceId, action: "cost_edit", userId: user.id, facts: await invoiceFacts(client, invoiceId), details: { before, after } });
+      await postPurchase(client, invoiceId, { userId: user.id, reason: "cost_edited" });
     }
     return oneCost(client, costId);
   }, db);
@@ -142,6 +151,7 @@ export async function deletePurchaseCost(invoiceId, costId, user, db = pool) {
     );
     if (!old) throw new PurchaseCostError("Cost not found", { status: 404 });
     await logPurchase(client, { invoiceId, action: "cost_delete", userId: user.id, facts: await invoiceFacts(client, invoiceId), details: { cost: logged(old) } });
+    await postPurchase(client, invoiceId, { userId: user.id, reason: "cost_removed" });
   }, db);
 }
 
@@ -159,17 +169,16 @@ export async function landingIncludesImportVat(db = pool) {
 export async function landedPreview(invoiceId, db = pool) {
   const { rows: [inv] } = await db.query("SELECT id, usd_rate::float8 AS usd_rate, status FROM purchase_invoices WHERE id = $1", [invoiceId]);
   if (!inv) return null;
-  const [{ rows: lines }, costs, includeImportVat] = await Promise.all([
-    db.query(
-      `SELECT l.id, l.product_id, l.product_name, l.brand, l.size_l::float8 AS size_l, l.qty::float8 AS qty, l.cost_usd::float8 AS cost_usd,
-              l.weight_kg::float8 AS weight_kg, p.pack_netto_kg::float8 AS pack_netto_kg, p.items_per_pack::float8 AS items_per_pack,
-              p.size_l::float8 AS product_size_l, p.unit
-         FROM purchase_lines l LEFT JOIN products p ON p.id = l.product_id WHERE l.invoice_id = $1 ORDER BY l.id`,
-      [invoiceId]
-    ),
-    listPurchaseCosts(invoiceId, db),
-    landingIncludesImportVat(db),
-  ]);
+  // one after the other: `db` can be a transaction's client (the cost ledger posts inside the purchase's transaction, costLayers.js)
+  const { rows: lines } = await db.query(
+    `SELECT l.id, l.product_id, l.product_name, l.brand, l.size_l::float8 AS size_l, l.qty::float8 AS qty, l.cost_usd::float8 AS cost_usd,
+            l.weight_kg::float8 AS weight_kg, p.pack_netto_kg::float8 AS pack_netto_kg, p.items_per_pack::float8 AS items_per_pack,
+            p.size_l::float8 AS product_size_l, p.unit
+       FROM purchase_lines l LEFT JOIN products p ON p.id = l.product_id WHERE l.invoice_id = $1 ORDER BY l.id`,
+    [invoiceId]
+  );
+  const costs = await listPurchaseCosts(invoiceId, db);
+  const includeImportVat = await landingIncludesImportVat(db);
   const input = lines.map((l) => {
     const product = l.product_id ? { pack_netto_kg: l.pack_netto_kg, items_per_pack: l.items_per_pack, size_l: l.product_size_l, unit: l.unit } : null;
     const weight = lineWeight(l, product);

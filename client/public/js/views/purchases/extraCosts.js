@@ -1,6 +1,7 @@
 // Purchases > one invoice > "Extra costs" and "Landed cost per piece" (plan step C1, owner 2026-12-20). The costs of the purchase besides
 // the supplier's price (freight, customs, excise, import VAT, broker ...) are listed and typed in a sheet; below them every line shows its
-// supplier price + its share of each cost = the landed cost of one piece. A preview: no product cost changes yet (C2).
+// supplier price + its share of each cost = the landed cost of one piece. Once the purchase arrives it moves each product's average landed
+// cost (the cost ledger, plan step C2): every line says "Average: before -> after", or "would be" while Settings keeps that switch off.
 // Who: everybody who sees product costs reads (seesProductCosts); the accountant, operations director, CEO and admin type
 // (canEditPurchaseCosts). The sharing rule is the server's own (shared/purchaseCostAllocation.js); the server answers the preview.
 import { api } from "../../api.js";
@@ -49,8 +50,27 @@ function weightText(l) {
   return kg;
 }
 
+// The cost ledger (plan step C2): the line's layer moves the product's average landed cost "before -> after"; while the company switch is
+// off (shadow) it says what it WOULD do. Whole AMD as the server gives them.
+function averageHtml(layer) {
+  if (!layer) return "";
+  const text = layer.avg_before === null
+    ? t(layer.applied ? "pcost_avg_first" : "pcost_avg_first_would").replace("{after}", formatAmd(layer.avg_after))
+    : t(layer.applied ? "pcost_avg" : "pcost_avg_would").replace("{before}", formatAmd(layer.avg_before)).replace("{after}", formatAmd(layer.avg_after));
+  return `<span class="pcost-line-avg${layer.applied ? "" : " muted"}" data-pcost-avg>${escapeHtml(text)}</span>`;
+}
+
+// What the ledger did with this purchase, said once above the lines (nothing for one that is not arrived yet)
+function ledgerNote(ledger) {
+  if (!ledger) return "";
+  const key = { needs_rate: "pcost_ledger_needs_rate", before_ledger: "pcost_ledger_before", posted: ledger.on ? "pcost_ledger_on" : "pcost_ledger_shadow" }[ledger.state];
+  if (!key) return "";
+  return `<p class="pcost-ledger-note${ledger.state === "needs_rate" ? " pcost-ledger-warn" : ""}" role="note" data-pcost-ledger="${escapeHtml(ledger.state)}">${escapeHtml(t(key))}</p>`;
+}
+
 function lineHtml(l, p) {
   const name = [l.brand, l.product_name].filter(Boolean).join(" ");
+  const layer = (p.ledger?.lines ?? []).find((x) => x.line_id === l.id) ?? null;
   const per = (amd) => (l.qty > 0 ? amd / l.qty : 0);
   const parts = Object.entries(l.parts)
     .filter(([, amd]) => amd > 0)
@@ -60,7 +80,7 @@ function lineHtml(l, p) {
     })
     .join("");
   return `<details class="pcost-line">
-      <summary><span class="pcost-line-name"><span>${escapeHtml(name)}${l.size_l ? ` <span class="muted">· ${groupDigits(l.size_l)} L</span>` : ""}</span><span class="muted pcost-line-qty">${groupDigits(l.qty)} ${t("pu_total_packs").toLowerCase()}${l.weight_source === "estimate" || !l.weight_source ? ` · ${weightText(l)}` : ""}</span></span>
+      <summary><span class="pcost-line-name"><span>${escapeHtml(name)}${l.size_l ? ` <span class="muted">· ${groupDigits(l.size_l)} L</span>` : ""}</span><span class="muted pcost-line-qty">${groupDigits(l.qty)} ${t("pu_total_packs").toLowerCase()}${l.weight_source === "estimate" || !l.weight_source ? ` · ${weightText(l)}` : ""}</span>${averageHtml(layer)}</span>
         <strong class="pcost-line-landed">${l.landed_unit_amd === null ? "—" : escapeHtml(formatAmd(l.landed_unit_amd))}</strong></summary>
       <ul class="pcost-parts">
         <li><span>${t("pcost_supplier_price")}</span><span>${l.supplier_unit_amd === null ? "—" : escapeHtml(formatAmd(l.supplier_unit_amd))}</span></li>
@@ -96,7 +116,7 @@ function sectionHtml(p, canEdit, canTypeWeights) {
     ${warnings.length ? `<div class="pcost-warn" role="status">${warnings.map((w) => `<p>${icons.warning}<span>${escapeHtml(w)}</span></p>`).join("")}${typeWeight}</div>` : ""}
     ${notes.length ? `<ul class="pcost-notes">${notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("")}</ul>` : ""}
     ${!warnings.length && typeWeight ? typeWeight : ""}
-    ${p.lines.length ? `<h3 class="section-title section-title-tight">${t("pcost_landed_title")}</h3><div class="card pcost-lines">${p.lines.map((l) => lineHtml(l, p)).join("")}</div>` : ""}`;
+    ${p.lines.length ? `<h3 class="section-title section-title-tight">${t("pcost_landed_title")}</h3>${ledgerNote(p.ledger)}<div class="card pcost-lines">${p.lines.map((l) => lineHtml(l, p)).join("")}</div>` : ""}`;
 }
 
 /**

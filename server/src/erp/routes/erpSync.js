@@ -28,6 +28,7 @@ import { applyCashLedger } from "../../money/cashflow.js";
 import { snapshotTierPrices, logTierPriceChanges } from "../../products/priceSyncLog.js";
 import { applyLandingCosts, applyExcelRetail } from "../../products/landingCalc.js";
 import { readCostInputs, writeCostLog } from "../../products/productCostLog.js";
+import { lockProductsInOrder } from "../../products/productLocks.js";
 import { getTierPricesFromExcel, storeExcelTierPrices } from "../../products/tierFromExcel.js";
 import { getExcelSwitches, MAIN_SYNC_KEYS, skipWhenSwitchedOff, storeExcelProductValues, storeExcelPackValues, storeExcelCustomerTiers } from "../excelSwitches.js";
 import { syncProductsAndWholesaleCustomersToPlatform } from "../platformSync.js";
@@ -243,6 +244,11 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
   let releaseErr;
   try {
     await client.query("BEGIN");
+    // The locks a posting of the cost ledger also takes, FIRST and in its order (second review of plan step C2): erp_order_lines (the
+    // stock reads it; it is truncated below), then every product in id order (the statements below rewrite hundreds of them in heap
+    // order). A posting takes them in the same order (costLayers.js lockLedger), so the two wait for each other and neither deadlocks.
+    if (writeOrderLines) await client.query("LOCK TABLE erp_order_lines IN ACCESS EXCLUSIVE MODE");
+    if (prodErpIds.length) await lockProductsInOrder(client);
     // switch customer_debt off: the debt table stays exactly as it is (nothing wiped, nothing added)
     if (sw.customer_debt) await client.query("TRUNCATE erp_customer_data");
 
@@ -401,6 +407,7 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async
     // row an admin has touched since its last sync is skipped, not
     // overwritten out from under them.
     if (prodErpIds.length) {
+      // (every product is locked in id order since the start of the transaction, above)
       const pricesBefore = await snapshotTierPrices(client, prodErpIds);
       const tierFromExcel = await getTierPricesFromExcel(client);
       // A product can already exist here with erp_product_id still NULL --

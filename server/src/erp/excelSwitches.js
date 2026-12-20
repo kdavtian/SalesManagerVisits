@@ -8,6 +8,7 @@
 // keep their own store, so there is ONE place for each: product_prices = app_settings.tier_prices_from_excel (tierFromExcel.js) and
 // product_retail = app_settings.retail_from_excel (landingCalc.js). Each keeps the value it had before this module.
 import { pool } from "../db/pool.js";
+import { lockProductsInOrder } from "../products/productLocks.js";
 import { switchTierPricesIn, tierPriceDifferences } from "../products/tierFromExcel.js";
 import { applyLandingCosts, applyExcelRetailTo, retailDifferences, setLandingSetting } from "../products/landingCalc.js";
 import { readCostInputs } from "../products/productCostLog.js";
@@ -198,6 +199,8 @@ export async function applyExcelValues(client, key, { userId = null, ids = null,
     if (key === "product_stock" && ids) throw new Error("the stock follows Excel only as a whole");
     // the pack data before Excel's, for the product's cost history (plan step B3; written by applyLandingCosts below, one insert)
     const packBefore = key === "product_pack" ? await readCostInputs(client, { productIds: ids }) : null;
+    // the products in id order first, as the cost ledger takes them (productLocks.js; review of plan step C2: no deadlock with a posting)
+    await lockProductsInOrder(client, ids);
     const { rows } = await client.query(
       `UPDATE products SET ${PRODUCT_RULES[key].set} WHERE (${PRODUCT_RULES[key].where}) AND ($1::int[] IS NULL OR id = ANY($1)) RETURNING id, erp_product_id`,
       [ids]
@@ -253,6 +256,8 @@ export async function setExcelSwitch(key, on, { userId = null } = {}) {
     await client.query("INSERT INTO app_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
     const { rows } = await client.query("SELECT excel_sync_switches, tier_prices_from_excel, retail_from_excel FROM app_settings WHERE id = 1 FOR UPDATE");
     before = fromRow(rows[0]);
+    // a product switch rewrites many products: in id order first, as the cost ledger takes them (productLocks.js; review of plan step C2)
+    if (keys.some((k) => k.startsWith("product_"))) await lockProductsInOrder(client);
     for (const k of keys) {
       let applied = 0;
       if (k === "product_prices") {

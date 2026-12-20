@@ -6,6 +6,9 @@ import { pool } from "../db/pool.js";
 import { APP_STOCK_SQL } from "../orders/appStock.js";
 import { checkInvoicePriceChanges, checkExcelPriceChanges, openAlertCounts } from "./purchasePriceAlerts.js";
 import { productLiters } from "../../../client/public/js/costModel.js";
+import { lockLedger, postPurchase } from "./costLayers.js";
+import { lockProductsInOrder } from "./productLocks.js";
+import { withTxRetry } from "../db/txRetry.js";
 
 const USD_TOLERANCE = 0.05; // rounding in the workbook's own SUM column
 const lineKey = (l) => (l.product_id ? `p${l.product_id}` : `n${String(l.product_name ?? "").trim().toLowerCase()}`);
@@ -73,159 +76,182 @@ export async function savePurchase(body, userId, id = null, db = pool, { weights
   if (!id) for (const l of lines) l.id = null; // a new purchase has no stored lines to name
   let invoiceId = id;
   let priceLinesBefore = null;
-  const client = await db.connect();
-  try {
-    await client.query("BEGIN");
-    const current = id ? (await client.query("SELECT status, to_char(expected_date, 'YYYY-MM-DD') AS expected_date FROM purchase_invoices WHERE id = $1 FOR UPDATE", [id])).rows[0] : null;
-    if (id && !current) throw new PurchaseError("Purchase not found");
-    const status = askedStatus ?? current?.status ?? "arrived";
-    const rate = rawRate;
-    if (status !== "ordered") {
-      if (!invoiceNo) throw new PurchaseError("The invoice number is required");
-      if (rate === null) throw new PurchaseError("usd_rate must be a positive number");
-    }
-    if (!id && body?.client_ref) {
-      const { rows } = await client.query("SELECT id FROM purchase_invoices WHERE client_ref = $1", [String(body.client_ref)]);
-      if (rows[0]) {
-        await client.query("ROLLBACK");
-        return rows[0].id;
+  // one whole transaction, run once more if it lost a deadlock to another writer of the same products (txRetry.js; review of C2); the
+  // price check below runs once, after the attempt that committed
+  const repeated = await withTxRetry(async () => {
+    invoiceId = id;
+    priceLinesBefore = null;
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      const current = id ? (await client.query("SELECT status, to_char(expected_date, 'YYYY-MM-DD') AS expected_date FROM purchase_invoices WHERE id = $1 FOR UPDATE", [id])).rows[0] : null;
+      if (id && !current) throw new PurchaseError("Purchase not found");
+      const status = askedStatus ?? current?.status ?? "arrived";
+      const rate = rawRate;
+      if (status !== "ordered") {
+        if (!invoiceNo) throw new PurchaseError("The invoice number is required");
+        if (rate === null) throw new PurchaseError("usd_rate must be a positive number");
       }
-    }
-    let supplierId = body?.supplier_id ? Number(body.supplier_id) : null;
-    if (!supplierId) {
-      const name = String(body?.supplier_name ?? "").trim();
-      if (!name) throw new PurchaseError("Choose the supplier");
-      const { rows } = await client.query(
-        "INSERT INTO suppliers (name) VALUES ($1) ON CONFLICT (lower(name)) DO UPDATE SET name = suppliers.name RETURNING id",
-        [name.slice(0, 120)]
-      );
-      supplierId = rows[0].id;
-    }
-    // The same supplier's same invoice number on the same day is almost always a second typing of one invoice (owner, 2026-11-07: ultra
-    // version). Refused with the existing one named; the form offers "Save anyway" for the rare real repeat (allow_duplicate).
-    if (!body?.allow_duplicate && invoiceNo) {
-      // two people saving the same paper invoice at the same moment: one waits for the other, then sees it (the lock ends with the transaction)
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`purchase:${supplierId}:${keyOf(invoiceNo, date)}`]);
-      const { rows: same } = await client.query(
-        `SELECT id FROM purchase_invoices WHERE supplier_id = $1 AND invoice_date = $2::date AND ${SQL_KEY("invoice_no")} = ${SQL_KEY("$3::text")} AND id <> $4 LIMIT 1`,
-        [supplierId, date, invoiceNo, id ?? 0]
-      );
-      if (same[0]) throw new PurchaseError("This supplier's invoice with this number and date is already entered", { code: "duplicate", existingId: same[0].id });
-    }
-    // each line keeps the product's name, brand and size as they were (the catalog can change later)
-    const ids = lines.map((l) => l.product_id).filter(Boolean);
-    const { rows: products } = ids.length ? await client.query("SELECT id, name, brand, unit, size_l FROM products WHERE id = ANY($1)", [ids]) : { rows: [] };
-    const byId = new Map(products.map((p) => [p.id, p]));
-    for (const l of lines) {
-      const p = l.product_id ? byId.get(l.product_id) : null;
-      if (l.product_id && !p) throw new PurchaseError("A line names a product that does not exist");
-      l.product_name = p?.name ?? (l.product_name ? String(l.product_name).trim().slice(0, 200) : null);
-      if (!l.product_name) throw new PurchaseError("Every line needs a product");
-      // a line without a catalogue product (an Excel line the app does not know, a product deleted later) keeps its own brand and litres
-      const ownSize = Number(l.size_l);
-      l.brand = p ? p.brand ?? null : l.brand ? String(l.brand).trim().slice(0, 80) : null;
-      l.size_l = p ? productLiters(p) || null : Number.isFinite(ownSize) && ownSize > 0 && ownSize <= 1000 ? ownSize : null;
-    }
-    const before = id ? await invoiceFacts(client, id) : null;
-    // the prices the invoice had: the price check after the save looks only at a line whose price is new (purchasePriceAlerts.js)
-    if (id) priceLinesBefore = (await client.query("SELECT product_id, cost_usd::float8 AS cost_usd FROM purchase_lines WHERE invoice_id = $1 AND product_id IS NOT NULL", [id])).rows;
-    // the office marks it Arrived from the form: who and when, as the receiving screen would
-    const becomesArrived = status === "arrived" && (!current || current.status !== "arrived");
-    // The lines are written again on an edit; what only the stored lines hold (the pieces counted on arrival, a typed weight) moves to the
-    // new line that IS that stored line: by its id when the form sends one (1.682.0), else by position among the lines of the same product.
-    // The position queue holds EVERY stored line of the product, with or without a value (Codex review of #798: a queue of only the lines
-    // that had a value moved the second line's weight and count onto the first line of the same product on any edit).
-    const oldById = new Map();
-    const oldQueue = new Map();
-    if (id) {
-      const { rows: old } = await client.query(
-        "SELECT id, product_id, product_name, qty::float8 AS qty, cost_usd::float8 AS cost_usd, received_qty, weight_kg::float8 AS kg FROM purchase_lines WHERE invoice_id = $1 ORDER BY id",
-        [id]
-      );
-      for (const o of old) {
-        oldById.set(o.id, o);
-        const k = lineKey(o);
-        if (!oldQueue.has(k)) oldQueue.set(k, []);
-        oldQueue.get(k).push(o);
+      if (!id && body?.client_ref) {
+        const { rows } = await client.query("SELECT id FROM purchase_invoices WHERE client_ref = $1", [String(body.client_ref)]);
+        if (rows[0]) {
+          await client.query("ROLLBACK");
+          return rows[0].id;
+        }
       }
-      // A line id that is not a line of this purchase as it is NOW (someone saved it meanwhile, which writes the lines again; an edit draft
-      // kept from before), names another product, or comes twice: the form's picture of the purchase is out of date. Nothing is saved
-      // (independent review of 1.682.0: a stale id moved line A's weight and count onto line B). The form says so and keeps the typing.
-      const seen = new Set();
+      let supplierId = body?.supplier_id ? Number(body.supplier_id) : null;
+      if (!supplierId) {
+        const name = String(body?.supplier_name ?? "").trim();
+        if (!name) throw new PurchaseError("Choose the supplier");
+        const { rows } = await client.query(
+          "INSERT INTO suppliers (name) VALUES ($1) ON CONFLICT (lower(name)) DO UPDATE SET name = suppliers.name RETURNING id",
+          [name.slice(0, 120)]
+        );
+        supplierId = rows[0].id;
+      }
+      // The same supplier's same invoice number on the same day is almost always a second typing of one invoice (owner, 2026-11-07: ultra
+      // version). Refused with the existing one named; the form offers "Save anyway" for the rare real repeat (allow_duplicate).
+      if (!body?.allow_duplicate && invoiceNo) {
+        // two people saving the same paper invoice at the same moment: one waits for the other, then sees it (the lock ends with the transaction)
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`purchase:${supplierId}:${keyOf(invoiceNo, date)}`]);
+        const { rows: same } = await client.query(
+          `SELECT id FROM purchase_invoices WHERE supplier_id = $1 AND invoice_date = $2::date AND ${SQL_KEY("invoice_no")} = ${SQL_KEY("$3::text")} AND id <> $4 LIMIT 1`,
+          [supplierId, date, invoiceNo, id ?? 0]
+        );
+        if (same[0]) throw new PurchaseError("This supplier's invoice with this number and date is already entered", { code: "duplicate", existingId: same[0].id });
+      }
+      // each line keeps the product's name, brand and size as they were (the catalog can change later)
+      const ids = lines.map((l) => l.product_id).filter(Boolean);
+      const { rows: products } = ids.length ? await client.query("SELECT id, name, brand, unit, size_l FROM products WHERE id = ANY($1)", [ids]) : { rows: [] };
+      const byId = new Map(products.map((p) => [p.id, p]));
       for (const l of lines) {
-        if (l.id === null) continue;
-        const o = oldById.get(l.id);
-        if (!o || seen.has(l.id) || lineKey(o) !== lineKey(l)) throw new PurchaseError("This purchase was changed meanwhile; reopen it", { code: "purchase_changed" });
-        seen.add(l.id);
+        const p = l.product_id ? byId.get(l.product_id) : null;
+        if (l.product_id && !p) throw new PurchaseError("A line names a product that does not exist");
+        l.product_name = p?.name ?? (l.product_name ? String(l.product_name).trim().slice(0, 200) : null);
+        if (!l.product_name) throw new PurchaseError("Every line needs a product");
+        // a line without a catalogue product (an Excel line the app does not know, a product deleted later) keeps its own brand and litres
+        const ownSize = Number(l.size_l);
+        l.brand = p ? p.brand ?? null : l.brand ? String(l.brand).trim().slice(0, 80) : null;
+        l.size_l = p ? productLiters(p) || null : Number.isFinite(ownSize) && ownSize > 0 && ownSize <= 1000 ? ownSize : null;
       }
-      const { rowCount } = await client.query(
-        `UPDATE purchase_invoices SET invoice_no = $2, invoice_date = $3, supplier_id = $4, usd_rate = $5, note = $6, updated_by = $7, updated_at = now(),
-                status = $8, expected_date = $9,
-                arrived_at = CASE WHEN $10 THEN now() ELSE arrived_at END, arrived_by = CASE WHEN $10 THEN $7::int ELSE arrived_by END
-          WHERE id = $1`,
-        // a received purchase keeps the date it was expected on (review 2026-11-26: the supplier scorecard's "on time" and "average delivery"
-        // read it; it used to be wiped whenever the form saved an arrived purchase -- the number or rate typed later, a price fixed)
-        [id, invoiceNo || null, date, supplierId, rate, body?.note ? String(body.note).slice(0, 1000) : null, userId, status, status === "arrived" ? current.expected_date : keepExpected ? current.expected_date : expected, becomesArrived]
-      );
-      if (!rowCount) throw new PurchaseError("Purchase not found");
-      await client.query("DELETE FROM purchase_lines WHERE invoice_id = $1", [id]);
-    } else {
-      const { rows } = await client.query(
-        `INSERT INTO purchase_invoices (invoice_no, invoice_date, supplier_id, usd_rate, note, client_ref, created_by, updated_by, status, expected_date, arrived_at, arrived_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, CASE WHEN $8 = 'arrived' THEN now() END, CASE WHEN $8 = 'arrived' THEN $7::int END) RETURNING id`,
-        [invoiceNo || null, date, supplierId, rate, body?.note ? String(body.note).slice(0, 1000) : null, body?.client_ref ? String(body.client_ref) : null, userId, status, expected]
-      );
-      invoiceId = rows[0].id;
-    }
-    // A client that names its lines (any line carries an id; every id was checked above) gives a line without one nothing: it is a new line.
-    // An older client names none: each line takes a stored line of its product that has the same quantity and price (the line it most
-    // likely is: deleting the first of two lines of a product must not hand the second one the first one's empty values; review of
-    // 1.682.0), else the next stored line of its product in order.
-    const byIdAware = lines.some((l) => l.id !== null);
-    const claimed = new Set();
-    const take = (o) => {
-      claimed.add(o.id);
-      return o;
-    };
-    const stored = lines.map((l) => (l.id !== null ? take(oldById.get(l.id)) : null));
-    if (!byIdAware) {
-      const same = (a, b) => Math.abs(Number(a) - Number(b)) < 1e-9;
+      const before = id ? await invoiceFacts(client, id) : null;
+      // the prices the invoice had: the price check after the save looks only at a line whose price is new (purchasePriceAlerts.js)
+      if (id) priceLinesBefore = (await client.query("SELECT product_id, cost_usd::float8 AS cost_usd FROM purchase_lines WHERE invoice_id = $1 AND product_id IS NOT NULL", [id])).rows;
+      // the office marks it Arrived from the form: who and when, as the receiving screen would
+      const becomesArrived = status === "arrived" && (!current || current.status !== "arrived");
+      // The products of the purchase before and after, locked in id order BEFORE its lines are written (the lines' foreign key takes
+      // FOR KEY SHARE on them, which must never come before this lock: second review of C2, take-Excel / a posting deadlocked with an
+      // edit that removed a product). An arrived purchase posts to the cost ledger below: its locks, in the ledger's order.
+      const touched = new Set(ids);
+      if (id) for (const r of (await client.query("SELECT DISTINCT product_id FROM purchase_lines WHERE invoice_id = $1 AND product_id IS NOT NULL", [id])).rows) touched.add(r.product_id);
+      const touchedIds = [...touched].sort((a, b) => a - b);
+      if (status === "arrived" || current?.status === "arrived") await lockLedger(client, touchedIds);
+      else await lockProductsInOrder(client, touchedIds);
+      // The lines are written again on an edit; what only the stored lines hold (the pieces counted on arrival, a typed weight) moves to the
+      // new line that IS that stored line: by its id when the form sends one (1.682.0), else by position among the lines of the same product.
+      // The position queue holds EVERY stored line of the product, with or without a value (Codex review of #798: a queue of only the lines
+      // that had a value moved the second line's weight and count onto the first line of the same product on any edit).
+      const oldById = new Map();
+      const oldQueue = new Map();
+      if (id) {
+        const { rows: old } = await client.query(
+          "SELECT id, product_id, product_name, qty::float8 AS qty, cost_usd::float8 AS cost_usd, received_qty, weight_kg::float8 AS kg FROM purchase_lines WHERE invoice_id = $1 ORDER BY id",
+          [id]
+        );
+        for (const o of old) {
+          oldById.set(o.id, o);
+          const k = lineKey(o);
+          if (!oldQueue.has(k)) oldQueue.set(k, []);
+          oldQueue.get(k).push(o);
+        }
+        // A line id that is not a line of this purchase as it is NOW (someone saved it meanwhile, which writes the lines again; an edit draft
+        // kept from before), names another product, or comes twice: the form's picture of the purchase is out of date. Nothing is saved
+        // (independent review of 1.682.0: a stale id moved line A's weight and count onto line B). The form says so and keeps the typing.
+        const seen = new Set();
+        for (const l of lines) {
+          if (l.id === null) continue;
+          const o = oldById.get(l.id);
+          if (!o || seen.has(l.id) || lineKey(o) !== lineKey(l)) throw new PurchaseError("This purchase was changed meanwhile; reopen it", { code: "purchase_changed" });
+          seen.add(l.id);
+        }
+        const { rowCount } = await client.query(
+          `UPDATE purchase_invoices SET invoice_no = $2, invoice_date = $3, supplier_id = $4, usd_rate = $5, note = $6, updated_by = $7, updated_at = now(),
+                  status = $8, expected_date = $9,
+                  arrived_at = CASE WHEN $10 THEN now() ELSE arrived_at END, arrived_by = CASE WHEN $10 THEN $7::int ELSE arrived_by END,
+                  first_arrived_at = CASE WHEN $10 THEN COALESCE(first_arrived_at, now()) ELSE first_arrived_at END
+            WHERE id = $1`,
+          // a received purchase keeps the date it was expected on (review 2026-11-26: the supplier scorecard's "on time" and "average delivery"
+          // read it; it used to be wiped whenever the form saved an arrived purchase -- the number or rate typed later, a price fixed)
+          [id, invoiceNo || null, date, supplierId, rate, body?.note ? String(body.note).slice(0, 1000) : null, userId, status, status === "arrived" ? current.expected_date : keepExpected ? current.expected_date : expected, becomesArrived]
+        );
+        if (!rowCount) throw new PurchaseError("Purchase not found");
+        await client.query("DELETE FROM purchase_lines WHERE invoice_id = $1", [id]);
+      } else {
+        const { rows } = await client.query(
+          `INSERT INTO purchase_invoices (invoice_no, invoice_date, supplier_id, usd_rate, note, client_ref, created_by, updated_by, status, expected_date, arrived_at, arrived_by, first_arrived_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, CASE WHEN $8 = 'arrived' THEN now() END, CASE WHEN $8 = 'arrived' THEN $7::int END,
+                   CASE WHEN $8 = 'arrived' THEN now() END) RETURNING id`,
+          [invoiceNo || null, date, supplierId, rate, body?.note ? String(body.note).slice(0, 1000) : null, body?.client_ref ? String(body.client_ref) : null, userId, status, expected]
+        );
+        invoiceId = rows[0].id;
+      }
+      // A client that names its lines (any line carries an id; every id was checked above) gives a line without one nothing: it is a new line.
+      // An older client names none: each line takes a stored line of its product that has the same quantity and price (the line it most
+      // likely is: deleting the first of two lines of a product must not hand the second one the first one's empty values; review of
+      // 1.682.0), else the next stored line of its product in order.
+      const byIdAware = lines.some((l) => l.id !== null);
+      const claimed = new Set();
+      const take = (o) => {
+        claimed.add(o.id);
+        return o;
+      };
+      const stored = lines.map((l) => (l.id !== null ? take(oldById.get(l.id)) : null));
+      if (!byIdAware) {
+        const same = (a, b) => Math.abs(Number(a) - Number(b)) < 1e-9;
+        for (const [i, l] of lines.entries()) {
+          const o = (oldQueue.get(lineKey(l)) ?? []).find((x) => !claimed.has(x.id) && same(x.qty, l.qty) && same(x.cost_usd, l.cost_usd));
+          if (o) stored[i] = take(o);
+        }
+        for (const [i, l] of lines.entries()) {
+          if (stored[i]) continue;
+          const o = (oldQueue.get(lineKey(l)) ?? []).find((x) => !claimed.has(x.id));
+          if (o) stored[i] = take(o);
+        }
+      }
+      const weightChanges = [];
       for (const [i, l] of lines.entries()) {
-        const o = (oldQueue.get(lineKey(l)) ?? []).find((x) => !claimed.has(x.id) && same(x.qty, l.qty) && same(x.cost_usd, l.cost_usd));
-        if (o) stored[i] = take(o);
+        const o = stored[i];
+        const got = o?.received_qty ?? null;
+        const kept = o && o.kg !== null ? { kg: o.kg, qty: o.qty } : null;
+        // a kept weight is the line's TOTAL kg: a changed quantity scales it (review 2026-12-20: 100 pcs at 380 kg edited to 50 pcs is 190 kg)
+        const scaled = kept ? Math.max(0.001, Math.round(((kept.kg * l.qty) / kept.qty) * 1000) / 1000) : null;
+        const kg = l.weight_kg === undefined ? scaled : l.weight_kg;
+        if ((kept?.kg ?? null) !== kg) weightChanges.push({ product: [l.brand, l.product_name].filter(Boolean).join(" "), before: kept?.kg ?? null, after: kg });
+        await client.query(
+          "INSERT INTO purchase_lines (invoice_id, product_id, product_name, brand, size_l, qty, cost_usd, received_qty, weight_kg) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+          [invoiceId, l.product_id, l.product_name, l.brand, l.size_l, l.qty, l.cost_usd, got, kg]
+        );
       }
-      for (const [i, l] of lines.entries()) {
-        if (stored[i]) continue;
-        const o = (oldQueue.get(lineKey(l)) ?? []).find((x) => !claimed.has(x.id));
-        if (o) stored[i] = take(o);
+      const after = await invoiceFacts(client, invoiceId);
+      // the line weights that changed (typed, cleared, or scaled to a new quantity) are part of the history (plan step C1)
+      const details = id ? changesOf(before, after) : { after: totalsOf(after) };
+      if (weightChanges.length) details.weights = weightChanges.slice(0, 100);
+      await logPurchase(client, { invoiceId, action: id ? "update" : "create", userId, facts: after, details });
+      // the cost ledger (plan step C2): an arrived purchase posts or re-posts its layers; one moved back from arrived takes them out
+      if (status === "arrived" || current?.status === "arrived") {
+        const reason = becomesArrived ? "purchase_arrived" : status !== "arrived" ? "purchase_back" : "purchase_edited";
+        await postPurchase(client, invoiceId, { userId, reason });
       }
+      await client.query("COMMIT");
+      return null;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
     }
-    const weightChanges = [];
-    for (const [i, l] of lines.entries()) {
-      const o = stored[i];
-      const got = o?.received_qty ?? null;
-      const kept = o && o.kg !== null ? { kg: o.kg, qty: o.qty } : null;
-      // a kept weight is the line's TOTAL kg: a changed quantity scales it (review 2026-12-20: 100 pcs at 380 kg edited to 50 pcs is 190 kg)
-      const scaled = kept ? Math.max(0.001, Math.round(((kept.kg * l.qty) / kept.qty) * 1000) / 1000) : null;
-      const kg = l.weight_kg === undefined ? scaled : l.weight_kg;
-      if ((kept?.kg ?? null) !== kg) weightChanges.push({ product: [l.brand, l.product_name].filter(Boolean).join(" "), before: kept?.kg ?? null, after: kg });
-      await client.query(
-        "INSERT INTO purchase_lines (invoice_id, product_id, product_name, brand, size_l, qty, cost_usd, received_qty, weight_kg) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-        [invoiceId, l.product_id, l.product_name, l.brand, l.size_l, l.qty, l.cost_usd, got, kg]
-      );
-    }
-    const after = await invoiceFacts(client, invoiceId);
-    // the line weights that changed (typed, cleared, or scaled to a new quantity) are part of the history (plan step C1)
-    const details = id ? changesOf(before, after) : { after: totalsOf(after) };
-    if (weightChanges.length) details.weights = weightChanges.slice(0, 100);
-    await logPurchase(client, { invoiceId, action: id ? "update" : "create", userId, facts: after, details });
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw err;
-  } finally {
-    client.release();
-  }
+  });
+  if (repeated) return repeated; // a repeated client_ref: the invoice it already made
   // the supplier's price against the last one paid, per line (purchasePriceAlerts.js; owner 2026-12-10): after the save, never failing it
   await checkInvoicePriceChanges(invoiceId, db, priceLinesBefore);
   return invoiceId;
@@ -302,54 +328,59 @@ export async function incomingPurchases(db = pool) {
 // The count of a purchase that came: each line's pieces received, then Arrived. A count that differs from the invoice is written in the
 // history and gives every accountant a task (owner decision: "Show + task"). Returns { differences }.
 export async function receivePurchase(id, body, user, db = pool) {
-  const client = await db.connect();
-  try {
-    await client.query("BEGIN");
-    const { rows: [inv] } = await client.query("SELECT id, status FROM purchase_invoices WHERE id = $1 FOR UPDATE", [id]);
-    if (!inv) throw new PurchaseError("Purchase not found");
-    const { rows: lines } = await client.query("SELECT id, product_name, brand, qty::float8 AS qty, received_qty FROM purchase_lines WHERE invoice_id = $1 ORDER BY id", [id]);
-    if (inv.status === "arrived") throw new PurchaseError("This purchase is already received", { code: "received" });
-    const sent = Array.isArray(body?.lines) ? body.lines : [];
-    const given = new Map(sent.map((l) => [Number(l?.id), l?.received_qty]));
-    // the count is of the lines the person saw: when the office edited the purchase meanwhile (its lines are written again), the count would
-    // land on nothing and every line would read "all came" (review 2026-11-20) -- refuse, the screen loads it again
-    if (sent.length && (given.size !== lines.length || lines.some((l) => !given.has(l.id)))) {
-      throw new PurchaseError("This purchase was changed meanwhile. Open it again and count once more.", { code: "changed" });
-    }
-    const differences = [];
-    for (const l of lines) {
-      const raw = given.get(l.id);
-      const got = raw === undefined || raw === null || raw === "" ? l.qty : Number(raw); // a line not counted = all came
-      if (!Number.isFinite(got) || got < 0 || got > 1e9) throw new PurchaseError("Every line needs the pieces received (0 or more)");
-      await client.query("UPDATE purchase_lines SET received_qty = $2 WHERE id = $1", [l.id, got]);
-      if (Math.abs(got - l.qty) > 0.0005) differences.push({ product: [l.brand, l.product_name].filter(Boolean).join(" "), invoiced: l.qty, received: got });
-    }
-    const note = body?.note ? String(body.note).trim().slice(0, 1000) : null;
-    await client.query("UPDATE purchase_invoices SET status = 'arrived', arrived_at = now(), arrived_by = $2, arrival_note = $3, updated_at = now() WHERE id = $1", [id, user.id, note]);
-    const facts = await invoiceFacts(client, id);
-    await logPurchase(client, { invoiceId: id, action: "receive", userId: user.id, facts, details: { differences, note } });
-    if (differences.length) {
-      const { rows: accountants } = await client.query("SELECT id FROM users WHERE role = 'accountant' AND status = 'active' ORDER BY id");
-      const title = `Գնման տարբերություն՝ ${facts?.supplier ?? ""}${facts?.invoice_no ? ` № ${facts.invoice_no}` : ""}`.slice(0, 120);
-      for (const a of accountants) {
-        const { rows: [t] } = await client.query(
-          "INSERT INTO tasks (title, creator_id, assignee_id, due_date, auto_kind) VALUES ($1, $2, $2, (now() AT TIME ZONE 'Asia/Yerevan')::date, 'purchase_difference') RETURNING id",
-          [title, a.id]
-        );
-        for (const [k, d] of differences.entries()) {
-          await client.query("INSERT INTO task_items (task_id, text, sort_order) VALUES ($1, $2, $3)", [t.id, `${d.product}: հաշվում ${d.invoiced}, ստացվել է ${d.received}`.slice(0, 300), k]);
-        }
-        if (note) await client.query("INSERT INTO task_items (task_id, text, sort_order) VALUES ($1, $2, $3)", [t.id, `Նշում՝ ${note}`.slice(0, 300), differences.length]);
+  // one whole transaction (the tasks, the history and the ledger included), once more if it lost a deadlock (txRetry.js; review of C2)
+  return withTxRetry(async () => {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows: [inv] } = await client.query("SELECT id, status FROM purchase_invoices WHERE id = $1 FOR UPDATE", [id]);
+      if (!inv) throw new PurchaseError("Purchase not found");
+      const { rows: lines } = await client.query("SELECT id, product_name, brand, qty::float8 AS qty, received_qty FROM purchase_lines WHERE invoice_id = $1 ORDER BY id", [id]);
+      if (inv.status === "arrived") throw new PurchaseError("This purchase is already received", { code: "received" });
+      const sent = Array.isArray(body?.lines) ? body.lines : [];
+      const given = new Map(sent.map((l) => [Number(l?.id), l?.received_qty]));
+      // the count is of the lines the person saw: when the office edited the purchase meanwhile (its lines are written again), the count would
+      // land on nothing and every line would read "all came" (review 2026-11-20) -- refuse, the screen loads it again
+      if (sent.length && (given.size !== lines.length || lines.some((l) => !given.has(l.id)))) {
+        throw new PurchaseError("This purchase was changed meanwhile. Open it again and count once more.", { code: "changed" });
       }
+      const differences = [];
+      for (const l of lines) {
+        const raw = given.get(l.id);
+        const got = raw === undefined || raw === null || raw === "" ? l.qty : Number(raw); // a line not counted = all came
+        if (!Number.isFinite(got) || got < 0 || got > 1e9) throw new PurchaseError("Every line needs the pieces received (0 or more)");
+        await client.query("UPDATE purchase_lines SET received_qty = $2 WHERE id = $1", [l.id, got]);
+        if (Math.abs(got - l.qty) > 0.0005) differences.push({ product: [l.brand, l.product_name].filter(Boolean).join(" "), invoiced: l.qty, received: got });
+      }
+      const note = body?.note ? String(body.note).trim().slice(0, 1000) : null;
+      await client.query("UPDATE purchase_invoices SET status = 'arrived', arrived_at = now(), first_arrived_at = COALESCE(first_arrived_at, now()), arrived_by = $2, arrival_note = $3, updated_at = now() WHERE id = $1", [id, user.id, note]);
+      const facts = await invoiceFacts(client, id);
+      await logPurchase(client, { invoiceId: id, action: "receive", userId: user.id, facts, details: { differences, note } });
+      // the cost ledger (plan step C2): the pieces counted are the layers' quantities
+      await postPurchase(client, id, { userId: user.id, reason: "purchase_arrived" });
+      if (differences.length) {
+        const { rows: accountants } = await client.query("SELECT id FROM users WHERE role = 'accountant' AND status = 'active' ORDER BY id");
+        const title = `Գնման տարբերություն՝ ${facts?.supplier ?? ""}${facts?.invoice_no ? ` № ${facts.invoice_no}` : ""}`.slice(0, 120);
+        for (const a of accountants) {
+          const { rows: [t] } = await client.query(
+            "INSERT INTO tasks (title, creator_id, assignee_id, due_date, auto_kind) VALUES ($1, $2, $2, (now() AT TIME ZONE 'Asia/Yerevan')::date, 'purchase_difference') RETURNING id",
+            [title, a.id]
+          );
+          for (const [k, d] of differences.entries()) {
+            await client.query("INSERT INTO task_items (task_id, text, sort_order) VALUES ($1, $2, $3)", [t.id, `${d.product}: հաշվում ${d.invoiced}, ստացվել է ${d.received}`.slice(0, 300), k]);
+          }
+          if (note) await client.query("INSERT INTO task_items (task_id, text, sort_order) VALUES ($1, $2, $3)", [t.id, `Նշում՝ ${note}`.slice(0, 300), differences.length]);
+        }
+      }
+      await client.query("COMMIT");
+      return { differences };
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
     }
-    await client.query("COMMIT");
-    return { differences };
-  } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw err;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 // Pieces already Ordered / On the way per product: Warehouse > To order subtracts them (owner decision P5). Purchases RECEIVED but not in the

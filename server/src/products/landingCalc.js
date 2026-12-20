@@ -4,6 +4,7 @@
 // The workbook's own Landing Cost AMD (rate 377.5, Excel formulas) stays in landing_workbook_amd: the fallback for a product
 // without pack data and for an outlier, and the reference the Data quality check compares with.
 import { pool } from "../db/pool.js";
+import { lockProductsInOrder } from "./productLocks.js";
 import { COST_MODEL_FIELDS, COST_RATES_DEFAULT, LANDING_RATE_KEYS, landingCost } from "../../../client/public/js/costModel.js";
 import { getCostModel, setCostModel } from "./costModelStore.js";
 import { costInputChanges, writeCostLog } from "./productCostLog.js";
@@ -148,6 +149,9 @@ export function decideLanding(row, settings) {
   return { amount: workbook, source: workbook ? "workbook" : null };
 }
 
+/** The landing source of a product whose landing cost is the moving average of its purchases (plan step C2, costLayers.js). */
+export const PURCHASES_SOURCE = "purchases";
+
 // Decides landing_cost_amd + landing_source for products (all, the given ERP ids, or the given product ids) and writes them.
 // A product with no workbook figure (added in the app) gets an estimate from its purchase price when a pack figure is missing
 // (landing_source 'estimated'). `db` is a pool or a transaction client. Returns { calculated, workbook, log }.
@@ -176,6 +180,12 @@ export async function applyLandingCosts(
   const created = new Set(newErpIds ?? []);
   const createdRows = new Map();
   for (const row of rows) {
+    // a product whose landing cost the purchases set (plan step C2: the moving average, costLayers.js) is left alone: Excel's figure still
+    // lands in landing_workbook_amd (the Excel sync), its cost inputs are still logged below, the cost ledger is its only landing writer
+    if (row.landing_source === PURCHASES_SOURCE) {
+      for (const c of costInputChanges(inputsBefore?.get(row.id), row)) log.push({ product_id: row.id, field: c.field, old_value: c.old, new_value: c.new });
+      continue;
+    }
     const decided = decideLanding(row, settings);
     ids.push(row.id);
     amounts.push(decided.amount);
@@ -185,12 +195,16 @@ export async function applyLandingCosts(
   }
   let changed = [];
   if (ids.length) {
+    // in id order first, as the cost ledger takes them (productLocks.js; review of plan step C2): no deadlock with a posting
+    await lockProductsInOrder(db, ids);
     // s = the rows as they were: what is logged is what this UPDATE changed, nothing a concurrent one already did
     ({ rows: changed } = await db.query(
       `UPDATE products p SET landing_cost_amd = t.amount, landing_source = t.source
          FROM unnest($1::int[], $2::numeric[], $3::text[]) AS t(id, amount, source),
               (SELECT id, landing_cost_amd AS old FROM products) s
         WHERE p.id = t.id AND s.id = p.id AND (p.landing_cost_amd IS DISTINCT FROM t.amount OR p.landing_source IS DISTINCT FROM t.source)
+          -- re-checked on the row as it is when its lock is free: one the cost ledger took over meanwhile stays the ledger's
+          AND p.landing_source IS DISTINCT FROM '${PURCHASES_SOURCE}'
         RETURNING p.id, s.old::float8 AS old_value, p.landing_cost_amd::float8 AS new_value, p.landing_source`,
       [ids, amounts, sources]
     ));

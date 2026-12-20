@@ -3770,6 +3770,12 @@ div.pla-item { padding: 12px; }
 .exs-diff-link { position: relative; text-decoration: underline; cursor: pointer; }
 .exs-diff-link::after { content: ""; position: absolute; inset: -12px -8px; }
 .exs-toggle::after { content: ""; position: absolute; inset: -9px -6px; }
+/* Settings > Finance > Landed cost from purchases (plan step C2): the amount column; each amount stays whole, a narrow phone breaks after the arrow */
+.lfp-amount { flex: 0 1 auto; max-width: 48%; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lfp-num { white-space: nowrap; }
+/* the intro is two short lines; "How it's counted" is the "?" beside the switch's name */
+.lfp-name { display: flex; align-items: center; gap: 8px; }
+.lfp-name .settings-hint-icon { flex: 0 0 auto; }
 /* The differences sheet of one switch (views/settings/excelDifferences.js): one card per record, per field "app → Excel", and
    "Take Excel's value". Long Armenian names and values wrap; nothing scrolls sideways at 320 px. */
 .exd-sheet { overflow-wrap: anywhere; }

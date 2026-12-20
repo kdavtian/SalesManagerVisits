@@ -69,3 +69,5 @@ test/integration/orderReturns.test.js
 test/integration/overheadLedger.test.js
 # B6 price proposals: runs Excel syncs (the side columns of every product) and reads / turns the company-wide price switches
 test/integration/priceProposals.test.js
+# plan step C2: turns the company switch "Landed cost from purchases" on and off (every product with layers moves) and runs an Excel sync
+test/integration/costLayers.test.js

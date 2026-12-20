@@ -15,7 +15,7 @@ import { decideLanding, estimatePack, exactPack, getLandingSettings, landingRate
 import { COST_INPUT_FIELDS, listProductCostLog } from "./productCostLog.js";
 import { excelLockedFields, getExcelSwitches } from "../erp/excelSwitches.js";
 
-/** Where a product's landing cost comes from, as the card says it ('purchases' arrives with plan step C2; nothing returns it yet). */
+/** Where a product's landing cost comes from, as the card says it ('purchases': the moving average of its purchases, plan step C2). */
 export const COST_SOURCES = Object.freeze(["purchases", "excel", "calculated", "estimated", "none"]);
 const SOURCE_OF = Object.freeze({ workbook: "excel", calculated: "calculated", estimated: "estimated", purchases: "purchases" });
 /** The landing parts, in the order the card lists them (costModel.js landingCost's names). */
@@ -126,6 +126,9 @@ function netCostPart(priced, model) {
  *           usd_rate, calc_enabled, net }.
  */
 export function costBreakdownOf(row, settings, model, { preview = false } = {}) {
+  // the landing cost is the moving average of the product's purchases (plan step C2, costLayers.js): the pack figures no longer decide it,
+  // so an edit of them changes nothing here, and it is never "stale" against the formula; Excel's own figure is shown beside it (C-3)
+  if (row.landing_source === "purchases") return purchasesBreakdownOf(row, settings, model);
   const decided = decideLanding(row, settings);
   const decidedAmd = decided.amount == null ? null : round2(Number(decided.amount));
   const storedAmd = positive(row.landing_cost_amd) ? round2(Number(row.landing_cost_amd)) : null;
@@ -183,6 +186,34 @@ export function costBreakdownOf(row, settings, model, { preview = false } = {}) 
     usd_rate: rate,
     calc_enabled: settings.enabled,
     net: netCostPart(priced, model),
+  };
+}
+
+// The card of a product whose landing cost comes from its purchases (C2: the figure, the source, Excel's figure beside it, the net cost;
+// C3 adds "how this cost was built" from the layers).
+function purchasesBreakdownOf(row, settings, model) {
+  const storedAmd = positive(row.landing_cost_amd) ? round2(Number(row.landing_cost_amd)) : null;
+  return {
+    source: storedAmd ? "purchases" : "none",
+    landing_amd: storedAmd,
+    landing_whole_amd: storedAmd ? Math.round(Number(row.landing_cost_amd)) : null,
+    stored_landing_amd: storedAmd,
+    workbook_amd: positive(row.landing_workbook_amd) ? round2(Number(row.landing_workbook_amd)) : null,
+    breakdown: null,
+    comparison: null,
+    stale: false,
+    recalculated_amd: null,
+    estimated_reasons: [],
+    notes: ["from_purchases"],
+    inputs: {
+      ...Object.fromEntries(COST_INPUT_FIELDS.map((f) => [f, positive(row[f])])),
+      brand: row.brand ?? null,
+      brand_key: brandKey(row.brand),
+      excel_product: row.erp_product_id != null,
+    },
+    usd_rate: settings.rate,
+    calc_enabled: settings.enabled,
+    net: netCostPart(row, model),
   };
 }
 

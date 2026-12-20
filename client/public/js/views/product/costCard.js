@@ -1,5 +1,6 @@
 // The product page's "Cost" card (owner, 2026-12-18; docs/data-simplification-plan.md step B3; server products/productCost.js): the landing
-// cost of one piece as a big number with where it comes from (Excel / Calculated / Estimated; Purchases from plan step C2), a tap shows how
+// cost of one piece as a big number with where it comes from (Excel / Calculated / Estimated / Purchases: the moving average of the
+// product's purchases, plan step C2, with Excel's own figure beside it), a tap shows how
 // it is built (purchase price, freight, duties, excise, import VAT, clearance, other) and the net cost at the default wholesale price with
 // its parts; the people who may edit the product change the purchase figures here with a live preview, saved through the product's own
 // edit (PATCH /products/:id: one writer, the "from Excel" lock, the landing recalculation); the history says who changed what, when.
@@ -135,6 +136,8 @@ export function productCostSection(product) {
       positive(fig.pack_cost_usd) ? `${t("pa_pack_cost_usd")}: $${Number(fig.pack_cost_usd).toFixed(2)}` : "",
     ].filter(Boolean);
     const source = d ? d.source : landing ? (SOURCE_OF_STORED[product.landing_source] ?? "none") : "none";
+    // a landing cost from purchases (plan step C2) shows Excel's own figure beside it (owner decision C-3: for comparison)
+    const excelAmd = source === "purchases" ? (d ? d.workbook_amd : Number(product.landing_workbook_amd) > 0 ? Number(product.landing_workbook_amd) : null) : null;
     const offline = typeof navigator !== "undefined" && navigator.onLine === false;
     // nothing to edit while the Excel sync is in charge of every figure (each row shows "from Excel")
     const canEdit = Boolean(d?.can_edit) && INPUTS.some((i) => !(d.excel_locked ?? []).includes(i.field));
@@ -142,7 +145,7 @@ export function productCostSection(product) {
     return `<section class="card pd-card pcost-card" aria-labelledby="pcost-title">
       <div class="pcost-head"><h3 class="pd-card-title" id="pcost-title">${escapeHtml(t("pc_title"))}</h3>${sourceChipHtml(source)}</div>
       <button type="button" class="pcost-main" id="pcost-toggle" aria-expanded="${open}" aria-controls="${detailId}" ${d ? "" : "disabled"}>
-        <span class="pcost-main-text"><span class="muted pcost-label">${escapeHtml(t("pc_landing_per_piece"))}</span><span class="pcost-amount">${whole(landing)}</span></span>
+        <span class="pcost-main-text"><span class="muted pcost-label">${escapeHtml(t("pc_landing_per_piece"))}</span><span class="pcost-amount">${whole(landing)}</span>${excelAmd ? `<span class="pcost-excel" data-pcost-excel>${escapeHtml(t("pc_excel_beside").replace("{amd}", amd(excelAmd)))}</span>` : ""}</span>
         <span class="pcost-main-more">${escapeHtml(t(open ? "pc_hide_breakdown" : "pc_show_breakdown"))}<span class="pcost-chev ${open ? "pcost-chev-open" : ""}" aria-hidden="true">${icons.chevronDown}</span></span>
       </button>
       ${d ? staleHtml(d) + reasonsHtml(d) : failed ? `<p class="muted pcost-small">${escapeHtml(t("pc_unavailable"))}</p>` : ""}

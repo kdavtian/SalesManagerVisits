@@ -6,6 +6,7 @@
 // a real-world supplier sheet works as long as its headers are close
 // enough to one of the aliases below.
 import ExcelJS from "exceljs";
+import { lockProductsInOrder } from "./productLocks.js";
 import { pool } from "../db/pool.js";
 import { normalizeErpText, normalizeErpUnitKey } from "../erp/erpTransform.js";
 import { excelLockedChanges, excelLockedFields, getExcelSwitches } from "../erp/excelSwitches.js";
@@ -297,6 +298,8 @@ export async function applyImportRows(classified, userId) {
       }
     }
 
+    // the products whose prices change, in id order first (productLocks.js; 2nd review of C2: row by row they would be taken in file order)
+    await lockProductsInOrder(client, [...new Set(classified.changedPrices.map((c) => c.productId))].sort((a, b) => a - b));
     for (const c of classified.changedPrices) {
       if (c.newStandard !== c.oldStandard || c.newRetail !== c.oldRetail || c.newNetCost !== c.oldNetCost) {
         // only the prices that changed are written, and never one the Excel sync is in charge of (classifyImportRows decides which:
