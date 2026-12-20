@@ -161,8 +161,14 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       `PATCH/DELETE .../costs/:costId`, `GET .../landed-preview`; typing `canEditPurchaseCosts`, reading `seesProductCosts`. The purchase
       sheet shows "Extra costs" (add / edit sheet) and "Landed cost per piece" (supplier price + each share). No product cost changes.
       The cash entry link is C6. Line weight is taken by the API (`weight_kg` on a purchase line, `canEditPurchaseCosts` only, scaled with
-      a changed quantity, logged); a field to type it on the screen is a follow-up. Lines without weight take their share of a by-weight
-      cost by value (warning on screen) until it is typed.
+      a changed quantity, logged). Lines without weight take their share of a by-weight cost by value (warning on screen) until it is typed.
+      Follow-ups done 1.682.0 (PR #799): "Weight, kg" under each line of the purchase form (stored weight prefilled, else the product
+      card's or the estimated weight in grey; sent only when typed), "Type their weight" on the warning opens the form at the first line
+      with no weight; an edit keeps each line's weight and count on arrival on its own line (by the line id the form now sends; a stale
+      id = 409 "changed meanwhile", the form keeps the draft; without ids by the same qty and price, then by position among ALL stored lines
+      of the product: Codex review of #798 + independent review); piece counts on the form and the receiving sheet and the weight read
+      "1,500" as 1500 (`parseCount`; never after a leading 0: "0,250" = 0.25) with the value as read shown beside it, the USD price and
+      the rate keep "15,24" as a decimal.
 - [ ] **C2** `product_cost_layers` (product, receipt, qty, landed unit cost, parts jsonb, stock before, average before, average after):
       the cost ledger. Posting a purchase writes a layer and moves `products.landing_cost_amd` (source = `purchases`).
       Editing or deleting a posted purchase replays the product's layers from that date. Only in-app purchases, on "arrived" (C-1);
@@ -220,3 +226,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-19 B5 overhead items re-measured monthly from the cash ledger, freeze, 25 % confirmation, PR #793, 1.678.0
 - 2026-12-19 B6 "Propose this price" from the calculator -> CEO / admin approval -> app price with Excel price sync off for that product, PR #796, 1.680.0
 - 2026-12-20 C1 extra costs on a purchase (kind, amount, currency, rate, distribution), exact allocation, landed cost preview, PR #798, 1.681.0
+- 2026-12-20 C1 follow-up: line weight on the purchase form, "Type their weight", line weight / count kept on their own line through an edit, thousands in piece counts, PR #799, 1.682.0

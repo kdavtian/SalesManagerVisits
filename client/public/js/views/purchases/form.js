@@ -16,7 +16,8 @@ import { nextInvoiceNo, parseAmount, priceChangePct } from "../../purchaseNumber
 import { orderStep } from "../../shared/purchaseSuggestion.js";
 import { productLiters } from "../../costModel.js";
 import { state } from "../../state.js";
-import { addsProductsInPurchases } from "../../shared/roles.js";
+import { addsProductsInPurchases, canEditPurchaseCosts } from "../../shared/roles.js";
+import { lineWeight, parseCount } from "../../shared/purchaseCostAllocation.js";
 import { groupByName } from "../../shared/nameKey.js";
 
 const DRAFT_KEY = "fv_pu_draft";
@@ -33,6 +34,9 @@ const num = (v) => {
 const sizeOf = (p) => (p ? productLiters(p) : 0);
 const productLabel = (p) => `${p.brand ? `${p.brand} ` : ""}${p.name}${p.unit ? ` · ${p.unit}` : ""}`;
 const keyOfNo = (no) => String(no ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+// a weight in the field: plain digits (no grouping, so it reads back the same), at most 3 decimals as the column keeps
+const kgValue = (kg) => String(Math.round(kg * 1000) / 1000);
+const kgText = (kg) => (Math.round(kg * 10) / 10).toLocaleString("en-US", { maximumFractionDigits: 1 });
 
 // Every form keeps its own draft (owner plan P2, 2026-11-20: Edit, Repeat and "Enter in app" lost the typing when the app closed): a new
 // invoice under the old key, an edited one by its id, a prefilled one by its supplier, number and date.
@@ -68,8 +72,9 @@ const clearDraft = (key) => {
 /**
  * `invoice`: null (new), an app invoice (edit: has id), or a prefilled one (an Excel invoice to copy in, or a repeat: no id).
  * `rows`: the invoices the list holds (the duplicate warning is shown at once from them). `openInvoice(id)`: shows the existing invoice.
+ * `focusWeight`: the invoice sheet's "Type their weight" (1.682.0): the form opens at the first line with no weight.
  */
-export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoice } = {}) {
+export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoice, focusWeight = false } = {}) {
   const editing = Boolean(invoice?.id);
   const draftKey = draftKeyOf(invoice);
   const draft = readDraft(draftKey);
@@ -79,7 +84,30 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
   // Ordered -> On the way -> Arrived (P5, owner 2026-11-20): a purchase started from "To order" is Ordered; a typed invoice has arrived
   let status = source.status ?? (invoice?.draft_tag?.startsWith("reorder") ? "ordered" : "arrived");
   let expected = source.expected_date ?? null;
-  const lines = (source.lines ?? []).map((l) => ({ product_id: l.product_id || null, product_name: l.product_name, brand: l.brand ?? null, size_l: Number(l.size_l) || null, qty: Number(l.qty) || null, cost_usd: l.cost_usd === null || l.cost_usd === undefined || l.cost_usd === "" ? null : Number(l.cost_usd) }));
+  // The line weight (plan step C1 follow-up, 1.682.0), typed by those who type the purchase costs. An edited invoice's line keeps its id
+  // (the server keeps its count on arrival and its weight with it) and shows its stored weight; a repeat or a copy is a new invoice and
+  // starts without them. kg_touched: typed here, so sent; an untouched field sends nothing and the server keeps (and scales) what it has.
+  const canKg = canEditPurchaseCosts(state.user?.role);
+  const lines = (source.lines ?? []).map((l) => {
+    const line = { product_id: l.product_id || null, product_name: l.product_name, brand: l.brand ?? null, size_l: Number(l.size_l) || null, qty: Number(l.qty) || null, cost_usd: l.cost_usd === null || l.cost_usd === undefined || l.cost_usd === "" ? null : Number(l.cost_usd) };
+    if (editing && Number(l.id) > 0) line.id = Number(l.id);
+    if (draft) {
+      // the form's own snapshot: what was typed comes back as it was
+      for (const k of ["kg_text", "kg_touched", "kg_stored", "kg_qty"]) if (l[k] !== undefined) line[k] = l[k];
+      // read again from the text (a typo is NaN, which a saved draft cannot hold: it would come back as null = "clear the weight")
+      if (line.kg_touched) line.kg = parseCount(line.kg_text);
+    } else if (editing && Number(l.weight_kg) > 0) {
+      line.kg_stored = Number(l.weight_kg);
+      line.kg_qty = Number(l.qty) || null;
+    }
+    return line;
+  });
+  // An edit draft written before someone else saved the purchase names lines that are gone (a save writes the lines again): its ids
+  // are dropped, the server then matches the lines by product, quantity and price, and the banner asks to check them (the server
+  // refuses stale ids with "changed meanwhile"; review of 1.682.0).
+  const freshIds = new Set((invoice?.lines ?? []).map((l) => Number(l.id)));
+  const draftStale = Boolean(draft && editing && lines.some((l) => l.id && !freshIds.has(l.id)));
+  if (draftStale) for (const l of lines) delete l.id;
   const clientRef = `pu-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const history = new Map(); // product_id -> GET /purchases/product-history entry
   let allowDuplicate = false;
@@ -120,7 +148,7 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
     </div>
     <form id="pu-form" class="pu-form" autocomplete="off" novalidate>
       <div class="pu-form-body">
-        <p class="pu-draft" id="pu-draft" hidden><span>${t("pu_draft_restored")}</span><button type="button" class="pu-link-btn" id="pu-draft-discard">${t("pu_draft_discard")}</button></p>
+        <p class="pu-draft" id="pu-draft" hidden><span>${t("pu_draft_restored")}${draftStale ? ` ${t("pu_draft_stale")}` : ""}</span><button type="button" class="pu-link-btn" id="pu-draft-discard">${t("pu_draft_discard")}</button></p>
         <fieldset class="pu-block">
           <legend>${t("pu_supplier")}</legend>
           <input type="search" id="pu-supplier-find" class="pu-supplier-find" placeholder="${t("pu_supplier_find")}" aria-label="${t("pu_supplier_find")}" autocomplete="off" hidden />
@@ -234,7 +262,7 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
     saveTimer = null;
     clearDraft(draftKey);
     close();
-    openPurchaseForm(invoice ?? null, { onSaved, rows, openInvoice });
+    openPurchaseForm(invoice ?? null, { onSaved, rows, openInvoice, focusWeight });
   });
 
   // ---- supplier chips, number and rate hints -------------------------------------------------------------------------------------------
@@ -573,6 +601,44 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
     const up = qty > 0 && qty % step.stepPieces ? Math.ceil(qty / step.stepPieces) * step.stepPieces : null;
     return `<span class="${up ? "pu-step-off" : "muted"}">${escapeHtml(t("pu_step_hint").replace("{step}", what))}</span>${up ? ` <button type="button" class="pu-hint-chip" data-round="${up}">${escapeHtml(t("pu_step_round").replace("{n}", up))}</button>` : ""}`;
   }
+  // The weight a line will have: typed; else the stored one (scaled to a changed quantity, as the server does); else the product card's or
+  // the litres estimate, only shown grey as a placeholder (it is not sent).
+  function kgState(l) {
+    // typed: the value as read is echoed beside it ("1,250" = 1,250 kg; meant 1.25? type "1.25"), nothing for a typo (Save names it)
+    if (l.kg_touched && String(l.kg_text ?? "").trim() !== "") return { value: l.kg_text, tag: Number.isFinite(l.kg) ? "echo" : "", echo: l.kg };
+    if (!l.kg_touched && l.kg_stored > 0) {
+      const qty = Number(l.qty);
+      const kg = l.kg_qty > 0 && qty > 0 ? Math.max(0.001, (l.kg_stored * qty) / l.kg_qty) : l.kg_stored;
+      return { value: kgValue(kg), tag: "" };
+    }
+    const est = lineWeight({ qty: Number(l.qty) || 0, size_l: litersOfLine(l) }, byId.get(l.product_id) ?? null);
+    if (!(est.kg > 0)) return { value: "", placeholder: "", tag: "" };
+    return { value: "", placeholder: `≈ ${kgText(est.kg)}`, tag: est.source === "estimate" ? "est" : "card" };
+  }
+  const readBack = (n) => `= ${Number(n).toLocaleString("en-US", { maximumFractionDigits: 3 })}`;
+  const kgTagHtml = (st) =>
+    st.tag === "est" ? `<span class="pcost-est">${t("pu_weight_est")}</span>`
+    : st.tag === "card" ? `<span class="muted">${t("pu_weight_card")}</span>`
+    : st.tag === "echo" ? `<span class="pu-echo">${escapeHtml(`${readBack(st.echo)} ${t("cc_kg")}`)}</span>`
+    : "";
+  // the packs as read, only when a comma was typed ("1,500" = 1,500 pieces; "1,5" = 1.5)
+  const qtyEcho = (text, qty) => (String(text ?? "").includes(",") && Number.isFinite(qty) ? readBack(qty) : "");
+  function kgHtml(l, name) {
+    if (!canKg) return "";
+    const st = kgState(l);
+    return `<label class="pu-fl-kg"><span class="pu-fl-kg-label">${t("pu_log_field_weight")}</span>
+                <input data-kg inputmode="decimal" autocomplete="off" aria-label="${escapeHtml(`${name}: ${t("pu_log_field_weight")}`)}" value="${escapeHtml(st.value)}" placeholder="${escapeHtml(st.placeholder ?? "")}" />
+                <span class="pu-fl-kg-tag" data-kg-tag>${kgTagHtml(st)}</span></label>`;
+  }
+  // the weight field follows a changed quantity without redrawing (the focus stays in the packs field)
+  function refreshKg(row, l) {
+    const input = row.querySelector("[data-kg]");
+    if (!input || l.kg_touched) return;
+    const st = kgState(l);
+    input.value = st.value;
+    input.placeholder = st.placeholder ?? "";
+    row.querySelector("[data-kg-tag]").innerHTML = kgTagHtml(st);
+  }
   function lineHtml(l, i) {
             const p = byId.get(l.product_id);
             const h = history.get(l.product_id);
@@ -585,11 +651,12 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
                 <span class="pu-fl-hist">${h ? histText(h) : ""}</span>
                 <span class="pu-fl-step" data-step>${stepHtml(l)}</span>
               </div>
-              <label class="pu-fl-num"><input data-f="qty" inputmode="decimal" aria-label="${t("pu_packs")}" placeholder="${t("pu_packs")}" value="${l.qty || ""}" /></label>
+              <label class="pu-fl-num"><input data-f="qty" inputmode="decimal" aria-label="${t("pu_packs")}" placeholder="${t("pu_packs")}" value="${l.qty || ""}" /><em class="pu-echo" data-qty-echo aria-live="polite"></em></label>
               <label class="pu-fl-num"><input data-f="cost_usd" inputmode="decimal" aria-label="${t("pu_cost_usd")}" placeholder="$" value="${l.cost_usd === null || l.cost_usd === undefined ? "" : l.cost_usd}" />
                 ${change !== null && change !== 0 ? `<em class="pu-delta ${change > 0 ? "pu-delta-up" : "pu-delta-down"}">${change > 0 ? "+" : ""}${change}%</em>` : ""}</label>
               <span class="pu-fl-sum"><strong>${usd(sum)}</strong></span>
               <button type="button" class="icon-btn icon-btn-danger" data-remove aria-label="${t("pu_remove")}">${icons.trash}</button>
+              ${kgHtml(l, name)}
               <p class="pu-field-err pu-fl-err" data-err hidden role="alert"></p>
             </div>`;
   }
@@ -612,33 +679,59 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
     if (filterEl.hidden) filterEl.value = "";
     linesEl.querySelectorAll("[data-i]").forEach((row) => {
       const i = Number(row.dataset.i);
+      const kgInput = row.querySelector("[data-kg]");
+      kgInput?.addEventListener("input", () => {
+        const l = lines[i];
+        l.kg_text = kgInput.value;
+        l.kg = parseCount(kgInput.value); // null empty (= cleared), NaN text: the check at Save says so
+        l.kg_touched = true;
+        kgInput.setAttribute("aria-invalid", "false");
+        row.querySelector("[data-err]").hidden = true;
+        // empty again: the grey estimate shows what the preview will use
+        const st = kgState(l);
+        kgInput.placeholder = st.placeholder ?? "";
+        row.querySelector("[data-kg-tag]").innerHTML = kgTagHtml(st);
+        scheduleDraft();
+      });
       const inputs = [...row.querySelectorAll("[data-f]")];
-      inputs.forEach((input, k) => {
+      inputs.forEach((input) => {
         input.addEventListener("input", () => {
-          lines[i][input.dataset.f] = parseAmount(input.value); // null empty, NaN text: the checks at Save say so
+          // packs: "1,500" is 1500 pieces (thousands); the USD price keeps "15,24" as a decimal
+          lines[i][input.dataset.f] = input.dataset.f === "qty" ? parseCount(input.value) : parseAmount(input.value); // null empty, NaN text: the checks at Save say so
           input.setAttribute("aria-invalid", "false");
           row.querySelector("[data-err]").hidden = true;
           fieldErr("lines", "");
           // the line total, the change chip and the bar follow without redrawing the inputs (focus stays)
           row.querySelector(".pu-fl-sum strong").textContent = usd((Number(lines[i].qty) || 0) * (Number(lines[i].cost_usd) || 0));
-          if (input.dataset.f === "qty") row.querySelector("[data-step]").innerHTML = stepHtml(lines[i]);
+          if (input.dataset.f === "qty") {
+            row.querySelector("[data-qty-echo]").textContent = qtyEcho(input.value, lines[i].qty);
+            row.querySelector("[data-step]").innerHTML = stepHtml(lines[i]);
+            refreshKg(row, lines[i]);
+          }
           updateDelta(row, i);
           paintBrandFacts();
           paintTotal();
           scheduleDraft();
         });
-        // Enter moves on: packs -> price -> the next line's packs (or the search box after the last line); it never submits by accident
+      });
+      // the next line as shown (brand, then the catalogue order), skipping the ones the filter hides
+      const nextRow = () => viewOrder.slice(viewOrder.indexOf(i) + 1).map((j) => linesEl.querySelector(`[data-i="${j}"]`)).find((r) => r && !r.hidden);
+      // Enter moves on: packs -> price -> the next line's packs (or the search box after the last line); it never submits by accident.
+      // The weight is not in that chain (typing an invoice stays two fields a line): Enter there goes to the next line's weight.
+      inputs.forEach((input, k) => {
         input.addEventListener("keydown", (e) => {
           if (e.key !== "Enter") return;
           e.preventDefault();
           if (k === 0) inputs[1].focus();
-          else {
-            // the next line as shown (brand, then the catalogue order), skipping the ones the filter hides
-            const pos = viewOrder.indexOf(i);
-            const nextRow = viewOrder.slice(pos + 1).map((j) => linesEl.querySelector(`[data-i="${j}"]`)).find((r) => r && !r.hidden);
-            (nextRow?.querySelector('[data-f="qty"]') ?? searchEl).focus();
-          }
+          else (nextRow()?.querySelector('[data-f="qty"]') ?? searchEl).focus();
         });
+      });
+      kgInput?.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        const next = nextRow()?.querySelector("[data-kg]");
+        if (next) next.focus();
+        else kgInput.blur(); // the last weight: the keyboard closes, Save is in view
       });
       row.querySelector("[data-remove]").addEventListener("click", () => {
         lines.splice(i, 1);
@@ -784,6 +877,13 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
         flag(costInput, true);
         bad(costInput);
       }
+      // a typed weight: empty clears it; otherwise a positive kg the column keeps (the server's own limits, purchases.js cleanLines)
+      const kgInput = row.querySelector("[data-kg]");
+      if (kgInput && l.kg_touched && l.kg !== null && !(Number.isFinite(l.kg) && l.kg >= 0.001 && l.kg <= 1e8)) {
+        problems.push(t("pu_err_weight"));
+        flag(kgInput, true);
+        bad(kgInput);
+      }
       const err = row.querySelector("[data-err]");
       err.textContent = problems.join(" · ");
       err.hidden = !problems.length;
@@ -806,11 +906,15 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
         status,
         expected_date: status === "arrived" ? null : expected,
         note: $("#pu-note").value.trim() || null,
-        lines: lines.map((l) =>
-          l.product_id
+        lines: lines.map((l) => ({
+          // the stored line this is (an edit): its count on arrival and its weight stay on it, whatever the order
+          ...(editing && l.id ? { id: l.id } : {}),
+          ...(l.product_id
             ? { product_id: l.product_id, qty: Number(l.qty), cost_usd: Number(l.cost_usd) }
-            : { product_id: null, product_name: l.product_name, brand: l.brand ?? null, size_l: l.size_l ?? null, qty: Number(l.qty), cost_usd: Number(l.cost_usd) }
-        ),
+            : { product_id: null, product_name: l.product_name, brand: l.brand ?? null, size_l: l.size_l ?? null, qty: Number(l.qty), cost_usd: Number(l.cost_usd) }),
+          // only a weight typed here is sent (null = cleared); an untouched one is left to the server, which keeps and scales it
+          ...(canKg && l.kg_touched ? { weight_kg: l.kg ?? null } : {}),
+        })),
         client_ref: editing ? undefined : clientRef,
         allow_duplicate: allowDuplicate || undefined,
       });
@@ -821,6 +925,17 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
       onSaved?.();
     } catch (err) {
       saveBtn.disabled = false;
+      // someone saved this purchase meanwhile (its lines were written again): nothing was saved; the typing is kept as the draft and
+      // comes back when the purchase is opened again (review of 1.682.0)
+      if (err.status === 409 && err.body?.code === "purchase_changed") {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+        writeDraft(draftKey, snapshot());
+        errorEl.textContent = t("pu_err_changed");
+        errorEl.hidden = false;
+        errorEl.scrollIntoView?.({ block: "center" });
+        return;
+      }
       if (err.status === 409 && err.body?.code === "duplicate") {
         showDuplicate(err.body.existing_id);
         $("#pu-dup").scrollIntoView?.({ block: "center", behavior: "smooth" });
@@ -840,4 +955,15 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
   loadHistory(lines.map((l) => l.product_id));
   // a fresh form starts where typing starts: the supplier is a tap, then the number
   if (!supplierName) $("#pu-supplier-chips button")?.focus();
+  // "Type their weight" from the invoice's extra costs: the first line (as shown) with no weight at all, else the first without its own
+  if (focusWeight && canKg) {
+    const own = (l) => (l.kg_touched ? l.kg > 0 : l.kg_stored > 0);
+    const known = (l) => own(l) || kgState(l).placeholder;
+    const at = viewOrder.find((i) => !known(lines[i])) ?? viewOrder.find((i) => !own(lines[i]));
+    const input = at === undefined ? null : linesEl.querySelector(`[data-i="${at}"] [data-kg]`);
+    if (input) {
+      input.scrollIntoView?.({ block: "center" });
+      input.focus();
+    }
+  }
 }

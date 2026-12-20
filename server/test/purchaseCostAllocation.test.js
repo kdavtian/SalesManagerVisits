@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  allocatePurchaseCosts, cleanPurchaseCost, costAmd, lineWeight, parseCostAmount, splitByLargestRemainder, DEFAULT_DISTRIBUTION, PURCHASE_COST_KINDS,
+  allocatePurchaseCosts, cleanPurchaseCost, costAmd, lineWeight, parseCostAmount, parseCount, splitByLargestRemainder, DEFAULT_DISTRIBUTION, PURCHASE_COST_KINDS,
 } from "../src/products/purchaseCostAllocation.js";
 
 const sumShares = (res, costId) => res.lines.reduce((a, l) => a + l.shares[costId], 0);
@@ -107,6 +107,38 @@ test("cost amounts are read as money (review 2026-12-20: \"150,000\" AMD was sav
   assert.ok(Number.isNaN(parseCostAmount("abc")));
   assert.ok(Number.isNaN(parseCostAmount("1,2,3")));
   assert.equal(cleanPurchaseCost({ kind: "unloading", amount: "150,000", currency: "AMD" }).cost.amount, 150000, "the server reads a typed text the same way");
+});
+
+test("piece counts and kg read thousands like money (1.682.0: \"1,500\" pieces was read as 1.5); the USD price keeps its own reading", async () => {
+  assert.equal(parseCount("1,500"), 1500);
+  assert.equal(parseCount("12,000"), 12000);
+  assert.equal(parseCount("1 500"), 1500);
+  assert.equal(parseCount("1,234,567"), 1234567);
+  assert.equal(parseCount("1,500.5"), 1500.5);
+  assert.equal(parseCount("12,5"), 12.5, "a comma with one or two digits is still the decimal mark (kg)");
+  assert.equal(parseCount("0,25"), 0.25);
+  assert.equal(parseCount("1,5000"), 1.5, "four digits after the comma: a decimal, not thousands");
+  assert.equal(parseCount("380"), 380);
+  // a thousands group never follows a leading 0 (review of 1.682.0: "0,250" kg was read as 250 kg)
+  assert.equal(parseCount("0,500"), 0.5);
+  assert.equal(parseCount("0,250"), 0.25);
+  assert.equal(parseCount("0,5"), 0.5);
+  assert.equal(parseCount("10,000.5"), 10000.5);
+  assert.equal(parseCount("-1,500"), -1500);
+  assert.ok(Number.isNaN(parseCount("0 500")), "a space after a leading 0 is not a thousands group");
+  assert.ok(Number.isNaN(parseCount("15 24")));
+  assert.ok(Number.isNaN(parseCount("0,500.5")));
+  assert.ok(Number.isNaN(parseCount("1.5,2")));
+  assert.equal(parseCostAmount("0,500"), 0.5, "the same rule for a typed cost");
+  assert.equal(parseCostAmount("1 500,50"), 1500.5);
+  assert.equal(parseCount(" "), null);
+  assert.equal(parseCount(42), 42);
+  assert.ok(Number.isNaN(parseCount("12 kg")));
+  assert.ok(Number.isNaN(parseCount("1,2,3")));
+  // the price and the rate (purchaseNumbers.js parseAmount) are untouched: there "15,24" and "1,500" are decimals as before
+  const { parseAmount } = await import("../../client/public/js/purchaseNumbers.js");
+  assert.equal(parseAmount("15,24"), 15.24);
+  assert.equal(parseAmount("1,500"), 1.5);
 });
 
 test("values that round to nothing are refused, never saved as 0; the AMD total is 1 .. 10 trillion", () => {

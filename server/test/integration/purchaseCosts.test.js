@@ -206,6 +206,68 @@ test("edit and delete are logged with who and before -> after; a line weight typ
   assert.equal((await costs(cookies.accountant)).data.costs.length, 3);
 });
 
+test("two lines of one product: the weight and the count on arrival stay on their own line through an edit (Codex review of #798)", async () => {
+  const made = await apiRequest("/api/purchases", {
+    method: "POST", cookie: cookies.accountant,
+    body: { invoice_no: "C1-TWO", invoice_date: "2026-12-02", supplier_name: SUPPLIER, usd_rate: 400, lines: [{ product_id: drum.id, qty: 2, cost_usd: 700 }, { product_id: drum.id, qty: 3, cost_usd: 690 }] },
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.data));
+  const id = made.data.id;
+  try {
+    // only the SECOND line has a weight and a count on arrival
+    const [, second] = made.data.lines;
+    await pool.query("UPDATE purchase_lines SET weight_kg = 600, received_qty = 2 WHERE id = $1", [second.id]);
+    const rowsNow = async () => (await pool.query("SELECT qty::float8 AS qty, cost_usd::float8 AS cost_usd, weight_kg::float8 AS kg, received_qty::float8 AS got FROM purchase_lines WHERE invoice_id = $1 ORDER BY id", [id])).rows;
+    const head = { invoice_no: "C1-TWO", invoice_date: "2026-12-02", supplier_name: SUPPLIER, usd_rate: 400, status: "arrived" };
+    const plain = [{ product_id: drum.id, qty: 2, cost_usd: 700 }, { product_id: drum.id, qty: 3, cost_usd: 690 }];
+
+    // an older client (no line ids) changes only the note: each value stays on its own line, by position
+    const r1 = await apiRequest(`/api/purchases/${id}`, { method: "PUT", cookie: cookies.accountant, body: { ...head, note: "a note", lines: plain } });
+    assert.equal(r1.status, 200, JSON.stringify(r1.data));
+    assert.deepEqual(await rowsNow(), [{ qty: 2, cost_usd: 700, kg: null, got: null }, { qty: 3, cost_usd: 690, kg: 600, got: 2 }]);
+
+    // the form (1.682.0) sends the line ids: the values follow the line even when the lines come in another order
+    const [a, b] = (await apiRequest(`/api/purchases/${id}`, { cookie: cookies.accountant })).data.lines;
+    const r2 = await apiRequest(`/api/purchases/${id}`, { method: "PUT", cookie: cookies.accountant, body: { ...head, note: "another note", lines: [{ id: b.id, ...plain[1] }, { id: a.id, ...plain[0] }] } });
+    assert.equal(r2.status, 200, JSON.stringify(r2.data));
+    assert.deepEqual(await rowsNow(), [{ qty: 3, cost_usd: 690, kg: 600, got: 2 }, { qty: 2, cost_usd: 700, kg: null, got: null }]);
+
+    // with ids, a line without one is new: it takes nothing from a removed line of the same product
+    const [c] = (await apiRequest(`/api/purchases/${id}`, { cookie: cookies.accountant })).data.lines;
+    const r3 = await apiRequest(`/api/purchases/${id}`, { method: "PUT", cookie: cookies.accountant, body: { ...head, lines: [{ id: c.id, ...plain[1] }, plain[0]] } });
+    assert.equal(r3.status, 200, JSON.stringify(r3.data));
+    assert.deepEqual(await rowsNow(), [{ qty: 3, cost_usd: 690, kg: 600, got: 2 }, { qty: 2, cost_usd: 700, kg: null, got: null }]);
+    // the review case: A (2 drums, 600 kg, 3 counted) and B (nothing). A form that still holds the ids from before someone else saved
+    // deletes A and sends B with its old id: 409 purchase_changed, nothing saved (B must never take A's 600 kg and count)
+    const put = (lines, note = null) => apiRequest(`/api/purchases/${id}`, { method: "PUT", cookie: cookies.accountant, body: { ...head, note, lines } });
+    assert.equal((await put(plain)).status, 200);
+    const [oldA, oldB] = (await apiRequest(`/api/purchases/${id}`, { cookie: cookies.accountant })).data.lines;
+    await pool.query("UPDATE purchase_lines SET weight_kg = 600, received_qty = 3 WHERE id = $1", [oldA.id]);
+    await pool.query("UPDATE purchase_lines SET weight_kg = NULL, received_qty = NULL WHERE id = $1", [oldB.id]);
+    assert.equal((await put(plain, "someone else saved it")).status, 200); // the lines are written again: oldA / oldB ids are gone
+    const idsBefore = (await pool.query("SELECT id FROM purchase_lines WHERE invoice_id = $1 ORDER BY id", [id])).rows.map((r) => r.id);
+    const stale = await put([{ id: oldB.id, ...plain[1] }]);
+    assert.equal(stale.status, 409, JSON.stringify(stale.data));
+    assert.equal(stale.data.code, "purchase_changed");
+    assert.deepEqual(await rowsNow(), [{ qty: 2, cost_usd: 700, kg: 600, got: 3 }, { qty: 3, cost_usd: 690, kg: null, got: null }], "nothing saved");
+    assert.deepEqual((await pool.query("SELECT id FROM purchase_lines WHERE invoice_id = $1 ORDER BY id", [id])).rows.map((r) => r.id), idsBefore);
+    // so is an id of another purchase's line, of another product, or the same id twice
+    assert.equal((await put([{ id: drumLine.id, ...plain[1] }])).status, 409);
+    assert.equal((await put([{ id: idsBefore[0], ...plain[0] }, { id: idsBefore[0], ...plain[0] }])).status, 409);
+    assert.equal((await put([{ id: idsBefore[0], product_id: oil.id, qty: 2, cost_usd: 700 }])).status, 409);
+
+    // an older client (no ids) deletes the FIRST line, which is empty: the remaining line keeps its own weight and count (matched by
+    // the same quantity and price before the position)
+    await pool.query("UPDATE purchase_lines SET weight_kg = NULL, received_qty = NULL WHERE id = $1", [idsBefore[0]]);
+    await pool.query("UPDATE purchase_lines SET weight_kg = 900, received_qty = 3 WHERE id = $1", [idsBefore[1]]);
+    assert.equal((await put([plain[1]])).status, 200);
+    assert.deepEqual(await rowsNow(), [{ qty: 3, cost_usd: 690, kg: 900, got: 3 }]);
+  } finally {
+    await pool.query("DELETE FROM purchase_invoices WHERE id = $1", [id]);
+    await pool.query("DELETE FROM purchase_log WHERE invoice_id = $1", [id]);
+  }
+});
+
 test("the company switch: import VAT out of the landed cost, still shown as its own part", async () => {
   const before = (await apiRequest(`/api/purchases/${invoiceId}/landed-preview`, { cookie: cookies.accountant })).data;
   await pool.query("UPDATE app_settings SET landing_includes_import_vat = false WHERE id = 1");

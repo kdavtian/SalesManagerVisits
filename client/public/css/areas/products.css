@@ -383,6 +383,14 @@
 .pu-fl-sum-label { font-size: 0.72rem; color: var(--text-dim); }
 .pu-fl > .icon-btn { align-self: center; }
 .pu-fl-err { grid-column: 1 / -1; margin: 0; }
+/* the line weight (plan C1 follow-up, 1.682.0): its own row under the packs and the price, for those who type the purchase costs */
+.pu-fl-kg { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; font-size: 0.78rem; color: var(--text-dim); }
+.pu-fl-kg input { width: 110px; min-height: 44px; margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.pu-fl-kg input::placeholder { color: var(--text-dim); opacity: 1; }
+.pu-fl-kg-tag:empty { display: none; }
+/* the value as read, beside what was typed ("= 1,250 kg"; review of 1.682.0) */
+.pu-echo { font-size: 0.75rem; font-style: normal; color: var(--text-dim); font-variant-numeric: tabular-nums; text-align: right; }
+.pu-echo:empty { display: none; }
 @media (max-width: 719px) {
   /* a phone: the name on its own row, then packs | price | sum | delete on ONE row (it used to take three) */
   .pu-fl, .pu-fl-cols { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(64px, auto) 44px; gap: 4px 8px; }
@@ -390,6 +398,13 @@
   .pu-fl-cols span:first-child { display: none; }
   .pu-fl-cols span:nth-child(2) { text-align: left; }
   .pu-fl-sum { font-size: 0.85rem; }
+}
+@media (max-width: 380px) {
+  /* the smallest phones (320 px): packs and price share the row with delete, the line sum goes under them, so "12,000" pieces fits */
+  .pu-fl, .pu-fl-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px; }
+  .pu-fl > .icon-btn { grid-column: 3; grid-row: 2; }
+  .pu-fl-sum { grid-column: 1 / -1; grid-row: 3; }
+  .pu-fl-cols span:nth-child(4) { display: none; }
 }
 
 /* Products header (owner, 2026-11-07): the "!" sits after the title; on a phone the action buttons stay on the title's row */
@@ -823,3 +838,4 @@ button.pcost-row .pcost-row-sum { position: relative; padding-right: 22px; }
 .pcost-warn p { display: flex; gap: 8px; align-items: flex-start; margin: 0; }
 .pcost-warn p + p { margin-top: 6px; }
 .pcost-warn svg { flex: 0 0 auto; width: 18px; height: 18px; color: var(--warning); }
+.pcost-type-weight { min-height: 44px; margin-top: 8px; }

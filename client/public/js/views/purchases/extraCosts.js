@@ -71,7 +71,7 @@ function lineHtml(l, p) {
     </details>`;
 }
 
-function sectionHtml(p, canEdit) {
+function sectionHtml(p, canEdit, canTypeWeights) {
   const notes = [];
   for (const c of p.costs) {
     if (c.fallback) notes.push(t("pcost_fallback").replace("{kind}", kindLabel(c.kind)).replace("{rule}", t(`pcost_basis_${c.fallback}`)).replace("{used}", distLabel(c.used)));
@@ -82,6 +82,9 @@ function sectionHtml(p, canEdit) {
   const warnings = partial.length
     ? [t("pcost_partial_weight").replace("{n}", Math.max(...partial.map((c) => c.partial_fallback))).replace("{cost}", [...new Set(partial.map((c) => kindLabel(c.kind)))].join(", "))]
     : [];
+  // "Type their weight" (1.682.0): the form opens at the first line with no weight; shown whenever a by-weight cost lacked weights
+  const weightMissing = partial.length > 0 || p.costs.some((c) => c.fallback === "weight");
+  const typeWeight = canTypeWeights && weightMissing ? `<button type="button" class="btn pcost-type-weight" data-pcost-weights>${t("pcost_type_weight")}</button>` : "";
   if (p.costs.some((c) => c.kind === "import_vat")) notes.push(t(p.include_import_vat ? "pcost_vat_in" : "pcost_vat_out"));
   if (!(p.usd_rate > 0)) notes.push(t("pcost_no_rate"));
   return `<h3 class="section-title section-title-tight pcost-title">${t("pcost_title")}<button type="button" class="settings-hint-icon" data-pcost-hint aria-label="${t("more_info")}">!</button></h3>
@@ -90,19 +93,24 @@ function sectionHtml(p, canEdit) {
       ${p.costs.length ? `<div class="pcost-row pcost-row-total"><span>${t("total")}</span><span class="pcost-row-sum">${escapeHtml(formatAmd(p.totals.extra_amd + p.totals.excluded_amd))}</span></div>` : ""}
     </div>
     ${canEdit ? `<button type="button" class="btn pcost-add" data-pcost-add>${icons.plus}<span>${t("pcost_add")}</span></button>` : ""}
-    ${warnings.length ? `<div class="pcost-warn" role="status">${warnings.map((w) => `<p>${icons.warning}<span>${escapeHtml(w)}</span></p>`).join("")}</div>` : ""}
+    ${warnings.length ? `<div class="pcost-warn" role="status">${warnings.map((w) => `<p>${icons.warning}<span>${escapeHtml(w)}</span></p>`).join("")}${typeWeight}</div>` : ""}
     ${notes.length ? `<ul class="pcost-notes">${notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("")}</ul>` : ""}
+    ${!warnings.length && typeWeight ? typeWeight : ""}
     ${p.lines.length ? `<h3 class="section-title section-title-tight">${t("pcost_landed_title")}</h3><div class="card pcost-lines">${p.lines.map((l) => lineHtml(l, p)).join("")}</div>` : ""}`;
 }
 
-/** Fills the section with the costs and the preview; onChanged after a cost is saved or removed (the history in the sheet grows). */
-export async function wireExtraCosts(section, app, { onChanged } = {}) {
+/**
+ * Fills the section with the costs and the preview; onChanged after a cost is saved or removed (the history in the sheet grows).
+ * onTypeWeights: opens the purchase form at the first line with no weight (the warning's "Type their weight"); no button without it.
+ */
+export async function wireExtraCosts(section, app, { onChanged, onTypeWeights } = {}) {
   const canEdit = canEditPurchaseCosts(state.user?.role);
   async function load() {
     section.setAttribute("aria-busy", "true");
     try {
       const p = await api.getPurchaseLandedPreview(app.id);
-      section.innerHTML = sectionHtml(p, canEdit);
+      section.innerHTML = sectionHtml(p, canEdit, canEdit && Boolean(onTypeWeights));
+      section.querySelector("[data-pcost-weights]")?.addEventListener("click", () => onTypeWeights());
       section.querySelector("[data-pcost-hint]").addEventListener("click", () => openInfoPopup(`<p>${escapeHtml(t("pcost_hint"))}</p>`));
       section.querySelector("[data-pcost-add]")?.addEventListener("click", () => openCostSheet(app, null, { onSaved: changed }));
       section.querySelectorAll("[data-cost]").forEach((b) =>

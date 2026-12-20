@@ -620,6 +620,11 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
     const costsEl = sheet.querySelector("#pu-costs");
     if (costsEl) {
       wireExtraCosts(costsEl, app, {
+        // the warning's "Type their weight": the form, at the first line with no weight (the weight field is the form's, 1.682.0)
+        onTypeWeights: () => {
+          close();
+          openPurchaseForm(app, { onSaved, rows, openInvoice, focusWeight: true });
+        },
         onChanged: async () => {
           const fresh = await api.getPurchase(app.id).catch(() => null);
           if (!fresh) return;

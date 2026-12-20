@@ -104,7 +104,9 @@ test("editing the invoice re-checks only changed lines: same prices alert nothin
   assert.equal(again.status, 200, JSON.stringify(again.data));
   assert.equal((await alerts()).length, 2);
   assert.equal((await notes(admin.id)).length, 1);
-  const moved = await save({ ...full, lines: full.lines.map((l) => ({ ...l, cost_usd: l.product_id === pA.id ? 5.6 : l.cost_usd })) }, inv2.id);
+  // read again: the save wrote the lines again, and old line ids are refused as "changed meanwhile" (1.682.0)
+  const now = (await apiRequest(`/api/purchases/${inv2.id}`, { cookie: accCookie })).data;
+  const moved = await save({ ...now, lines: now.lines.map((l) => ({ ...l, cost_usd: l.product_id === pA.id ? 5.6 : l.cost_usd })) }, inv2.id);
   assert.equal(moved.status, 200);
   const rows = await alerts();
   assert.deepEqual(rows.filter((a) => a.product_id === pA.id).map((a) => Number(a.new_cost_usd)), [5.6], "the 5.50 alert nobody acted on is gone");
