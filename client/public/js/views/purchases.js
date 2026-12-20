@@ -69,6 +69,8 @@ const monthTitle = (iso) => {
 
 // a notification's link (#/purchases?prices=...) until its sheet is closed (see renderPurchases)
 let pendingPricesLink = null;
+// a link to one purchase (#/purchases?open=<invoice id>: the product's "How this cost was built", plan step C3), opened once the list is in
+let pendingOpenLink = null;
 
 export function renderPurchases(root, navigate) {
   let period = "3m";
@@ -361,6 +363,17 @@ export function renderPurchases(root, navigate) {
     pendingPricesLink = pricesLink;
     history.replaceState(history.state, "", "#/purchases");
   }
+  const openLink = new URLSearchParams(location.hash.split("?")[1] ?? "").get("open");
+  if (openLink && /^\d{1,9}$/.test(openLink)) {
+    pendingOpenLink = Number(openLink);
+    history.replaceState(history.state, "", "#/purchases");
+  }
+  function openLinkedPurchase() {
+    if (!pendingOpenLink || !root.isConnected || document.querySelector(".pu-sheet")) return;
+    const id = pendingOpenLink;
+    pendingOpenLink = null;
+    openInvoice(id);
+  }
   // opened once the list has loaded (the start-up drawings are over by then; each of them removes open sheets)
   function openLinkedPrices() {
     if (!pendingPricesLink || !root.isConnected || document.querySelector(".ppc-sheet")) return;
@@ -404,6 +417,7 @@ export function renderPurchases(root, navigate) {
       paintExcel();
       paint();
       openLinkedPrices();
+      openLinkedPurchase();
       // the scorecard follows (12 months, whatever the period): fetched once per screen, the list never waits for it
       if (!scorecardAsked) {
         scorecardAsked = true;

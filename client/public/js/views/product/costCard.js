@@ -8,11 +8,13 @@
 // Offline: the last copy of the card is shown (api/core.js offline copies), read only.
 import { api } from "../../api.js";
 import { t } from "../../i18n.js";
-import { escapeHtml, formatAmd, formatDateTime, groupDigits, activateDialog, showToast } from "../../util.js";
+import { escapeHtml, formatAmd, formatDateTime, groupDigits, showToast } from "../../util.js";
 import { icons } from "../../icons.js";
 import { inputErrorText, openCostCalculator } from "../../costCalculator.js";
 import { applyExcelLock, excelLockHintHtml, excelLockTagHtml, isExcelLocked, wireExcelLockHint, withoutExcelLocked } from "../../excelLock.js";
 import { INPUT_LIMITS, checkNumberInput, litersOfUnit, parseDecimal } from "../../costModel.js";
+import { sheetShell } from "./costSheet.js";
+import { openCostHistorySheet } from "./costHistorySheet.js";
 
 // source -> chip style; the chip always carries its word too (never colour alone)
 const SOURCE_BADGE = { purchases: "badge-accent", excel: "badge-info", calculated: "badge-success", estimated: "badge-warning", none: "badge-neutral" };
@@ -136,8 +138,10 @@ export function productCostSection(product) {
       positive(fig.pack_cost_usd) ? `${t("pa_pack_cost_usd")}: $${Number(fig.pack_cost_usd).toFixed(2)}` : "",
     ].filter(Boolean);
     const source = d ? d.source : landing ? (SOURCE_OF_STORED[product.landing_source] ?? "none") : "none";
-    // a landing cost from purchases (plan step C2) shows Excel's own figure beside it (owner decision C-3: for comparison)
-    const excelAmd = source === "purchases" ? (d ? d.workbook_amd : Number(product.landing_workbook_amd) > 0 ? Number(product.landing_workbook_amd) : null) : null;
+    // a landing cost from purchases (plan step C2) shows Excel's own figure beside it for 2 months from the product's first in-app receipt
+    // (owner decision C-3; the server decides: products/costHistory.js excelBeside). Nothing before the card's data is in: an old figure
+    // that then disappears would only flicker.
+    const excelAmd = source === "purchases" && d ? (d.excel_beside_amd ?? null) : null;
     const offline = typeof navigator !== "undefined" && navigator.onLine === false;
     // nothing to edit while the Excel sync is in charge of every figure (each row shows "from Excel")
     const canEdit = Boolean(d?.can_edit) && INPUTS.some((i) => !(d.excel_locked ?? []).includes(i.field));
@@ -148,6 +152,7 @@ export function productCostSection(product) {
         <span class="pcost-main-text"><span class="muted pcost-label">${escapeHtml(t("pc_landing_per_piece"))}</span><span class="pcost-amount">${whole(landing)}</span>${excelAmd ? `<span class="pcost-excel" data-pcost-excel>${escapeHtml(t("pc_excel_beside").replace("{amd}", amd(excelAmd)))}</span>` : ""}</span>
         <span class="pcost-main-more">${escapeHtml(t(open ? "pc_hide_breakdown" : "pc_show_breakdown"))}<span class="pcost-chev ${open ? "pcost-chev-open" : ""}" aria-hidden="true">${icons.chevronDown}</span></span>
       </button>
+      ${d ? `<button type="button" class="pcost-built" id="pcost-built" data-pcost-built><span>${escapeHtml(t("pch_open"))}</span><span class="pcost-built-chev" aria-hidden="true">${icons.chevronRight}</span></button>` : ""}
       ${d ? staleHtml(d) + reasonsHtml(d) : failed ? `<p class="muted pcost-small">${escapeHtml(t("pc_unavailable"))}</p>` : ""}
       <div class="pcost-detail" id="${detailId}" ${open && d ? "" : "hidden"}>
         ${
@@ -192,6 +197,7 @@ export function productCostSection(product) {
     });
     slot.querySelector("#pd-calc-btn")?.addEventListener("click", () => openCostCalculator({ product }));
     slot.querySelector("#pcost-history")?.addEventListener("click", () => openHistorySheet(data?.history ?? []));
+    slot.querySelector("#pcost-built")?.addEventListener("click", () => openCostHistorySheet(product));
     slot.querySelector("#pcost-edit")?.addEventListener("click", () =>
       openCostEditSheet(product, data, {
         // the page reads the product again and draws a fresh card (onSaved); alone, the card reads itself again
@@ -205,22 +211,6 @@ export function productCostSection(product) {
   }
 
   return { html: () => `<div id="pd-cost">${html()}</div>`, load, wire };
-}
-
-function sheetShell(title, body) {
-  const overlay = document.createElement("div");
-  overlay.className = "sheet-overlay";
-  overlay.innerHTML = `<div class="sheet pcost-sheet">
-      <button type="button" class="icon-btn sheet-close-x" data-close aria-label="${escapeHtml(t("close"))}">${icons.close}</button>
-      <h2>${escapeHtml(title)}</h2>
-      ${body}
-    </div>`;
-  document.body.appendChild(overlay);
-  activateDialog(overlay);
-  const close = () => overlay.remove();
-  overlay.addEventListener("click", (e) => e.target === overlay && close());
-  overlay.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", close));
-  return { overlay, close };
 }
 
 function openHistorySheet(rows) {

@@ -320,9 +320,21 @@ shows the landed cost per piece as a preview (`GET /api/purchases/:id/landed-pre
 | `product_cost_openings` | The starting average of a product's ledger: `avg_amd` = its landing cost when its first layer was written, `landing_source` then, `source` (`implicit`; C4 makes it explicit), `taken_at`. Turning the switch off puts this value and source back before Excel / the formula recompute. Deleted when the product has no layers left. |
 | `purchase_invoices.first_arrived_at` | The first time the purchase became Arrived (kept when it is moved back and arrives again; migration 259 fills it from `arrived_at`). The cost ledger's cutoff (`app_settings.landing_ledger_from`) is read against it. |
 | `product_cost_avg_log` | Each change of a product's moving average: `product_id`, `invoice_id`, `reason` (`purchase_arrived`, `purchase_edited`, `purchase_back`, `purchase_deleted`, `cost_added`, `cost_edited`, `cost_removed`, `switch_on`, `switch_off`, `replay`), `avg_before`, `avg_after`, `applied`, `changed_by`, `changed_at`. |
-| `app_settings.landing_from_purchases` | The company switch "Landed cost from purchases" (default off = shadow); `landing_from_purchases_since` (Yerevan date it was turned on, for C3's 2 months of "Excel: X"), `_by`, `_at`; `landing_ledger_from` (timestamptz, the migration's moment: purchases arrived before it are never posted). When on, the products with layers have `landing_source = 'purchases'` and `applyLandingCosts` / the Excel sync do not overwrite their `landing_cost_amd` (they still write `landing_workbook_amd`). |
+| `app_settings.landing_from_purchases` | The company switch "Landed cost from purchases" (default off = shadow); `landing_from_purchases_since` (Yerevan date it was turned on; C3's 2 months of "Excel: X" count from the later of this date and each product's first receipt), `_by`, `_at`; `landing_ledger_from` (timestamptz, the migration's moment: purchases arrived before it are never posted). When on, the products with layers have `landing_source = 'purchases'` and `applyLandingCosts` / the Excel sync do not overwrite their `landing_cost_amd` (they still write `landing_workbook_amd`). |
 | `app_settings.landing_includes_import_vat` | Import VAT is part of the landed cost (default `true`, owner 2026-12-20). Off: import VAT is still shared and shown as its own part, but left out of the landed cost. C1 only stores and shows it. |
 | `purchase_log` actions `cost_add` / `cost_edit` / `cost_delete` | Who added, changed (before -> after) or removed a cost; shown in the purchase's History. |
+
+"How this cost was built" (plan step C3, 1.684.0): `GET /api/products/:id/cost-history` (`server/src/products/costHistory.js`, the only
+SQL; route `products/routes/productCost.js`; `requireAuth` + `seesProductCosts`, others 403; an inactive product only for
+`canManageProducts`) reads the ledger back, nothing stored: `on` (the company switch), `used` (switch on AND `landing_source =
+'purchases'`), `landing_amd` / `landing_source` (the cost in use), `workbook_amd`, `average_amd` (the last priced layer's `avg_after`),
+`opening` (`product_cost_openings`), `layers` in chain order (`posted_on, arrived_at, seq, line_no`) with `invoice_no`, `supplier_name`,
+`qty`, `pending`, `supplier_unit_amd`, `parts` (per piece; `import_vat_excluded` as its own flag), `landed_unit_amd`, `stock_before`,
+`avg_before`, `avg_after`, `applied`, and `changes` (`product_cost_avg_log`, newest 50, with who). Values unrounded; the client rounds
+once. Decision C-3, one rule for the sheet and the Cost card (`GET .../cost` gains `excel_beside_amd` / `excel_beside_until`; its
+`workbook_amd` stays): Excel's figure is beside a landing cost from purchases (switch on) until the later of the Yerevan date of the product's
+first layer (`min(arrived_at)`) and `landing_from_purchases_since`, + 2 calendar months (`costLedger.js excelBesideUntil`, clamped to the
+month's end); `excel_beside_until` is the first day it is gone (the client names the day before), then `excel_beside_amd` is null.
 
 Sharing: each cost becomes whole AMD (amount x rate, rounded), is split by its basis (value = qty x USD price x the invoice's rate), each
 share rounded down and the drams left over given to the largest remainders, so the shares add up to the typed total to the last dram. A
