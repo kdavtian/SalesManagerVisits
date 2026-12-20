@@ -187,7 +187,8 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       keeps the shelf it found at arrival without its own pieces and without every other layer's (`stock_base`: app stock,
       `APP_STOCK_SQL`, not `products.stock_qty`, which is Excel's and misses a receipt made in the app the same day; the pieces taken out
       are exactly those the app's stock holds of each purchase, `ARRIVED_IN_APP_STOCK_COND` in `orders/appStock.js`, the same SQL: an
-      invoice dated before the 14-day window that Excel does not hold is in neither, second review); stock before = that
+      invoice dated before the 14-day window that Excel does not hold is in neither, second review; an unknown Excel stock counts as 0 and a
+      layer ahead whose purchase the stock does not hold is taken out too, since the chain adds it back, Codex review); stock before = that
       base + the pieces of the layers before it as they are now, so an edit, a delete or a late rate moves every later shelf by exactly
       its pieces and a receipt is never counted twice (independent review: the late-rate case gave B 150 / 950, C 200 / 961.9; now
       100 / 933.3 and 150 / 950, the same day in either order too). The purchase's cost inputs are a key on its layers: a re-post with the

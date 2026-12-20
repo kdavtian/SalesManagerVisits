@@ -550,3 +550,30 @@ test("review 2: an Excel sync and postings on the same product at the same momen
     near(l.avg_after, value / (50 + pieces), `layer ${i} average`);
   }
 });
+
+// ---- Codex review of C2 ------------------------------------------------------------------------------------------------------------------
+test("codex: a product made in the app (no Excel stock): two receipts of 20 at 2,000 and 4,000 dr give 20 before the second, average 3,000", async () => {
+  const id = await product("No Excel stock", { stock: null, landing: 1000 });
+  for (const [n, cost] of [["1", 5], ["2", 10]]) {
+    const r = await save({ invoice_no: `${RUN}-NX-${n}`, usd_rate: 400, status: "arrived", lines: [{ product_id: id, qty: 20, cost_usd: cost }] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+  }
+  const [a, b] = await layersOf(id);
+  assert.equal(a.stock_before, 0, "nothing on the shelf before the first");
+  assert.equal(b.stock_before, 20, "the first receipt's 20, not -20");
+  near(b.avg_after, 3000, "(20 x 2000 + 20 x 4000) / 40");
+});
+
+test("codex: a receipt the app's stock does not hold (dated 30 days back) ahead of today's: today's finds the shelf the app shows (20), not 30", async () => {
+  // 20 on the shelf at 1,000 dr; A: 10 at 2,000 dr, dated 30 days back (outside the window: the app's stock never adds it); B: 20 at 4,000 dr today
+  const id = await product("Outside ahead", { stock: 20, landing: 1000 });
+  let r = await save({ invoice_no: `${RUN}-OA-A`, invoice_date: daysAgo(30), usd_rate: 400, status: "arrived", lines: [{ product_id: id, qty: 10, cost_usd: 5 }] });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  r = await save({ invoice_no: `${RUN}-OA-B`, usd_rate: 400, status: "arrived", lines: [{ product_id: id, qty: 20, cost_usd: 10 }] });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  const [a, b] = await layersOf(id);
+  assert.equal(a.stock_before, 20, "A found the 20");
+  near(a.avg_after, (20 * 1000 + 10 * 2000) / 30, "A's average");
+  assert.equal(b.stock_before, 20, "B: the app's stock before it (20 + its own 20 now, without its own), A's 10 not counted twice");
+  near(b.avg_after, (20 * a.avg_after + 20 * 4000) / 40, "B's average on 20 before");
+});

@@ -53,8 +53,8 @@ export const isPending = (l) => l.landed_unit_amd === null || l.landed_unit_amd 
  *   opening: the average the stock before the first layer is valued at (null = unknown)
  *   changes: for the invoices being (re)posted, the layers they should have now: Map invoiceId -> [{ line_no, posted_on, arrived_key, seq,
  *            qty, landed_unit_amd (null = pending), ...rest }]; an invoice mapped to [] loses its layers. Others keep theirs as stored.
- *   freshStock: (layer) => a new layer's stock base: the pieces on hand now without this purchase's and every other layer's (asked only
- *            for a layer that is new).
+ *   freshStock: (layer, before) => a new layer's stock base (asked only for a layer that is new; `before` = the layers ahead of it in the
+ *            chain, whose pieces the chain adds back): its stock before (base + their pieces) must be the shelf it found.
  * Returns { layers: [{ ...layer, stock_base, stock_before, avg_before, avg_after, status: 'kept' | 'changed' | 'added' }], removed: [stored
  *           layers], avg_before: the stored chain's last average, avg_after: the last average now (null: no layers), priced: some layer
  *           of the chain has a landed cost }.
@@ -77,7 +77,7 @@ export function replayChain({ stored = [], opening = null, changes = new Map(), 
     // a new layer's base: the shelf now without its own purchase and without every other layer's pieces (the caller measures it; the chain
     // adds every layer's pieces back). A line added later to a purchase that arrived earlier gets the same base, so its stock before is the
     // shelf now minus the pieces of the layers after it: the shelf at its arrival, but for the sales since (no stock history to know them).
-    const base = old && old.stock_base !== null && old.stock_base !== undefined ? Number(old.stock_base) : round3(Number(freshStock(l)) || 0);
+    const base = old && old.stock_base !== null && old.stock_base !== undefined ? Number(old.stock_base) : round3(Number(freshStock(l, out)) || 0);
     const stock = round3(base + piecesBefore);
     const avgBefore = avg;
     if (!isPending(l)) {

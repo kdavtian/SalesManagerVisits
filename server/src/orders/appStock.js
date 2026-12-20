@@ -84,7 +84,11 @@ export const ARRIVED_NOT_IN_EXCEL_SQL = `COALESCE((SELECT SUM(COALESCE(l.receive
 // the rep instead when submitted orders already want the pieces (SUBMITTED_SQL), and confirming checks the real stock (orderStock.js).
 export const HOLDS_STOCK_SQL = `(o.cancelled_at IS NULL AND (o.status = 'confirmed' OR ${PACKED_OUT_COND} OR ${DELIVERED_NOT_IN_EXCEL_COND}))`;
 export const SUBMITTED_SQL = `(o.cancelled_at IS NULL AND o.status = 'submitted')`;
-export const APP_STOCK_SQL = `(p.stock_qty - ${PACKED_OUT_SQL} - ${DELIVERED_NOT_IN_EXCEL_SQL} + ${RETURNS_BACK_SQL} + ${ARRIVED_NOT_IN_EXCEL_SQL})`;
+const appStockFrom = (excel) => `(${excel} - ${PACKED_OUT_SQL} - ${DELIVERED_NOT_IN_EXCEL_SQL} + ${RETURNS_BACK_SQL} + ${ARRIVED_NOT_IN_EXCEL_SQL})`;
+export const APP_STOCK_SQL = appStockFrom("p.stock_qty");
+// The same with an unknown Excel stock (a product made in the app: stock_qty NULL) counted as 0, so the app's own movements still count
+// (the cost ledger, products/costLayers.js; Codex review of C2: the whole figure became NULL and the receipts were lost with it).
+export const APP_STOCK_KNOWN_SQL = appStockFrom("COALESCE(p.stock_qty, 0)");
 
 // FREE STOCK: what can still be sold (owner, 2026-11-23: one meaning of "reserved" everywhere a rep sells). The same definition in the catalogue,
 // the product card, KAD OS, the order screen, the save / confirm checks and the Warehouse list:

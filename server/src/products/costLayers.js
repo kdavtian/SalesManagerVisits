@@ -29,7 +29,7 @@
 // layers takes the last average as its landing cost (whole AMD, landing_source 'purchases'); the Excel sync and the formula
 // (landingCalc.js applyLandingCosts) then leave its landing cost alone and only keep Excel's figure in landing_workbook_amd.
 import { pool } from "../db/pool.js";
-import { APP_STOCK_SQL, ARRIVED_IN_APP_STOCK_COND } from "../orders/appStock.js";
+import { APP_STOCK_KNOWN_SQL, ARRIVED_IN_APP_STOCK_COND } from "../orders/appStock.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { compareLayers, isPending, replayChain, sameValue, wholeAmd } from "./costLedger.js";
 import { applyLandingCosts } from "./landingCalc.js";
@@ -150,22 +150,33 @@ export async function wantedLayers(db, invoiceId, settings, { removing = false, 
   return { state: !layers.length ? "nothing" : rated ? "posted" : "needs_rate", layers };
 }
 
-// Each product's stock base for a new layer: the pieces on hand now (orders/appStock.js APP_STOCK_SQL) without the pieces of this purchase
-// and of every purchase with a layer of the product -- exactly the pieces the app's stock holds of them (ARRIVED_IN_APP_STOCK_COND, the
-// same SQL as the stock, so the two never drift; second review of C2: an invoice dated before the 14-day window is in neither, and taking
-// it out anyway left the receipt's shelf too low by its own pieces). The chain adds every layer's pieces back (costLedger.js). Unknown
-// Excel stock = 0.
+// Each product's stock base for a new layer. The chain gives a layer the stock before = its base + the pieces of every layer ahead of it
+// (costLedger.js), and that must be the shelf it found: the pieces on hand now (orders/appStock.js, an unknown Excel stock = 0) without
+// the pieces the app's stock holds of this purchase and of every purchase with a layer of the product (ARRIVED_IN_APP_STOCK_COND, the same
+// SQL as the stock, so the two never drift), and without the pieces of the layers ahead whose purchase the stock does NOT hold (an invoice
+// dated before the 14-day window, not in Excel): the chain adds them back though the shelf never had them. Codex review of C2: a NULL Excel
+// stock lost the receipts too (stock before -20), and a receipt outside the stock ahead of another raised its shelf by its pieces.
+// Returns Map productId -> (layer, before) => base.
 async function stockBases(db, productIds, invoiceId) {
   if (!productIds.length) return new Map();
   const { rows } = await db.query(
-    `SELECT p.id, COALESCE(${APP_STOCK_SQL}, 0)::float8 AS stock,
+    `SELECT p.id, (${APP_STOCK_KNOWN_SQL})::float8 AS stock,
             COALESCE((SELECT SUM(COALESCE(l.received_qty, l.qty)) FROM purchase_lines l JOIN purchase_invoices i ON i.id = l.invoice_id
                        WHERE l.product_id = p.id AND ${ARRIVED_IN_APP_STOCK_COND}
-                         AND (i.id = $2 OR i.id IN (SELECT c.invoice_id FROM product_cost_layers c WHERE c.product_id = p.id))), 0)::float8 AS ledger
+                         AND (i.id = $2 OR i.id IN (SELECT c.invoice_id FROM product_cost_layers c WHERE c.product_id = p.id))), 0)::float8 AS ledger,
+            ARRAY(SELECT DISTINCT i.id FROM purchase_invoices i
+                   WHERE (i.id = $2 OR i.id IN (SELECT c.invoice_id FROM product_cost_layers c WHERE c.product_id = p.id))
+                     AND ${ARRIVED_IN_APP_STOCK_COND}) AS held
        FROM products p WHERE p.id = ANY($1::int[])`,
     [productIds, invoiceId]
   );
-  return new Map(rows.map((r) => [r.id, Math.round((r.stock - r.ledger) * 1000) / 1000]));
+  return new Map(rows.map((r) => {
+    const held = new Set((r.held ?? []).map(Number));
+    return [r.id, (_layer, before = []) => {
+      const outside = before.filter((b) => !held.has(Number(b.invoice_id))).reduce((s, b) => s + Number(b.qty), 0);
+      return Math.round((Number(r.stock) - Number(r.ledger) - outside) * 1000) / 1000;
+    }];
+  }));
 }
 
 /**
@@ -211,7 +222,7 @@ export async function postPurchase(client, invoiceId, { userId = null, reason = 
   for (const productId of productIds) {
     const mine = wanted.layers.filter((l) => l.product_id === productId).map((l) => ({ ...l, seq }));
     await replayProduct(client, productId, {
-      changes: new Map([[invoiceId, mine]]), freshStock: () => fresh.get(productId) ?? 0, settings, userId, reason, invoiceId,
+      changes: new Map([[invoiceId, mine]]), freshStock: (l, before) => fresh.get(productId)?.(l, before) ?? 0, settings, userId, reason, invoiceId,
     });
   }
   return { state: wanted.state, products: productIds };
