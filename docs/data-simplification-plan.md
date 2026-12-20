@@ -34,6 +34,18 @@ Analysis behind it: Claude Doc "Cost and margin calculator, data map and Excel s
 | 7 | Order of work: Phase A, then B, C, D, E below |
 | 8 | Landed cost: moving weighted average per product, built from purchases, every purchase-related cost distributed over the products of that purchase; the cost shows how it was built |
 
+## Owner decisions for Phase C (2026-12-20)
+
+| # | Decision | Step |
+|---|---|---|
+| C-1 | Only purchases made in the app, and only when they become "arrived", move the cost. The Excel Purchase_IN sheet is for comparison only. | C2 |
+| C-2 | The opening value is today's stock at today's landed cost. It is adjustable: the accountant, CEO and admin can correct a product's opening value, and every change is logged. | C4 |
+| C-3 | Once a product has its first in-app receipt, the app's average replaces Excel's landed cost for that product. Excel's value is shown beside it for 2 months for comparison. | C2, C3 |
+| C-4 | Who types the extra costs: accountant, operations director, CEO and admin (`canEditPurchaseCosts`; admin is always top). | C1 |
+| C-5 | Distribution defaults: freight, unloading, local transport, storage by weight (kg); customs duty and eco fee by customs value; excise by kg; broker, bank, certificates and other per-document costs by value; anything else chosen on the row (value, quantity, litres or weight). **Import VAT IS part of the landed cost** (change against the table below): its own visible part (kind `import_vat`), by customs value. One company setting `landing_includes_import_vat` (default on) can switch it later without retyping; in C1 it is only stored and shown in the purchase cost preview. | C1 |
+| C-6 | A cost typed later (a customs bill a week later) recomputes that purchase and every later average, with a logged reason. C1 stores the cost rows with who / when. | C2 |
+| C-7 | A sale below the new average: warn only, as today. | C2 |
+
 ## Phase A. Excel sync switches (Settings -> Excel sync)
 
 Each switch: On = Excel updates that data (fields show a "from Excel" lock). Off = the sync skips it and the app is the only editor;
@@ -136,18 +148,31 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 | Unloading, local transport, storage | by weight (kg) |
 | Customs duty, eco fee | by customs value (computed per line by the rates; actual declared total can be typed and is then distributed by value) |
 | Excise | by kg (per line, by law) |
-| Import VAT | by customs value; kept separately because it is credited (VAT payer method) |
+| Import VAT | by customs value; its own visible part, **included in the landed cost** (owner 2026-12-20, decision C-5; company setting `landing_includes_import_vat`) |
 | Broker, bank fee, certificates, other per-document costs | by value |
 | Anything else | by value, quantity, litres or weight, chosen on the cost row |
 
-- [ ] **C1** `purchase_costs` (invoice_id, kind, amount, currency, rate, distribution rule, note, cash entry link) + line weight;
-      pure allocation module with tests (the distributed amounts always sum to the typed total, to the last dram).
+- [x] **C1** `purchase_costs` (invoice_id, kind, amount, currency, rate, distribution rule, note, cash entry link) + line weight;
+      pure allocation module with tests (the distributed amounts always sum to the typed total, to the last dram). Done 1.681.0 (PR #798):
+      migration 258 (`purchase_costs` with `client_ref`, `purchase_lines.weight_kg`, `app_settings.landing_includes_import_vat`,
+      `purchase_log` actions `cost_add` / `cost_edit` / `cost_delete`); the rule `client/public/js/shared/purchaseCostAllocation.js`
+      (largest-remainder rounding, zero basis falls back to value then quantity, weight: typed, else the product's box weight / pieces,
+      else litres x 0.9 shown as "estimated"); SQL in `server/src/products/purchaseCosts.js`; `GET/POST /api/purchases/:id/costs`,
+      `PATCH/DELETE .../costs/:costId`, `GET .../landed-preview`; typing `canEditPurchaseCosts`, reading `seesProductCosts`. The purchase
+      sheet shows "Extra costs" (add / edit sheet) and "Landed cost per piece" (supplier price + each share). No product cost changes.
+      The cash entry link is C6. Line weight is taken by the API (`weight_kg` on a purchase line, `canEditPurchaseCosts` only, scaled with
+      a changed quantity, logged); a field to type it on the screen is a follow-up. Lines without weight take their share of a by-weight
+      cost by value (warning on screen) until it is typed.
 - [ ] **C2** `product_cost_layers` (product, receipt, qty, landed unit cost, parts jsonb, stock before, average before, average after):
       the cost ledger. Posting a purchase writes a layer and moves `products.landing_cost_amd` (source = `purchases`).
-      Editing or deleting a posted purchase replays the product's layers from that date.
+      Editing or deleting a posted purchase replays the product's layers from that date. Only in-app purchases, on "arrived" (C-1);
+      a cost typed later replays that purchase and every later average with a logged reason (C-6); the app's average replaces
+      Excel's landing cost from a product's first in-app receipt, Excel's value shown beside it for 2 months (C-3); below-average sales
+      warn only (C-7).
 - [ ] **C3** Tap on the landing cost -> "How this cost was built": every receipt (date, qty, supplier price, each cost share,
       landed unit cost), stock before, average before and after.
 - [ ] **C4** Opening layer for every product from today's stock and today's landing cost, so the average starts from a true base.
+      Adjustable (decision C-2): accountant, CEO and admin correct a product's opening value; every change is logged.
 - [ ] **C5** Net cost = landed average + commission + overhead + taxes from the company cost model (B1); never stored, always computed.
 - [ ] **C6** Purchase costs linked to the cash ledger rows that paid them (unloading 20,000 AMD is typed once: in cash, linked to the purchase).
 
@@ -178,8 +203,8 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 ## Open questions for the owner (defaults are used until answered)
 
 1. Channel change mid-month: documents dated before the change stay with the old channel. Default: yes.
-2. Shared cost distribution defaults as in the Phase C table. Default: yes.
-3. Sales below the new average cost after a dearer receipt: warn only (as today). Default: yes.
+2. ~~Shared cost distribution defaults as in the Phase C table.~~ Answered 2026-12-20: yes, with import VAT included (decision C-5).
+3. ~~Sales below the new average cost after a dearer receipt: warn only (as today).~~ Answered 2026-12-20: yes (decision C-7).
 
 ## Done log
 
@@ -194,3 +219,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-18 B4 litres from size_l everywhere, honest margin/markup labels, input limits, PR #792, 1.677.0
 - 2026-12-19 B5 overhead items re-measured monthly from the cash ledger, freeze, 25 % confirmation, PR #793, 1.678.0
 - 2026-12-19 B6 "Propose this price" from the calculator -> CEO / admin approval -> app price with Excel price sync off for that product, PR #796, 1.680.0
+- 2026-12-20 C1 extra costs on a purchase (kind, amount, currency, rate, distribution), exact allocation, landed cost preview, PR #798, 1.681.0

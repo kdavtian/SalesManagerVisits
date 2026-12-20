@@ -151,6 +151,12 @@ export function getsPurchasePriceAlerts(role) {
   return role === "admin" || role === "ceo" || role === "accountant";
 }
 
+// Type the extra costs of a purchase (freight, customs, excise, import VAT, broker ...; plan step C1, owner 2026-12-20 decision 4): the
+// accountant, the operations director, the CEO and admin. Everybody who sees the purchases (and product costs) reads them.
+export function canEditPurchaseCosts(role) {
+  return role === "admin" || role === "ceo" || role === "operations_director" || role === "accountant";
+}
+
 // Delete a purchase typed by mistake: the admin and the CEO.
 export function canDeletePurchases(role) {
   return role === "admin" || role === "ceo";

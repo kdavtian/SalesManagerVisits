@@ -20,6 +20,7 @@ import {
   isPerfCeo,
   canEditChannelPlan,
   canEditCostModel,
+  canEditPurchaseCosts,
   canReviewPlan,
   canReviseApprovedPlan,
   canReopenPlanAsDraft,
@@ -78,6 +79,11 @@ test("canDeleteOrEditDirectly: admin only", () => {
 test("canEditCostModel: admin, ceo and accountant only (plan step B1)", () => {
   for (const role of ["admin", "ceo", "accountant"]) assert.equal(canEditCostModel(role), true, role);
   for (const role of ["sales_director", "operations_director", "sales_manager", "warehouse_manager", "delivery_manager", undefined, ""]) assert.equal(canEditCostModel(role), false, String(role));
+});
+
+test("canEditPurchaseCosts: accountant, operations_director, ceo and admin only (plan step C1, owner 2026-12-20)", () => {
+  for (const role of ["admin", "ceo", "operations_director", "accountant"]) assert.equal(canEditPurchaseCosts(role), true, role);
+  for (const role of ["sales_director", "sales_manager", "warehouse_manager", "delivery_manager", undefined, ""]) assert.equal(canEditPurchaseCosts(role), false, String(role));
 });
 
 test("canReassignCustomers: admin/sales_director/ceo/operations_director only", () => {

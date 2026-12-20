@@ -1,0 +1,312 @@
+// Purchases > one invoice > "Extra costs" and "Landed cost per piece" (plan step C1, owner 2026-12-20). The costs of the purchase besides
+// the supplier's price (freight, customs, excise, import VAT, broker ...) are listed and typed in a sheet; below them every line shows its
+// supplier price + its share of each cost = the landed cost of one piece. A preview: no product cost changes yet (C2).
+// Who: everybody who sees product costs reads (seesProductCosts); the accountant, operations director, CEO and admin type
+// (canEditPurchaseCosts). The sharing rule is the server's own (shared/purchaseCostAllocation.js); the server answers the preview.
+import { api } from "../../api.js";
+import { t } from "../../i18n.js";
+import { icons } from "../../icons.js";
+import { activateDialog, escapeHtml, formatAmd, groupDigits, openInfoPopup } from "../../util.js";
+import { state } from "../../state.js";
+import { canEditPurchaseCosts, seesProductCosts } from "../../shared/roles.js";
+import { COST_CURRENCIES, DEFAULT_DISTRIBUTION, DISTRIBUTIONS, cleanPurchaseCost, parseCostAmount } from "../../shared/purchaseCostAllocation.js";
+
+// the kinds in three labelled groups (a long chip list is split into parts)
+const KIND_GROUPS = [
+  ["transport", ["freight", "unloading", "local_transport", "storage"]],
+  ["customs", ["customs_duty", "eco_fee", "excise", "import_vat"]],
+  ["docs", ["broker", "bank_fee", "certificates", "other"]],
+];
+const kindLabel = (k) => t(`pcost_kind_${k}`);
+const distLabel = (d) => t(`pcost_dist_${d}`);
+const amountText = (c) => (c.currency === "AMD" ? formatAmd(c.amount) : `${(Math.round(c.amount * 100) / 100).toLocaleString("en-US")} ${c.currency}`);
+const newRef = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `pc-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+/** Whether this person sees the section at all. */
+export const showsExtraCosts = () => seesProductCosts(state.user?.role);
+
+/** The empty section the invoice sheet places; wireExtraCosts fills it. */
+export const extraCostsHtml = () => `<section class="pcost" id="pu-costs" aria-busy="true"><p class="loading-state" role="status">${t("loading")}</p></section>`;
+
+function costRowHtml(c, canEdit) {
+  const amd = c.amount_amd ?? null;
+  const tail = c.currency === "AMD" ? "" : ` <span class="muted">× ${escapeHtml(Number(c.rate).toLocaleString("en-US", { maximumFractionDigits: 4 }))}</span>`;
+  const main = `<span class="pcost-row-main"><strong>${escapeHtml(kindLabel(c.kind))}</strong><span class="muted">${escapeHtml(distLabel(c.distribution))}${c.note ? ` · ${escapeHtml(c.note)}` : ""}</span></span>`;
+  // the amount, and on an editable row the chevron with it (it wraps under the name together at 320 px)
+  const sum = (chevron) =>
+    `<span class="pcost-row-sum">${escapeHtml(amountText(c))}${tail}${c.currency !== "AMD" && amd !== null ? `<span class="muted">${escapeHtml(formatAmd(amd))}</span>` : ""}${chevron}</span>`;
+  const inner = main + sum("");
+  return canEdit
+    ? `<button type="button" class="pcost-row" data-cost="${c.id}" aria-label="${escapeHtml(`${kindLabel(c.kind)}, ${amountText(c)}`)}">${main}${sum(icons.chevronRight)}</button>`
+    : `<div class="pcost-row">${inner}</div>`;
+}
+
+function weightText(l) {
+  if (!l.weight_source) return `<span class="pcost-est">${t("pcost_weight_none")}</span>`;
+  const kg = `${groupDigits(l.weight_kg)} ${t("cc_kg")}`;
+  if (l.weight_source === "estimate") return `${kg} <span class="pcost-est">${t("pcost_weight_estimated")}</span>`;
+  if (l.weight_source === "product") return `${kg} <span class="muted">${t("pcost_weight_product")}</span>`;
+  return kg;
+}
+
+function lineHtml(l, p) {
+  const name = [l.brand, l.product_name].filter(Boolean).join(" ");
+  const per = (amd) => (l.qty > 0 ? amd / l.qty : 0);
+  const parts = Object.entries(l.parts)
+    .filter(([, amd]) => amd > 0)
+    .map(([kind, amd]) => {
+      const out = kind === "import_vat" && !p.include_import_vat;
+      return `<li class="${out ? "pcost-out" : ""}"><span>${escapeHtml(kindLabel(kind))}${out ? ` <span class="muted">(${t("pcost_vat_excluded")})</span>` : ""}</span><span>${escapeHtml(formatAmd(per(amd)))}</span></li>`;
+    })
+    .join("");
+  return `<details class="pcost-line">
+      <summary><span class="pcost-line-name"><span>${escapeHtml(name)}${l.size_l ? ` <span class="muted">· ${groupDigits(l.size_l)} L</span>` : ""}</span><span class="muted pcost-line-qty">${groupDigits(l.qty)} ${t("pu_total_packs").toLowerCase()}${l.weight_source === "estimate" || !l.weight_source ? ` · ${weightText(l)}` : ""}</span></span>
+        <strong class="pcost-line-landed">${l.landed_unit_amd === null ? "—" : escapeHtml(formatAmd(l.landed_unit_amd))}</strong></summary>
+      <ul class="pcost-parts">
+        <li><span>${t("pcost_supplier_price")}</span><span>${l.supplier_unit_amd === null ? "—" : escapeHtml(formatAmd(l.supplier_unit_amd))}</span></li>
+        ${parts}
+        <li class="pcost-parts-total"><span>${t("pcost_landed_title")}</span><span>${l.landed_unit_amd === null ? "—" : escapeHtml(formatAmd(l.landed_unit_amd))}</span></li>
+        <li class="muted"><span>${t("pcost_weight")}</span><span>${weightText(l)}</span></li>
+      </ul>
+    </details>`;
+}
+
+function sectionHtml(p, canEdit) {
+  const notes = [];
+  for (const c of p.costs) {
+    if (c.fallback) notes.push(t("pcost_fallback").replace("{kind}", kindLabel(c.kind)).replace("{rule}", t(`pcost_basis_${c.fallback}`)).replace("{used}", distLabel(c.used)));
+  }
+  // lines without a weight took their share of a by-weight cost by value: said loudly, the figure is not exact (review 2026-12-20)
+  // one warning for all such costs (the same lines miss their weight for each of them)
+  const partial = p.costs.filter((c) => c.partial_fallback > 0);
+  const warnings = partial.length
+    ? [t("pcost_partial_weight").replace("{n}", Math.max(...partial.map((c) => c.partial_fallback))).replace("{cost}", [...new Set(partial.map((c) => kindLabel(c.kind)))].join(", "))]
+    : [];
+  if (p.costs.some((c) => c.kind === "import_vat")) notes.push(t(p.include_import_vat ? "pcost_vat_in" : "pcost_vat_out"));
+  if (!(p.usd_rate > 0)) notes.push(t("pcost_no_rate"));
+  return `<h3 class="section-title section-title-tight pcost-title">${t("pcost_title")}<button type="button" class="settings-hint-icon" data-pcost-hint aria-label="${t("more_info")}">!</button></h3>
+    <div class="card pcost-list">
+      ${p.costs.length ? p.costs.map((c) => costRowHtml(c, canEdit)).join("") : `<p class="muted pcost-none">${t("pcost_none")}</p>`}
+      ${p.costs.length ? `<div class="pcost-row pcost-row-total"><span>${t("total")}</span><span class="pcost-row-sum">${escapeHtml(formatAmd(p.totals.extra_amd + p.totals.excluded_amd))}</span></div>` : ""}
+    </div>
+    ${canEdit ? `<button type="button" class="btn pcost-add" data-pcost-add>${icons.plus}<span>${t("pcost_add")}</span></button>` : ""}
+    ${warnings.length ? `<div class="pcost-warn" role="status">${warnings.map((w) => `<p>${icons.warning}<span>${escapeHtml(w)}</span></p>`).join("")}</div>` : ""}
+    ${notes.length ? `<ul class="pcost-notes">${notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("")}</ul>` : ""}
+    ${p.lines.length ? `<h3 class="section-title section-title-tight">${t("pcost_landed_title")}</h3><div class="card pcost-lines">${p.lines.map((l) => lineHtml(l, p)).join("")}</div>` : ""}`;
+}
+
+/** Fills the section with the costs and the preview; onChanged after a cost is saved or removed (the history in the sheet grows). */
+export async function wireExtraCosts(section, app, { onChanged } = {}) {
+  const canEdit = canEditPurchaseCosts(state.user?.role);
+  async function load() {
+    section.setAttribute("aria-busy", "true");
+    try {
+      const p = await api.getPurchaseLandedPreview(app.id);
+      section.innerHTML = sectionHtml(p, canEdit);
+      section.querySelector("[data-pcost-hint]").addEventListener("click", () => openInfoPopup(`<p>${escapeHtml(t("pcost_hint"))}</p>`));
+      section.querySelector("[data-pcost-add]")?.addEventListener("click", () => openCostSheet(app, null, { onSaved: changed }));
+      section.querySelectorAll("[data-cost]").forEach((b) =>
+        b.addEventListener("click", () => openCostSheet(app, p.costs.find((c) => c.id === Number(b.dataset.cost)), { onSaved: changed }))
+      );
+    } catch (err) {
+      section.innerHTML = `<h3 class="section-title section-title-tight">${t("pcost_title")}</h3><p class="form-error">${escapeHtml(navigator.onLine === false ? t("pcost_offline") : err.message || t("pcost_unavailable"))}</p>`;
+    } finally {
+      section.removeAttribute("aria-busy");
+    }
+  }
+  async function changed() {
+    await load();
+    onChanged?.();
+  }
+  await load();
+}
+
+// The sheet of one cost: what for (three labelled groups), amount, currency, the rate (USD: the invoice's rate offered), how it is shared
+// (the kind's default until the person picks another), note. Save / Remove (two taps). Checked here by the server's own rule first.
+function openCostSheet(app, cost, { onSaved }) {
+  const editing = Boolean(cost);
+  const ref = newRef(); // one id for this sheet's add: a retry after a lost answer makes no second cost
+  let kind = cost?.kind ?? null;
+  let currency = cost?.currency ?? "AMD";
+  let distribution = cost?.distribution ?? null;
+  let distTouched = editing;
+  const overlay = document.createElement("div");
+  overlay.className = "sheet-overlay";
+  const chip = (attr, value, label, on) => `<button type="button" class="pu-chip ${on ? "pu-chip-on" : ""}" role="radio" aria-checked="${on}" ${attr}="${value}"><strong>${escapeHtml(label)}</strong></button>`;
+  const rateValue = cost?.rate ?? (currency === "USD" ? app.usd_rate ?? "" : "");
+  overlay.innerHTML = `<div class="sheet pcost-sheet" role="dialog" aria-label="${t(editing ? "pcost_edit_title" : "pcost_new_title")}">
+      <button type="button" class="icon-btn sheet-close-x" data-close aria-label="${t("close")}">${icons.close}</button>
+      <h2>${t(editing ? "pcost_edit_title" : "pcost_new_title")}</h2>
+      <form class="pcost-form" novalidate>
+        <fieldset class="pu-block">
+          <legend>${t("pcost_kind")}</legend>
+          ${KIND_GROUPS.map(([g, kinds]) => `<p class="muted pcost-group">${t(`pcost_group_${g}`)}</p><div class="pu-supplier-pick" role="radiogroup" aria-label="${escapeHtml(t(`pcost_group_${g}`))}">${kinds.map((k) => chip("data-kind", k, kindLabel(k), k === kind)).join("")}</div>`).join("")}
+          <p class="pu-field-err" data-err="kind" role="alert" hidden></p>
+        </fieldset>
+        <div class="pcost-grid">
+          <div class="pu-field">
+            <label for="pcost-amount">${t("pcost_amount")}</label>
+            <input id="pcost-amount" name="amount" inputmode="decimal" autocomplete="off" value="${cost ? escapeHtml(String(cost.amount)) : ""}" />
+            <p class="pu-field-err" data-err="amount" role="alert" hidden></p>
+          </div>
+          <div class="pu-field">
+            <span class="pcost-label" id="pcost-cur-label">${t("pcost_currency")}</span>
+            <div class="pu-supplier-pick pcost-seg" role="radiogroup" aria-labelledby="pcost-cur-label">${COST_CURRENCIES.map((c) => chip("data-cur", c, c, c === currency)).join("")}</div>
+            <p class="pu-field-err" data-err="currency" role="alert" hidden></p>
+          </div>
+        </div>
+        <div class="pu-field" id="pcost-rate-wrap" ${currency === "AMD" ? "hidden" : ""}>
+          <label for="pcost-rate" id="pcost-rate-label">${t("pcost_rate").replace("{cur}", currency)}</label>
+          <input id="pcost-rate" name="rate" inputmode="decimal" autocomplete="off" value="${escapeHtml(String(rateValue))}" />
+          <p class="pu-field-err" data-err="rate" role="alert" hidden></p>
+        </div>
+        <p class="muted pcost-amd" id="pcost-amd" aria-live="polite"></p>
+        <div class="pu-field">
+          <span class="pcost-label" id="pcost-dist-label">${t("pcost_dist")}</span>
+          <div class="pu-supplier-pick pcost-seg" id="pcost-dist" role="radiogroup" aria-labelledby="pcost-dist-label"></div>
+          <p class="pu-field-err" data-err="distribution" role="alert" hidden></p>
+        </div>
+        <div class="pu-field">
+          <label for="pcost-note">${t("pcost_note")}</label>
+          <input id="pcost-note" name="note" maxlength="500" autocomplete="off" value="${escapeHtml(cost?.note ?? "")}" />
+        </div>
+        <p class="form-error" data-err="form" role="alert" hidden></p>
+        <div class="sheet-actions">
+          ${editing ? `<button type="button" class="btn btn-danger" data-del>${t("pcost_delete")}</button>` : ""}
+          <button type="submit" class="btn btn-primary" data-save>${t("save")}</button>
+        </div>
+      </form>
+    </div>`;
+  document.body.appendChild(overlay);
+  activateDialog(overlay);
+  const close = () => overlay.remove();
+  overlay.addEventListener("click", (e) => e.target === overlay && close());
+  overlay.querySelector("[data-close]").addEventListener("click", close);
+  const form = overlay.querySelector("form");
+  const amountEl = form.querySelector("#pcost-amount");
+  const rateEl = form.querySelector("#pcost-rate");
+  const showErr = (field, text) => {
+    const el = form.querySelector(`[data-err="${field}"]`) ?? form.querySelector('[data-err="form"]');
+    el.textContent = text || "";
+    el.hidden = !text;
+  };
+  const clearErrs = () => form.querySelectorAll("[data-err]").forEach((el) => {
+    el.textContent = "";
+    el.hidden = true;
+  });
+  const paintDist = () => {
+    const d = distribution ?? (kind ? DEFAULT_DISTRIBUTION[kind] : null);
+    form.querySelector("#pcost-dist").innerHTML = DISTRIBUTIONS.map((x) => chip("data-dist", x, distLabel(x), x === d)).join("");
+  };
+  const paintAmd = () => {
+    // always echoed, AMD too: the person sees what was read ("150,000" = 150,000 dr, never 150) before saving
+    const a = parseCostAmount(amountEl.value);
+    const r = currency === "AMD" ? 1 : parseCostAmount(rateEl.value);
+    form.querySelector("#pcost-amd").textContent = Number.isFinite(a) && a > 0 && Number.isFinite(r) && r > 0 ? `= ${formatAmd(Math.round(a * r))}` : "";
+  };
+  const pick = (attr, value) => form.querySelectorAll(`[${attr}]`).forEach((b) => {
+    const on = b.getAttribute(attr) === value;
+    b.classList.toggle("pu-chip-on", on);
+    b.setAttribute("aria-checked", String(on));
+  });
+  paintDist();
+  paintAmd();
+  form.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-kind], button[data-cur], button[data-dist]");
+    if (!b) return;
+    if (b.dataset.kind) {
+      kind = b.dataset.kind;
+      pick("data-kind", kind);
+      if (!distTouched) distribution = DEFAULT_DISTRIBUTION[kind];
+      paintDist();
+      showErr("kind", "");
+    } else if (b.dataset.cur) {
+      currency = b.dataset.cur;
+      pick("data-cur", currency);
+      form.querySelector("#pcost-rate-wrap").hidden = currency === "AMD";
+      form.querySelector("#pcost-rate-label").textContent = t("pcost_rate").replace("{cur}", currency);
+      // USD: the invoice's own rate is offered; EUR: the person types it
+      if (currency === "USD" && !rateEl.value && app.usd_rate) rateEl.value = String(app.usd_rate);
+      if (currency === "EUR" && String(rateEl.value) === String(app.usd_rate ?? "")) rateEl.value = "";
+      paintAmd();
+    } else if (b.dataset.dist) {
+      distribution = b.dataset.dist;
+      distTouched = true;
+      pick("data-dist", distribution);
+      showErr("distribution", "");
+    }
+  });
+  amountEl.addEventListener("input", paintAmd);
+  rateEl.addEventListener("input", paintAmd);
+  if (!editing) setTimeout(() => form.querySelector("[data-kind]")?.focus(), 50);
+
+  let busy = false;
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    clearErrs();
+    const amount = parseCostAmount(amountEl.value);
+    const rateTyped = currency === "AMD" ? null : parseCostAmount(rateEl.value);
+    const typed = { kind, amount: Number.isFinite(amount) ? amount : "x", currency, rate: rateTyped === null || Number.isFinite(rateTyped) ? rateTyped : "x", distribution: distribution ?? (kind ? DEFAULT_DISTRIBUTION[kind] : null), note: form.querySelector("#pcost-note").value };
+    const { error, field } = cleanPurchaseCost(typed);
+    if (error) {
+      showErr(field, t(error));
+      return;
+    }
+    busy = true;
+    const btn = form.querySelector("[data-save]");
+    btn.classList.add("is-busy");
+    btn.disabled = true;
+    try {
+      if (editing) await api.updatePurchaseCost(app.id, cost.id, typed);
+      else await api.addPurchaseCost(app.id, { ...typed, client_ref: ref });
+      close();
+      await onSaved?.();
+    } catch (err) {
+      const f = err.body?.field;
+      showErr(f ?? "form", navigator.onLine === false ? t("pcost_offline") : f ? t(`pcost_err_${f}`) : err.message);
+    } finally {
+      busy = false;
+      btn.classList.remove("is-busy");
+      btn.disabled = false;
+    }
+  });
+  let removing = false;
+  form.querySelector("[data-del]")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (removing) return; // a third tap while the first remove is on its way sends nothing more
+    // one tap arms, the second removes (no confirm dialogs in this app)
+    if (!btn.dataset.armed) {
+      btn.dataset.armed = "1";
+      btn.textContent = t("pcost_delete_sure");
+      setTimeout(() => {
+        delete btn.dataset.armed;
+        btn.textContent = t("pcost_delete");
+      }, 3000);
+      return;
+    }
+    removing = true;
+    btn.classList.add("is-busy");
+    btn.disabled = true;
+    try {
+      await api.deletePurchaseCost(app.id, cost.id);
+      close();
+      await onSaved?.();
+    } catch (err) {
+      showErr("form", navigator.onLine === false ? t("pcost_offline") : err.message);
+    } finally {
+      removing = false;
+      btn.classList.remove("is-busy");
+      btn.disabled = false;
+    }
+  });
+}
+
+/** What a cost entry of the purchase history says ("Freight 1,500 USD -> 1,800 USD"), for the history list of the invoice sheet. */
+export function costLogBits(g) {
+  const d = g.details ?? {};
+  const one = (c) => (c ? `${kindLabel(c.kind)} ${amountText(c)}` : "");
+  if (g.action === "cost_edit" && d.before && d.after) return [`${escapeHtml(one(d.before))} → ${escapeHtml(one(d.after))}`];
+  if (d.cost) return [escapeHtml(one(d.cost))];
+  return [];
+}

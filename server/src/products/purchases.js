@@ -37,14 +37,24 @@ function cleanLines(lines) {
     if (!Number.isFinite(qty) || qty <= 0) throw new PurchaseError("Every line needs a positive number of packs");
     if (!Number.isFinite(cost) || cost < 0) throw new PurchaseError("Every line needs a USD price per pack (0 or more)");
     if (productId !== null && !Number.isInteger(productId)) throw new PurchaseError("product_id must be a whole number");
-    return { product_id: productId, qty, cost_usd: cost, product_name: l?.product_name ? String(l.product_name).trim().slice(0, 200) : null, brand: l?.brand ?? null, size_l: l?.size_l ?? null };
+    // the line's total kg (plan step C1): not sent (an older app, the form) = the stored weight stays; null / "" = cleared
+    let weight;
+    if (l?.weight_kg === null || l?.weight_kg === "") weight = null;
+    else if (l?.weight_kg !== undefined) {
+      // checked after rounding to what the column keeps (numeric(12, 3)): 0.0004 kg would be stored as 0 (review 2026-12-20)
+      weight = Math.round(Number(l.weight_kg) * 1000) / 1000;
+      if (!Number.isFinite(weight) || weight < 0.001 || weight > 1e8) throw new PurchaseError("weight_kg must be a positive number of kg (at least 0.001)", { field: "weight_kg" });
+    }
+    return { product_id: productId, qty, cost_usd: cost, product_name: l?.product_name ? String(l.product_name).trim().slice(0, 200) : null, brand: l?.brand ?? null, size_l: l?.size_l ?? null, weight_kg: weight };
   });
 }
 
 /** Creates or updates one invoice (id = null: new). Returns the invoice id. A repeated client_ref returns the invoice it already made. */
 export const PURCHASE_STATUSES = ["ordered", "in_transit", "arrived"];
 
-export async function savePurchase(body, userId, id = null, db = pool) {
+// weightsAllowed: the person may type line weights (canEditPurchaseCosts, plan step C1). Anyone else's weight_kg is ignored, never refused,
+// so an older form keeps working: the stored weight stays (scaled to a changed quantity).
+export async function savePurchase(body, userId, id = null, db = pool, { weightsAllowed = false } = {}) {
   const invoiceNo = String(body?.invoice_no ?? "").trim();
   const date = String(body?.invoice_date ?? "").slice(0, 10);
   const rawRate = body?.usd_rate === null || body?.usd_rate === undefined || body?.usd_rate === "" ? null : Number(body.usd_rate);
@@ -57,6 +67,7 @@ export async function savePurchase(body, userId, id = null, db = pool) {
   if (!isRealDay(date)) throw new PurchaseError("invoice_date must be YYYY-MM-DD");
   if (rawRate !== null && (!Number.isFinite(rawRate) || rawRate <= 0 || rawRate > 10000)) throw new PurchaseError("usd_rate must be a positive number");
   const lines = cleanLines(body?.lines);
+  if (!weightsAllowed) for (const l of lines) l.weight_kg = undefined;
   let invoiceId = id;
   let priceLinesBefore = null;
   const client = await db.connect();
@@ -118,6 +129,7 @@ export async function savePurchase(body, userId, id = null, db = pool) {
     // the office marks it Arrived from the form: who and when, as the receiving screen would
     const becomesArrived = status === "arrived" && (!current || current.status !== "arrived");
     const counted = new Map();
+    const weighed = new Map();
     if (id) {
       // the pieces counted on arrival stay with their product through an edit (the lines are written again)
       const { rows: old } = await client.query("SELECT product_id, product_name, received_qty FROM purchase_lines WHERE invoice_id = $1 AND received_qty IS NOT NULL ORDER BY id", [id]);
@@ -125,6 +137,16 @@ export async function savePurchase(body, userId, id = null, db = pool) {
         const k = lineKey(o);
         if (!counted.has(k)) counted.set(k, []);
         counted.get(k).push(o.received_qty);
+      }
+      // so does a typed line weight (plan step C1), unless the edit sends one
+      const { rows: kg } = await client.query(
+        "SELECT product_id, product_name, weight_kg::float8 AS kg, qty::float8 AS qty FROM purchase_lines WHERE invoice_id = $1 AND weight_kg IS NOT NULL ORDER BY id",
+        [id]
+      );
+      for (const o of kg) {
+        const k = lineKey(o);
+        if (!weighed.has(k)) weighed.set(k, []);
+        weighed.get(k).push({ kg: o.kg, qty: o.qty });
       }
       const { rowCount } = await client.query(
         `UPDATE purchase_invoices SET invoice_no = $2, invoice_date = $3, supplier_id = $4, usd_rate = $5, note = $6, updated_by = $7, updated_at = now(),
@@ -145,15 +167,24 @@ export async function savePurchase(body, userId, id = null, db = pool) {
       );
       invoiceId = rows[0].id;
     }
+    const weightChanges = [];
     for (const l of lines) {
       const got = counted.get(lineKey(l))?.shift() ?? null;
+      const kept = weighed.get(lineKey(l))?.shift() ?? null;
+      // a kept weight is the line's TOTAL kg: a changed quantity scales it (review 2026-12-20: 100 pcs at 380 kg edited to 50 pcs is 190 kg)
+      const scaled = kept ? Math.max(0.001, Math.round(((kept.kg * l.qty) / kept.qty) * 1000) / 1000) : null;
+      const kg = l.weight_kg === undefined ? scaled : l.weight_kg;
+      if ((kept?.kg ?? null) !== kg) weightChanges.push({ product: [l.brand, l.product_name].filter(Boolean).join(" "), before: kept?.kg ?? null, after: kg });
       await client.query(
-        "INSERT INTO purchase_lines (invoice_id, product_id, product_name, brand, size_l, qty, cost_usd, received_qty) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        [invoiceId, l.product_id, l.product_name, l.brand, l.size_l, l.qty, l.cost_usd, got]
+        "INSERT INTO purchase_lines (invoice_id, product_id, product_name, brand, size_l, qty, cost_usd, received_qty, weight_kg) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        [invoiceId, l.product_id, l.product_name, l.brand, l.size_l, l.qty, l.cost_usd, got, kg]
       );
     }
     const after = await invoiceFacts(client, invoiceId);
-    await logPurchase(client, { invoiceId, action: id ? "update" : "create", userId, facts: after, details: id ? changesOf(before, after) : { after: totalsOf(after) } });
+    // the line weights that changed (typed, cleared, or scaled to a new quantity) are part of the history (plan step C1)
+    const details = id ? changesOf(before, after) : { after: totalsOf(after) };
+    if (weightChanges.length) details.weights = weightChanges.slice(0, 100);
+    await logPurchase(client, { invoiceId, action: id ? "update" : "create", userId, facts: after, details });
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
@@ -534,7 +565,7 @@ export async function getPurchase(id, db = pool) {
   );
   if (!inv) return null;
   const [{ rows: lines }, { rows: excel }] = await Promise.all([
-    db.query("SELECT id, product_id, product_name, brand, size_l::float8 AS size_l, qty::float8 AS qty, cost_usd::float8 AS cost_usd, received_qty::float8 AS received_qty FROM purchase_lines WHERE invoice_id = $1 ORDER BY id", [id]),
+    db.query("SELECT id, product_id, product_name, brand, size_l::float8 AS size_l, qty::float8 AS qty, cost_usd::float8 AS cost_usd, received_qty::float8 AS received_qty, weight_kg::float8 AS weight_kg FROM purchase_lines WHERE invoice_id = $1 ORDER BY id", [id]),
     db.query(
       `SELECT erp_product_id, supplier, brand, product_name, size_l::float8 AS size_l, qty::float8 AS qty, cost_usd::float8 AS cost_usd, amount_amd::float8 AS amount_amd, info
          FROM erp_purchase_lines WHERE invoice_date = $1::date AND lower(regexp_replace(trim(invoice_no), '\\s+', ' ', 'g')) = lower(regexp_replace(trim($2), '\\s+', ' ', 'g'))
