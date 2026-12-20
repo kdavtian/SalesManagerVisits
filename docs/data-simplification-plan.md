@@ -221,7 +221,7 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       **Release note (owner):** after the deploy nothing changes for product costs; purchases that arrive from now on are counted in the
       shadow and each purchase sheet shows what it would do to the average. When the numbers look right, turn it on in Settings >
       Finance > "Landed cost from purchases" (it says how many products change first). Turning it off puts Excel's figures back.
-- [ ] **C3** Tap on the landing cost -> "How this cost was built": every receipt (date, qty, supplier price, each cost share,
+- [x] **C3** Tap on the landing cost -> "How this cost was built": every receipt (date, qty, supplier price, each cost share,
       landed unit cost), stock before, average before and after. Done 1.684.0: on the Cost card, under the figure, "The cost purchase by
       purchase" (a row of its own: the figure's own tap keeps opening the breakdown) opens the sheet (`views/product/costHistorySheet.js`,
       shell `costSheet.js`; Back closes it): the cost in use; while the switch is off (or no receipt is priced yet) "From purchases it
@@ -291,3 +291,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-20 C1 extra costs on a purchase (kind, amount, currency, rate, distribution), exact allocation, landed cost preview, PR #798, 1.681.0
 - 2026-12-20 C1 follow-up: line weight on the purchase form, "Type their weight", line weight / count kept on their own line through an edit, thousands in piece counts, PR #799, 1.682.0
 - 2026-12-20 C2 cost ledger: moving average landed cost from arrived purchases, replay on edits and later costs, shadow mode and the Settings switch, PR #800, 1.683.0
+- 2026-12-20 C3 "How this cost was built": every receipt behind a product's landed cost, Excel beside for 2 months from the switch-on, PR #801, 1.684.0
