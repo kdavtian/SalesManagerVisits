@@ -25,6 +25,7 @@ const TIER_COLUMNS = {
   retail: { label: "Մանրածախ\nԴրամ", title: null, plain: true, get: (p) => num(p.effective_retail_amd ?? p.retail_price_amd) },
   // Internal cost columns (admin / CEO / operations director only -- the route enforces it).
   landing: { label: "LANDING\nԴրամ", title: null, internal: true, head: "#CBD2D9", fill: "#EEF1F4", get: (p) => num(p.landing_cost_amd) },
+  // net_cost_amd of a priced row is the COMPUTED net cost (routes/products.js withComputedNetCost; never Excel's, plan step C5)
   net: { label: "NET COST\nԴրամ", title: null, internal: true, head: "#CBD2D9", fill: "#EEF1F4", get: (p) => num(p.net_cost_amd) },
 };
 export const PDF_COLUMN_ORDER = ["bronze", "silver", "gold", "retail", "landing", "net"];

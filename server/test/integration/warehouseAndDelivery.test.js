@@ -9,6 +9,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, createProduct, apiRequest, apiFormRequest, loginAs, trackOrder } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
+import { shownNetCost } from "../../src/orders/discountPolicy.js";
+import { getCostModel } from "../../src/products/costModelStore.js";
 
 let users;
 let cookies;
@@ -99,14 +101,22 @@ test("GET /api/warehouse/pick-list and /inventory: a ceo can access warehouse sc
 // single button through both figures (see views/warehouse.js), but the
 // endpoint only ever returned landing_cost_amd -- net_cost_amd was
 // missing from the SELECT entirely, so the "net" state had no data to show.
-test("GET /api/warehouse/inventory: includes net_cost_amd alongside landing_cost_amd", async () => {
+test("GET /api/warehouse/inventory: includes the COMPUTED net_cost_amd alongside landing_cost_amd, never Excel's stored one (C5)", async () => {
   await pool.query("UPDATE products SET landing_cost_amd = 700, net_cost_amd = 900 WHERE id = $1", [product.id]);
   const res = await apiRequest("/api/warehouse/inventory", { cookie: cookies.ceo });
   assert.equal(res.status, 200);
   const row = res.data.find((p) => p.id === product.id);
   assert.ok(row, "the test fixture product must appear in the inventory list");
   assert.equal(Number(row.landing_cost_amd), 700);
-  assert.equal(Number(row.net_cost_amd), 900);
+  const { rows: [p] } = await pool.query("SELECT * FROM products WHERE id = $1", [product.id]);
+  const expected = shownNetCost({ ...p, unit_price_amd: p.bronze_price_amd }, await getCostModel(pool));
+  assert.ok(expected > 0 && expected !== 900, String(expected));
+  assert.equal(row.net_cost_amd, expected);
+  // no landing cost: unknown, Excel's 900 is not shown
+  await pool.query("UPDATE products SET landing_cost_amd = NULL WHERE id = $1", [product.id]);
+  const after = (await apiRequest("/api/warehouse/inventory", { cookie: cookies.ceo })).data.find((x) => x.id === product.id);
+  assert.equal(after.net_cost_amd, null);
+  await pool.query("UPDATE products SET landing_cost_amd = 700 WHERE id = $1", [product.id]);
 });
 
 // The "days of stock left" estimate (stockForecast.js) is unit-tested on

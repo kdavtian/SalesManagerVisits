@@ -12,8 +12,9 @@ let shop, rival, p1, p2;
 const campaignIds = [];
 let savedSettings;
 
-async function setPrice(p, price, net) {
-  await pool.query("UPDATE products SET bronze_price_amd = $2, silver_price_amd = $2, unit_price_amd = $2, net_cost_amd = $3, stock_qty = 100 WHERE id = $1", [p.id, price, net]);
+// the net cost is computed from the landing cost (plan step C5: Excel's stored net cost is not read any more)
+async function setPrice(p, price, landing) {
+  await pool.query("UPDATE products SET bronze_price_amd = $2, silver_price_amd = $2, unit_price_amd = $2, landing_cost_amd = $3, net_cost_amd = NULL, stock_qty = 100 WHERE id = $1", [p.id, price, landing]);
 }
 
 test.before(async () => {
@@ -29,8 +30,8 @@ test.before(async () => {
   await pool.query("UPDATE customers SET customer_tier = 'bronze' WHERE id = ANY($1)", [[shop.id, rival.id]]);
   p1 = await createProduct({ unit: "4L", name: `KOS Oil A ${stamp}` });
   p2 = await createProduct({ unit: "1L", name: `KOS Oil B ${stamp}` });
-  await setPrice(p1, 10000, 6000);
-  await setPrice(p2, 5000, 3000);
+  await setPrice(p1, 10000, 4500);
+  await setPrice(p2, 5000, 2250);
   await pool.query("INSERT INTO partner_links (user_id, customer_id) VALUES ($1, $2), ($3, $4)", [partner.id, shop.id, other.id, rival.id]);
   savedSettings = (await pool.query("SELECT app_orders FROM app_settings WHERE id = 1")).rows[0]?.app_orders ?? {};
   await pool.query("INSERT INTO app_settings (id, app_orders) VALUES (1, '{}'::jsonb) ON CONFLICT (id) DO UPDATE SET app_orders = '{}'::jsonb");
@@ -177,7 +178,7 @@ test("selected audience reaches only the chosen customers; a bundle needs every 
 });
 
 test("campaign validation: below-cost price is refused, bundle needs two products, dates and audience are checked", async () => {
-  const cheap = await mkCampaign({ percent: 45 }); // 10,000 -> 5,500, net cost 6,000
+  const cheap = await mkCampaign({ percent: 45 }); // 10,000 -> 5,500, below its net cost there (landing 4,500 + commission, overhead, taxes)
   assert.equal(cheap.status, 409);
   assert.equal(cheap.data.code, "below_cost");
   assert.equal((await mkCampaign({ kind: "bundle" })).status, 400);
@@ -341,7 +342,7 @@ test("price-list: the Bronze list price of every active product, even out of sto
     assert.deepEqual(Object.keys(row).sort(), ["bronze", "brand", "family", "id", "name", "size", "sku"].sort());
     assert.equal((await apiRequest("/api/partner/price-list", { cookie: repCookie })).status, 403); // an account that is not linked
   } finally {
-    await setPrice(p1, 10000, 6000);
+    await setPrice(p1, 10000, 4500);
   }
 });
 
@@ -612,7 +613,7 @@ test("the catalog is in KAD Motors' own product order: brand, line, viscosity, t
 test("KAD OS sees only what is in stock and never how many; the order limit per pack size, with the manager's phone", async () => {
   const mk = async (name, unit, stock) => {
     const p = await createProduct({ name: `${name} ${stamp}`, unit });
-    await pool.query("UPDATE products SET bronze_price_amd = 1000, silver_price_amd = 1000, unit_price_amd = 1000, net_cost_amd = 500, stock_qty = $2 WHERE id = $1", [p.id, stock]);
+    await pool.query("UPDATE products SET bronze_price_amd = 1000, silver_price_amd = 1000, unit_price_amd = 1000, landing_cost_amd = 400, net_cost_amd = NULL, stock_qty = $2 WHERE id = $1", [p.id, stock]);
     return p;
   };
   const inStock = await mk("KOS Lim 1L", "1L", 100);

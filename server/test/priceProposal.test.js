@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { analyseProposal, changedPrices, cleanProposalPrices, pricesSeenOf, proposalNetCost, samePriceShown, tierDefaults, withPricesSeen } from "../../client/public/js/shared/priceProposal.js";
 import { guardPriceEdit } from "../src/products/productPriceWriter.js";
 import { kindShownToApp } from "../src/system/requests/rules.js";
-import { netCostAtPrice } from "../src/orders/discountPolicy.js";
+import { hasNetCost, netCostAtPrice } from "../src/orders/discountPolicy.js";
 import { defaultCostModel } from "../../client/public/js/costModel.js";
 
 const product = { unit_price_amd: 10000, bronze_price_amd: 9800, silver_price_amd: 9500, gold_price_amd: 9000, retail_price_amd: 12000 };
@@ -73,21 +73,25 @@ test("the comparison: old -> new, margins on landing and net cost, below net cos
   assert.deepEqual(analyseProposal({ unit_price_amd: 100 }, { unit_price_amd: 120 }, () => null).rows.map((r) => r.field), ["unit_price_amd"]);
 });
 
-test("the phone's net cost is the server's (discountPolicy netCostAtPrice), for every cost basis", () => {
+test("the phone's net cost is the server's (discountPolicy netCostAtPrice), for every cost basis (C5: model or none)", () => {
   const rates = defaultCostModel();
   const cases = [
     { landing_cost_amd: 4000, net_cost_amd: null, size_l: 4, unit: "4L" }, // model, litres
     { landing_cost_amd: 4000, net_cost_amd: 5500, size_l: null, unit: "1 pcs" }, // model (Excel's number plays no part), no litres
-    { landing_cost_amd: null, net_cost_amd: 5500, unit: "4L" }, // excel: the flat number
   ];
   for (const p of cases) {
     for (const price of [3000, 4500, 9999, 123456]) {
-      const phone = proposalNetCost({ ...p, excel_net_cost_amd: p.net_cost_amd }, price, rates);
+      const phone = proposalNetCost(p, price, rates);
       assert.ok(Math.abs(phone - netCostAtPrice(p, price, null, rates)) < 1e-9, `${JSON.stringify(p)} at ${price}`);
     }
   }
   // none: unknown on the phone (the server's 0 means "unknown" there: hasNetCost is false)
-  assert.equal(proposalNetCost({ landing_cost_amd: null, excel_net_cost_amd: null }, 5000, rates), null);
+  assert.equal(proposalNetCost({ landing_cost_amd: null }, 5000, rates), null);
+  // Excel's net cost alone is unknown too since C5 (owner 2026-12-21), on both sides, whatever an older row still carries
+  const excelOnly = { landing_cost_amd: null, net_cost_amd: 5500, excel_net_cost_amd: 5500, unit: "4L" };
+  assert.equal(proposalNetCost(excelOnly, 5000, rates), null);
+  assert.equal(hasNetCost(excelOnly), false);
+  assert.equal(netCostAtPrice(excelOnly, 5000, null, rates), 0);
 });
 
 test("a product edit with prices: stale forms refused, an older app's derived price dropped only where the app set the prices", () => {

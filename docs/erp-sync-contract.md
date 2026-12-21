@@ -92,7 +92,7 @@ which is upsert-only and never truncated).
       // the result is more than 20% away from it. retail_price_amd is stored as erp_retail_price_amd and copied into the app's
       // retail price only while Settings -> "Retail price from Excel" is on.
       "pack_cost_usd": 87.56, "items_per_pack": 4, "pack_netto_kg": 13.48, "size_l": 4, "retail_price_amd": 44000,
-      "net_cost_amd": 8700 // optional, no current source sheet column -- omit/null if not sent. Admin-editable in the app (unlike landing_cost_amd), so a sent value only ever overwrites a product nothing has manually corrected since its last sync, and a product that already has one set keeps it until a real value arrives (a sync that omits this field never clears an existing net cost)
+      "net_cost_amd": 8700 // optional, still stored but UNUSED since 1.686.0 (plan step C5: the app computes the net cost from the landing cost and the company cost model and reads this column nowhere; it is dropped in plan step E2, then the field can stop being sent). A sent value only ever overwrites a product nothing has manually corrected since its last sync, and a sync that omits this field never clears an existing one
     }
   ],
 

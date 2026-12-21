@@ -224,7 +224,7 @@ productDetailsRouter.post("/pricelist.pdf", async (req, res) => {
     columns.some((c) => {
       if (c === "retail") return p.effective_retail_amd;
       if (c === "landing") return p.landing_cost_amd;
-      if (c === "net") return p.net_cost_amd;
+      if (c === "net") return p.net_cost_amd; // the computed one (fetchPricedProducts; plan step C5)
       return p[`${c}_price_amd`];
     })
   );

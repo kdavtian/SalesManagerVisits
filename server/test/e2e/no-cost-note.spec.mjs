@@ -164,7 +164,7 @@ for (const width of [320, 390]) {
       const merchLanding = await amount("#pa-landing");
       expect(await amount("#pa-net")).toBeGreaterThan(merchLanding);
       await expect(sheet.locator("#pa-landing-note")).toBeVisible(); // an estimate, and it says so
-      await expect(sheet.locator("#pa-net-wrap")).toBeHidden();
+      await expect(sheet.locator('[name="net_cost_amd"]')).toHaveCount(0); // never typed: computed (plan step C5)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       await sheet.locator("#pa-landing").evaluate((el) => el.scrollIntoView({ block: "center" }));
       await shot(page, "card-merch");

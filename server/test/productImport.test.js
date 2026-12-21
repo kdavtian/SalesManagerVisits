@@ -1,5 +1,5 @@
-// Excel product/pricelist import (server/src/products/productImport.js): net cost
-// column support, and the brand+name+unit identity fallback that stops a
+// Excel product/pricelist import (server/src/products/productImport.js): a net cost
+// column is ignored (plan step C5: computed, never stored), and the brand+name+unit identity fallback that stops a
 // re-import from creating a duplicate catalog row for a product that was
 // never ERP-synced (see erpSync.js's own claim step for the mirror-image
 // fix on that side).
@@ -62,11 +62,10 @@ test("classifyImportRows: a row whose SKU matches nothing still matches an exist
   assert.equal(classified.newProducts.length, 0, "must not classify as a new product");
   assert.equal(classified.changedPrices.length, 1);
   assert.equal(classified.changedPrices[0].productId, existing.id);
-  assert.equal(classified.changedPrices[0].oldNetCost, null);
-  assert.equal(classified.changedPrices[0].newNetCost, 3000);
+  assert.equal("newNetCost" in classified.changedPrices[0], false, "C5: no net cost in the import");
 });
 
-test("classifyImportRows/applyImportRows: net cost changes are detected and written to net_cost_amd", async () => {
+test("classifyImportRows/applyImportRows: a different net cost in the sheet is no change and is never written (plan step C5)", async () => {
   const existing = await insertProduct({
     name: "Itest Net Cost Oil",
     brand: "Itest Brand",
@@ -93,17 +92,18 @@ test("classifyImportRows/applyImportRows: net cost changes are detected and writ
     },
   ];
   const classified = await classifyImportRows(rows);
-  assert.equal(classified.changedPrices.length, 1);
-  assert.equal(classified.changedPrices[0].oldNetCost, 2000);
-  assert.equal(classified.changedPrices[0].newNetCost, 2500);
+  assert.equal(classified.changedPrices.length, 0, "only the net cost differs: unchanged");
+  assert.deepEqual(classified.unchanged.map((u) => u.productId), [existing.id]);
+  // with a price change too: the price is written, the stored net cost is left as it was
+  const priced = await classifyImportRows([{ ...rows[0], standard: 4100 }]);
+  assert.equal(priced.changedPrices.length, 1);
+  await applyImportRows(priced, user.id);
 
-  await applyImportRows(classified, user.id);
-
-  const { rows: after } = await pool.query("SELECT net_cost_amd FROM products WHERE id = $1", [existing.id]);
-  assert.equal(Number(after[0].net_cost_amd), 2500);
+  const { rows: after } = await pool.query("SELECT net_cost_amd, bronze_price_amd FROM products WHERE id = $1", [existing.id]);
+  assert.deepEqual([Number(after[0].net_cost_amd), Number(after[0].bronze_price_amd)], [2000, 4100]);
 });
 
-test("classifyImportRows/applyImportRows: a brand-new product's Net Cost column is captured on insert", async () => {
+test("classifyImportRows/applyImportRows: a brand-new product's Net Cost column is NOT stored (plan step C5: computed from the landing cost)", async () => {
   const user = await createUser("admin");
   const rows = [
     {
@@ -122,7 +122,7 @@ test("classifyImportRows/applyImportRows: a brand-new product's Net Cost column 
   ];
   const classified = await classifyImportRows(rows);
   assert.equal(classified.newProducts.length, 1);
-  assert.equal(classified.newProducts[0].netCost, 4500);
+  assert.equal("netCost" in classified.newProducts[0], false);
 
   const result = await applyImportRows(classified, user.id);
   assert.equal(result.created, 1);
@@ -133,7 +133,7 @@ test("classifyImportRows/applyImportRows: a brand-new product's Net Cost column 
   );
   assert.equal(created.length, 1);
   trackProduct(created[0].id);
-  assert.equal(Number(created[0].net_cost_amd), 4500);
+  assert.equal(created[0].net_cost_amd, null);
 });
 
 // Review 2026-11-27: the ERP sync now writes the workbook's SKU, and one Castrol code can sit on two products (two sizes). A shared SKU

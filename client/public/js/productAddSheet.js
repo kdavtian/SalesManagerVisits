@@ -14,7 +14,7 @@ import { samePriceShown, withPricesSeen } from "./shared/priceProposal.js";
 import { canManageProducts, seesProductCosts } from "./shared/roles.js";
 import { INPUT_LIMITS, checkNumberInput, netCost } from "./costModel.js";
 import { companyRates, loadCompanyCostModel } from "./companyCostModel.js";
-import { activateDialog, bindAmdInput, compressImage, escapeHtml, formatAmd, groupDigits, parseAmd, showToast, storedNetCost } from "./util.js";
+import { activateDialog, bindAmdInput, compressImage, escapeHtml, formatAmd, groupDigits, parseAmd, showToast } from "./util.js";
 import { CATEGORY_LABEL_KEY } from "./productBrowse.js";
 import { displayNames, nameKey } from "./shared/nameKey.js";
 import { applyExcelLock, excelLockHintHtml, isExcelLocked, wireExcelLockHint, withoutExcelLocked } from "./excelLock.js";
@@ -154,8 +154,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
                 <div class="pd-row"><span class="muted">${t("landing_cost")}</span><span class="pd-amount" id="pa-landing">—</span></div>
                 <div class="pd-row"><span class="muted">${t("net_cost")}</span><span class="pd-amount" id="pa-net">—</span></div>
                 <p class="muted pa-note" id="pa-landing-note" hidden></p>
-              </div>
-              <label id="pa-net-wrap" hidden>${t("net_cost")}<input name="net_cost_amd" class="amd-input" inputmode="numeric" placeholder="${t("pa_net_hint")}" value="${storedNetCost(p) != null ? groupDigits(storedNetCost(p)) : ""}" /></label>`
+              </div>`
             : ""
         }
         <h3 class="pa-section">${t("product_prices")}</h3>
@@ -281,16 +280,14 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
   const landingEl = overlay.querySelector("#pa-landing");
   const netEl = overlay.querySelector("#pa-net");
   const noteEl = overlay.querySelector("#pa-landing-note");
-  const netWrap = overlay.querySelector("#pa-net-wrap");
   function paintNet() {
     if (!costs) return;
     landingEl.textContent = landing ? formatAmd(landing) : "—";
     const price = parseAmd(field("silver").value) ?? parseAmd(field("bronze").value);
     // without litres too (a filter, merch): the per-litre overhead items then add nothing, as on the server (discountPolicy.js costBasis)
     const net = landing && price > 0 ? netCost({ landing, price, liters: sizeValue() > 0 ? sizeValue() : 0 }, companyRates()).net : null;
+    // no purchase price: the net cost is unknown ("—"); it is never typed by hand (plan step C5, owner 2026-12-21)
     netEl.textContent = net ? formatAmd(Math.round(net)) : "—";
-    // no purchase price: the net cost is typed by hand, as before (Merch, a product bought outside the model)
-    netWrap.hidden = Boolean(landing);
   }
   function askPreview() {
     if (!costs) return;
@@ -381,7 +378,6 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
       payload.pack_cost_usd = usd || null;
       payload.gold_price_amd = parseAmd(field("gold").value) ?? null;
       payload.supplier_id = field("supplier_id").value ? Number(field("supplier_id").value) : null;
-      if (!netWrap.hidden) payload.net_cost_amd = parseAmd(field("net_cost_amd").value) ?? null;
     }
     saveBtn.disabled = true;
     try {
@@ -394,7 +390,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
           silver_price_amd: p.silver_price_amd != null ? Number(p.silver_price_amd) : null, retail_price_amd: p.retail_price_amd != null ? Number(p.retail_price_amd) : null,
           hc_code: p.hc_code ?? null, items_per_pack: p.items_per_pack != null ? Number(p.items_per_pack) : null, pack_netto_kg: p.pack_netto_kg != null ? Number(p.pack_netto_kg) : null,
           pack_cost_usd: p.pack_cost_usd != null ? Number(p.pack_cost_usd) : null, gold_price_amd: p.gold_price_amd != null ? Number(p.gold_price_amd) : null,
-          supplier_id: p.supplier_id ?? null, net_cost_amd: storedNetCost(p),
+          supplier_id: p.supplier_id ?? null,
         };
         // brand, name and line: another case or spacing is not a change (it would lock the product against the Excel; review 2026-12-11)
         const sameName = (k, v) => ["brand", "name", "family"].includes(k) && nameKey(v) === nameKey(before[k]);

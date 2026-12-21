@@ -33,7 +33,7 @@ export async function saveSpecialPrices({ customerId, changes, userId = null, so
     }
   }
   const ids = [...new Set(changes.map((c) => c.productId))];
-  const { rows: products } = await db.query("SELECT id, net_cost_amd, landing_cost_amd, unit, size_l, bronze_price_amd, silver_price_amd, unit_price_amd FROM products WHERE id = ANY($1)", [ids]);
+  const { rows: products } = await db.query("SELECT id, landing_cost_amd, unit, size_l, bronze_price_amd, silver_price_amd, unit_price_amd FROM products WHERE id = ANY($1)", [ids]);
   const productById = new Map(products.map((p) => [p.id, p]));
   // Lock the current values so two directors saving at once each record the old value the other one left.
   const { rows: current } = await db.query(
@@ -101,7 +101,7 @@ export async function specialPriceHistory(customerId, { productId = null, db = p
 /**
  * Management review list: the special prices of Gold customers that sit below net cost (at that price, the customer's channel) or above
  * the current Gold list price (= Silver), with today's costs. Optionally one customer.
- * Each row says `no_cost_data: true` when its product has no cost data at all (no landing cost, no Excel net cost: discountPolicy.js
+ * Each row says `no_cost_data: true` when its product has no cost data at all (no landing cost: discountPolicy.js
  * costBasis "none"), so it could not be checked against cost. `withNoCost` (plan step B2) ALSO lists the special prices that are flagged
  * for nothing else but have no cost data (below_net_cost / above_list false, no_cost_data true): the reviewer is told "No cost data for:
  * ..." instead of reading their absence as "fine". Off by default, so a client that does not ask for them gets the list it always got.
@@ -110,7 +110,7 @@ export async function specialPricesToReview({ customerId = null, withNoCost = fa
   const { rows } = await db.query(
     `SELECT cpp.customer_id, c.name AS customer_name, c.sales_channel, cpp.product_id, p.name AS product_name, p.brand, p.unit,
             cpp.price_amd, cpp.updated_at, u.name AS set_by_name,
-            p.net_cost_amd, p.landing_cost_amd, p.size_l, p.bronze_price_amd, p.silver_price_amd, p.unit_price_amd
+            p.landing_cost_amd, p.size_l, p.bronze_price_amd, p.silver_price_amd, p.unit_price_amd
        FROM customer_product_prices cpp
        JOIN customers c ON c.id = cpp.customer_id AND c.customer_tier = 'gold'
        JOIN products p ON p.id = cpp.product_id

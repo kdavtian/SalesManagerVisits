@@ -104,11 +104,12 @@ test("net cost: the number the lists show, with parts that add up to it", () => 
   assert.equal(net.landing + net.commission + net.overhead + net.vat_tax + net.ptax, net.net);
   assert.equal(net.overhead_items.reduce((s, i) => s + i.amount, 0), net.overhead);
   assert.equal(net.net_margin_pct, Math.round(((12000 - net.net) / 12000) * 1000) / 10);
-  // Excel's flat number: no parts
+  // Excel's net cost alone is no cost (plan step C5, owner 2026-12-21): unknown, no number, no margin
   const flat = costBreakdownOf({ ...OIL, pack_cost_usd: null, net_cost_amd: 7000, landing_cost_amd: null, landing_source: null }, settings(), model).net;
-  assert.deepEqual([flat.basis, flat.net, flat.commission], ["excel", 7000, undefined]);
-  // its net margin is still said (the old card showed it for every product with a net cost)
-  assert.equal(flat.net_margin_pct, Math.round(((12000 - 7000) / 12000) * 1000) / 10);
+  assert.deepEqual([flat.basis, flat.net, flat.net_margin_pct], ["none", null, null]);
+  // no selling price at all: the landing cost, no parts (the card says "no selling price")
+  const unpriced = costBreakdownOf({ ...row, silver_price_amd: null, bronze_price_amd: null, unit_price_amd: null }, settings(), model).net;
+  assert.deepEqual([unpriced.basis, unpriced.net, unpriced.commission], ["model", Math.round(row.landing_cost_amd), undefined]);
 });
 
 test("history: only the cost inputs that really changed (12 = 12.0000; nothing known before = nothing said)", () => {

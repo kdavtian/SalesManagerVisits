@@ -19,7 +19,7 @@ import { sameName } from "../shared/nameKey.js";
 
 const MERCH = "__merch__";
 const REVIEW = "__review__";
-// A review row the server lists only because its product has no cost data at all (no landing cost, no Excel net cost; plan step B2):
+// A review row the server lists only because its product has no cost data at all (no landing cost, so no net cost; plan steps B2, C5):
 // nothing to check, the reviewer is only told "No cost data for: ...".
 const onlyNoCost = (r) => Boolean(r.no_cost_data) && !r.below_net_cost && !r.above_list;
 // The flags of a review row: a price above the list whose product has no cost data says both (it could not be checked against cost).

@@ -72,15 +72,14 @@ export function cleanProposalPrices(input = {}) {
 /**
  * The net cost of one pack of `product` sold at `price`, by the company cost model `rates`, no sales channel: the phone's twin of the
  * server's discountPolicy.js netCostAtPrice (costBasis): a landing cost -> computed at the price (landing + commission + overhead +
- * taxes); no landing cost but Excel's net cost -> that flat number; neither -> null (unknown, never "below").
- * product: { landing_cost_amd, excel_net_cost_amd, size_l, unit }.
+ * taxes); no landing cost -> null (unknown, never "below"). Excel's own net cost plays no part (plan step C5, owner 2026-12-21).
+ * product: { landing_cost_amd, size_l, unit }.
  */
 export function proposalNetCost(product, price, rates) {
   const landing = positive(product?.landing_cost_amd);
-  const flat = positive(product?.excel_net_cost_amd);
   const p = positive(price);
-  if (!landing) return flat;
-  if (!p) return flat ?? landing;
+  if (!landing) return null;
+  if (!p) return landing;
   return netCost({ landing, price: p, liters: productLiters(product) }, rates, { channel: null }).net;
 }
 

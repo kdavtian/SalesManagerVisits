@@ -177,14 +177,15 @@ The overhead items of the cost model (`cost_model.items`) are measured again on 
 | `cost_overhead_runs` | One row per measurement: `period_from` / `period_to`, `trigger` (`schedule` / `manual`), `run_by`, `ran_at`, `run_on` (the Yerevan day it counts for), `status` (`done` / `not_enough_data` / `waiting_for_data`), `measured` (per item: categories found, spend, commission, base, value, problem), `breakdown` (months, totals, sales / litres / commission / spend by month), `outcome` (per item: apply / pending / frozen / unchanged / rejected / manual / not_enough_data / no_category / problem). One `done` `schedule` run per window (unique index). |
 | `cost_overhead_proposals` | A measured value that moved more than 25 % (or has dollar rows without a rate): `run_id`, `item_id`, `old_value`, `new_value`, `status` (`pending` / `confirmed` / `rejected` / `superseded`), `decided_by`, `decided_at`. At most one pending per item; a newer run, a freeze or a hand edit supersedes it. A `rejected` row keeps that value from being proposed again in its window. Lock order of every writer: the `app_settings` row, then `cost_overhead_rules`, then the proposals (`overheadState.js` `lockCostModelRow`). |
 
-**Which products have a net cost (plan step B2, 1.675.0; `costBasis` in `server/src/orders/discountPolicy.js`, the one rule every check
-and screen asks).** The net cost is never read from one stored column:
+**Which products have a net cost (plan steps B2, 1.675.0, and C5, 1.686.0; `costBasis` in `server/src/orders/discountPolicy.js`, the one
+rule every check and screen asks).** The net cost is never stored, always computed. `products.net_cost_amd` (Excel's own Net Cost) is
+still written by the Excel sync, but since 1.686.0 nothing reads it for any number, check, display or comparison (owner, 2026-12-21: "no
+need it"); the column is dropped in plan step E2:
 
 | Product has | Basis | Net cost used |
 |---|---|---|
-| a landing cost (litres or not) | `model` | computed at the price sold: landing + commission (customer's channel) + overhead + taxes. Excel's `net_cost_amd` plays no part, filled in or empty. Without litres (a filter, merch) the per-litre overhead items add nothing. |
-| no landing cost, but an Excel `net_cost_amd` above 0 | `excel` | that flat number |
-| neither (a stored net cost of exactly 0 counts as none) | `none` | unknown: not checked, left out of the margin, reported; shown as empty (`null`), never as 0 |
+| a landing cost (litres or not) | `model` | computed at the price sold: landing + commission (customer's channel) + overhead + taxes. Without litres (a filter, merch) the per-litre overhead items add nothing. Given away (price 0): the landing cost. |
+| no landing cost (whatever Excel's `net_cost_amd` holds) | `none` | unknown: not checked, left out of the margin, reported; shown as empty (`null`), never as 0. Until 1.686.0 a product with an Excel net cost here used that flat number (basis `excel`, removed by C5). |
 
 Litres of a product = `products.size_l` when filled in, else the unit text (`productLiters` / `litersOfUnit` in `shared/liters.js`, re-exported by `costModel.js`). The unit
 text counts only a number followed by a litre marker ("4L", "0,5 l", "1 liter", "4 լ", "500 ml", "4x1L"); "12 pcs", "5 kg", "set" are
@@ -226,10 +227,16 @@ What changed with 1.675.0, stated plainly:
 Readers of the rule: the order discount check and order margin (`orderCostCheck`, which returns `unknownCostProductIds` and
 `unknownCostLineIndexes`), the campaign below-cost check, the special-price review and the cost kept in
 `customer_product_price_history`, the net cost shown on the Products page, the warehouse list and the price-list PDF.
-In product API answers `net_cost_amd` is the shown (computed) net cost and `net_cost_workbook_amd` the stored one (null = none stored);
-a form's net cost field holds the stored one only, and a PATCH that sends back the shown number (an older app's form) does not store it.
-Not covered (they read the stored column in SQL): the pivot report's "Net cost" / "Stock value at net cost" columns and the product
-payload sent to the website.
+Since C5 (1.686.0) also the pivot report's "Net cost" / "Stock value at net cost" (`reports/pivot/sources.js`: the products source's
+`net` join is a per-request list of ids and `shownNetCost` values built in JS, so there is no SQL copy of the formula) and the product
+payload sent to the website (`erp/platformSync.js` `platformProductPayload`: `net_cost_amd` = `shownNetCost`, null when unknown).
+In every product API answer `net_cost_amd` is the COMPUTED net cost (`withComputedNetCost` in `routes/products.js`: the lists, `GET
+/api/products/all`, the PATCH / resync answers); the name is kept so a phone still on an older app shows the computed number.
+`net_cost_workbook_amd` (Excel's stored number, 1.675.0 - 1.685.0) is no longer sent. No form has a net cost field: `POST` / `PATCH
+/api/products` ignore a `net_cost_amd` an older app sends (a PATCH with only that field answers 200 with nothing changed), the price-list
+import ignores a "Net Cost" column, and `GET /api/products/sync-diagnostics` sends `net_cost_suspect_count: 0` (the Excel net-cost banner
+is gone) and `missing_net_cost` = active products without a landing cost. Special-price history rows keep the net cost stored when they
+were written (history); new rows store the computed one, as since B2.
 
 **Landing cost without litres** (`decideLanding` in `server/src/products/landingCalc.js`). With a purchase price a product always gets a
 landing cost: exact (`calculated`) when pieces per pack and pack weight are known, litres or not; otherwise, for a product added in the
@@ -258,7 +265,8 @@ Excel's figure is used: no litres, more than 20 % apart, calculation off, or `st
 recalculation). `stale: true` (+ `recalculated_amd`) when the stored figure or source is not what the rules give today. `net.net` IS
 `shownNetCost` of the row (the raw stored landing cost, one rounding: the number the lists show), with its whole-AMD parts (landing,
 commission, overhead items, VAT, profit tax) from `netCost` adding up to it, and `net_margin_pct` for every product with a net cost
-(Excel's flat one too). Nothing of it is stored.
+(with no selling price the net cost is the landing cost, without parts). A product without a landing cost has `basis: "none"` (C5:
+Excel's flat number is no longer a basis). Nothing of it is stored.
 `POST /api/products/:id/cost/preview` (`canManageProducts` and `seesProductCosts`) returns the same for typed purchase figures without
 saving (a field from Excel keeps its stored value). The card saves through `PATCH /api/products/:id` (one writer; the "from Excel" lock).
 

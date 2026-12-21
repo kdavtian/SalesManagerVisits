@@ -23,8 +23,10 @@ test("1 L products: the measured overhead is higher than the old flat 790 AMD/L 
   const c = netCostAtPrice({ landing_cost_amd: 3862, net_cost_amd: 6704, unit: "1L" }, 8700);
   assert.ok(c > 6900 && c < 7100, String(c)); // still above the workbook's 6,704
 });
-test("without a landing cost the flat workbook value is used; with one the net cost is computed, litres or not", () => {
-  assert.equal(netCostAtPrice({ net_cost_amd: 800 }, 900), 800);
+test("without a landing cost the net cost is unknown, Excel's number or not (C5); with one the net cost is computed, litres or not", () => {
+  // plan step C5 (owner, 2026-12-21: "no need it"): Excel's flat 800 is no longer used; 0 = unknown (hasNetCost false)
+  assert.equal(netCostAtPrice({ net_cost_amd: 800 }, 900), 0);
+  assert.equal(hasNetCost({ net_cost_amd: 800 }), false);
   // Owner, 2026-12-18 (plan step B2, decision D2): items without litres need no litres. Until then a product with a landing cost and no
   // litres in its unit used Excel's flat 800; it now gets the computed number like every other product (0 litres: no per-litre overhead).
   assert.equal(netCostAtPrice({ landing_cost_amd: 500, net_cost_amd: 800 }, 900), netCost({ landing: 500, price: 900, liters: 0 }, COST_RATES_DEFAULT).net);
@@ -51,14 +53,15 @@ test("the company cost model must be passed in: no silent fall-back to the built
 });
 
 // ---- plan step B2: the net cost basis no longer needs Excel's net cost -----------------------------------------------------------------
-test("costBasis: model with a landing cost (litres or not), Excel's flat number without one, none without any cost", () => {
+test("costBasis: model with a landing cost (litres or not), none without one -- an Excel net cost alone is none too (C5)", () => {
   assert.equal(costBasis({ landing_cost_amd: 14033, net_cost_amd: 28170, unit: "4L" }), "model");
   assert.equal(costBasis({ landing_cost_amd: 14033, net_cost_amd: null, unit: "4L" }), "model", "no Excel net cost: still costable");
   assert.equal(costBasis({ landing_cost_amd: 500, net_cost_amd: 800, unit: "pcs" }), "model", "no litres needed (and Excel filling a net cost in later moves nothing)");
-  assert.equal(costBasis({ landing_cost_amd: null, net_cost_amd: 800, unit: "4L" }), "excel");
+  assert.equal(costBasis({ landing_cost_amd: null, net_cost_amd: 800, unit: "4L" }), "none", "C5: Excel's net cost is not a basis any more");
+  assert.equal(shownNetCost({ landing_cost_amd: null, net_cost_amd: 800, unit: "4L", silver_price_amd: 5000 }, COST_RATES_DEFAULT), null);
   assert.equal(costBasis({ landing_cost_amd: 500, net_cost_amd: null, unit: "pcs" }), "model");
   // a stored net cost of exactly 0 is "no cost data" too: shown as nothing (null), not as 0 (review point R4)
-  for (const p of [{}, { unit: "4L" }, { landing_cost_amd: 0, net_cost_amd: 0, unit: "4L" }, { landing_cost_amd: null, net_cost_amd: 0, size_l: 4 }, { landing_cost_amd: null, net_cost_amd: null }, { landing_cost_amd: "", net_cost_amd: "" }]) {
+  for (const p of [{}, { unit: "4L" }, { landing_cost_amd: null, net_cost_amd: 28170, unit: "4L" }, { landing_cost_amd: 0, net_cost_amd: 0, unit: "4L" }, { landing_cost_amd: null, net_cost_amd: 0, size_l: 4 }, { landing_cost_amd: null, net_cost_amd: null }, { landing_cost_amd: "", net_cost_amd: "" }]) {
     assert.equal(costBasis(p), "none");
     assert.equal(hasNetCost(p), false);
     assert.equal(netCostAtPrice(p, 5000), 0);
@@ -118,42 +121,52 @@ const GRID = {
   channel: [null, "", "SM YVN", "CVO", "PCO", "OEM", "KF", "CAS", "cas"],
 };
 
-test("regression grid: a product WITH an Excel net cost and litres keeps its exact net cost and verdict at every price and channel; one with a landing cost and NO litres moves from Excel's flat number to the computed one", () => {
+// The rule as it stood from B2 to C5 (1.675.0 - 1.685.0): a landing cost -> the model; else Excel's flat number; given away -> Excel's
+// number when there is one, else the landing cost.
+function beforeC5(product, price, channel) {
+  const flat = Number(product.net_cost_amd) || 0;
+  const landing = Number(product.landing_cost_amd) || 0;
+  const checked = landing > 0 || flat > 0;
+  const p = Number(price) || 0;
+  const liters = litersOfUnit(product.unit);
+  const cost = !(landing > 0) ? flat : !(p > 0) ? (flat > 0 ? flat : landing) : netCost({ landing, price: p, liters }, COST_RATES_DEFAULT, { channel: channel ?? null }).net;
+  return { checked, cost, below: checked && price < cost - 0.5 };
+}
+
+test("regression grid (C5): a product WITH a landing cost keeps its exact net cost and verdict at every price above 0 and channel (and, with litres, the pre-B2 number too); one with only an Excel net cost becomes unknown; given away costs the landing cost", () => {
   let cases = 0;
   let belowCases = 0;
-  let moved = 0;
-  let verdictMoved = 0;
+  let nowUnknown = 0;
   for (const net_cost_amd of GRID.net) for (const landing_cost_amd of GRID.landing) for (const unit of GRID.unit) {
     const product = { net_cost_amd, landing_cost_amd, unit };
+    const landed = Number(landing_cost_amd) > 0;
     for (const price of GRID.price) for (const channel of GRID.channel) {
-      const was = before(product, Number(price), channel);
+      const key = JSON.stringify({ product, price, channel });
+      const was = beforeC5(product, Number(price), channel);
       const now = after(product, Number(price), channel);
-      assert.equal(now.checked, true);
-      const noLitres = Number(landing_cost_amd) > 0 && !(litersBefore(unit) > 0);
-      if (noLitres && Number(price) > 0) {
-        // the intended change (D2a): was Excel's flat number, is the model at 0 litres
-        assert.equal(was.cost, Number(net_cost_amd), JSON.stringify({ product, price, channel }));
-        const expected = netCost({ landing: Number(landing_cost_amd), price: Number(price), liters: 0 }, COST_RATES_DEFAULT, { channel: channel ?? null }).net;
-        assert.equal(now.cost, expected, JSON.stringify({ product, price, channel }));
-        assert.equal(now.below, Number(price) < expected - 0.5);
-        moved += 1;
-        if (now.below !== was.below) verdictMoved += 1;
+      assert.equal(was.checked, true);
+      if (!landed) {
+        // the intended change (owner, 2026-12-21): Excel's flat number is gone, the cost is unknown and the line is not checked
+        assert.deepEqual([now.checked, now.cost, now.below], [false, 0, false], key);
+        nowUnknown += 1;
+      } else if (!(Number(price) > 0)) {
+        assert.equal(now.cost, Number(landing_cost_amd), key); // was Excel's flat number
       } else {
-        // litres in the unit, or no landing cost, or given away: exactly as before
-        assert.equal(now.cost, was.cost, JSON.stringify({ product, price, channel }));
-        assert.equal(now.below, was.below, JSON.stringify({ product, price, channel }));
+        assert.equal(now.cost, was.cost, key);
+        assert.equal(now.below, was.below, key);
+        // with litres in the unit: the very number of the rule before B2 too
+        if (litersBefore(unit) > 0) assert.equal(now.cost, before(product, Number(price), channel).cost, key);
       }
       cases += 1;
       if (now.below) belowCases += 1;
     }
     // the number the lists show (at the Silver price)
     const row = { ...product, silver_price_amd: 31000 };
-    assert.equal(shownNetCost(row, COST_RATES_DEFAULT), Math.round(displayNetCost(row, COST_RATES_DEFAULT)));
+    assert.equal(shownNetCost(row, COST_RATES_DEFAULT), landed ? Math.round(displayNetCost(row, COST_RATES_DEFAULT)) : null);
   }
   assert.equal(cases, 6 * 8 * 8 * 12 * 9);
-  // 5 landing costs x 3 units without litres x 6 net costs x 11 prices above 0 x 9 channels
-  assert.equal(moved, 5 * 3 * 6 * 11 * 9);
-  assert.ok(verdictMoved > 0 && verdictMoved < moved, `some verdicts move both ways in the no-litres cases (${verdictMoved} of ${moved})`);
+  // 6 net costs x 3 landing costs that are not a cost (null, 0, "") x 8 units x 12 prices x 9 channels
+  assert.equal(nowUnknown, 6 * 3 * 8 * 12 * 9);
   assert.ok(belowCases > 1000 && belowCases < cases - 1000, `both verdicts are really in the grid (${belowCases} of ${cases})`);
 });
 

@@ -231,7 +231,7 @@ warehouseRouter.get("/inventory", async (req, res) => {
      )
      SELECT p.id, p.erp_product_id, p.name, p.brand, p.family, p.unit, p.size_l, p.stock_qty, p.bronze_price_amd, p.silver_price_amd,
             COALESCE(NULLIF(p.silver_price_amd, 0), NULLIF(p.bronze_price_amd, 0)) AS wholesale_price_amd,
-            p.landing_cost_amd, p.net_cost_amd, p.created_at,
+            p.landing_cost_amd, p.created_at,
             ${STOCK_FIGURE_COLUMNS},
             d.qty_30d, d.qty_90d, d.last_sale_date
      FROM products p
@@ -276,8 +276,8 @@ warehouseRouter.get("/inventory", async (req, res) => {
     });
     if (bucketMatches && !bucketMatches(forecast.status)) continue;
     const { qty_30d, qty_90d, last_sale_date, erp_product_id, back_on_shelf_qty, ...rest } = row;
-    // Net cost per pack at the wholesale price (the workbook's own number is off for packs over 1 L): discountPolicy.js
-    // (also for a product with a landing cost but no Excel net cost; null = no cost data at all: costBasis)
+    // Net cost per pack at the wholesale price, always computed (discountPolicy.js shownNetCost; Excel's own number is never read: plan
+    // step C5); null = no landing cost, no cost data at all (costBasis "none")
     rest.net_cost_amd = shownNetCost({ ...rest, unit_price_amd: rest.bronze_price_amd }, costRates);
     annotated.push({
       ...rest,

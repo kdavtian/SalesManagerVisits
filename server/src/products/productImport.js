@@ -22,16 +22,8 @@ const COLUMN_ALIASES = {
   specialFrom: ["special from", "special valid from"],
   specialTo: ["special to", "special valid to"],
   retail: ["retail price amd", "retail price"],
-  // net_cost_amd (migration 080) is otherwise purely hand-entered, one
-  // product at a time, in the admin Product edit sheet -- there is no ERP
-  // source for it at all. A warehouse manager's own cost-tracking sheet
-  // (a different workbook than the customer-facing pricelist GET
-  // /products/export/xlsx produces, which deliberately never includes
-  // internal cost columns -- see net_cost_hint, "not shown to reps") is
-  // the realistic way this ever gets populated in bulk, so without this
-  // alias its "Net Cost" column was silently dropped on import: reported
-  // as "net costs are not showing" on the Warehouse inventory screen.
-  netCost: ["net cost amd", "net cost", "cost price", "purchase cost", "purchase cost amd"],
+  // No net cost column any more (plan step C5, owner 2026-12-21): the net cost is computed from the landing cost and the company cost
+  // model (orders/discountPolicy.js), never stored, so a sheet's "Net Cost" column is ignored like any other unknown column.
 };
 
 function normalizeHeader(text) {
@@ -104,7 +96,6 @@ export async function parseImportFile(buffer) {
       specialFrom: dateOrNull(get("specialFrom")),
       specialTo: dateOrNull(get("specialTo")),
       retail: numOrNull(get("retail")),
-      netCost: numOrNull(get("netCost")),
     };
     // A fully blank row (Excel often pads a few) isn't a data row at all --
     // skip it silently rather than flagging it invalid.
@@ -155,7 +146,7 @@ export async function classifyImportRows(rows) {
       invalidRows.push({ rowNumber: row.rowNumber, reason: "Missing product name" });
       continue;
     }
-    if (row.standard === undefined || row.special === undefined || row.retail === undefined || row.netCost === undefined) {
+    if (row.standard === undefined || row.special === undefined || row.retail === undefined) {
       invalidRows.push({ rowNumber: row.rowNumber, reason: "A price column has a non-numeric value" });
       continue;
     }
@@ -202,7 +193,6 @@ export async function classifyImportRows(rows) {
         special: row.special,
         specialFrom: row.specialFrom,
         specialTo: row.specialTo,
-        netCost: row.netCost,
       });
       continue;
     }
@@ -210,10 +200,8 @@ export async function classifyImportRows(rows) {
     referencedIds.add(match.id);
     const oldStandard = match.bronze_price_amd === null ? null : Number(match.bronze_price_amd);
     const oldRetail = match.retail_price_amd === null ? null : Number(match.retail_price_amd);
-    const oldNetCost = match.net_cost_amd === null ? null : Number(match.net_cost_amd);
     const fileStandard = row.standard ?? oldStandard;
     const fileRetail = row.retail ?? oldRetail;
-    const newNetCost = row.netCost ?? oldNetCost;
     const hasSpecial = row.special !== null && row.specialFrom && row.specialTo;
 
     // The "from Excel" lock: the Standard price is the product's base and Bronze price, the Retail price its retail price. A row that
@@ -236,7 +224,7 @@ export async function classifyImportRows(rows) {
     const writeRetail = fileRetail !== oldRetail && !lockedNow.has("retail_price_amd");
     const newStandard = writeUnit || writeBronze ? fileStandard : oldStandard;
     const newRetail = writeRetail ? fileRetail : oldRetail;
-    const priceChanged = newStandard !== oldStandard || newRetail !== oldRetail || newNetCost !== oldNetCost;
+    const priceChanged = newStandard !== oldStandard || newRetail !== oldRetail;
 
     if (priceChanged || hasSpecial) {
       changedPrices.push({
@@ -247,8 +235,6 @@ export async function classifyImportRows(rows) {
         newStandard,
         oldRetail,
         newRetail,
-        oldNetCost,
-        newNetCost,
         writeUnit,
         writeBronze,
         writeRetail,
@@ -263,7 +249,7 @@ export async function classifyImportRows(rows) {
 
   const missingProducts = existing
     .filter((p) => !referencedIds.has(p.id) && !newProducts.some((n) => n.sku && p.sku && n.sku === p.sku))
-    .map(({ id, sku, brand, name, unit, bronze_price_amd, retail_price_amd, net_cost_amd }) => ({ id, sku, brand, name, unit, bronze_price_amd, retail_price_amd, net_cost_amd }));
+    .map(({ id, sku, brand, name, unit, bronze_price_amd, retail_price_amd }) => ({ id, sku, brand, name, unit, bronze_price_amd, retail_price_amd }));
 
   return { newProducts, changedPrices, unchanged, duplicates, invalidRows, missingProducts, excelLocked };
 }
@@ -283,9 +269,9 @@ export async function applyImportRows(classified, userId) {
 
     for (const p of classified.newProducts) {
       const { rows } = await client.query(
-        `INSERT INTO products (name, sku, brand, unit, unit_price_amd, bronze_price_amd, retail_price_amd, net_cost_amd)
-         VALUES ($1, $2, $3, $4, $5, $5, $6, $7) RETURNING id`,
-        [p.name, p.sku || null, p.brand || null, p.unit || null, p.standard, p.retail, p.netCost ?? null]
+        `INSERT INTO products (name, sku, brand, unit, unit_price_amd, bronze_price_amd, retail_price_amd)
+         VALUES ($1, $2, $3, $4, $5, $5, $6) RETURNING id`,
+        [p.name, p.sku || null, p.brand || null, p.unit || null, p.standard, p.retail]
       );
       created++;
       if (p.special !== null && p.specialFrom && p.specialTo) {
@@ -301,13 +287,13 @@ export async function applyImportRows(classified, userId) {
     // the products whose prices change, in id order first (productLocks.js; 2nd review of C2: row by row they would be taken in file order)
     await lockProductsInOrder(client, [...new Set(classified.changedPrices.map((c) => c.productId))].sort((a, b) => a - b));
     for (const c of classified.changedPrices) {
-      if (c.newStandard !== c.oldStandard || c.newRetail !== c.oldRetail || c.newNetCost !== c.oldNetCost) {
+      if (c.newStandard !== c.oldStandard || c.newRetail !== c.oldRetail) {
         // only the prices that changed are written, and never one the Excel sync is in charge of (classifyImportRows decides which:
         // an untouched or locked Standard price must not rewrite the base price; erp/excelSwitches.js)
         await client.query(
-          `UPDATE products SET unit_price_amd = CASE WHEN $5 THEN $1 ELSE unit_price_amd END, bronze_price_amd = CASE WHEN $6 THEN $1 ELSE bronze_price_amd END,
-                  retail_price_amd = CASE WHEN $7 THEN $2 ELSE retail_price_amd END, net_cost_amd = $3, updated_at = now(), manually_edited_at = now() WHERE id = $4`,
-          [c.newStandard, c.newRetail, c.newNetCost, c.productId, c.writeUnit === true, c.writeBronze === true, c.writeRetail === true]
+          `UPDATE products SET unit_price_amd = CASE WHEN $4 THEN $1 ELSE unit_price_amd END, bronze_price_amd = CASE WHEN $5 THEN $1 ELSE bronze_price_amd END,
+                  retail_price_amd = CASE WHEN $6 THEN $2 ELSE retail_price_amd END, updated_at = now(), manually_edited_at = now() WHERE id = $3`,
+          [c.newStandard, c.newRetail, c.productId, c.writeUnit === true, c.writeBronze === true, c.writeRetail === true]
         );
         if (c.newStandard !== c.oldStandard) {
           await client.query(
