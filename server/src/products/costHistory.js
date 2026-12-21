@@ -39,7 +39,8 @@ export async function excelBeside(row, { db = pool, firstAt, settings, today = y
  *   product_id, name, active, on (company switch), since, used (the product's landing cost IS the purchases' average now),
  *   landing_amd (the cost in use), landing_source, workbook_amd (Excel's own figure), average_amd (the chain's last average; null: nothing
  *   priced), excel_beside_amd, excel_beside_until, first_receipt_at,
- *   opening: { avg_amd, landing_source, source, taken_at } | null,
+ *   opening: { avg_amd, landing_source, source ('snapshot' | 'first_receipt' | 'corrected'), taken_at, qty, set_at, set_by_name, note } | null,
+ *   opening_log: [{ kind ('snapshot' | 'corrected'), avg_before, avg_after, qty_before, qty_after, note, changed_by_name, changed_at }] (newest first),
  *   layers: [{ invoice_id, invoice_no, invoice_date, supplier_id, supplier_name, posted_on, arrived_at, line_no, qty, pending,
  *              supplier_unit_amd, parts: { kind: amd per piece }, import_vat_excluded, landed_unit_amd, stock_before, avg_before,
  *              avg_after, applied }],   (chain order)
@@ -68,7 +69,8 @@ export async function productCostHistory(productId, { db = pool, today = yerevan
       [productId]
     ),
     db.query(
-      "SELECT avg_amd::float8 AS avg_amd, landing_source, source, taken_at FROM product_cost_openings WHERE product_id = $1",
+      `SELECT o.avg_amd::float8 AS avg_amd, o.landing_source, o.source, o.taken_at, o.qty::float8 AS qty, o.set_at, o.note, u.name AS set_by_name
+         FROM product_cost_openings o LEFT JOIN users u ON u.id = o.set_by WHERE o.product_id = $1`,
       [productId]
     ),
     db.query(
@@ -83,6 +85,16 @@ export async function productCostHistory(productId, { db = pool, today = yerevan
       [productId]
     ),
   ]);
+  // the opening's changes (C4: the snapshot and every correction, with the reason typed), newest first
+  const { rows: openingLog } = await db.query(
+    `SELECT g.kind, g.avg_before::float8 AS avg_before, g.avg_after::float8 AS avg_after, g.qty_before::float8 AS qty_before,
+            g.qty_after::float8 AS qty_after, g.note, u.name AS changed_by_name, g.changed_at
+       FROM product_cost_opening_log g LEFT JOIN users u ON u.id = g.changed_by
+      WHERE g.product_id = $1
+      ORDER BY g.changed_at DESC, g.id DESC
+      LIMIT ${CHANGES_LIMIT}`,
+    [productId]
+  );
   const chain = layers.rows.map((l) => {
     const pending = l.landed_unit_amd === null;
     const { import_vat_excluded: excluded, ...rest } = l.parts ?? {};
@@ -105,7 +117,9 @@ export async function productCostHistory(productId, { db = pool, today = yerevan
     average_amd: lastPriced ? lastPriced.avg_after : null,
     ...beside,
     first_receipt_at: firstAt,
-    opening: opening.rows[0] ?? null,
+    // qty: the pieces the opening values (display only; C4). An opening the first receipt wrote has none stored: the stock that receipt found.
+    opening: opening.rows[0] ? { ...opening.rows[0], qty: opening.rows[0].qty ?? chain[0]?.stock_before ?? null } : null,
+    opening_log: openingLog,
     layers: chain,
     changes: changes.rows,
   };

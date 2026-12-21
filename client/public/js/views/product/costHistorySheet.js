@@ -3,7 +3,8 @@
 // Excel's figure beside it for 2 months from the first receipt (decision C-3, the server decides), the opening, then one card per receipt
 // in the order the goods came in: date, purchase (a link to it for the people who open purchases), pieces, supplier price, each extra
 // cost per piece, the landed cost of one piece, the stock before, the average before -> after. A receipt still waiting for its USD rate
-// shows its pieces only. The average's changes (why, who, when) are folded under "Changes". The server sends unrounded values: rounded
+// shows its pieces only. The average's changes (why, who, when) are folded under "Changes". The opening ("Start") and its correction (C4)
+// are costOpening.js. The server sends unrounded values: rounded
 // here, once, to whole AMD. Nothing is calculated here.
 import { api } from "../../api.js";
 import { t } from "../../i18n.js";
@@ -12,12 +13,13 @@ import { state } from "../../state.js";
 import { canManagePurchases } from "../../shared/roles.js";
 import { afterSheetStep } from "../../sheetNav.js";
 import { sheetShell } from "./costSheet.js";
+import { openingHtml, wireOpening } from "./costOpening.js";
 
 const amd = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? "—" : formatAmd(Math.round(Number(v))));
 const pieces = (v) => `${Number(v).toLocaleString("en-US", { maximumFractionDigits: 3 })} ${t("pcs_short")}`;
 const day = (iso) => (iso ? formatDayMonth(new Date(`${String(iso).slice(0, 10)}T00:00:00`), { year: true }) : "");
 // products.landing_source -> the Cost card's source word
-const SOURCE_WORD = { workbook: "pc_src_excel", calculated: "pc_src_calculated", estimated: "pc_src_estimated", purchases: "pc_src_purchases" };
+const SOURCE_WORD = { workbook: "pc_src_excel", calculated: "pc_src_calculated", estimated: "pc_src_estimated", purchases: "pc_src_purchases", opening: "pc_src_opening" };
 const sourceWord = (s) => t(SOURCE_WORD[s] ?? "pc_src_excel");
 // excel_beside_until is the first day Excel's figure is gone: the text names the last day it is shown ("until 14 Dec", inclusive)
 const dayBefore = (iso) => {
@@ -90,17 +92,6 @@ function summaryHtml(h) {
   return `<div class="pch-summary">${lines.join("")}</div>`;
 }
 
-function openingHtml(h) {
-  const o = h.opening;
-  if (!h.layers.length) return "";
-  if (!o || o.avg_amd === null) return `<div class="pch-opening"><h3 class="pch-sub">${escapeHtml(t("pch_opening"))}</h3><p class="muted pch-small">${escapeHtml(t("pch_opening_none"))}</p></div>`;
-  return `<div class="pch-opening" data-pch-opening>
-    <h3 class="pch-sub">${escapeHtml(t("pch_opening"))}</h3>
-    ${row(escapeHtml(t("pch_opening_avg")), `<strong>${amd(o.avg_amd)}</strong>`)}
-    <p class="muted pch-small">${escapeHtml(t("pch_opening_from").replace("{source}", sourceWord(o.landing_source)).replace("{date}", o.taken_at ? formatDayMonth(new Date(o.taken_at), { year: true }) : ""))}</p>
-  </div>`;
-}
-
 function changesHtml(changes) {
   if (!changes?.length) return "";
   return `<details class="pch-changes" data-pch-changes>
@@ -119,7 +110,7 @@ function changesHtml(changes) {
 
 export function costHistoryHtml(h) {
   if (!h.layers.length) {
-    return `${summaryHtml(h)}<p class="pch-empty" data-pch-empty>${escapeHtml(t("pch_empty"))}</p>${changesHtml(h.changes)}`;
+    return `${summaryHtml(h)}<p class="pch-empty" data-pch-empty>${escapeHtml(t("pch_empty"))}</p>${openingHtml(h)}${changesHtml(h.changes)}`;
   }
   return `${summaryHtml(h)}
     ${openingHtml(h)}
@@ -136,22 +127,31 @@ export function openCostHistorySheet(product) {
     { extraClass: "pch-sheet" }
   );
   const body = overlay.querySelector(".pch-body");
+  const render = (h) => {
+    body.innerHTML = costHistoryHtml(h);
+    body.removeAttribute("aria-busy");
+    // the purchase opens on the Purchases screen: this sheet closes first (Back then returns to the product)
+    // (sheetNav.js afterSheetStep: the sheet's history step goes back first, so it never undoes the new page)
+    body.querySelectorAll("[data-pch-purchase]").forEach((a) =>
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        const href = a.getAttribute("href");
+        close();
+        afterSheetStep(() => (location.hash = href));
+      })
+    );
+    // C4: "Correct" the opening (admin, CEO, accountant): the server sends the sheet again with the chain replayed from it
+    wireOpening(body, h, product.id, (next) => {
+      if (!overlay.isConnected) return;
+      render(next);
+      body.querySelector("[data-pch-opening]")?.scrollIntoView({ block: "nearest" });
+    });
+  };
   api
     .getProductCostHistory(product.id)
     .then((h) => {
       if (!overlay.isConnected) return;
-      body.innerHTML = costHistoryHtml(h);
-      body.removeAttribute("aria-busy");
-      // the purchase opens on the Purchases screen: this sheet closes first (Back then returns to the product)
-      // (sheetNav.js afterSheetStep: the sheet's history step goes back first, so it never undoes the new page)
-      body.querySelectorAll("[data-pch-purchase]").forEach((a) =>
-        a.addEventListener("click", (e) => {
-          e.preventDefault();
-          const href = a.getAttribute("href");
-          close();
-          afterSheetStep(() => (location.hash = href));
-        })
-      );
+      render(h);
     })
     .catch(() => {
       if (!overlay.isConnected) return;

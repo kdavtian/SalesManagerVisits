@@ -17,8 +17,9 @@ import { sheetShell } from "./costSheet.js";
 import { openCostHistorySheet } from "./costHistorySheet.js";
 
 // source -> chip style; the chip always carries its word too (never colour alone)
-const SOURCE_BADGE = { purchases: "badge-accent", excel: "badge-info", calculated: "badge-success", estimated: "badge-warning", none: "badge-neutral" };
-const SOURCE_OF_STORED = { workbook: "excel", calculated: "calculated", estimated: "estimated", purchases: "purchases" };
+// opening: a corrected opening of the cost ledger put back by the switch off (plan step C4)
+const SOURCE_BADGE = { purchases: "badge-accent", excel: "badge-info", calculated: "badge-success", estimated: "badge-warning", opening: "badge-info", none: "badge-neutral" };
+const SOURCE_OF_STORED = { workbook: "excel", calculated: "calculated", estimated: "estimated", purchases: "purchases", opening: "opening" };
 const PART_LABEL = {
   cost: "cc_row_cost", tLegal: "cc_row_tlegal", tReal: "cc_row_treal", eco: "cc_row_eco", customs: "cc_row_customs", excise: "cc_row_excise",
   vat: "cc_row_vat", handling: "cc_row_handling", other: "cc_row_other",
