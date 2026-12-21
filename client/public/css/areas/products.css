@@ -884,3 +884,44 @@ button.pcost-row .pcost-row-sum { position: relative; padding-right: 22px; }
 .pcost-warn p + p { margin-top: 6px; }
 .pcost-warn svg { flex: 0 0 auto; width: 18px; height: 18px; color: var(--warning); }
 .pcost-type-weight { min-height: 44px; margin-top: 8px; }
+/* Plan step C6: a cost and the Cashflow row that paid it ("Paid · account · date" / "Not paid yet"), the sheet's "Paid" choices and the
+   "Delete both / Unlink only" question */
+.pcost-item { border-top: 1px solid var(--border); }
+.pcost-list > .pcost-item:first-child { border-top: 0; }
+.pcost-item > .pcost-row { border-top: 0; }
+.pcost-unpaid { color: var(--text-dim); font-size: 0.78rem; font-style: italic; }
+.pcost-paid { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 44px; margin: -4px 0 8px; padding: 4px 12px; border: 1px solid color-mix(in srgb, var(--success) 45%, var(--border)); border-radius: 22px; background: color-mix(in srgb, var(--success) 10%, var(--bg-card)); color: var(--text); font: inherit; font-size: 0.82rem; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.pcost-paid svg { flex: none; width: 16px; height: 16px; color: var(--success); }
+.pcl-block { margin-top: 4px; }
+/* the purchase picker (client/public/js/purchaseCashLink.js), opened from Cashflow and Purchases: both screens load this area */
+.pcl-pick-q { width: 100%; min-height: 44px; margin: 0 0 8px; }
+.pcl-pick-list { display: flex; flex-direction: column; max-height: 60vh; overflow-y: auto; }
+.pcl-pick { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 48px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--border);
+  background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.pcl-pick-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.pcl-pick-main .muted { font-size: 0.78rem; }
+.pcl-modes { display: flex; flex-wrap: wrap; gap: 8px; }
+.pcl-modes .pu-chip { flex: 1 1 auto; max-width: 100%; overflow-wrap: anywhere; }
+.pcl-hint { margin: 6px 0 0; font-size: 0.8rem; }
+.pcl-now { margin-top: 10px; }
+.pcl-now-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 12px; }
+@media (min-width: 420px) { .pcl-now-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.pcl-now select, .pcl-now input { width: 100%; min-height: 44px; margin: 0; }
+.pcl-link { margin-top: 8px; }
+.pcl-cands { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; max-height: 40vh; overflow-y: auto; }
+.pcl-cand { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 52px; padding: 8px 12px; border: 1px solid var(--control-border); border-radius: 12px; background: var(--bg-card); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pcl-cand[aria-checked="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--bg-card)); box-shadow: inset 0 0 0 1px var(--accent); }
+.pcl-cand-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.pcl-cand-main .muted { font-size: 0.78rem; }
+.pcl-cand-amt { flex: none; font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.pcl-static { display: flex; align-items: center; gap: 6px; margin: 0; overflow-wrap: anywhere; }
+.pcl-static svg { flex: none; width: 16px; height: 16px; color: var(--success); }
+.pcl-ask { margin: 8px 0; padding: 10px 12px; border-radius: var(--radius); border: 1px solid var(--warning); background: color-mix(in srgb, var(--warning) 12%, var(--bg-card)); font-size: 0.88rem; }
+.pcl-ask p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.pcl-ask .btn { min-height: 44px; }
+.pcl-del-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pcl-del-actions .btn { flex: 1 1 auto; }
+
+/* C6: deleting a purchase whose extra costs were paid from Cashflow says the rows stay there (a full-width line above the buttons) */
+.sheet-actions.pu-del-armed { flex-wrap: wrap; }
+.pu-del-note { flex: 1 1 100%; margin: 0; font-size: 0.9rem; }

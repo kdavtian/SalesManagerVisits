@@ -112,6 +112,8 @@ export async function openCashCategoryManager({ onChanged } = {}) {
     const form = ed.querySelector("#ccm-form");
     const errEl = ed.querySelector("#ccm-error");
     const fail = (m) => ((errEl.textContent = m), (errEl.hidden = false));
+    // rows that pay purchase costs keep their category under Goods & import (C6): said in the person's language
+    const failOf = (err) => fail(err?.body?.code === "linked_rows" ? t("ccm_err_linked_rows").replace("{n}", err.body.rows) : err.message);
     ed.querySelector("#ccm-cancel").addEventListener("click", () => ed.remove());
     const done = async () => {
       ed.remove();
@@ -138,7 +140,7 @@ export async function openCashCategoryManager({ onChanged } = {}) {
         await done();
         showToast(t("saved"));
       } catch (err) {
-        fail(err.message);
+        failOf(err);
       }
     });
     // remove: the first tap shows where the rows go (when there are any), the second removes
@@ -156,7 +158,7 @@ export async function openCashCategoryManager({ onChanged } = {}) {
         await done();
         showToast(t("ccm_removed"));
       } catch (err) {
-        fail(err.message);
+        failOf(err);
       }
     });
   }

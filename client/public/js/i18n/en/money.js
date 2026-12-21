@@ -258,6 +258,7 @@ export const enMoney = {
     ccm_move_to: "Move its rows to",
     ccm_pick: "Choose…",
     ccm_pick_needed: "Choose where its rows go.",
+    ccm_err_linked_rows: "{n} rows here pay purchase costs: they stay under Goods & import. Unlink them on the purchases first.",
     ccm_move_hint: "{n} rows (and its subcategories) move there; Excel rows with this name will land there too.",
     ccm_removed: "Category removed",
     ccm_system: "The app reads this name (payments, payroll): it can be moved and noted, not renamed or removed.",

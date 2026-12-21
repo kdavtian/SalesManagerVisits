@@ -10,6 +10,9 @@ import { openTriStateTreeSheet } from "../regionTree.js";
 import { FILTER_ICONS } from "../filterIcons.js";
 import { icons } from "../icons.js";
 import { searchMatches } from "../shared/searchQuery.js";
+import { PURCHASE_COST_KINDS } from "../shared/purchaseCostAllocation.js";
+// plan step C6: a Goods & import expense linked to the purchase cost it paid
+import { askPartner, linkErrorText, pickPurchase, purchaseLineText } from "../purchaseCashLink.js";
 
 const BASES = ["today", "week", "month", "quarter", "year"];
 const KINDS = ["income", "expense", "owner", "internal"];
@@ -175,8 +178,10 @@ export async function renderCashflow(root, navigate) {
     const neg = e.amount < 0;
     const who = e.customer_name || (e.erp_customer_id ? `#${e.erp_customer_id}` : "");
     const sub = [e.account, who, e.info || e.ref].filter(Boolean).join(" · ");
+    // the purchase cost this row paid (C6)
+    const paidFor = e.purchase_id ? `<span class="cf-row-purchase">${escapeHtml(purchaseLineText({ invoice_no: e.purchase_no, invoice_id: e.purchase_id, kind: e.purchase_kind }))}</span>` : "";
     return `<button type="button" data-entry="${e.id}" class="cf-row">
-      <div class="cf-row-main"><strong>${escapeHtml(e.category || "—")}</strong>${e.category_kind === "internal" ? `<span class="badge badge-neutral">${t("cf_kind_internal_short")}</span>` : ""}${e.origin !== "excel" ? `<span class="badge badge-info">${t("cf_manual")}</span>` : ""}${e.bank_ok ? `<span class="badge badge-success" title="${escapeHtml(t("bk_matched"))}">✓ ${t("bk_bank_ok")}</span>` : ""}<span class="muted cf-row-sub">${escapeHtml(sub)}</span></div>
+      <div class="cf-row-main"><strong>${escapeHtml(e.category || "—")}</strong>${e.category_kind === "internal" ? `<span class="badge badge-neutral">${t("cf_kind_internal_short")}</span>` : ""}${e.origin !== "excel" ? `<span class="badge badge-info">${t("cf_manual")}</span>` : ""}${e.bank_ok ? `<span class="badge badge-success" title="${escapeHtml(t("bk_matched"))}">✓ ${t("bk_bank_ok")}</span>` : ""}<span class="muted cf-row-sub">${escapeHtml(sub)}</span>${paidFor}</div>
       <div class="cf-row-amt ${neg ? "cf-out" : "cf-in"}">${neg ? "−" : "+"}${money(Math.abs(e.amount), e.currency)}${e.currency === "USD" ? `<small class="muted">${nf(Math.abs(e.amount_amd))}</small>` : ""}</div>
     </button>`;
   }
@@ -320,6 +325,7 @@ export async function renderCashflow(root, navigate) {
           ${line(t("cf_d_source"), escapeHtml(t(`cf_src_${e.origin}`)))}
         </div>
         ${e.customer_id ? `<button type="button" class="btn btn-block" id="cf-d-customer">${t("cf_open_customer")}</button>` : ""}
+        ${d.purchase_link ? `<button type="button" class="btn btn-block cf-d-purchase" id="cf-d-purchase" aria-label="${escapeHtml(`${t("pcl_open_purchase")}: ${purchaseLineText(d.purchase_link)}`)}">${escapeHtml(purchaseLineText(d.purchase_link))}</button>` : ""}
         ${d.pending_request ? `<p class="cf-d-pending">${escapeHtml(fill("cf_request_waiting", { a: t(`cf_req_${d.pending_request.action}`) }))}${d.pending_request.reason ? ` · ${escapeHtml(d.pending_request.reason)}` : ""}</p>` : ""}
         ${d.right === "request" && !d.pending_request ? `<p class="muted cf-d-hint">${escapeHtml(fill("cf_too_old_hint", { n: meta.edit_window_days }))}</p>` : ""}
         <h3 class="cf-d-subtitle">${t("cf_history")}</h3>
@@ -344,38 +350,54 @@ export async function renderCashflow(root, navigate) {
       overlay.remove();
       navigate(`#/customers/${e.customer_id}`);
     });
+    overlay.querySelector("#cf-d-purchase")?.addEventListener("click", () => {
+      overlay.remove();
+      navigate(`#/purchases?open=${d.purchase_link.invoice_id}`);
+    });
+    const withLink = { ...e, purchase_link: d.purchase_link ?? null };
     overlay.querySelector("#cf-d-edit")?.addEventListener("click", () => {
       overlay.remove();
-      openEntrySheet(e, "now");
+      openEntrySheet(withLink, "now");
     });
     overlay.querySelector("#cf-d-reqedit")?.addEventListener("click", () => {
       overlay.remove();
-      openEntrySheet(e, "request");
+      openEntrySheet(withLink, "request");
     });
+    // a row that paid a purchase cost (C6): deleting it asks what happens to the cost, "Delete both" first
+    const askLinked = () => (d.purchase_link ? askPartner(overlay.querySelector(".cf-d-actions"), "pcl_del_cash_q") : Promise.resolve("none"));
     let armed = false;
+    let partner = null;
     overlay.querySelector("#cf-d-del")?.addEventListener("click", async (ev) => {
-      if (!armed) {
+      const btn = ev.currentTarget;
+      if (d.purchase_link) {
+        partner = await askLinked();
+        if (!partner) return;
+      } else if (!armed) {
         armed = true;
-        ev.currentTarget.textContent = t("cf_delete_confirm");
+        btn.textContent = t("cf_delete_confirm");
         return;
       }
+      btn.disabled = true;
       try {
-        await api.deleteCashEntry(e.id);
+        await api.deleteCashEntry(e.id, d.purchase_link ? partner : null);
         overlay.remove();
         showToast(t("cf_saved"));
         await reload();
       } catch (er) {
-        fail(er.message);
+        fail(linkErrorText(er) ?? er.message);
+        btn.disabled = false;
       }
     });
-    overlay.querySelector("#cf-d-reqdel")?.addEventListener("click", () => {
+    overlay.querySelector("#cf-d-reqdel")?.addEventListener("click", async () => {
+      partner = await askLinked();
+      if (!partner) return;
       overlay.querySelector("#cf-req-box").hidden = false;
       overlay.querySelector("#cf-req-reason").focus();
     });
     overlay.querySelector("#cf-req-send")?.addEventListener("click", async (ev) => {
       ev.currentTarget.disabled = true;
       try {
-        await api.requestCashChange(e.id, { action: "delete", reason: overlay.querySelector("#cf-req-reason").value });
+        await api.requestCashChange(e.id, { action: "delete", reason: overlay.querySelector("#cf-req-reason").value, ...(d.purchase_link ? { partner } : {}) });
         overlay.remove();
         showToast(t("cf_request_sent"));
         await reload();
@@ -528,6 +550,13 @@ export async function renderCashflow(root, navigate) {
       group: groupOf(startLeaf),
       category: startLeaf,
     };
+    // "For purchase" (C6): an expense under Goods & import may name the purchase whose cost it paid; the server says which categories
+    // and the kind each starts with. An edited row that already paid a cost shows it, fixed (it is changed or unlinked on the purchase).
+    const link = meta.purchase_link ?? { category_ids: [], default_kind: {}, can_link: false };
+    const fp = { purchase: null, kind: null, ref: globalThis.crypto?.randomUUID ? crypto.randomUUID() : `cf-${Date.now()}-${Math.random().toString(36).slice(2)}` };
+    const linkedNow = e?.purchase_link ?? null;
+    const forPurchaseShown = () => mode !== "request" && link.can_link && dirOf() === "out" && link.category_ids.includes(Number(f.category));
+    const purchaseKind = () => fp.kind ?? link.default_kind[f.category] ?? "other";
     const isOil = () => (catById.get(f.category)?.name ?? "").toLowerCase() === "oil order";
     const isSalary = () => (catById.get(f.category)?.name ?? "").toLowerCase() === "salary";
     // the sign of the row: IN = in, OUT = out, a transfer = the way it goes for the chosen account
@@ -573,6 +602,12 @@ export async function renderCashflow(root, navigate) {
         </div>
         <div id="cf-new-category" class="cf-f-row cf-f-chips" hidden>
           <input name="new_category" maxlength="60" placeholder="${escapeHtml(t("cf_new_subcategory_ph"))}" aria-label="${escapeHtml(t("cf_f_name"))}" />
+        </div>
+        <div id="cf-purchase" class="cf-f-row cf-f-chips cf-purchase" hidden>
+          ${linkedNow
+            ? `<p class="cf-purchase-fixed"><span class="cf-chip-label">${t("pcl_for_purchase")}</span><strong>${escapeHtml(purchaseLineText(linkedNow))}</strong></p>`
+            : `<button type="button" class="cf-chip cf-chip-grow" id="cf-pur-chip"><span class="cf-chip-label">${t("pcl_for_purchase")} <span class="muted">(${t("pcl_optional")})</span></span><strong id="cf-pur-text"></strong></button>
+          <button type="button" class="cf-chip" id="cf-pur-kind" hidden><span class="cf-chip-label">${t("pcl_kind")}</span><strong id="cf-pur-kind-text"></strong></button>`}
         </div>
         <div id="cf-salary" class="cf-f-row cf-f-chips" hidden>
           <select name="staff" aria-label="${escapeHtml(t("cf_f_staff"))}"><option value="">${escapeHtml(t("cf_f_staff"))}</option></select>
@@ -631,6 +666,12 @@ export async function renderCashflow(root, navigate) {
       overlay.querySelector("#cf-new-account").hidden = f.account !== "__new";
       overlay.querySelector("#cf-new-category").hidden = f.category !== "__new";
       overlay.querySelector("#cf-salary").hidden = !isSalary();
+      overlay.querySelector("#cf-purchase").hidden = linkedNow ? false : !forPurchaseShown();
+      if (!linkedNow) {
+        overlay.querySelector("#cf-pur-text").textContent = fp.purchase ? [fp.purchase.invoice_no, fp.purchase.supplier].filter(Boolean).join(" · ") : "—";
+        overlay.querySelector("#cf-pur-kind").hidden = !fp.purchase;
+        overlay.querySelector("#cf-pur-kind-text").textContent = t(`pcost_kind_${purchaseKind()}`);
+      }
       const flowEl = overlay.querySelector("#cf-flow");
       flowEl.hidden = f.dir !== "transfer";
       flowEl.querySelectorAll("[data-flow]").forEach((b) => b.classList.toggle("cf-dir-on", b.dataset.flow === f.flow));
@@ -698,6 +739,24 @@ export async function renderCashflow(root, navigate) {
       const v = await pickOne(t("cf_pick_subcategory"), canAdd ? [...opts, { value: "__new", label: t("cf_new_subcategory") }] : opts, f.category);
       if (v == null) return;
       f.category = v;
+      paint();
+    });
+
+    overlay.querySelector("#cf-pur-chip")?.addEventListener("click", async () => {
+      const opts = [{ value: "__pick", label: t("pcl_pick_purchase") }, ...(fp.purchase ? [{ value: "", label: t("pcl_remove_purchase") }] : [])];
+      const v = fp.purchase ? await pickOne(t("pcl_for_purchase"), opts, "__pick") : "__pick";
+      if (v == null) return;
+      if (v === "") fp.purchase = null;
+      else {
+        const p = await pickPurchase();
+        if (p) fp.purchase = p;
+      }
+      paint();
+    });
+    overlay.querySelector("#cf-pur-kind")?.addEventListener("click", async () => {
+      const v = await pickOne(t("pcl_kind"), PURCHASE_COST_KINDS.map((k) => ({ value: k, label: t(`pcost_kind_${k}`) })), purchaseKind());
+      if (v == null) return;
+      fp.kind = v;
       paint();
     });
 
@@ -775,6 +834,8 @@ export async function renderCashflow(root, navigate) {
           account_id: Number(accountId), category_id: Number(categoryId),
           erp_customer_id: oilRow ? el.erp_customer_id.value.trim() : "", sales_rep: oilRow ? el.sales_rep.value.trim() : e?.sales_rep ?? "", info: el.info.value,
         };
+        // the row and the purchase's cost in one save; client_ref: a retry after a lost answer makes no second pair (C6)
+        if (!linkedNow && fp.purchase && forPurchaseShown()) data.purchase = { invoice_id: fp.purchase.id, kind: purchaseKind(), client_ref: fp.ref };
         if (mode === "request") {
           await api.requestCashChange(e.id, { action: "update", data, reason: el.reason.value });
           showToast(t("cf_request_sent"));
@@ -787,7 +848,7 @@ export async function renderCashflow(root, navigate) {
         await reload();
       } catch (er) {
         if (er.body?.code === "excel_twin") twinAsk.hidden = false;
-        else fail(er.message);
+        else fail(linkErrorText(er) ?? er.message);
         btn.disabled = false;
       } finally {
         confirmTwin = false;
@@ -949,7 +1010,11 @@ export async function renderCashflow(root, navigate) {
     }
   });
 
+  // a link to one row (#/cashflow?entry=<id>: the "Paid" chip of a purchase cost, plan step C6): opened once, the address loses it
+  const entryLink = new URLSearchParams(location.hash.split("?")[1] ?? "").get("entry");
+  if (entryLink && /^\d{1,9}$/.test(entryLink)) history.replaceState(history.state, "", "#/cashflow");
   await reload();
+  if (entryLink && /^\d{1,9}$/.test(entryLink) && root.isConnected) openDetails(Number(entryLink));
 }
 
 function openSheet(html, klass = "") {

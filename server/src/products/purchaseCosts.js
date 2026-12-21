@@ -19,7 +19,7 @@ export class PurchaseCostError extends Error {
     this.code = code;
   }
 }
-const refUsed = () => new PurchaseCostError("This cost was already saved on another purchase", { status: 409, code: "client_ref_used" });
+export const refUsed = () => new PurchaseCostError("This cost was already saved on another purchase", { status: 409, code: "client_ref_used" });
 
 // The messages a person reads when the server refuses a cost (the screen checks the same rule first and shows its own text)
 const MESSAGES = {
@@ -30,20 +30,22 @@ const MESSAGES = {
   pcost_err_distribution: "The distribution must be by weight, value, quantity or litres",
   pcost_err_amd: "The amount in AMD must be from 1 to 10 trillion",
 };
-const clean = (body, base) => {
+export const cleanCost = (body, base) => {
   const { cost, error, field } = cleanPurchaseCost(body, { base });
   if (error) throw new PurchaseCostError(MESSAGES[error] ?? error, { field });
   return cost;
 };
+// cash_entry_id: the Cashflow row that paid it (plan step C6), with its date and account for the "Paid" chip
 const COST_COLUMNS = `c.id, c.invoice_id, c.kind, c.amount::float8 AS amount, c.currency, c.rate::float8 AS rate, c.distribution, c.note,
-  c.created_at, c.updated_at, uc.name AS created_by_name, uu.name AS updated_by_name, c.client_ref`;
-const logged = (c) => ({ kind: c.kind, amount: c.amount, currency: c.currency, rate: c.rate, distribution: c.distribution, note: c.note });
+  c.created_at, c.updated_at, uc.name AS created_by_name, uu.name AS updated_by_name, c.client_ref,
+  c.cash_entry_id, ce.entry_date::text AS paid_date, ca.name AS paid_account`;
+const COST_FROM = `purchase_costs c LEFT JOIN users uc ON uc.id = c.created_by LEFT JOIN users uu ON uu.id = c.updated_by
+  LEFT JOIN cash_entries ce ON ce.id = c.cash_entry_id LEFT JOIN cash_accounts ca ON ca.id = ce.account_id`;
+export const loggedCost = (c) => ({ kind: c.kind, amount: c.amount, currency: c.currency, rate: c.rate, distribution: c.distribution, note: c.note });
+const logged = loggedCost;
 
-async function oneCost(db, id) {
-  const { rows: [c] } = await db.query(
-    `SELECT ${COST_COLUMNS} FROM purchase_costs c LEFT JOIN users uc ON uc.id = c.created_by LEFT JOIN users uu ON uu.id = c.updated_by WHERE c.id = $1`,
-    [id]
-  );
+export async function oneCost(db, id) {
+  const { rows: [c] } = await db.query(`SELECT ${COST_COLUMNS} FROM ${COST_FROM} WHERE c.id = $1`, [id]);
   return c ?? null;
 }
 
@@ -55,8 +57,7 @@ export async function purchaseExists(invoiceId, db = pool) {
 /** The costs of one purchase, oldest first, with who typed and who last changed each. */
 export async function listPurchaseCosts(invoiceId, db = pool) {
   const { rows } = await db.query(
-    `SELECT ${COST_COLUMNS} FROM purchase_costs c LEFT JOIN users uc ON uc.id = c.created_by LEFT JOIN users uu ON uu.id = c.updated_by
-      WHERE c.invoice_id = $1 ORDER BY c.id`,
+    `SELECT ${COST_COLUMNS} FROM ${COST_FROM} WHERE c.invoice_id = $1 ORDER BY c.id`,
     [invoiceId]
   );
   return rows;
@@ -64,7 +65,7 @@ export async function listPurchaseCosts(invoiceId, db = pool) {
 
 // Runs fn(client) in a transaction with the purchase locked; 404 when it does not exist. A transaction that lost a deadlock to another
 // writer of the same products (the cost ledger replays them) runs once more, whole (txRetry.js; review of plan step C2).
-async function onInvoice(invoiceId, fn, db = pool) {
+export async function onInvoice(invoiceId, fn, db = pool) {
   return withTxRetry(async () => {
     const client = await db.connect();
     try {
@@ -83,61 +84,103 @@ async function onInvoice(invoiceId, fn, db = pool) {
   });
 }
 
+export const costRef = (body) => (body?.client_ref === undefined || body?.client_ref === null || body.client_ref === "" ? null : String(body.client_ref).slice(0, 100));
+
+/**
+ * Inside the purchase's transaction (onInvoice): inserts a clean cost, writes "cost_add" in the purchase's history and replays the
+ * purchase when it already arrived (decision C-6). cashEntryId: the Cashflow row that paid it (C6); link: what the history says about it.
+ * Returns the new id.
+ */
+export async function insertCostIn(client, invoiceId, cost, ref, user, { cashEntryId = null, link = null } = {}) {
+  let row;
+  try {
+    ({ rows: [row] } = await client.query(
+      `INSERT INTO purchase_costs (invoice_id, kind, amount, currency, rate, distribution, note, created_by, updated_by, client_ref, cash_entry_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10) RETURNING id`,
+      [invoiceId, cost.kind, cost.amount, cost.currency, cost.rate, cost.distribution, cost.note, user.id, ref, cashEntryId]
+    ));
+  } catch (err) {
+    // the same client_ref sent for two purchases at the same moment (each holds its own purchase's lock): the second is the coded 409
+    if (err?.code === "23505" && String(err.constraint ?? "").includes("client_ref")) throw refUsed();
+    throw err;
+  }
+  await logPurchase(client, { invoiceId, action: "cost_add", userId: user.id, facts: await invoiceFacts(client, invoiceId), details: { cost, ...(link ? { link } : {}) } });
+  // a cost typed after the purchase arrived replays it and every later average (decision C-6; plan step C2)
+  await postPurchase(client, invoiceId, { userId: user.id, reason: "cost_added" });
+  return row.id;
+}
+
+/** The stored cost of this purchase, locked for the transaction (null when it is not on this purchase). */
+export async function lockedCost(client, invoiceId, costId) {
+  const { rows: [old] } = await client.query(
+    "SELECT id, kind, amount::float8 AS amount, currency, rate::float8 AS rate, distribution, note, cash_entry_id FROM purchase_costs WHERE id = $1 AND invoice_id = $2 FOR UPDATE",
+    [costId, invoiceId]
+  );
+  return old ?? null;
+}
+
+/**
+ * Inside the purchase's transaction: writes a cost's new values (old = lockedCost) and, when cashEntryId is given (a number or null), its
+ * Cashflow link. One "cost_edit" line when anything changed (link: what it says about the Cashflow row); the purchase replays when the
+ * money or the sharing changed. Returns true when the money or the sharing changed.
+ */
+export async function writeCostIn(client, invoiceId, old, cost, user, { cashEntryId, link = null } = {}) {
+  const relink = cashEntryId !== undefined && (cashEntryId ?? null) !== (old.cash_entry_id ?? null);
+  await client.query(
+    `UPDATE purchase_costs SET kind = $3, amount = $4, currency = $5, rate = $6, distribution = $7, note = $8, updated_by = $9, updated_at = now()
+            ${relink ? ", cash_entry_id = $10" : ""}
+      WHERE id = $1 AND invoice_id = $2`,
+    [old.id, invoiceId, cost.kind, cost.amount, cost.currency, cost.rate, cost.distribution, cost.note, user.id, ...(relink ? [cashEntryId] : [])]
+  );
+  const before = logged(old);
+  const after = logged(cost);
+  const moved = JSON.stringify(before) !== JSON.stringify(after);
+  if (moved || relink || link) {
+    await logPurchase(client, { invoiceId, action: "cost_edit", userId: user.id, facts: await invoiceFacts(client, invoiceId), details: { before, after, ...(link ? { link } : {}) } });
+  }
+  if (moved) await postPurchase(client, invoiceId, { userId: user.id, reason: "cost_edited" });
+  return moved;
+}
+
+/** Inside the purchase's transaction: removes a cost with its "cost_delete" line and the replay. The removed row, or null. */
+export async function removeCostIn(client, invoiceId, costId, user, { link = null } = {}) {
+  const { rows: [old] } = await client.query(
+    "DELETE FROM purchase_costs WHERE id = $1 AND invoice_id = $2 RETURNING kind, amount::float8 AS amount, currency, rate::float8 AS rate, distribution, note, cash_entry_id",
+    [costId, invoiceId]
+  );
+  if (!old) return null;
+  await logPurchase(client, { invoiceId, action: "cost_delete", userId: user.id, facts: await invoiceFacts(client, invoiceId), details: { cost: logged(old), ...(link ? { link } : {}) } });
+  await postPurchase(client, invoiceId, { userId: user.id, reason: "cost_removed" });
+  return old;
+}
+
 /**
  * Adds a cost. A repeated client_ref returns the cost it already made ({ created: false }); a client_ref of another purchase's cost is a 409.
  * Returns { cost, created }.
  */
 export async function addPurchaseCost(invoiceId, body, user, db = pool) {
-  const cost = clean(body, null);
-  const ref = body?.client_ref === undefined || body?.client_ref === null || body.client_ref === "" ? null : String(body.client_ref).slice(0, 100);
+  const cost = cleanCost(body, null);
+  const ref = costRef(body);
   return onInvoice(invoiceId, async (client) => {
     if (ref) {
       const { rows: [had] } = await client.query("SELECT id, invoice_id FROM purchase_costs WHERE client_ref = $1", [ref]);
       if (had && had.invoice_id !== invoiceId) throw refUsed();
       if (had) return { cost: await oneCost(client, had.id), created: false };
     }
-    let row;
-    try {
-      ({ rows: [row] } = await client.query(
-        `INSERT INTO purchase_costs (invoice_id, kind, amount, currency, rate, distribution, note, created_by, updated_by, client_ref)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9) RETURNING id`,
-        [invoiceId, cost.kind, cost.amount, cost.currency, cost.rate, cost.distribution, cost.note, user.id, ref]
-      ));
-    } catch (err) {
-      // the same client_ref sent for two purchases at the same moment (each holds its own purchase's lock): the second is the coded 409
-      if (err?.code === "23505" && String(err.constraint ?? "").includes("client_ref")) throw refUsed();
-      throw err;
-    }
-    await logPurchase(client, { invoiceId, action: "cost_add", userId: user.id, facts: await invoiceFacts(client, invoiceId), details: { cost: cost } });
-    // a cost typed after the purchase arrived replays it and every later average (decision C-6; plan step C2)
-    await postPurchase(client, invoiceId, { userId: user.id, reason: "cost_added" });
-    return { cost: await oneCost(client, row.id), created: true };
+    const id = await insertCostIn(client, invoiceId, cost, ref, user);
+    return { cost: await oneCost(client, id), created: true };
   }, db);
 }
 
 /** Changes a cost (only the fields sent change). 404 when the cost is not on this purchase. */
 export async function updatePurchaseCost(invoiceId, costId, body, user, db = pool) {
   return onInvoice(invoiceId, async (client) => {
-    const { rows: [old] } = await client.query(
-      "SELECT kind, amount::float8 AS amount, currency, rate::float8 AS rate, distribution, note FROM purchase_costs WHERE id = $1 AND invoice_id = $2 FOR UPDATE",
-      [costId, invoiceId]
-    );
+    const old = await lockedCost(client, invoiceId, costId);
     if (!old) throw new PurchaseCostError("Cost not found", { status: 404 });
     // a currency changed to AMD drops the rate; to USD / EUR it needs one (cleanPurchaseCost says so)
     const sent = { ...(body ?? {}) };
     delete sent.client_ref;
-    const cost = clean(sent, old);
-    await client.query(
-      `UPDATE purchase_costs SET kind = $3, amount = $4, currency = $5, rate = $6, distribution = $7, note = $8, updated_by = $9, updated_at = now()
-        WHERE id = $1 AND invoice_id = $2`,
-      [costId, invoiceId, cost.kind, cost.amount, cost.currency, cost.rate, cost.distribution, cost.note, user.id]
-    );
-    const before = logged(old);
-    const after = logged(cost);
-    if (JSON.stringify(before) !== JSON.stringify(after)) {
-      await logPurchase(client, { invoiceId, action: "cost_edit", userId: user.id, facts: await invoiceFacts(client, invoiceId), details: { before, after } });
-      await postPurchase(client, invoiceId, { userId: user.id, reason: "cost_edited" });
-    }
+    await writeCostIn(client, invoiceId, old, cleanCost(sent, old), user);
     return oneCost(client, costId);
   }, db);
 }
@@ -145,13 +188,7 @@ export async function updatePurchaseCost(invoiceId, costId, body, user, db = poo
 /** Removes a cost (the history keeps what it was). 404 when the cost is not on this purchase. */
 export async function deletePurchaseCost(invoiceId, costId, user, db = pool) {
   return onInvoice(invoiceId, async (client) => {
-    const { rows: [old] } = await client.query(
-      "DELETE FROM purchase_costs WHERE id = $1 AND invoice_id = $2 RETURNING kind, amount::float8 AS amount, currency, rate::float8 AS rate, distribution, note",
-      [costId, invoiceId]
-    );
-    if (!old) throw new PurchaseCostError("Cost not found", { status: 404 });
-    await logPurchase(client, { invoiceId, action: "cost_delete", userId: user.id, facts: await invoiceFacts(client, invoiceId), details: { cost: logged(old) } });
-    await postPurchase(client, invoiceId, { userId: user.id, reason: "cost_removed" });
+    if (!(await removeCostIn(client, invoiceId, costId, user))) throw new PurchaseCostError("Cost not found", { status: 404 });
   }, db);
 }
 
