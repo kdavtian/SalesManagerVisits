@@ -3,6 +3,7 @@
 //   POST /import    the same file -> new lines are kept (a line already imported is skipped), the result says how many matched the ledger
 //   GET  /lines     the lines with their reconciliation: matched (the ledger has its row), open (no row yet), added, ignored
 //   POST /lines/:id/add | /ignore | /reopen   the accountant's decision about a line without a row
+import { afterLedgerIncome } from "../ledgerIncome.js";
 import { Router } from "express";
 import multer from "multer";
 import { pool, runLongWork } from "../../db/pool.js";
@@ -217,6 +218,7 @@ bankRouter.post("/lines/:id/add", edit, async (req, res) => {
   });
   if (c.error) return res.status(400).json({ error: c.error });
   const cols = ["entry_date", "amount", "currency", "fx_rate", "amount_amd", "category_id", "account_id", "erp_customer_id", "ref", "info", "sales_rep"];
+  let added = null;
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -230,6 +232,7 @@ bankRouter.post("/lines/:id/add", edit, async (req, res) => {
     // the category the accountant chose by hand is the best lesson there is
     await learn(pool, { ...line, amount, counterparty_account: line.counterparty_account }, c.value.category_id).catch(() => {});
     res.status(201).json({ entry_id: entry.id });
+    added = entry.id;
   } catch (err) {
     await client.query("ROLLBACK");
     if (err.status) return res.status(err.status).json({ error: err.message });
@@ -237,6 +240,8 @@ bankRouter.post("/lines/:id/add", edit, async (req, res) => {
   } finally {
     client.release();
   }
+  // a customer payment added from the statement lowers the live debt (ledgerIncome.js); the connection is already back in the pool
+  if (added) void afterLedgerIncome(added, req.user.id);
 });
 
 bankRouter.post("/lines/:id/ignore", edit, async (req, res) => {

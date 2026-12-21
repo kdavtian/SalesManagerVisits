@@ -282,6 +282,9 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       one-off day changes are overrides, visit frequency only on the customer.
 - [ ] **D3** Payments: write `customer_payments` directly; drop the copy job and `checkins.amount_collected_amd`.
 - [ ] **D4** Debt: live debt in visit priorities and the pivot; Excel debt only as a labelled reference.
+      Since 2026-12-21 the live debt also takes off the accountant's customer rows on the Cashflow screen (`liveDebt.js`
+      `loadLedgerPayments`): while Excel is in charge the accountant types these payments in the app only, so the Excel debt (and the
+      CEO bot's debt figures, read from Excel) never get them until someone types them into Excel.
 - [ ] **D5** Targets: app plans are the target; Excel budget is a reference; actuals from order lines.
 - [ ] **D6** Promos: `product_promos` merged into campaigns.
 - [ ] **D7** People: name and position in one record (`staff_members` for HR, `users` for login).
@@ -322,3 +325,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-20 C2 cost ledger: moving average landed cost from arrived purchases, replay on edits and later costs, shadow mode and the Settings switch, PR #800, 1.683.0
 - 2026-12-20 C3 "How this cost was built": every receipt behind a product's landed cost, Excel beside for 2 months from the switch-on, PR #801, 1.684.0
 - 2026-12-21 C4 explicit opening value per product (deploy-day snapshot), corrected by accountant / CEO / admin with a reason, replay and log, PR #802, 1.685.0
+- 2026-12-21 Fix (not a plan step, ahead of D4): the accountant's customer payments typed on the Cashflow screen lower the live debt everywhere until the Excel shows the money, never twice (owner: "the debt balance doesn't change at all"), PR #803, server only (app 1.685.0)

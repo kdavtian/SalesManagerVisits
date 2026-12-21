@@ -96,8 +96,8 @@ async function balanceFor(customer) {
     out.open_orders_amd = snap.openOrders;
     if (snap.limit !== null) out.available_credit_amd = Math.max(0, snap.limit - snap.debt - snap.openOrders);
   }
-  const unrecorded = await loadUnrecordedPayments([{ internal_customer_id: customer.id, customer_id: erpId }], null);
-  out.unrecorded_amd = unrecorded.get(customer.id)?.amount ?? 0;
+  // paid in the app, not in the Excel yet: the same figure the debt above takes off (cash, bank / card and the accountant's Cashflow rows)
+  out.unrecorded_amd = live ? live.payments_not_in_excel_amd : ((await loadUnrecordedPayments([{ internal_customer_id: customer.id, customer_id: erpId }], null)).get(customer.id)?.amount ?? 0);
   const { rows: pay } = await pool.query(
     `SELECT to_char(cashflow_date, 'YYYY-MM-DD') AS date, amount_amd::float AS amount
        FROM erp_cashflow_lines WHERE erp_customer_id = $1 AND amount_amd > 0 AND cashflow_date >= (now() AT TIME ZONE 'Asia/Yerevan')::date - 365

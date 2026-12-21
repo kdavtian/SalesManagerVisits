@@ -75,3 +75,5 @@ test/integration/costLayers.test.js
 test/integration/costHistory.test.js
 # plan step C4: turns the company switch "Landed cost from purchases" and the landing calculation on and off; runs migration 260 again (rolled back)
 test/integration/costOpening.test.js
+# the accountant's Cashflow rows in the live debt: moves the payments cutover (app_settings) back and restores it
+test/integration/ledgerDebt.test.js
