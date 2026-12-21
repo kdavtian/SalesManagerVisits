@@ -152,8 +152,8 @@ async function ledgerPairs(db, customers) {
   const payments = apps.map((p) => ({ ...p, erp: String(p.erp).trim(), key: `${p.kind}-${p.id}` }));
   const byKey = new Map(payments.map((p) => [p.key, p]));
   const free = new Map(out.rows.map((r) => [r.id, r.amount]));
-  const pair = (p, links) => {
-    out.pairs.push({ payment: p, links });
+  const pair = (p, links, { excelPart = 0 } = {}) => {
+    out.pairs.push({ payment: p, links, excelPart });
     for (const l of links) free.set(l.key, free.get(l.key) - l.amount);
     (p.kind === "cash" ? out.pairedCash : out.pairedBank).add(p.id);
   };
@@ -163,20 +163,28 @@ async function ledgerPairs(db, customers) {
   const { rows: bookRows } = await db.query(BOOK_ROWS_SQL, [cutover, MATCH_DAYS, withRows]);
   const rowOfKey = new Map(withRowKeys(bookRows).filter((r) => r.origin !== "excel" && free.has(r.id)).map((r) => [r.key, r.id]));
   if (rowOfKey.size) {
+    // every link of the payments booked with one of these rows: a payment booked partly with an Excel row (60,000 in the Excel + 40,000
+    // typed in the app) is the row's money only for the app part; the Excel part is in the Excel already
     const { rows: links } = await db.query(
       `SELECT l.entry_key, round(l.amount_amd)::int AS amount, cp.id, cp.legacy_payment_id
          FROM payment_book_links l JOIN customer_payments cp ON cp.id = l.payment_id
-        WHERE cp.voided_at IS NULL AND cp.customer_id = ANY($1) AND l.entry_key = ANY($2)`,
+        WHERE cp.voided_at IS NULL AND cp.customer_id = ANY($1)
+          AND cp.id IN (SELECT payment_id FROM payment_book_links WHERE entry_key = ANY($2))`,
       [internal, [...rowOfKey.keys()]]
     );
     const byPayment = new Map();
     for (const l of links) {
       const key = l.legacy_payment_id ? `cash-${l.legacy_payment_id}` : `bank-${l.id}`;
       if (!byKey.has(key)) continue;
-      if (!byPayment.has(key)) byPayment.set(key, []);
-      byPayment.get(key).push({ key: rowOfKey.get(l.entry_key), amount: l.amount });
+      if (!byPayment.has(key)) byPayment.set(key, { app: [], excel: 0 });
+      const b = byPayment.get(key);
+      if (rowOfKey.has(l.entry_key)) b.app.push({ key: rowOfKey.get(l.entry_key), amount: l.amount });
+      else b.excel += l.amount;
     }
-    for (const [key, list] of byPayment) if (list.every((l) => free.get(l.key) >= l.amount)) pair(byKey.get(key), list);
+    for (const [key, b] of byPayment) {
+      if (!b.app.length || !b.app.every((l) => free.get(l.key) >= l.amount)) continue;
+      pair(byKey.get(key), b.app, { excelPart: Math.min(b.excel, byKey.get(key).amount) });
+    }
   }
   // b. the rest by the one matching rule
   const plan = planMatches(
@@ -198,11 +206,16 @@ async function settleLedger(db, customers, ledger, excelLines = new Map()) {
   const pieces = [];
   for (const pr of ledger.pairs) {
     // a payment the Excel sync approved is in the Excel debt already: never taken off, but it still uses up its Excel line (fromErp)
-    pieces.push({ key: `${pr.payment.kind}-${pr.payment.id}`, kind: pr.payment.kind, id: pr.payment.id, erp: pr.payment.erp, day: pr.payment.day, amount: pr.payment.amount, client_ref: pr.payment.client_ref, fromErp: pr.payment.from_erp });
+    const p = pr.payment;
+    const base = { kind: p.kind, id: p.id, erp: p.erp, day: p.day, client_ref: p.client_ref };
+    // booked partly with an Excel row: that part is in the Excel (it uses up its line, never taken off), the rest is the row's money
+    const appPart = p.amount - (pr.excelPart ?? 0);
+    if (pr.excelPart > 0) pieces.push({ ...base, key: `${p.kind}-${p.id}-excel`, amount: pr.excelPart, fromErp: true });
+    if (appPart > 0) pieces.push({ ...base, key: `${p.kind}-${p.id}`, amount: appPart, fromErp: p.from_erp });
   }
   for (const r of ledger.rows) {
     const rest = r.amount - (usedOfRow.get(r.id) ?? 0);
-    if (rest > 0) pieces.push({ key: `ledger-${r.id}`, kind: "ledger", id: r.id, erp: r.erp, day: r.day, amount: rest, twins: r.twins });
+    if (rest > 0) pieces.push({ key: `ledger-${r.id}`, kind: "ledger", id: r.id, erp: r.erp, day: r.day, amount: rest });
   }
   if (!pieces.length) return result;
   // the Excel's lines of these customers from the oldest piece on, less the ones the payments step used (same customer, day and amount)
@@ -234,9 +247,10 @@ async function settleLedger(db, customers, ledger, excelLines = new Map()) {
   });
   // a row the accountant confirmed as a second, real movement next to the Excel's same one ("both are right", cashTwins.js): the Excel lines
   // of that day and amount it was checked against are the other movement's, not this row's
-  for (const x of pieces) {
-    for (let n = x.twins ?? 0; n > 0; n -= 1) {
-      const line = entries.find((e) => e.free > 0 && e.erp === x.erp && e.day === x.day && e.free === x.amount);
+  // (by the row's own day and amount, also when the row is paired with a payment and leaves no piece of its own)
+  for (const r of ledger.rows) {
+    for (let n = r.twins ?? 0; n > 0; n -= 1) {
+      const line = entries.find((e) => e.free > 0 && e.erp === r.erp && e.day === r.day && e.free === r.amount);
       if (line) line.free = 0;
     }
   }

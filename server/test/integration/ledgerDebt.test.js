@@ -273,3 +273,40 @@ test("a row confirmed as a second, real movement (\"both are right\") is not can
   assert.equal(r.status, 201);
   await everywhere(c, DEBT - 80000, "the Excel's 40,000 and the accountant's second 40,000");
 });
+
+test("a payment the books track booked partly with an Excel row and partly with the accountant's row: only the app part is taken off", async () => {
+  const c = await debtor("mixed");
+  // the rep collects 100,000; the Excel holds 60,000 of it (line + debt), the accountant types the other 40,000 on the Cashflow screen
+  const p = await apiRequest("/api/payments", { method: "POST", cookie: repCookie, body: { customer_id: c.id, amount_amd: 100000, payment_date: new Date().toISOString() } });
+  assert.equal(p.status, 201);
+  trackPayment(p.data.id);
+  await pool.query("UPDATE erp_customer_data SET debt_amd = $2 WHERE erp_customer_id = $1", [c.erp, DEBT - 60000]);
+  await excelLine(c, 60000);
+  await pool.query(
+    "INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, account_id, erp_customer_id, origin) VALUES ($1, 60000, 'AMD', 60000, $2, $3, $4, 'excel')",
+    [yerevanToday(), oil, cashAcc, c.erp]
+  );
+  await ledgerRow(c, 40000);
+  await runBridge(pool);
+  await runBooks(pool);
+  const { rows } = await pool.query("SELECT count(*)::int AS n FROM payment_book_links l JOIN customer_payments cp ON cp.id = l.payment_id WHERE cp.legacy_payment_id = $1", [p.data.id]);
+  assert.equal(rows[0].n, 2, "booked with the Excel row and the accountant's row");
+  await everywhere(c, DEBT - 100000, "60,000 in the Excel + 40,000 typed in the app");
+});
+
+test("a \"both are right\" row that records a rep's collection keeps its confirmation", async () => {
+  const c = await debtor("twinpair");
+  // the Excel holds another 40,000 of today (line + Cash row + debt); the rep collects a distinct 40,000, the accountant types it too
+  await pool.query("UPDATE erp_customer_data SET debt_amd = $2 WHERE erp_customer_id = $1", [c.erp, DEBT - 40000]);
+  await excelLine(c, 40000);
+  await pool.query(
+    "INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, account_id, erp_customer_id, origin) VALUES ($1, 40000, 'AMD', 40000, $2, $3, $4, 'excel')",
+    [yerevanToday(), oil, cashAcc, c.erp]
+  );
+  const p = await apiRequest("/api/payments", { method: "POST", cookie: repCookie, body: { customer_id: c.id, amount_amd: 40000, payment_date: new Date().toISOString() } });
+  assert.equal(p.status, 201);
+  trackPayment(p.data.id);
+  const r = await apiRequest("/api/cashflow/entries", { method: "POST", cookie: accCookie, body: { date: yerevanToday(), direction: "in", amount: 40000, account_id: cashAcc, category_id: oil, erp_customer_id: c.erp, confirm_twin: true } });
+  assert.equal(r.status, 201);
+  await everywhere(c, DEBT - 80000, "the Excel's 40,000 and the rep's distinct 40,000");
+});
