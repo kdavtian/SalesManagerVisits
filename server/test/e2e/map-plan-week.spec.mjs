@@ -32,8 +32,11 @@ test.describe("Map: plan every week", () => {
         d.dismiss();
       });
       for (const btn of await page.locator(".weekday-btn").all()) {
+        const day = await btn.getAttribute("data-day");
         await btn.click();
-        await expect(page.locator("#weekday-picker")).toBeVisible();
+        // each day's panel is drawn after its rules are fetched; wait for it, or the next tap (and the edit after the loop) lands in a
+        // panel that is about to be replaced
+        await expect(page.locator(".weekday-btn-active")).toHaveAttribute("data-day", day);
       }
       expect(dialogs).toBe(0);
       for (const r of await ruleIds()) {
@@ -46,8 +49,12 @@ test.describe("Map: plan every week", () => {
       await page.locator("#plan-add-area-btn").click();
       const current = Number(await page.locator(".weekday-btn-active").getAttribute("data-day"));
       const other = page.locator(`.weekday-btn:not(.weekday-btn-active)`).first();
+      const otherDay = await other.getAttribute("data-day");
       await other.click();
       await expect.poll(() => dialogs).toBe(1);
+      // the panel is drawn again for the other day after the rules are fetched: the next edit has to wait for that drawing, or it goes
+      // into the old panel and is lost (the save then stored the day without its area, nightly 2026-12)
+      await expect(page.locator(".weekday-btn-active")).toHaveAttribute("data-day", otherDay);
       expect((await ruleIds()).find((r) => r.day_of_week === current).areas).toEqual([]);
 
       // Save on a day with customers adds the area and keeps both customers
