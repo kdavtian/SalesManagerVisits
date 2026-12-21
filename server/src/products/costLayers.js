@@ -40,10 +40,20 @@ import { writeCostLog } from "./productCostLog.js";
 /** Why a product's average changed (product_cost_avg_log.reason, migration 259). */
 export const LEDGER_REASONS = Object.freeze([
   "purchase_arrived", "purchase_edited", "purchase_back", "purchase_deleted", "cost_added", "cost_edited", "cost_removed", "switch_on", "switch_off", "replay",
+  "opening_corrected", // C4: an admin, CEO or accountant corrected the product's opening (costOpening.js); the chain replayed from it
 ]);
 // The ledger lock: shared by every posting, exclusive for the switch (a posting never runs half before and half after a switch).
 const PURCHASES = "purchases";
 const LOCK_SQL = (mode) => `SELECT ${mode === "exclusive" ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared"}(hashtext('product_cost_layers'), 0)`;
+
+/**
+ * The value a new opening takes from the product as it is now: [avg (null: none known), landing_source]. Its landing cost (Excel or the
+ * formula) when > 0; a landing cost that comes from the purchases is never an opening: Excel's own figure, else none (C4).
+ */
+export function openingValue(product) {
+  if (product.landing_source === PURCHASES) return Number(product.workbook) > 0 ? [Number(product.workbook), "workbook"] : [null, null];
+  return Number(product.landing) > 0 ? [Number(product.landing), product.landing_source ?? null] : [null, null];
+}
 
 /** The company switch and where the ledger starts. */
 export async function ledgerSettings(db = pool) {
@@ -232,18 +242,41 @@ export async function postPurchase(client, invoiceId, { userId = null, reason = 
  * Replays one product's chain (locked by the caller) and writes what changed: the layers, the opening, the average's log and, while the
  * switch is on, the product's landing cost (+ its cost history). changes / freshStock as costLedger.js replayChain.
  */
-async function replayProduct(client, productId, { changes = new Map(), freshStock = () => 0, settings, userId, reason, invoiceId = null }) {
+export async function replayProduct(client, productId, { changes = new Map(), freshStock = () => 0, settings, userId, reason, invoiceId = null }) {
   const { rows: stored } = await client.query(`SELECT ${LAYER_COLUMNS} FROM product_cost_layers WHERE product_id = $1 FOR UPDATE`, [productId]);
-  const { rows: [product] } = await client.query("SELECT landing_cost_amd::float8 AS landing, landing_source FROM products WHERE id = $1", [productId]);
-  let { rows: [opening] } = await client.query("SELECT avg_amd::float8 AS avg, landing_source FROM product_cost_openings WHERE product_id = $1", [productId]);
+  const { rows: [product] } = await client.query(
+    "SELECT landing_cost_amd::float8 AS landing, landing_source, landing_workbook_amd::float8 AS workbook FROM products WHERE id = $1",
+    [productId]
+  );
+  let { rows: [opening] } = await client.query("SELECT avg_amd::float8 AS avg, landing_source, source FROM product_cost_openings WHERE product_id = $1", [productId]);
   const adds = [...changes.values()].some((ls) => ls.length);
+  if (opening && opening.avg === null && opening.source === "snapshot" && adds && !stored.length) {
+    // the C4 snapshot found no landing cost (0 or none on its day): the first receipt still values the shelf at the landing cost of ITS
+    // moment, as in C2 (independent review of C4: else the receipt's own cost would re-value the whole shelf). The row keeps its qty, becomes
+    // a first-receipt opening, and the fill is logged.
+    const [avg, src] = openingValue(product);
+    if (avg !== null) {
+      ({ rows: [opening] } = await client.query(
+        `UPDATE product_cost_openings SET avg_amd = $2, landing_source = $3, source = 'first_receipt', set_at = now() WHERE product_id = $1
+         RETURNING avg_amd::float8 AS avg, landing_source, source, qty::float8 AS qty`,
+        [productId, avg, src]
+      ));
+      await client.query(
+        `INSERT INTO product_cost_opening_log (product_id, kind, avg_before, avg_after, qty_before, qty_after, note, changed_by)
+         VALUES ($1, 'first_receipt', NULL, $2, $3, $3, 'filled at the first receipt', $4)`,
+        [productId, avg, opening.qty, userId]
+      );
+    }
+  }
   if (!opening && adds) {
-    // the first receipt of this product: the stock on hand is valued at its landing cost of this moment (Excel or the formula); C4 makes
-    // this opening explicit and editable
+    // the first receipt of a product with no opening (made after the C4 snapshot, or inactive then): the stock on hand is valued at its
+    // landing cost of this moment (Excel or the formula); never at a purchases' average (Excel's own figure instead). costOpening.js
+    // corrects it.
+    const [avg, src] = openingValue(product);
     ({ rows: [opening] } = await client.query(
-      `INSERT INTO product_cost_openings (product_id, avg_amd, landing_source) VALUES ($1, $2, $3)
-       ON CONFLICT (product_id) DO UPDATE SET product_id = EXCLUDED.product_id RETURNING avg_amd::float8 AS avg, landing_source`,
-      [productId, Number(product.landing) > 0 ? product.landing : null, product.landing_source === PURCHASES ? null : product.landing_source]
+      `INSERT INTO product_cost_openings (product_id, avg_amd, landing_source, source, set_at) VALUES ($1, $2, $3, 'first_receipt', now())
+       ON CONFLICT (product_id) DO UPDATE SET product_id = EXCLUDED.product_id RETURNING avg_amd::float8 AS avg, landing_source, source`,
+      [productId, avg, src]
     ));
   }
   const result = replayChain({ stored, opening: opening?.avg ?? null, changes, freshStock });
@@ -296,7 +329,9 @@ async function replayProduct(client, productId, { changes = new Map(), freshStoc
       [ins.map((l) => l.invoice_id), ...cols(ins), applied, userId, productId, ins.map((l) => l.line_no), ins.map((l) => l.seq)]
     );
   }
-  if (!result.layers.length) await client.query("DELETE FROM product_cost_openings WHERE product_id = $1", [productId]);
+  // no layer left: an opening the first receipt wrote goes with it (the next first receipt writes it again); the C4 snapshot and a
+  // corrected opening stay (they are the product's base whether or not a purchase was counted)
+  if (!result.layers.length) await client.query("DELETE FROM product_cost_openings WHERE product_id = $1 AND source = 'first_receipt'", [productId]);
   if (!sameValue(result.avg_before, result.avg_after)) {
     await client.query(
       "INSERT INTO product_cost_avg_log (product_id, invoice_id, reason, avg_before, avg_after, applied, changed_by) VALUES ($1, $2, $3, $4, $5, $6, $7)",

@@ -18,7 +18,8 @@ import { excelBeside } from "./costHistory.js";
 
 /** Where a product's landing cost comes from, as the card says it ('purchases': the moving average of its purchases, plan step C2). */
 export const COST_SOURCES = Object.freeze(["purchases", "excel", "calculated", "estimated", "none"]);
-const SOURCE_OF = Object.freeze({ workbook: "excel", calculated: "calculated", estimated: "estimated", purchases: "purchases" });
+// opening: a corrected opening of the cost ledger put back by the switch off (plan step C4, costOpening.js)
+const SOURCE_OF = Object.freeze({ workbook: "excel", calculated: "calculated", estimated: "estimated", purchases: "purchases", opening: "opening" });
 /** The landing parts, in the order the card lists them (costModel.js landingCost's names). */
 export const LANDING_PARTS = Object.freeze(["cost", "tLegal", "tReal", "eco", "customs", "excise", "vat", "handling", "other"]);
 

@@ -79,6 +79,8 @@ export const productsApi = {
   getProductCost: (id) => request(`/products/${Number(id)}/cost`, { fresh: true }),
   // "How this cost was built" (plan step C3): the cost ledger of one product (opening, receipts, the average's changes)
   getProductCostHistory: (id) => request(`/products/${Number(id)}/cost-history`, { fresh: true }),
+  // C4: correct (or set) the product's opening: { avg_amd, note, seen_avg } -> the sheet again (online only, never queued)
+  correctCostOpening: (id, data) => json(`/products/${Number(id)}/cost-opening`, "PUT", data),
   previewProductCost: (id, data) => json(`/products/${Number(id)}/cost/preview`, "POST", data),
   // "Propose this price" from the cost calculator (plan step B6): the proposal waiting for a product, propose, and the approver's decision
   getPendingPriceProposal: (productId) => request(`/price-proposals/product/${Number(productId)}`, { fresh: true }),

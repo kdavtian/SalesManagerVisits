@@ -73,3 +73,5 @@ test/integration/priceProposals.test.js
 test/integration/costLayers.test.js
 # plan step C3: turns the company switch "Landed cost from purchases" on (every product with layers moves)
 test/integration/costHistory.test.js
+# plan step C4: turns the company switch "Landed cost from purchases" and the landing calculation on and off; runs migration 260 again (rolled back)
+test/integration/costOpening.test.js

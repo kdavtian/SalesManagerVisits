@@ -237,8 +237,37 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       receipts counted in the shadow do not use up the 2 months; switch off = nothing beside); the text names the last day it is shown
       ("through 14 Feb"); the card no longer shows it after that (its `workbook_amd` field stays for old clients). A receipt whose parts
       per piece, rounded one by one, do not add up to its rounded landed cost says "Rounded to whole dram" (independent review of C3).
-- [ ] **C4** Opening layer for every product from today's stock and today's landing cost, so the average starts from a true base.
+- [x] **C4** Opening layer for every product from today's stock and today's landing cost, so the average starts from a true base.
       Adjustable (decision C-2): accountant, CEO and admin correct a product's opening value; every change is logged.
+      Done 1.685.0: migration 260 makes the opening explicit. Snapshot on the deploy day: every ACTIVE product without an opening gets one
+      (`product_cost_openings.source = 'snapshot'`) = its landing cost that day (Excel or the formula; a cost already from the purchases never: Excel's own figure
+      instead; 0 or none = no value, filled at the product's first receipt from the landing cost of THAT moment, as in C2, the row then a
+      `first_receipt` one keeping its qty, logged as kind `first_receipt`: independent review of C4) and the stock
+      the app knows that day (`qty`, `APP_STOCK_KNOWN_SQL` inlined as of 1.685.0; display only, the chain's stock still comes from each
+      layer's `stock_base`, the maths does not change). Openings written by a first receipt stay (`first_receipt`); a product made later or
+      inactive that day still gets its opening at its first receipt; a `first_receipt` opening goes with the product's last layer as before,
+      a snapshot or corrected one stays. Correction: `PUT /api/products/:id/cost-opening { avg_amd, note, seen_avg }`
+      (`server/src/products/costOpening.js`; `canEditCostModel`: admin, CEO, accountant, others 403; whole AMD 1..100,000,000; the
+      reason required; `seen_avg` no longer stored -> 409 `opening_changed`, nothing saved): one transaction in the ledger's lock order
+      (`lockLedger` with the product, `withTxRetry`, a wait past 10 s -> 409 `busy`), the opening (source `corrected`, who, when, the
+      note), a `product_cost_opening_log` row (before -> after, qty, the note, who) and the product's chain replayed (reason
+      `opening_corrected` in `product_cost_avg_log`): every average follows; while the switch is on and the cost is the purchases' the
+      landing cost follows with its cost history row (opening 1,000 -> 1,500, 20 on the shelf + 20 at 2,000: the average 1,500 -> 1,750).
+      Switch off: each product gets back the value it had before the ledger = the opening AS CORRECTED (the correction says what that value
+      really was), then Excel / the formula recompute it where they can, as before C4 (so for an Excel product Excel's figure comes back; the
+      corrected opening stays the cost only where nothing can price it again). A correction sets the opening's landing source to `opening`
+      (new `products.landing_source` value; the Cost card says "Opening (corrected)"), so a typed value put back is never called "Excel"
+      (independent review of C4; the app had no label for a hand-set landing cost). "How this cost was built" (`views/product/costOpening.js`):
+      the "Start" block always shows (also before any purchase): the average, "Stock at the start", where it came from ("Excel, snapshot 21
+      Dec 2026", "Corrected by X, date" + the reason) and, for the three roles, "Correct" (or "Set the opening" when there is none): the
+      amount (thousands-aware, the old value as the faint ghost), the reason, Save / Cancel (44 px), the error next to the buttons; a 409
+      keeps the typing and names the value now; saved, the sheet comes back with the chain replayed. "Opening changes (n)" folded under it.
+      **Release note (owner):** after the deploy every active product has its starting value: today's landed cost and today's stock. If a
+      product's starting value is wrong, the accountant, CEO or admin opens the product > Cost > "The cost purchase by purchase" > Start >
+      "Correct", types the right value and why; every average after it is recalculated and the change is listed with who and why.
+      Deploy window (deploy/deploy.sh migrates, then runs the tests, then restarts the app: the old app serves in between, minutes): please
+      do not delete an arrived purchase or move one back from "Arrived" during the deploy; the old code would drop that product's new
+      starting value if it was its only counted purchase (it would be taken again at its next receipt, from that moment's landed cost).
 - [ ] **C5** Net cost = landed average + commission + overhead + taxes from the company cost model (B1); never stored, always computed.
 - [ ] **C6** Purchase costs linked to the cash ledger rows that paid them (unloading 20,000 AMD is typed once: in cash, linked to the purchase).
 
@@ -292,3 +321,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-20 C1 follow-up: line weight on the purchase form, "Type their weight", line weight / count kept on their own line through an edit, thousands in piece counts, PR #799, 1.682.0
 - 2026-12-20 C2 cost ledger: moving average landed cost from arrived purchases, replay on edits and later costs, shadow mode and the Settings switch, PR #800, 1.683.0
 - 2026-12-20 C3 "How this cost was built": every receipt behind a product's landed cost, Excel beside for 2 months from the switch-on, PR #801, 1.684.0
+- 2026-12-21 C4 explicit opening value per product (deploy-day snapshot), corrected by accountant / CEO / admin with a reason, replay and log, PR #802, 1.685.0

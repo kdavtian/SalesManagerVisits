@@ -4,9 +4,10 @@
 // one writer, the "from Excel" lock and the landing recalculation stay there). Mounted on /api/products before productsRouter.
 import { Router } from "express";
 import { requireAuth } from "../../middleware/auth.js";
-import { canManageProducts, seesProductCosts } from "../../shared/roles.js";
+import { canEditCostModel, canManageProducts, seesProductCosts } from "../../shared/roles.js";
 import { CostInputError, previewProductCost, productCostBreakdown } from "../productCost.js";
 import { productCostHistory } from "../costHistory.js";
+import { CostOpeningError, correctOpening } from "../costOpening.js";
 
 export const productCostRouter = Router();
 // (the login is checked per route, not router.use: this router sits in front of every /api/products request and must not add a session
@@ -33,7 +34,22 @@ productCostRouter.get("/:id/cost-history", requireAuth, requireCostReader, async
   if (!isId(req.params.id)) return next();
   const h = await productCostHistory(Number(req.params.id));
   if (!h || (!h.active && !canManageProducts(req.user.role))) return res.status(404).json({ error: "Product not found" });
-  res.json(h);
+  res.json({ ...h, can_edit_opening: canEditCostModel(req.user.role) });
+});
+
+// Correct (or set) the product's opening (plan step C4, owner decision C-2): admin, CEO and accountant (roles.js canEditCostModel), others 403.
+// { avg_amd: whole AMD > 0, note: required, seen_avg: the value the person saw (null = none) } -> the sheet again (as GET cost-history).
+// 400 bad_amount / note_required, 404, 409 opening_changed (someone changed it since), 409 busy (the ledger's lock wait; app.js).
+productCostRouter.put("/:id/cost-opening", requireAuth, (req, res, next) => (canEditCostModel(req.user.role) ? next() : res.status(403).json({ error: "Not allowed" })), async (req, res, next) => {
+  if (!isId(req.params.id)) return next();
+  try {
+    await correctOpening(Number(req.params.id), req.body ?? {}, req.user);
+  } catch (err) {
+    if (err instanceof CostOpeningError) return res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
+    throw err;
+  }
+  const h = await productCostHistory(Number(req.params.id));
+  res.json({ ...h, can_edit_opening: true });
 });
 
 // { pack_cost_usd?, items_per_pack?, pack_netto_kg?, size_l? } (null = empty) -> the card as it would be after saving them. Saves nothing.

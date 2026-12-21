@@ -17,8 +17,9 @@ import { sheetShell } from "./costSheet.js";
 import { openCostHistorySheet } from "./costHistorySheet.js";
 
 // source -> chip style; the chip always carries its word too (never colour alone)
-const SOURCE_BADGE = { purchases: "badge-accent", excel: "badge-info", calculated: "badge-success", estimated: "badge-warning", none: "badge-neutral" };
-const SOURCE_OF_STORED = { workbook: "excel", calculated: "calculated", estimated: "estimated", purchases: "purchases" };
+// opening: a corrected opening of the cost ledger put back by the switch off (plan step C4)
+const SOURCE_BADGE = { purchases: "badge-accent", excel: "badge-info", calculated: "badge-success", estimated: "badge-warning", opening: "badge-info", none: "badge-neutral" };
+const SOURCE_OF_STORED = { workbook: "excel", calculated: "calculated", estimated: "estimated", purchases: "purchases", opening: "opening" };
 const PART_LABEL = {
   cost: "cc_row_cost", tLegal: "cc_row_tlegal", tReal: "cc_row_treal", eco: "cc_row_eco", customs: "cc_row_customs", excise: "cc_row_excise",
   vat: "cc_row_vat", handling: "cc_row_handling", other: "cc_row_other",
@@ -197,17 +198,15 @@ export function productCostSection(product) {
     });
     slot.querySelector("#pd-calc-btn")?.addEventListener("click", () => openCostCalculator({ product }));
     slot.querySelector("#pcost-history")?.addEventListener("click", () => openHistorySheet(data?.history ?? []));
-    slot.querySelector("#pcost-built")?.addEventListener("click", () => openCostHistorySheet(product));
-    slot.querySelector("#pcost-edit")?.addEventListener("click", () =>
-      openCostEditSheet(product, data, {
-        // the page reads the product again and draws a fresh card (onSaved); alone, the card reads itself again
-        onSaved: async (saved) => {
-          if (onSaved) return onSaved(saved);
-          data = (await api.getProductCost(product.id).catch(() => null)) ?? data;
-          repaint("pcost-toggle");
-        },
-      })
-    );
+    // a save in either sheet: the page reads the product again and draws a fresh card (onSaved); alone, the card reads itself again
+    const refresh = async (saved) => {
+      if (onSaved) return onSaved(saved);
+      data = (await api.getProductCost(product.id).catch(() => null)) ?? data;
+      repaint("pcost-toggle");
+    };
+    // C4: a corrected opening can move the landing cost (switch on): the card, net cost and calculator follow (Codex review)
+    slot.querySelector("#pcost-built")?.addEventListener("click", () => openCostHistorySheet(product, { onChanged: () => refresh() }));
+    slot.querySelector("#pcost-edit")?.addEventListener("click", () => openCostEditSheet(product, data, { onSaved: refresh }));
   }
 
   return { html: () => `<div id="pd-cost">${html()}</div>`, load, wire };

@@ -808,6 +808,14 @@
 .pch-would { margin: 6px 0 0; font-weight: 600; overflow-wrap: anywhere; }
 .pch-empty { margin: 12px 0; }
 .pch-opening { padding: 0 2px; }
+/* C4: the opening's "Correct" button, its form and its changes */
+.pch-op-btn { min-height: 44px; margin-top: 6px; }
+.pch-op-form { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); }
+.pch-op-form[hidden] { display: none; }
+.pch-op-form input, .pch-op-form textarea { width: 100%; min-height: 44px; box-sizing: border-box; }
+.pch-op-error { margin: 6px 0; }
+.pch-op-error[hidden] { display: none; }
+.pch-op-note { overflow-wrap: anywhere; white-space: pre-line; }
 .pch-layers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .pch-layer { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); }
 .pch-layer-pending { border-style: dashed; }
