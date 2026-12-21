@@ -161,30 +161,44 @@ test("the accountant marks her own days too (owner 2026-12-02)", async ({ page, 
   if (SHOTS) await page.waitForTimeout(400), await page.screenshot({ path: `${SHOTS}/timesheet-own-days-390.png` });
 });
 
+// Since #753 (owner 2026-12-09) a pay change starts on a day (the Pay rule card's date), not on a "this month / last month" choice; the
+// card itself is covered by staff-pay-rule.spec.mjs. Here: the accountant dates a new salary to the 1st of last month, with no warning.
 test("the pay form applies a new salary from last month when chosen", async ({ page, fixtures }) => {
   await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
   const acc = await fixtures.createUser("accountant");
+  // a name of this run only, removed at the end: a person left by an earlier run must not be the row opened
+  const name = `E2E Վարձ Փոխվող ${Date.now() % 1000000}`;
   const { rows: [p] } = await pool.query(
-    "INSERT INTO staff_members (name, position, kind, fixed_salary_amd, start_date) VALUES ('E2E Վարձ Փոխվող', 'E2E TS PAY', 'office', 250000, '2025-01-01') RETURNING id"
+    "INSERT INTO staff_members (name, position, kind, fixed_salary_amd, start_date) VALUES ($1, 'E2E TS PAY', 'office', 250000, '2025-01-01') RETURNING id",
+    [name]
   );
+  await pool.query("INSERT INTO staff_pay_rules (staff_id, from_date, fixed_salary_amd) VALUES ($1, '2025-01-01', 250000)", [p.id]);
   const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Yerevan" }));
   const last = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   const lastMonth = `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, "0")}`;
-  await loginViaUi(page, acc.email);
-  await page.goto("/#/staff");
-  await page.locator('[data-tab="people"]').click();
-  await page.locator("[data-edit]", { hasText: "E2E Վարձ Փոխվող" }).click();
-  await expect(page.locator("#st-form")).toBeVisible();
-  const sel = page.locator('#st-form [name="effective_from"]');
-  await expect(sel.locator("option")).toHaveCount(2);
-  await expect(sel.locator("option").nth(1)).toContainText("Նախորդ ամսից");
-  await page.locator('#st-form [name="fixed_salary_amd"]').fill("280,000");
-  await sel.selectOption(lastMonth);
-  if (SHOTS) await sel.scrollIntoViewIfNeeded(), await page.waitForTimeout(300), await page.screenshot({ path: `${SHOTS}/timesheet-salary-form-390.png` });
-  await page.locator('#st-form button[type="submit"]').click();
-  await expect(page.locator("#st-form")).toHaveCount(0);
-  const { rows } = await pool.query("SELECT effective_month::text AS m, fixed_salary_amd::float8 AS s FROM staff_salary_history WHERE staff_id = $1 ORDER BY effective_month", [p.id]);
-  expect(rows).toEqual([{ m: "2025-01-01", s: 250000 }, { m: `${lastMonth}-01`, s: 280000 }]);
+  try {
+    await loginViaUi(page, acc.email);
+    await page.goto("/#/staff");
+    await page.locator('[data-tab="people"]').click();
+    await page.locator(`[data-edit="${p.id}"]`).click();
+    await expect(page.locator("#st-form")).toBeVisible();
+    const card = page.locator(".st-rule-card");
+    await card.locator('[name="fixed_salary_amd"]').fill("280,000");
+    await card.locator('[name="from_date"]').fill(`${lastMonth}-01`);
+    // last month is allowed without the red "before last month" warning, and it is not a later start either
+    await expect(page.locator("#st-rule-past")).toBeHidden();
+    await expect(page.locator("#st-rule-later")).toBeHidden();
+    if (SHOTS) await card.scrollIntoViewIfNeeded(), await page.waitForTimeout(300), await page.screenshot({ path: `${SHOTS}/timesheet-salary-form-390.png` });
+    await page.locator('#st-form button[type="submit"]').click();
+    await expect(page.locator("#st-form")).toHaveCount(0);
+    const rules = (await pool.query("SELECT from_date::text AS d, fixed_salary_amd::float8 AS s FROM staff_pay_rules WHERE staff_id = $1 ORDER BY from_date", [p.id])).rows;
+    expect(rules).toEqual([{ d: "2025-01-01", s: 250000 }, { d: `${lastMonth}-01`, s: 280000 }]);
+    // the old monthly history is still written (the rollback path of #753)
+    const { rows } = await pool.query("SELECT effective_month::text AS m, fixed_salary_amd::float8 AS s FROM staff_salary_history WHERE staff_id = $1 ORDER BY effective_month", [p.id]);
+    expect(rows.at(-1)).toEqual({ m: `${lastMonth}-01`, s: 280000 });
+  } finally {
+    await pool.query("DELETE FROM staff_members WHERE id = $1", [p.id]);
+  }
 });
 
 test("someone who may not mark sees why instead of an empty sheet", async ({ page, fixtures }) => {
