@@ -44,7 +44,7 @@ export async function autoDeliverOrdersFromErp(client) {
   // ERP orders (one per order id): customer, date, total.
   const { rows: pairs } = await client.query(
     `WITH erp AS (
-       SELECT erp_customer_id, order_id, MIN(order_date) AS d, ROUND(SUM(revenue_amd)) AS total
+       SELECT erp_customer_id, order_id, MIN(order_date) AS d, ROUND(SUM(revenue_amd)) AS total, BOOL_OR(revenue_amd < 0) AS has_return
        FROM erp_order_lines
        WHERE NOT EXISTS (SELECT 1 FROM orders x WHERE x.erp_matched_order_id = erp_order_lines.order_id)
        GROUP BY erp_customer_id, order_id
@@ -58,7 +58,8 @@ export async function autoDeliverOrdersFromErp(client) {
      )
      SELECT cand.id AS order_id, erp.order_id AS erp_order_id, erp.d <= cand.d + 1 AS near,
             EXISTS (SELECT 1 FROM done WHERE done.erp_customer_id = erp.erp_customer_id
-                      AND (ABS(erp.total - done.total) <= 1 OR ABS(erp.total - done.net) <= 1)
+                      -- its total, or its total less the returns in an Excel order with return lines: exactly what markAppRowsInExcel pairs on
+                      AND (ABS(erp.total - done.total) <= 1 OR (done.net <> done.total AND erp.has_return AND ABS(erp.total - done.net) <= 1))
                       AND erp.d BETWEEN done.created_d - 1 AND done.delivered_d + 14) AS contested
      FROM cand JOIN erp ON erp.erp_customer_id = cand.erp_customer_id
       AND ABS(erp.total - cand.total) <= 1
