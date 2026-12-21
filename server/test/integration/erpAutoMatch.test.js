@@ -100,8 +100,8 @@ async function addOldOrder(customerId, userId, status, total, code, createdAgo, 
     [customerId, userId, status, total, code, String(createdAgo), String(movedAgo)]
   );
   await pool.query(
-    "INSERT INTO order_status_history (order_id, old_status, new_status, reason, changed_at) VALUES ($1, 'confirmed', $2, 'test', now() - ($3 || ' days')::interval)",
-    [rows[0].id, status, String(movedAgo)]
+    "INSERT INTO order_status_history (order_id, old_status, new_status, reason, changed_at) VALUES ($1, $4, $2, 'test', now() - ($3 || ' days')::interval)",
+    [rows[0].id, status, String(movedAgo), status === "confirmed" ? "submitted" : "confirmed"]
   );
   return trackOrder(rows[0].id);
 }
@@ -119,6 +119,8 @@ test("an order shipped long after it was created is found in the Excel by the da
   // a confirmed order nobody moved for two months is NOT closed by a sale of the same amount entered today
   const d = await customerWithErp(rep, "STALE");
   const stale = await addOldOrder(d.id, rep.id, "confirmed", 30000, `T${stamp}-L2`, 60, 60);
+  // (a decision written today that keeps it Confirmed, e.g. the credit limit, is not a move and does not restart the 14 days)
+  await pool.query("INSERT INTO order_status_history (order_id, old_status, new_status, reason) VALUES ($1, 'confirmed', 'confirmed', 'test: credit decision')", [stale]);
   await addErpOrder(d, `E${stamp}L2`, 30000, 0);
   // ... but one confirmed 10 days ago and entered in the Excel 3 days ago is (inside the 14 days)
   const e = await customerWithErp(rep, "CONF");

@@ -38,6 +38,7 @@ function uniquePairs(pairs) {
 //     "Any day" ends LATE_MATCH_DAYS after the order last moved (confirmed or packed): the accountant enters the sale when the goods leave,
 //     the same "from the day before it was created to 14 days after it was delivered" a delivered order is paired on below. Without that end
 //     an order left Confirmed for months would be closed by any later sale of the same amount to that customer.
+//     A history row that keeps the status (a credit or price decision on a confirmed order) is not a move: it does not restart the days.
 const LATE_MATCH_DAYS = 14;
 export async function autoDeliverOrdersFromErp(client) {
   // ERP orders (one per order id): customer, date, total.
@@ -49,7 +50,7 @@ export async function autoDeliverOrdersFromErp(client) {
        GROUP BY erp_customer_id, order_id
      ), cand AS (
        SELECT o.id, c.erp_customer_id, ${YEREVAN_DAY.replace("%s", "o.created_at")} AS d, ROUND(o.total_amd) AS total,
-              ${YEREVAN_DAY.replace("%s", "COALESCE((SELECT MAX(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status IN ('confirmed', 'packed_stock_out')), o.created_at)")} AS moved_d
+              ${YEREVAN_DAY.replace("%s", "COALESCE((SELECT MAX(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status IN ('confirmed', 'packed_stock_out') AND h.old_status IS DISTINCT FROM h.new_status), o.created_at)")} AS moved_d
        FROM orders o JOIN customers c ON c.id = o.customer_id
        WHERE o.status IN ('confirmed', 'packed_stock_out') AND c.erp_customer_id IS NOT NULL
      ), done AS (
