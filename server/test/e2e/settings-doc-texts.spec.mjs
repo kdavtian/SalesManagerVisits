@@ -27,6 +27,8 @@ test("admin edits the signature texts and sees the visit frequency per customer 
     const { rows } = await pool.query("SELECT document_texts FROM app_settings WHERE id = 1");
     expect(rows[0].document_texts.pdf_warning).toBe("ITest warning");
     // "Restore the original text" + Save: back to the built-in one
+    // The "Saved" note of the first save stays up for 1.5 s: wait for it to go, or the next check would pass before this save lands.
+    await expect(page.locator("#doc-texts-saved")).toBeHidden();
     await page.locator('[data-reset="pdf_warning"]').click();
     await expect(warning).toHaveValue(/whatsapp/);
     await page.locator('#doc-texts-form button[type="submit"]').click();
