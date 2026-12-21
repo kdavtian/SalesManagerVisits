@@ -15,8 +15,12 @@ test("desktop Map: side table, row opens the popup, visible area, key panel, fil
   const admin = await fixtures.createUser("admin");
   const stamp = `${Date.now() % 100000}${Math.floor(Math.random() * 1000)}`;
   const erp = `MAPT${stamp}`;
-  await fixtures.createCustomer({ name: `MapNear${stamp}`, sales_channel: "SM YVN", created_by: admin.id, lat: 40.18, lng: 44.51, erp_customer_id: erp });
-  await fixtures.createCustomer({ name: `MapFar${stamp}`, sales_channel: "SM YVN", created_by: admin.id, lat: 40.6, lng: 44.95 });
+  // Coordinates of this run only, away from the 40.18 / 44.51 most specs (and the fixtures' default) use: a pin left in the same database by
+  // another spec or an earlier run of this one never shares the near pin's spot or groups with it
+  const k = Number(stamp) % 400;
+  const near = { lat: 40.12 + (k % 20) * 0.0011, lng: 44.43 + Math.floor(k / 20) * 0.0011 };
+  await fixtures.createCustomer({ name: `MapNear${stamp}`, sales_channel: "SM YVN", created_by: admin.id, ...near, erp_customer_id: erp });
+  await fixtures.createCustomer({ name: `MapFar${stamp}`, sales_channel: "SM YVN", created_by: admin.id, lat: near.lat + 0.42, lng: near.lng + 0.44 });
   await pool.query("INSERT INTO erp_customer_data (erp_customer_id, debt_amd) VALUES ($1, 1234567)", [erp]);
   await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd) VALUES ($1, $2, '2026-10-02', 1000)", [erp, `O${stamp}`]);
   try {
@@ -32,10 +36,14 @@ test("desktop Map: side table, row opens the popup, visible area, key panel, fil
     // narrow to this test's two customers
     await page.locator("#map-customer-search").fill(`${stamp}`);
     await expect(table.locator(".mst-row")).toHaveCount(2, { timeout: 15000 });
+    const filteredRow = await table.locator(".mst-row").first().elementHandle();
     await page.locator("#map-customer-search").press("Escape");
     await expect(page.locator("#map-address-results")).toBeHidden();
     // Escape also empties the search box (a browser search field does that), so the table lists every customer in the database again:
-    // from here on only this test's two rows count (parallel tests add their own customers; the nightly failed on them)
+    // from here on only this test's two rows count (parallel tests add their own customers; the nightly failed on them).
+    // The emptied search re-filters the map 300 ms later (debounced) and fits it to every pin again, which closes an open popup: wait
+    // for that redraw of the table first. A slow machine ran it after the row tap below, the map moved off the near pin (nightly, 2026-12).
+    await expect.poll(() => filteredRow.evaluate((el) => el.isConnected), { timeout: 10000 }).toBe(false);
     const ours = table.locator(".mst-row").filter({ hasText: stamp });
 
     // debt column, and a debt sort puts the debtor first (tap again: reversed)
@@ -62,6 +70,9 @@ test("desktop Map: side table, row opens the popup, visible area, key panel, fil
       // Leaflet marks its inner map pane (not #leaflet-map) with leaflet-zoom-anim while a zoom animates; it starts on the next frame
       await page.waitForTimeout(60);
       await expect(page.locator("#leaflet-map .leaflet-map-pane.leaflet-zoom-anim")).toHaveCount(0);
+      // the pin grouping (markercluster) finishes its own zoom about 300 ms later and marks the same pane with leaflet-cluster-anim; a pan
+      // started before that is ignored by it, so the pin it pans to is never drawn and no popup opens
+      await expect(page.locator("#leaflet-map .leaflet-map-pane.leaflet-cluster-anim")).toHaveCount(0);
     }
     await table.locator(".mst-row", { hasText: `MapNear${stamp}` }).click();
     await expect(page.locator(".leaflet-popup .map-popup")).toContainText(`MapNear${stamp}`);
