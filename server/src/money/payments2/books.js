@@ -21,13 +21,27 @@ export async function loadExcelRows(db, cutover) {
      ORDER BY e.erp_customer_id, e.entry_date, round(e.amount_amd), e.account_id NULLS FIRST, e.excel_row NULLS LAST, e.id`,
     [cutover, MATCH_DAYS]
   );
-  // customer | date | amount | account | n-th identical row: the same row keeps the same key when the sheet is refreshed
+  return withRowKeys(rows).map((r) => ({ key: r.key, erp: String(r.erp).trim(), day: ymd(r.entry_date), amount: roundAmd(r.amount_amd), accountName: r.account_name, accountKind: r.account_kind, excelRow: r.excel_row }));
+}
+
+// The rows of the Cash table loadExcelRows reads (that WHERE and ORDER BY), for the given customers only (erp ids): also the app's own rows
+// (origin), so the live debt can tell which bookings point at a row typed in the app (money/liveDebt.js ledgerPairs).
+export const BOOK_ROWS_SQL = `SELECT e.id, e.erp_customer_id AS erp, e.entry_date, e.amount_amd, e.account_id, e.excel_row, e.origin
+     FROM cash_entries e
+     JOIN cash_categories c ON c.id = e.category_id AND c.kind = 'income'
+     WHERE e.amount_amd > 0 AND e.erp_customer_id IS NOT NULL AND btrim(e.erp_customer_id) <> '' AND e.entry_date >= $1::date - $2::int
+       AND btrim(e.erp_customer_id) = ANY($3)
+     ORDER BY e.erp_customer_id, e.entry_date, round(e.amount_amd), e.account_id NULLS FIRST, e.excel_row NULLS LAST, e.id`;
+
+// customer | date | amount | account | n-th identical row: the same row keeps the same key when the sheet is refreshed. `rows` in the order
+// of loadExcelRows; the n-th counts within one customer, so the keys of one customer's rows alone are the same keys.
+export function withRowKeys(rows) {
   const seen = new Map();
   return rows.map((r) => {
     const base = `${String(r.erp).trim()}|${ymd(r.entry_date)}|${roundAmd(r.amount_amd)}|${r.account_id ?? 0}`;
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
-    return { key: `${base}|${n}`, erp: String(r.erp).trim(), day: ymd(r.entry_date), amount: roundAmd(r.amount_amd), accountName: r.account_name, accountKind: r.account_kind, excelRow: r.excel_row };
+    return { ...r, key: `${base}|${n}` };
   });
 }
 

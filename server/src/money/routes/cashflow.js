@@ -11,6 +11,7 @@ import { requireAuth } from "../../middleware/auth.js";
 import { canSeeCashflow, canEditCashflow, isCashflowManagement, canManageCashCategories, CASH_EDIT_WINDOW_DAYS } from "../../shared/roles.js";
 import { readCashWorkbook, applyCashLedger, cleanEntry } from "../cashflow.js";
 import { refreshBooksTrack } from "../payments2/books.js";
+import { afterLedgerIncome, afterLedgerChange } from "../ledgerIncome.js";
 import { refuseWhenSwitchedOff } from "../../erp/excelSwitches.js";
 import { bankRouter } from "./bankStatements.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
@@ -231,6 +232,7 @@ cashflowRouter.post("/entries", async (req, res) => {
   // Excel already holds this movement: saved only when the person says it is a second, real one (then it is not listed as a possible duplicate)
   const twin = await excelHasSame(c.value);
   if (twin && req.body?.confirm_twin !== true) return res.status(409).json({ error: "Excel already has this movement (same day, amount and customer)", code: "excel_twin" });
+  let created = null;
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -241,13 +243,17 @@ cashflowRouter.post("/entries", async (req, res) => {
     if (twin) await markTwinChecked(client, rows[0].id, req.user.id);
     await logEntry(client, rows[0].id, "create", req.user.id, { after: await rowOf(client, rows[0].id) });
     await client.query("COMMIT");
-    res.status(201).json({ id: rows[0].id });
+    created = rows[0].id;
+    res.status(201).json({ id: created });
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
   } finally {
     client.release();
   }
+  // a customer payment typed here lowers the live debt: close the debt task, run the books track (ledgerIncome.js); never awaited, the
+  // transaction's connection is already back in the pool
+  void afterLedgerIncome(created, req.user.id);
 });
 
 // Apply an update / delete with its log line, inside the caller's transaction. false = the row is gone.
@@ -315,6 +321,7 @@ cashflowRouter.put("/entries/:id", async (req, res) => {
   if (c.error) return res.status(400).json({ error: c.error });
   await applyChange(id, "update", c.value, req.user.id);
   res.json({ ok: true });
+  afterLedgerChange();
 });
 
 cashflowRouter.delete("/entries/:id", async (req, res) => {
@@ -326,6 +333,7 @@ cashflowRouter.delete("/entries/:id", async (req, res) => {
   if (changeRight(req.user, row) !== "now") return tooOld(res);
   await applyChange(id, "delete", null, req.user.id);
   res.json({ ok: true });
+  afterLedgerChange();
 });
 
 // "Both are right": a row listed as possibly entered twice is a second, real movement. Logged; the row is not listed again.
@@ -415,6 +423,7 @@ cashflowRouter.post("/requests/:id/:decision", async (req, res) => {
   });
   if (outcome.error) return res.status(outcome.status).json({ error: outcome.error });
   res.json({ ok: true });
+  if (decision === "approve") afterLedgerChange();
   notifyDecisionOf("cashflow", Number(req.params.id), { deciderId: req.user.id, approved: decision === "approve", reason });
 });
 

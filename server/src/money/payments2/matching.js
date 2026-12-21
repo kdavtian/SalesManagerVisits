@@ -12,6 +12,8 @@ export const MAX_GROUP = 4;
 const MAX_CANDIDATES = 12; // a customer with more open payments than this in one window is left for the accountant (no slow search)
 
 const DAY_MS = 86400000;
+// ids are numbers (the books track) or text keys (the live debt, liveDebt.js): either way a stable order
+const byId = (a, b) => (typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b), "en", { numeric: true }));
 export const dayGap = (a, b) => Math.round(Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / DAY_MS);
 
 // Subsets of `items` (already sorted by preference) of size 2..MAX_GROUP whose `value(item)` adds up to `target`: the first one found in
@@ -53,7 +55,7 @@ export function planMatches(payments, entries) {
   // 1. one row = one payment: every possible pair, closest dates first, then the older payment
   const pairs = [];
   for (const p of payments) for (const e of entries) if (near(p, e) && e.free === p.amount) pairs.push({ p, e, gap: dayGap(p.day, e.day) });
-  pairs.sort((a, b) => a.gap - b.gap || a.p.day.localeCompare(b.p.day) || a.p.id - b.p.id || a.e.day.localeCompare(b.e.day));
+  pairs.sort((a, b) => a.gap - b.gap || a.p.day.localeCompare(b.p.day) || byId(a.p.id, b.p.id) || a.e.day.localeCompare(b.e.day));
   for (const { p, e } of pairs) {
     if (done.has(p.id) || free.get(e.key) !== p.amount) continue;
     book(p.id, [{ key: e.key, amount: p.amount }]);
@@ -65,13 +67,13 @@ export function planMatches(payments, entries) {
     if (left <= 0) continue;
     const candidates = payments
       .filter((p) => !done.has(p.id) && near(p, e) && p.amount < left)
-      .sort((a, b) => dayGap(a.day, e.day) - dayGap(b.day, e.day) || a.id - b.id);
+      .sort((a, b) => dayGap(a.day, e.day) - dayGap(b.day, e.day) || byId(a.id, b.id));
     const group = findSubset(candidates, left, (p) => p.amount);
     if (group) for (const p of group) book(p.id, [{ key: e.key, amount: p.amount }]);
   }
 
   // 3. several rows = one payment (each row used in full)
-  for (const p of [...payments].sort((a, b) => a.day.localeCompare(b.day) || a.id - b.id)) {
+  for (const p of [...payments].sort((a, b) => a.day.localeCompare(b.day) || byId(a.id, b.id))) {
     if (done.has(p.id)) continue;
     const candidates = entries
       .filter((e) => near(p, e) && free.get(e.key) > 0 && free.get(e.key) === e.free && e.free < p.amount)

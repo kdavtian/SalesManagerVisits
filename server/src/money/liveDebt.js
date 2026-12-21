@@ -1,5 +1,6 @@
 // The live debt (payments redesign, release 3c, owner 2026-11-02: "everywhere, show the gap"): what the customer owes now =
-//   the Excel debt + the app's delivered orders the Excel does not have yet - the app's payments the Excel does not have yet.
+//   the Excel debt + the app's delivered orders the Excel does not have yet - the app's payments the Excel does not have yet
+//   (rep / office cash, bank and card payments, and the accountant's customer rows on the Cashflow screen: loadLedgerPayments).
 // The orders: the same rule the signed acts print as "previous debt" (orders/signedActs.js balanceBeforeVisit): an app order older than two
 // weeks before the Excel's latest order and still unmatched is taken as already in the Excel. The payments: the Debt balances rule (below):
 // an app payment of the last 60 days the Excel does not hold yet -- since the payments v2 cutover by the books track (one Excel row may book
@@ -13,8 +14,12 @@ import { cashflowByCustomer } from "./cashflowCopy.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { netDebt, frozenApplied } from "../shared/netDebt.js";
 import { BOOKS_BOOKED_SQL, BOOKS_LINKS_SQL, settleWithCashflow } from "./paymentExcelMatch.js";
+import { planMatches } from "./payments2/matching.js";
+import { BOOK_ROWS_SQL, withRowKeys } from "./payments2/books.js";
 
 const EXCEL_GRACE_DAYS = 14;
+// The accountant's ledger rows count from the payments v2 cutover (the same date the books track starts; older rows were also typed in Excel).
+const LEDGER_FROM_SQL = "COALESCE((SELECT s.payments_cutover FROM app_settings s WHERE s.id = 1), DATE '2026-11-01')";
 const day = (col) => `((${col} AT TIME ZONE 'Asia/Yerevan')::date)`;
 const LIMITS_SQL = `lim AS (SELECT COALESCE((SELECT MAX(order_date) FROM erp_order_lines), (SELECT ${day("MAX(synced_at)")} FROM erp_customer_data)) - ${EXCEL_GRACE_DAYS} AS orders_from)`;
 
@@ -37,7 +42,9 @@ export const LIVE_APP_ORDERS_SQL = `WITH ${LIMITS_SQL},
 
 /**
  * The app rows the Excel does not hold yet, per customer (internal id):
- *   Map(customerId -> { orders: [{ order_id: 'app-<id>', app_order_id, code, date, total }] newest first, orders_amd, payments_amd, payments_count })
+ *   Map(customerId -> { orders: [{ order_id: 'app-<id>', app_order_id, code, date, total }] newest first, orders_amd, payments_amd, payments_count,
+ *                       payment_items, bank_payments_amd, ledger_payments_amd, ledger_items })
+ * payments_amd is the whole payments side (cash + bank / card + the accountant's ledger rows).
  */
 export async function liveAdjustments(db, customerIds) {
   const ids = [...new Set((customerIds ?? []).map(Number).filter(Number.isInteger))];
@@ -51,8 +58,10 @@ export async function liveAdjustments(db, customerIds) {
     db.query(`${LIVE_APP_ORDERS_SQL} ORDER BY o.customer_id, o.delivered_day DESC, o.id DESC`, [ids]),
     db.query("SELECT id AS internal_customer_id, erp_customer_id AS customer_id FROM customers WHERE id = ANY($1)", [ids]),
   ]);
-  // the payments: matched against the Excel cashflow one by one (loadUnrecordedPayments below), every rep's (the debt is the customer's)
-  const payments = await loadUnrecordedPayments(customers, null, db);
+  // 1. the accountant's Cashflow rows paired with the app payments they record (ledgerPairs): such a payment is decided with its row below
+  const ledger = await ledgerPairs(db, customers);
+  // 2. the payments: matched against the Excel cashflow one by one (loadUnrecordedPayments below), every rep's (the debt is the customer's)
+  const payments = await loadUnrecordedPayments(customers, null, db, { skip: ledger.pairedCash });
   for (const o of orders) {
     // what the customer owes for it: the order less its decided returns (owner, 2026-12-08: a fully returned order counts 0, not its total)
     const net = Math.max(0, Math.round(o.total - o.returned));
@@ -73,9 +82,9 @@ export async function liveAdjustments(db, customerIds) {
   const { rows: bank } = await db.query(
     `SELECT customer_id, COALESCE(SUM(amount_amd), 0)::float8 AS amd, count(*)::int AS n FROM customer_payments
      WHERE customer_id = ANY($1) AND legacy_payment_id IS NULL AND voided_at IS NULL AND method IN ('bank', 'card') AND books_state = 'open'
-       AND pay_day >= (now() AT TIME ZONE 'Asia/Yerevan')::date - 60
+       AND pay_day >= (now() AT TIME ZONE 'Asia/Yerevan')::date - 60 AND NOT (id = ANY($2::int[]))
      GROUP BY customer_id`,
-    [ids]
+    [ids, [...ledger.pairedBank]]
   );
   for (const b of bank) {
     const e = entry(b.customer_id);
@@ -83,7 +92,185 @@ export async function liveAdjustments(db, customerIds) {
     e.payments_count += b.n;
     e.bank_payments_amd = Math.round(b.amd);
   }
+  // 3. the accountant's own rows (owner, 2026-12-21: "accountant records debt collections through app, but the debt balance doesn't change
+  // at all"; the accountant types them on the Cashflow screen only, not in the Excel): what the Excel does not show yet, see ledgerPairs.
+  const left = await settleLedger(db, customers, ledger, payments.excelLines);
+  for (const [customerId, l] of left) {
+    const e = entry(customerId);
+    e.payments_amd += l.amount;
+    e.payments_count += l.items.length;
+    e.ledger_payments_amd = l.amount;
+    e.ledger_items = l.items;
+  }
   return result;
+}
+
+const DAY_MS = 86400000;
+const shiftDay = (day, days) => new Date(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+
+// THE ACCOUNTANT'S CASHFLOW ROWS (owner, 2026-12-21). A "money in" row of an income category with a customer, made in the app (origin manual,
+// or a bank statement line added as a row: origin bank), from the payments cutover on, is a customer payment. While the Excel is in charge
+// the accountant types these rows in the app only, so the Excel debt never holds them: each one lowers the live debt until the Excel itself
+// shows the money, with no 60-day limit (the Excel may never get it). Every piece of money is decided ONCE:
+//   1. pairing (ledgerPairs): a row that records app payments (a rep's collection, a bank payment) is the same money. The one matching rule
+//      of the books track decides it (payments2/matching.js planMatches: same customer, within 5 days, amounts adding up exactly, also
+//      30,000 + 20,000 payments in one 50,000 row and the reverse). A paired payment is not judged as a payment: its money is the row's.
+//   2. the payments no row records go through the payment rules as before (loadUnrecordedPayments: 60 days, the books track, the old rule).
+//   3. settling (settleLedger): the paired payments and what is left of the rows are matched against the Excel's cashflow lines that step 2
+//      did not use (one shared pool: an Excel line answers for one piece of money only), by the same rule (splits and groups included).
+//      What the Excel holds is in the Excel debt already; the rest is taken off.
+// A payment the Excel sync itself approved (approved_from_erp) is in the Excel by definition.
+async function ledgerPairs(db, customers) {
+  const out = { rows: [], payments: [], pairs: [], pairedCash: new Set(), pairedBank: new Set(), internalOf: new Map() };
+  for (const c of customers) if (c.customer_id) out.internalOf.set(String(c.customer_id).trim(), c.internal_customer_id);
+  const erpIds = [...out.internalOf.keys()];
+  if (!erpIds.length) return out;
+  const { rows } = await db.query(
+    `SELECT e.id, btrim(e.erp_customer_id) AS erp, to_char(e.entry_date, 'YYYY-MM-DD') AS day, round(e.amount_amd)::int AS amount,
+            CASE WHEN e.twin_checked_at IS NOT NULL THEN COALESCE(e.twin_checked_n, 0) ELSE 0 END AS twins
+       FROM cash_entries e JOIN cash_categories k ON k.id = e.category_id AND k.kind = 'income'
+      WHERE e.origin <> 'excel' AND e.amount_amd > 0 AND btrim(e.erp_customer_id) = ANY($1) AND e.entry_date >= ${LEDGER_FROM_SQL}
+      ORDER BY e.entry_date, e.id`,
+    [erpIds]
+  );
+  out.rows = rows.filter((r) => r.amount > 0);
+  if (!out.rows.length) return out;
+  const withRows = [...new Set(out.rows.map((r) => r.erp))];
+  const internal = withRows.map((e) => out.internalOf.get(e));
+  const since = shiftDay(out.rows[0].day, -MATCH_DAYS);
+  const { rows: apps } = await db.query(
+    `SELECT 'cash' AS kind, p.id, c.erp_customer_id AS erp, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS day,
+            round(p.amount_amd)::int AS amount, COALESCE(p.approved_from_erp, false) AS from_erp, p.client_ref
+       FROM payments p JOIN customers c ON c.id = p.customer_id
+      WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date >= $2::date
+     UNION ALL
+     SELECT 'bank', cp.id, c.erp_customer_id, to_char(cp.pay_day, 'YYYY-MM-DD'), round(cp.amount_amd)::int, false, NULL
+       FROM customer_payments cp JOIN customers c ON c.id = cp.customer_id
+      WHERE cp.customer_id = ANY($1) AND cp.legacy_payment_id IS NULL AND cp.voided_at IS NULL AND cp.method IN ('bank', 'card') AND cp.pay_day >= $2::date`,
+    [internal, since]
+  );
+  const payments = apps.map((p) => ({ ...p, erp: String(p.erp).trim(), key: `${p.kind}-${p.id}` }));
+  const byKey = new Map(payments.map((p) => [p.key, p]));
+  const free = new Map(out.rows.map((r) => [r.id, r.amount]));
+  const pair = (p, links, { excelPart = 0 } = {}) => {
+    out.pairs.push({ payment: p, links, excelPart });
+    for (const l of links) free.set(l.key, free.get(l.key) - l.amount);
+    (p.kind === "cash" ? out.pairedCash : out.pairedBank).add(p.id);
+  };
+  // a. what the books track already booked with one of these rows claims first (its choice stands: a payment it booked with a row is that
+  //    row's money, whatever payment of the same amount came later). Its links name the row by the Cash table key (books.js withRowKeys).
+  const { rows: [{ cutover }] } = await db.query(`SELECT to_char(${LEDGER_FROM_SQL}, 'YYYY-MM-DD') AS cutover`);
+  const { rows: bookRows } = await db.query(BOOK_ROWS_SQL, [cutover, MATCH_DAYS, withRows]);
+  const rowOfKey = new Map(withRowKeys(bookRows).filter((r) => r.origin !== "excel" && free.has(r.id)).map((r) => [r.key, r.id]));
+  if (rowOfKey.size) {
+    // every link of the payments booked with one of these rows: a payment booked partly with an Excel row (60,000 in the Excel + 40,000
+    // typed in the app) is the row's money only for the app part; the Excel part is in the Excel already
+    const { rows: links } = await db.query(
+      `SELECT l.entry_key, round(l.amount_amd)::int AS amount, cp.id, cp.legacy_payment_id
+         FROM payment_book_links l JOIN customer_payments cp ON cp.id = l.payment_id
+        WHERE cp.voided_at IS NULL AND cp.customer_id = ANY($1)
+          AND cp.id IN (SELECT payment_id FROM payment_book_links WHERE entry_key = ANY($2))`,
+      [internal, [...rowOfKey.keys()]]
+    );
+    const byPayment = new Map();
+    for (const l of links) {
+      const key = l.legacy_payment_id ? `cash-${l.legacy_payment_id}` : `bank-${l.id}`;
+      if (!byKey.has(key)) continue;
+      if (!byPayment.has(key)) byPayment.set(key, { app: [], excel: 0 });
+      const b = byPayment.get(key);
+      if (rowOfKey.has(l.entry_key)) b.app.push({ key: rowOfKey.get(l.entry_key), amount: l.amount });
+      else b.excel += l.amount;
+    }
+    for (const [key, b] of byPayment) {
+      if (!b.app.length || !b.app.every((l) => free.get(l.key) >= l.amount)) continue;
+      pair(byKey.get(key), b.app, { excelPart: Math.min(b.excel, byKey.get(key).amount) });
+    }
+  }
+  // b. the rest by the one matching rule
+  const plan = planMatches(
+    payments.filter((p) => !out.pairs.some((pr) => pr.payment === p)).map((p) => ({ id: p.key, erp: p.erp, day: p.day, amount: p.amount })),
+    out.rows.filter((r) => free.get(r.id) > 0).map((r) => ({ key: r.id, erp: r.erp, day: r.day, free: free.get(r.id) }))
+  );
+  for (const m of plan) pair(byKey.get(m.paymentId), m.links);
+  return out;
+}
+
+// Step 3 of the rule above. `excelLines` = Map(erpId -> [{ amount, ts, used }]) the payments step already matched (used lines are taken).
+// Returns Map(customerId -> { amount, items: [{ kind: 'ledger' | 'cash' | 'bank', id, date, amount, client_ref? }] }) of what is taken off.
+async function settleLedger(db, customers, ledger, excelLines = new Map()) {
+  const result = new Map();
+  if (!ledger.rows.length) return result;
+  // the pieces of money: every paired payment (its row's money), then what is left of every row
+  const usedOfRow = new Map();
+  for (const pr of ledger.pairs) for (const l of pr.links) usedOfRow.set(l.key, (usedOfRow.get(l.key) ?? 0) + l.amount);
+  const pieces = [];
+  for (const pr of ledger.pairs) {
+    // a payment the Excel sync approved is in the Excel debt already: never taken off, but it still uses up its Excel line (fromErp)
+    const p = pr.payment;
+    const base = { kind: p.kind, id: p.id, erp: p.erp, day: p.day, client_ref: p.client_ref };
+    // booked partly with an Excel row: that part is in the Excel (it uses up its line, never taken off), the rest is the row's money
+    const appPart = p.amount - (pr.excelPart ?? 0);
+    if (pr.excelPart > 0) pieces.push({ ...base, key: `${p.kind}-${p.id}-excel`, amount: pr.excelPart, fromErp: true });
+    if (appPart > 0) pieces.push({ ...base, key: `${p.kind}-${p.id}`, amount: appPart, fromErp: p.from_erp });
+  }
+  for (const r of ledger.rows) {
+    const rest = r.amount - (usedOfRow.get(r.id) ?? 0);
+    if (rest > 0) pieces.push({ key: `ledger-${r.id}`, kind: "ledger", id: r.id, erp: r.erp, day: r.day, amount: rest });
+  }
+  if (!pieces.length) return result;
+  // the Excel's lines of these customers from the oldest piece on, less the ones the payments step used (same customer, day and amount)
+  const erpIds = [...new Set(pieces.map((x) => x.erp))];
+  const since = shiftDay(pieces.reduce((m, x) => (x.day < m ? x.day : m), pieces[0].day), -MATCH_DAYS);
+  const copy = await cashflowByCustomer(db);
+  const lines = copy
+    ? erpIds.flatMap((id) => (copy.get(id) ?? []).filter((l) => l.amount > 0 && l.date >= since).map((l) => ({ erp: id, day: l.date, amount: Math.round(Number(l.amount)) })))
+    : (
+        await db.query(
+          `SELECT btrim(erp_customer_id) AS erp, to_char(cashflow_date, 'YYYY-MM-DD') AS day, round(amount_amd)::int AS amount
+             FROM erp_cashflow_lines WHERE btrim(erp_customer_id) = ANY($1) AND amount_amd > 0 AND cashflow_date >= $2::date`,
+          [erpIds, since]
+        )
+      ).rows;
+  const taken = new Map(); // "erp|day|amount" -> how many of those lines the payments step used
+  for (const [erp, list] of excelLines) {
+    for (const l of list) {
+      if (!l.used) continue;
+      const k = `${String(erp).trim()}|${new Date(l.ts).toISOString().slice(0, 10)}|${Math.round(l.amount)}`;
+      taken.set(k, (taken.get(k) ?? 0) + 1);
+    }
+  }
+  const entries = [];
+  lines.forEach((l, i) => {
+    const k = `${l.erp}|${l.day}|${l.amount}`;
+    if ((taken.get(k) ?? 0) > 0) return taken.set(k, taken.get(k) - 1);
+    entries.push({ key: `x${i}`, erp: l.erp, day: l.day, free: l.amount });
+  });
+  // a row the accountant confirmed as a second, real movement next to the Excel's same one ("both are right", cashTwins.js): the Excel lines
+  // of that day and amount it was checked against are the other movement's, not this row's
+  // (by the row's own day and amount, also when the row is paired with a payment and leaves no piece of its own)
+  for (const r of ledger.rows) {
+    for (let n = r.twins ?? 0; n > 0; n -= 1) {
+      const line = entries.find((e) => e.free > 0 && e.erp === r.erp && e.day === r.day && e.free === r.amount);
+      if (line) line.free = 0;
+    }
+  }
+  const held = new Set(planMatches(pieces.map((x) => ({ id: x.key, erp: x.erp, day: x.day, amount: x.amount })), entries.filter((e) => e.free > 0)).map((m) => m.paymentId));
+  for (const x of pieces) {
+    if (held.has(x.key) || x.fromErp) continue;
+    const customerId = ledger.internalOf.get(x.erp);
+    const cur = result.get(customerId) ?? { amount: 0, items: [] };
+    cur.amount += x.amount;
+    cur.items.push({ kind: x.kind, id: x.id, date: x.day, amount: x.amount, ...(x.client_ref ? { client_ref: x.client_ref } : {}) });
+    result.set(customerId, cur);
+  }
+  return result;
+}
+
+// One customer's pieces of the rule above, for a check or a report: { taken_off: [...], amount } (the same numbers the live debt uses).
+export async function loadLedgerPayments(db, customers) {
+  const ledger = await ledgerPairs(db, customers);
+  const payments = await loadUnrecordedPayments(customers, null, db, { skip: ledger.pairedCash });
+  return settleLedger(db, customers, ledger, payments.excelLines);
 }
 
 /**
@@ -116,7 +303,9 @@ export async function liveBalances(db, requests) {
     const ref = checkinId ? `checkin-${checkinId}` : null;
     const orders = (adj?.orders ?? []).filter((o) => !skipOrders.has(o.app_order_id)).reduce((sum, o) => sum + o.total, 0);
     const cash = (adj?.payment_items ?? []).filter((p) => !skipPayments.has(p.id) && !(ref && p.client_ref === ref)).reduce((sum, p) => sum + p.amount, 0);
-    return Math.round(debt + orders - cash - (adj?.bank_payments_amd ?? 0));
+    // the accountant's rows and the payments they record (settleLedger): the visit's own payment is printed as this visit's amount
+    const ledger = (adj?.ledger_items ?? []).filter((x) => !(x.kind === "cash" && (skipPayments.has(x.id) || (ref && x.client_ref === ref)))).reduce((sum, x) => sum + x.amount, 0);
+    return Math.round(debt + orders - cash - (adj?.bank_payments_amd ?? 0) - ledger);
   });
 }
 
@@ -218,7 +407,7 @@ export function liveSummary(live) {
 // A sales manager only counts their own collections.
 export const UNRECORDED_DAYS = 60;
 const MATCH_DAYS = 5;
-export async function loadUnrecordedPayments(rows, user, db = pool) {
+export async function loadUnrecordedPayments(rows, user, db = pool, { skip = new Set() } = {}) {
   const result = new Map();
   const internalIds = rows.map((r) => r.internal_customer_id);
   const erpIds = rows.map((r) => r.customer_id).filter(Boolean);
@@ -238,6 +427,8 @@ export async function loadUnrecordedPayments(rows, user, db = pool) {
       ORDER BY p.payment_date, p.id`,
     params
   );
+  // a payment one of the accountant's Cashflow rows records is decided with that row (ledgerPairs above), never here as well
+  if (skip.size) appRows.splice(0, appRows.length, ...appRows.filter((p) => !skip.has(p.id)));
   if (!appRows.length) return result;
   // the Excel payments of the same weeks: from the server's copy of the cashflow lines (cashflowCopy.js), else from the table
   const copy = await cashflowByCustomer(db);
@@ -264,6 +455,8 @@ export async function loadUnrecordedPayments(rows, user, db = pool) {
     if (!byCustomer.has(p.customer_id)) byCustomer.set(p.customer_id, []);
     byCustomer.get(p.customer_id).push({ id: p.id, amount: Number(p.amount_amd), ts: new Date(p.date).getTime(), booksBooked: p.books_booked, links: p.books_links });
   }
+  // the Excel lines this step used up: the accountant's rows are matched against what is left of them (settleLedger)
+  result.excelLines = erpByCustomer;
   const recorded = new Set();
   for (const [customerId, list] of byCustomer) for (const id of settleWithCashflow(list, erpByCustomer.get(erpIdOf.get(customerId)) ?? [])) recorded.add(id);
   for (const p of appRows) {
@@ -271,7 +464,7 @@ export async function loadUnrecordedPayments(rows, user, db = pool) {
     const cur = result.get(p.customer_id) ?? { amount: 0, count: 0, items: [] };
     cur.amount += Number(p.amount_amd);
     cur.count += 1;
-    cur.items.push({ id: p.id, amount: Number(p.amount_amd), client_ref: p.client_ref });
+    cur.items.push({ id: p.id, amount: Number(p.amount_amd), client_ref: p.client_ref, date: p.date });
     result.set(p.customer_id, cur);
   }
   return result;
