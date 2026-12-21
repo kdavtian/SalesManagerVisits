@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createCustomer, createUser, trackOrder, trackPayment } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
-import { autoDeliverOrdersFromErp, autoApprovePaymentsFromErp } from "../../src/erp/erpAutoMatch.js";
+import { autoDeliverOrdersFromErp, autoApprovePaymentsFromErp, markAppRowsInExcel } from "../../src/erp/erpAutoMatch.js";
 
 // The matchers work on Yerevan calendar dates; the database's CURRENT_DATE is
 // UTC, which differs from 20:00 UTC to midnight -- use Yerevan's today.
@@ -90,6 +90,88 @@ test("order matching an ERP order (customer, date within a day, total) becomes D
   }
   // Running again changes nothing (the ERP order is used up).
   assert.deepEqual(await run(autoDeliverOrdersFromErp), []);
+});
+
+// An order made `createdAgo` days ago that moved to `status` `movedAgo` days ago (its status history says when).
+async function addOldOrder(customerId, userId, status, total, code, createdAgo, movedAgo) {
+  const { rows } = await pool.query(
+    `INSERT INTO orders (customer_id, user_id, status, payment_method, total_amd, order_code, created_at, updated_at)
+     VALUES ($1, $2, $3, 'cash', $4, $5, now() - ($6 || ' days')::interval, now() - ($7 || ' days')::interval) RETURNING id`,
+    [customerId, userId, status, total, code, String(createdAgo), String(movedAgo)]
+  );
+  await pool.query(
+    "INSERT INTO order_status_history (order_id, old_status, new_status, reason, changed_at) VALUES ($1, $4, $2, 'test', now() - ($3 || ' days')::interval)",
+    [rows[0].id, status, String(movedAgo), status === "confirmed" ? "submitted" : "confirmed"]
+  );
+  return trackOrder(rows[0].id);
+}
+const addErpOrder = (customer, id, total, daysAgo) =>
+  pool.query(`INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd) VALUES ($1, $2, ${YEREVAN_TODAY} - $4::int, $3)`, [customer.erp_customer_id, id, total, daysAgo]);
+const orderRow = async (id) => (await pool.query("SELECT status, delivered_from_erp, erp_matched_order_id FROM orders WHERE id = $1", [id])).rows[0];
+
+// Owner, 2026-12-21 (order 26102012): created 20.10, packed and entered in the Excel on 07.12. The "within a day of its creation" rule never
+// matched it, so it stayed Packed and its products were taken off the stock twice.
+test("an order shipped long after it was created is found in the Excel by the day it was packed", async () => {
+  const rep = await createUser("sales_manager");
+  const c = await customerWithErp(rep, "LATE");
+  const late = await addOldOrder(c.id, rep.id, "packed_stock_out", 697850, `T${stamp}-L1`, 48, 2);
+  await addErpOrder(c, `E${stamp}L1`, 697850, 2);
+  // a confirmed order nobody moved for two months is NOT closed by a sale of the same amount entered today
+  const d = await customerWithErp(rep, "STALE");
+  const stale = await addOldOrder(d.id, rep.id, "confirmed", 30000, `T${stamp}-L2`, 60, 60);
+  // (a decision written today that keeps it Confirmed, e.g. the credit limit, is not a move and does not restart the 14 days)
+  await pool.query("INSERT INTO order_status_history (order_id, old_status, new_status, reason) VALUES ($1, 'confirmed', 'confirmed', 'test: credit decision')", [stale]);
+  await addErpOrder(d, `E${stamp}L2`, 30000, 0);
+  // ... but one confirmed 10 days ago and entered in the Excel 3 days ago is (inside the 14 days)
+  const e = await customerWithErp(rep, "CONF");
+  const confirmedLate = await addOldOrder(e.id, rep.id, "confirmed", 41000, `T${stamp}-L3`, 40, 10);
+  await addErpOrder(e, `E${stamp}L3`, 41000, 3);
+  // an Excel order dated BEFORE the order was created is never its twin
+  const f = await customerWithErp(rep, "BEFORE");
+  const before = await addOldOrder(f.id, rep.id, "packed_stock_out", 52500, `T${stamp}-L4`, 5, 1);
+  await addErpOrder(f, `E${stamp}L4`, 52500, 9);
+
+  const delivered = await run(autoDeliverOrdersFromErp);
+  assert.ok(delivered.includes(late) && delivered.includes(confirmedLate));
+  assert.ok(!delivered.includes(stale) && !delivered.includes(before));
+  assert.deepEqual(await orderRow(late), { status: "recorded", delivered_from_erp: true, erp_matched_order_id: `E${stamp}L1` });
+  assert.deepEqual(await orderRow(confirmedLate), { status: "recorded", delivered_from_erp: true, erp_matched_order_id: `E${stamp}L3` });
+  assert.deepEqual(await orderRow(stale), { status: "confirmed", delivered_from_erp: false, erp_matched_order_id: null });
+  assert.deepEqual(await orderRow(before), { status: "packed_stock_out", delivered_from_erp: false, erp_matched_order_id: null });
+  assert.deepEqual(await run(autoDeliverOrdersFromErp), [], "a second run changes nothing");
+});
+
+test("the late match never takes an Excel order that a near order, a second order or a delivered order may own", async () => {
+  const rep = await createUser("sales_manager");
+  // 1. the same basket twice: one made today (its Excel order is dated today), one old and packed 2 days ago. Today's order gets the Excel order.
+  const a = await customerWithErp(rep, "NEAR");
+  const today = await addOrder(a.id, rep.id, "confirmed", 88000, `T${stamp}-N1`);
+  const old = await addOldOrder(a.id, rep.id, "packed_stock_out", 88000, `T${stamp}-N2`, 30, 2);
+  await addErpOrder(a, `E${stamp}N1`, 88000, 0);
+  // 2. two old packed orders of the same amount and one Excel order: nobody can say whose it is
+  const b = await customerWithErp(rep, "TWO");
+  const two1 = await addOldOrder(b.id, rep.id, "packed_stock_out", 64000, `T${stamp}-N3`, 30, 3);
+  const two2 = await addOldOrder(b.id, rep.id, "packed_stock_out", 64000, `T${stamp}-N4`, 25, 3);
+  await addErpOrder(b, `E${stamp}N2`, 64000, 3);
+  // 3. one old packed order and TWO Excel orders of its amount: nobody can say which one
+  const c = await customerWithErp(rep, "TWOERP");
+  const twoErp = await addOldOrder(c.id, rep.id, "packed_stock_out", 15000, `T${stamp}-N5`, 30, 4);
+  await addErpOrder(c, `E${stamp}N3`, 15000, 4);
+  await addErpOrder(c, `E${stamp}N4`, 15000, 2);
+  // 4. the weekly basket: last week's order is delivered and waits for its Excel link, this week's is packed. The Excel order is the delivered one's.
+  const d = await customerWithErp(rep, "WEEKLY");
+  const deliveredOrder = await addOldOrder(d.id, rep.id, "delivered", 73000, `T${stamp}-N6`, 12, 5);
+  const packed = await addOldOrder(d.id, rep.id, "packed_stock_out", 73000, `T${stamp}-N7`, 9, 4);
+  await addErpOrder(d, `E${stamp}N5`, 73000, 5);
+
+  const delivered = await run(autoDeliverOrdersFromErp);
+  assert.deepEqual(delivered.filter((id) => [today, old, two1, two2, twoErp, deliveredOrder, packed].includes(id)), [today]);
+  assert.equal((await orderRow(today)).erp_matched_order_id, `E${stamp}N1`);
+  for (const id of [old, two1, two2, twoErp, packed]) assert.deepEqual(await orderRow(id), { status: "packed_stock_out", delivered_from_erp: false, erp_matched_order_id: null });
+  // the delivered order takes its Excel order in the next step of the sync, the packed one stays for a person
+  await run(markAppRowsInExcel);
+  assert.equal((await orderRow(deliveredOrder)).erp_matched_order_id, `E${stamp}N5`);
+  assert.equal((await orderRow(packed)).erp_matched_order_id, null);
 });
 
 test("pending payment matching an ERP payment (customer, exact amount, date within 3 days) becomes Approved from ERP, once per ERP row", async () => {

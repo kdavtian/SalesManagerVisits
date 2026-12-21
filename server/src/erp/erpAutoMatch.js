@@ -2,8 +2,8 @@ import { recordOrder } from "../orders/orderRecord.js";
 import { EXCEL_MATCH_DAYS } from "../money/paymentExcelMatch.js";
 // After every ERP sync: anything the workbook already shows is settled in KAD
 // too (owner's rule).
-//  - A confirmed / packed order that matches an ERP order (same ERP customer,
-//    date within 1 day, same total) is moved to Delivered, marked "from ERP",
+//  - A confirmed / packed order that matches an ERP order (same ERP customer, same total, dated within 1 day of the order's creation;
+//    or, second pass, up to 14 days after the order was last confirmed or packed: see autoDeliverOrdersFromErp) is moved to Delivered, marked "from ERP",
 //    and taken out of the warehouse and delivery queues.
 //  - A pending cash payment that matches an ERP payment (same ERP customer,
 //    same amount, date within EXCEL_MATCH_DAYS -- the same window as the "In Excel" chip) is approved, marked "from ERP".
@@ -13,29 +13,64 @@ import { EXCEL_MATCH_DAYS } from "../money/paymentExcelMatch.js";
 // Yerevan calendar date of a timestamptz.
 const YEREVAN_DAY = "((%s AT TIME ZONE 'Asia/Yerevan')::date)";
 
+// App orders delivered (or recorded) that no Excel order is linked to yet, with the days and totals an Excel order is paired on
+// (markAppRowsInExcel below; autoDeliverOrdersFromErp reads the same rows to leave an Excel order that may be one of THESE alone).
+const UNMATCHED_DELIVERED_SQL = `SELECT o.id, c.erp_customer_id, ROUND(o.total_amd) AS total, ${YEREVAN_DAY.replace("%s", "o.created_at")} AS created_d,
+              ROUND(o.total_amd - (SELECT COALESCE(SUM(r.credit_amd), 0) FROM order_returns r WHERE r.order_id = o.id AND r.kind = 'return' AND r.status IN ('approved', 'done'))) AS net,
+              ${YEREVAN_DAY.replace("%s", `COALESCE((SELECT MAX(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'), o.updated_at)`)} AS delivered_d
+       FROM orders o JOIN customers c ON c.id = o.customer_id
+       WHERE o.status IN ('delivered', 'recorded') AND o.erp_matched_order_id IS NULL AND c.erp_customer_id IS NOT NULL`;
+
+// The pairs each side has exactly once: an order with two possible Excel orders, or an Excel order with two possible orders, is nobody's.
+function uniquePairs(pairs) {
+  const count = (key) => pairs.reduce((m, p) => m.set(p[key], (m.get(p[key]) ?? 0) + 1), new Map());
+  const byOrder = count("order_id");
+  const byErp = count("erp_order_id");
+  return pairs.filter((p) => byOrder.get(p.order_id) === 1 && byErp.get(p.erp_order_id) === 1);
+}
+
+// Two passes over the same pairs (same ERP customer, same total within 1 AMD, both sides unique):
+//  1. NEAR: the Excel order is dated within 1 day of the day the app order was created. The rule since 1.284.0, unchanged.
+//  2. LATE (owner, 2026-12-21: order 26102012, created 20.10, packed and entered in the Excel on 07.12, 48 days later; it never matched, stayed
+//     Packed and its 29 products were taken off the stock a second time): the Excel order is dated any day from the day before the order was
+//     created. Only among the orders and Excel orders pass 1 left, and never an Excel order that may as well be a DELIVERED app order still
+//     waiting for its Excel link (the same weekly basket: one delivered, the next one confirmed) -- that one is markAppRowsInExcel's to pair.
+//     "Any day" ends LATE_MATCH_DAYS after the order last moved (confirmed or packed): the accountant enters the sale when the goods leave,
+//     the same "from the day before it was created to 14 days after it was delivered" a delivered order is paired on below. Without that end
+//     an order left Confirmed for months would be closed by any later sale of the same amount to that customer.
+//     A history row that keeps the status (a credit or price decision on a confirmed order) is not a move: it does not restart the days.
+const LATE_MATCH_DAYS = 14;
 export async function autoDeliverOrdersFromErp(client) {
   // ERP orders (one per order id): customer, date, total.
-  const { rows } = await client.query(
+  const { rows: pairs } = await client.query(
     `WITH erp AS (
        SELECT erp_customer_id, order_id, MIN(order_date) AS d, ROUND(SUM(revenue_amd)) AS total
        FROM erp_order_lines
        WHERE NOT EXISTS (SELECT 1 FROM orders x WHERE x.erp_matched_order_id = erp_order_lines.order_id)
        GROUP BY erp_customer_id, order_id
      ), cand AS (
-       SELECT o.id, c.erp_customer_id, ${YEREVAN_DAY.replace("%s", "o.created_at")} AS d, ROUND(o.total_amd) AS total
+       SELECT o.id, c.erp_customer_id, ${YEREVAN_DAY.replace("%s", "o.created_at")} AS d, ROUND(o.total_amd) AS total,
+              ${YEREVAN_DAY.replace("%s", "COALESCE((SELECT MAX(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status IN ('confirmed', 'packed_stock_out') AND h.old_status IS DISTINCT FROM h.new_status), o.created_at)")} AS moved_d
        FROM orders o JOIN customers c ON c.id = o.customer_id
        WHERE o.status IN ('confirmed', 'packed_stock_out') AND c.erp_customer_id IS NOT NULL
-     ), pairs AS (
-       SELECT cand.id AS order_id, erp.order_id AS erp_order_id, cand.d AS cand_d, erp.d AS erp_d
-       FROM cand JOIN erp ON erp.erp_customer_id = cand.erp_customer_id
-        AND ABS(erp.total - cand.total) <= 1
-        AND erp.d BETWEEN cand.d - 1 AND cand.d + 1
+     ), done AS (
+       ${UNMATCHED_DELIVERED_SQL}
      )
-     SELECT p.order_id, p.erp_order_id, p.cand_d, p.erp_d
-     FROM pairs p
-     WHERE (SELECT COUNT(*) FROM pairs q WHERE q.order_id = p.order_id) = 1
-       AND (SELECT COUNT(*) FROM pairs q WHERE q.erp_order_id = p.erp_order_id) = 1`
+     SELECT cand.id AS order_id, erp.order_id AS erp_order_id, erp.d <= cand.d + 1 AS near,
+            EXISTS (SELECT 1 FROM done WHERE done.erp_customer_id = erp.erp_customer_id
+                      AND (ABS(erp.total - done.total) <= 1 OR ABS(erp.total - done.net) <= 1)
+                      AND erp.d BETWEEN done.created_d - 1 AND done.delivered_d + 14) AS contested
+     FROM cand JOIN erp ON erp.erp_customer_id = cand.erp_customer_id
+      AND ABS(erp.total - cand.total) <= 1
+      AND erp.d BETWEEN cand.d - 1 AND GREATEST(cand.d + 1, cand.moved_d + ${LATE_MATCH_DAYS})
+     ORDER BY cand.id, erp.order_id`
   );
+  const near = uniquePairs(pairs.filter((p) => p.near));
+  const usedOrders = new Set(near.map((p) => p.order_id));
+  const usedErp = new Set(near.map((p) => p.erp_order_id));
+  // every pair pass 1 left counts here, the ambiguous near ones too: an order that had two Excel orders to choose from still has them
+  const late = uniquePairs(pairs.filter((p) => !usedOrders.has(p.order_id) && !usedErp.has(p.erp_order_id))).filter((p) => !p.near && !p.contested);
+  const rows = [...near, ...late];
   const delivered = [];
   for (const m of rows) {
     const { rows: before } = await client.query("SELECT status FROM orders WHERE id = $1 FOR UPDATE", [m.order_id]);
@@ -166,11 +201,7 @@ export async function markAppRowsInExcel(client) {
        WHERE NOT EXISTS (SELECT 1 FROM orders x WHERE x.erp_matched_order_id = erp_order_lines.order_id)
        GROUP BY erp_customer_id, order_id
      ), cand AS (
-       SELECT o.id, c.erp_customer_id, ROUND(o.total_amd) AS total, ${YEREVAN_DAY.replace("%s", "o.created_at")} AS created_d,
-              ROUND(o.total_amd - (SELECT COALESCE(SUM(r.credit_amd), 0) FROM order_returns r WHERE r.order_id = o.id AND r.kind = 'return' AND r.status IN ('approved', 'done'))) AS net,
-              ${YEREVAN_DAY.replace("%s", `COALESCE((SELECT MAX(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'), o.updated_at)`)} AS delivered_d
-       FROM orders o JOIN customers c ON c.id = o.customer_id
-       WHERE o.status IN ('delivered', 'recorded') AND o.erp_matched_order_id IS NULL AND c.erp_customer_id IS NOT NULL
+       ${UNMATCHED_DELIVERED_SQL}
      ), pairs AS (
        SELECT cand.id AS order_id, erp.order_id AS erp_order_id, ABS(erp.total - cand.total) > 1 AS by_net
        FROM cand JOIN erp ON erp.erp_customer_id = cand.erp_customer_id
