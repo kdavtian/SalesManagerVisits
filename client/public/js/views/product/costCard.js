@@ -198,17 +198,15 @@ export function productCostSection(product) {
     });
     slot.querySelector("#pd-calc-btn")?.addEventListener("click", () => openCostCalculator({ product }));
     slot.querySelector("#pcost-history")?.addEventListener("click", () => openHistorySheet(data?.history ?? []));
-    slot.querySelector("#pcost-built")?.addEventListener("click", () => openCostHistorySheet(product));
-    slot.querySelector("#pcost-edit")?.addEventListener("click", () =>
-      openCostEditSheet(product, data, {
-        // the page reads the product again and draws a fresh card (onSaved); alone, the card reads itself again
-        onSaved: async (saved) => {
-          if (onSaved) return onSaved(saved);
-          data = (await api.getProductCost(product.id).catch(() => null)) ?? data;
-          repaint("pcost-toggle");
-        },
-      })
-    );
+    // a save in either sheet: the page reads the product again and draws a fresh card (onSaved); alone, the card reads itself again
+    const refresh = async (saved) => {
+      if (onSaved) return onSaved(saved);
+      data = (await api.getProductCost(product.id).catch(() => null)) ?? data;
+      repaint("pcost-toggle");
+    };
+    // C4: a corrected opening can move the landing cost (switch on): the card, net cost and calculator follow (Codex review)
+    slot.querySelector("#pcost-built")?.addEventListener("click", () => openCostHistorySheet(product, { onChanged: () => refresh() }));
+    slot.querySelector("#pcost-edit")?.addEventListener("click", () => openCostEditSheet(product, data, { onSaved: refresh }));
   }
 
   return { html: () => `<div id="pd-cost">${html()}</div>`, load, wire };

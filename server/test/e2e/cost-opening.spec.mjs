@@ -105,7 +105,10 @@ for (const [width, lang, theme] of [[390, "en", "dark"], [320, "hy", ""]]) {
       await shot("conflict");
 
       // saved again (knowingly): the sheet comes back with the chain replayed and the change listed
+      // the page behind reads the product again, so the Cost card, net cost and calculator follow a moved landing cost (Codex, C4)
+      const reread = page.waitForRequest((r) => r.method() === "GET" && new URL(r.url()).pathname === `/api/products/${oil.id}`, { timeout: 15000 });
       await form.locator("[data-pch-op-save]").click();
+      await reread;
       await expect(form).toBeHidden();
       await expect(opening.locator("[data-pch-op-value]")).toContainText("1,500");
       await expect(opening.locator("[data-pch-op-origin]")).toHaveAttribute("data-pch-op-origin", "corrected");

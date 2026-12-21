@@ -119,8 +119,11 @@ export function costHistoryHtml(h) {
     ${changesHtml(h.changes)}`;
 }
 
-/** Opens the sheet for one product ({ id, name }); reads the ledger when it opens (offline: the last copy, api/core.js). */
-export function openCostHistorySheet(product) {
+/**
+ * Opens the sheet for one product ({ id, name }); reads the ledger when it opens (offline: the last copy, api/core.js).
+ * onChanged(): after a corrected opening is saved (it can move the landing cost): the page behind reads the product again (Codex, C4).
+ */
+export function openCostHistorySheet(product, { onChanged } = {}) {
   const { overlay, close } = sheetShell(
     t("pch_title"),
     `<p class="muted pch-small pch-product">${escapeHtml(product.name ?? "")}</p><div class="pcost-sheet-scroll pch-body" aria-busy="true"><p class="loading-state" role="status">${escapeHtml(t("loading"))}</p></div>`,
@@ -145,6 +148,7 @@ export function openCostHistorySheet(product) {
       if (!overlay.isConnected) return;
       render(next);
       body.querySelector("[data-pch-opening]")?.scrollIntoView({ block: "nearest" });
+      onChanged?.();
     });
   };
   api
