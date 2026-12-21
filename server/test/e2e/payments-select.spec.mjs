@@ -76,9 +76,12 @@ test("payment sheet: X closes it, no Close button, Approve on top full width wit
   await page.setViewportSize({ width: 390, height: 844 });
   const rep = await fixtures.createUser("sales_manager");
   const accountant = await fixtures.createUser("accountant");
+  // the CEO: cash already with the accountant is approved by a reviewer but rejected only by admin / the CEO (1.614.0, plan 0.16), so the
+  // CEO is the reviewer who gets both buttons on it (admin would also get Delete)
+  const ceo = await fixtures.createUser("ceo");
   const customer = await fixtures.createCustomer({ created_by: rep.id });
   const p = await fixtures.createPayment({ customer_id: customer.id, customer_name_snapshot: customer.name, sales_manager_id: rep.id, current_holder_id: accountant.id, amount_amd: 36000 });
-  await loginViaUi(page, accountant.email);
+  await loginViaUi(page, ceo.email);
   await page.goto("/#/payments");
   await page.locator(`.pay-row[data-payment-id="${p.id}"] .payment-row-main`).click();
   const actions = page.locator("#payment-detail-actions");
