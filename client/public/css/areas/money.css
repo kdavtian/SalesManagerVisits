@@ -1926,3 +1926,12 @@ button.cash-row:active { background: var(--bg-card-pressed); }
   #cash-overview { max-width: 760px; }
   .money-view .money-actions { max-width: 960px; }
 }
+/* Plan step C6: a Goods & import row linked to the purchase cost it paid, and "For purchase" on the Add / Edit sheet */
+.cf-row-purchase { display: block; margin-top: 2px; font-size: 0.78rem; color: var(--accent); overflow-wrap: anywhere; }
+.cf-d-purchase { margin-top: 8px; min-height: 44px; overflow-wrap: anywhere; white-space: normal; }
+.cf-purchase { flex-wrap: wrap; }
+/* the purchase and its cost kind read in full: each on its own line, wrapping (long Armenian kind names at 320 px) */
+.cf-purchase .cf-chip { flex: 1 1 100%; }
+.cf-purchase .cf-chip strong { white-space: normal; overflow-wrap: anywhere; }
+.cf-purchase .cf-chip-label .muted { font-weight: 400; }
+.cf-purchase-fixed { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 6px 12px; min-height: 44px; border: 1px dashed var(--border); border-radius: 12px; overflow-wrap: anywhere; }

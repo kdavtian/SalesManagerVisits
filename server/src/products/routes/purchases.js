@@ -23,6 +23,7 @@ import { markHere, forgetDraft } from "../draftPresence.js";
 import { purchaseCostsRouter } from "./purchaseCosts.js";
 import { postPurchase } from "../costLayers.js";
 import { withTxRetry } from "../../db/txRetry.js";
+import { unlinkPurchaseCashIn } from "../../money/purchaseCashLink.js";
 
 export const purchasesRouter = Router();
 purchasesRouter.use(requireAuth);
@@ -407,10 +408,12 @@ purchasesRouter.delete("/:id", async (req, res) => {
       const facts = await invoiceFacts(client, id);
       // its layers leave the cost ledger first and every later average of its products is replayed (plan step C2)
       await postPurchase(client, id, { userId: req.user.id, reason: "purchase_deleted", removing: true });
+      // its extra costs go with it; the Cashflow rows that paid them stay, unlinked, each with a history line (C6 review N3)
+      const cashUnlinked = await unlinkPurchaseCashIn(client, id, req.user);
       ({ rows: files } = await client.query("DELETE FROM purchase_files WHERE invoice_id = $1 RETURNING file_path", [id]));
       await client.query("DELETE FROM purchase_invoices WHERE id = $1", [id]);
       // the history stays after the invoice is gone (purchase_log has no foreign key to it)
-      await logPurchase(client, { invoiceId: id, action: "delete", userId: req.user.id, facts, details: { before: facts ? { lines: facts.lines, packs: facts.packs, usd: Math.round(facts.usd * 100) / 100 } : null } });
+      await logPurchase(client, { invoiceId: id, action: "delete", userId: req.user.id, facts, details: { before: facts ? { lines: facts.lines, packs: facts.packs, usd: Math.round(facts.usd * 100) / 100 } : null, ...(cashUnlinked ? { cash_rows_unlinked: cashUnlinked } : {}) } });
       await client.query("COMMIT");
       return true;
     } catch (err) {

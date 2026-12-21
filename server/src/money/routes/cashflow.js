@@ -16,6 +16,11 @@ import { refuseWhenSwitchedOff } from "../../erp/excelSwitches.js";
 import { bankRouter } from "./bankStatements.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { excelTwins, excelHasSame, markTwinChecked } from "../cashTwins.js";
+import { changeRight, insertEntry, logEntry, rowOf } from "../cashEntryStore.js";
+// plan step C6: a Goods & import expense linked to the purchase cost it paid (rules: purchaseCashLinkRules.js, SQL: purchaseCashLink.js)
+import { addCashWithCost, categoryChangeRefusal, changeCash, changeCashIn, linkMeta, linkOfEntry, purchasesToLink, runLinkTx } from "../purchaseCashLink.js";
+import { mayLink } from "../purchaseCashLinkRules.js";
+import { PurchaseCostError } from "../../products/purchaseCosts.js";
 
 export const cashflowRouter = Router();
 cashflowRouter.use(requireAuth);
@@ -53,11 +58,14 @@ cashflowRouter.get("/meta", async (req, res) => {
   ]);
   const management = isCashflowManagement(req.user.role);
   const { rows: [pending] } = await pool.query("SELECT COUNT(*)::int AS n FROM cash_entry_requests WHERE status = 'pending'" + (management ? "" : " AND requested_by = $1"), management ? [] : [req.user.id]);
+  // "For purchase" (C6): the categories that pay purchase costs, the kind each starts with, and whether this person may link at all
+  const purchaseLink = { ...(await linkMeta()), can_link: mayLink(req.user.role) };
   res.json({
     as_of: asOf, accounts, categories, last_sync: sync ?? null, range, usd_rate: rate?.rate ?? null,
     excel_twins: twins,
     no_rate: { n: noRate[0]?.total ?? 0, excel_rows: noRate.map((r) => r.excel_row).filter((x) => x != null) }, can_edit: canEditCashflow(req.user.role),
     is_management: management, edit_window_days: CASH_EDIT_WINDOW_DAYS, pending_requests: pending.n, can_manage_categories: canManageCashCategories(req.user.role),
+    purchase_link: purchaseLink,
   });
 });
 
@@ -112,8 +120,10 @@ cashflowRouter.get("/entries", async (req, res) => {
       `SELECT e.id, e.entry_date::text AS date, e.amount::float8 AS amount, e.currency, e.fx_rate::float8 AS fx_rate, e.amount_amd::float8 AS amount_amd,
               e.account_id, e.category_id, c.name AS category, c.kind AS category_kind, a.name AS account, e.erp_customer_id, cu.name AS customer_name, e.ref, e.info, e.sales_rep, e.origin,
               e.created_at, e.updated_at,
-              EXISTS (SELECT 1 FROM bank_statement_lines b WHERE b.account_id = e.account_id AND b.amount = e.amount AND b.currency = e.currency AND b.line_date BETWEEN e.entry_date - 3 AND e.entry_date + 3) AS bank_ok
-       ${FROM} ${where} ORDER BY e.entry_date DESC, e.id DESC LIMIT ${limit} OFFSET ${offset}`,
+              EXISTS (SELECT 1 FROM bank_statement_lines b WHERE b.account_id = e.account_id AND b.amount = e.amount AND b.currency = e.currency AND b.line_date BETWEEN e.entry_date - 3 AND e.entry_date + 3) AS bank_ok,
+              pc.invoice_id AS purchase_id, pc.kind AS purchase_kind, pi.invoice_no AS purchase_no
+       ${FROM} LEFT JOIN purchase_costs pc ON pc.cash_entry_id = e.id LEFT JOIN purchase_invoices pi ON pi.id = pc.invoice_id
+       ${where} ORDER BY e.entry_date DESC, e.id DESC LIMIT ${limit} OFFSET ${offset}`,
       params
     ),
     pool.query(`SELECT COUNT(*)::int AS n ${FROM} ${where}`, params),
@@ -200,50 +210,44 @@ cashflowRouter.post("/import", (req, res, next) => {
 // ---- add / edit / delete an entry in the app (phase 2) ---------------------------------------------------------------------------------
 // Rows that came from Excel are read-only while Excel is the source (the next refresh would replace them); rows made here (origin manual / bank) are
 // never touched by a refresh. The form sends a direction (in / out) and a positive amount; the ledger stores the signed amount.
-const ENTRY_COLS = ["entry_date", "amount", "currency", "fx_rate", "amount_amd", "category_id", "account_id", "erp_customer_id", "ref", "info", "sales_rep"];
-
-// Every change is logged (owner, 2026-10-27: "records logs are saved with date time"); a deleted row keeps its history.
-async function logEntry(db, entryId, action, userId, { before = null, after = null, note = null } = {}) {
-  await db.query("INSERT INTO cash_entry_log (entry_id, action, user_id, before, after, note) VALUES ($1, $2, $3, $4, $5, $6)", [
-    entryId, action, userId, before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null, note,
-  ]);
-}
-const ROW_COLS = `id, entry_date::text AS date, amount::float8 AS amount, currency, fx_rate::float8 AS fx_rate, amount_amd::float8 AS amount_amd, category_id,
-  account_id, erp_customer_id, ref, info, sales_rep, origin, created_by, created_at`;
-async function rowOf(db, id) {
-  const { rows: [row] } = await db.query(`SELECT ${ROW_COLS} FROM cash_entries WHERE id = $1`, [id]);
-  return row ?? null;
-}
-
-// What this user may do with a row right now: "now" = change it directly, "request" = ask management, "none" = read only.
-function changeRight(user, row) {
-  if (!row || row.origin === "excel" || !canEditCashflow(user.role)) return "none";
-  if (isCashflowManagement(user.role)) return "now";
-  const ageDays = (Date.now() - new Date(row.created_at).getTime()) / 86400000;
-  return ageDays <= CASH_EDIT_WINDOW_DAYS ? "now" : "request";
-}
 const tooOld = (res) =>
   res.status(409).json({ error: `Rows older than ${CASH_EDIT_WINDOW_DAYS} days change only through a request to management`, needs_request: true });
 
+// a refusal of the purchase-cost link (purchaseCashLink.js): its status, message and code; anything else is a real error
+const linkFail = (res, err) => {
+  if (!(err instanceof PurchaseCostError)) throw err;
+  res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}), ...(err.code === "needs_request" ? { needs_request: true } : {}) });
+};
+// "For purchase" sent with a row: { invoice_id, kind, distribution, client_ref }; anything else = none
+const purchaseOf = (body) => (body?.purchase && typeof body.purchase === "object" && body.purchase.invoice_id ? body.purchase : null);
+
 cashflowRouter.post("/entries", async (req, res) => {
   if (!canEditCashflow(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const purchase = purchaseOf(req.body);
+  if (purchase && !mayLink(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   const c = await cleanEntry(req.body ?? {});
   if (c.error) return res.status(400).json({ error: c.error });
   // Excel already holds this movement: saved only when the person says it is a second, real one (then it is not listed as a possible duplicate)
   const twin = await excelHasSame(c.value);
   if (twin && req.body?.confirm_twin !== true) return res.status(409).json({ error: "Excel already has this movement (same day, amount and customer)", code: "excel_twin" });
+  if (purchase) {
+    // the row and the purchase's cost, linked, in one transaction; a retry with the same client_ref returns the pair it made (C6)
+    try {
+      const out = await addCashWithCost(c.value, purchase, req.user, { twin });
+      res.status(out.created ? 201 : 200).json({ id: out.id, cost_id: out.cost_id });
+    } catch (err) {
+      return linkFail(res, err);
+    }
+    afterLedgerChange();
+    return;
+  }
   let created = null;
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const { rows } = await client.query(
-      `INSERT INTO cash_entries (${ENTRY_COLS.join(", ")}, origin, created_by) VALUES (${ENTRY_COLS.map((_, i) => `$${i + 1}`).join(", ")}, 'manual', $${ENTRY_COLS.length + 1}) RETURNING id`,
-      [...ENTRY_COLS.map((k) => c.value[k]), req.user.id]
-    );
-    if (twin) await markTwinChecked(client, rows[0].id, req.user.id);
-    await logEntry(client, rows[0].id, "create", req.user.id, { after: await rowOf(client, rows[0].id) });
+    created = await insertEntry(client, c.value, req.user.id);
+    if (twin) await markTwinChecked(client, created, req.user.id);
     await client.query("COMMIT");
-    created = rows[0].id;
     res.status(201).json({ id: created });
   } catch (err) {
     await client.query("ROLLBACK");
@@ -255,17 +259,6 @@ cashflowRouter.post("/entries", async (req, res) => {
   // transaction's connection is already back in the pool
   void afterLedgerIncome(created, req.user.id);
 });
-
-// Apply an update / delete with its log line, inside the caller's transaction. false = the row is gone.
-async function changeIn(client, id, action, value, userId, logAction = action, note = null) {
-  const before = await rowOf(client, id);
-  if (!before) return false;
-  if (action === "delete") await client.query("DELETE FROM cash_entries WHERE id = $1", [id]);
-  // an edited row is a new movement for the "entered twice" check: an earlier "both are right" no longer holds
-  else await client.query(`UPDATE cash_entries SET ${ENTRY_COLS.map((k, i) => `${k} = $${i + 1}`).join(", ")}, updated_at = now(), twin_checked_at = NULL, twin_checked_n = NULL WHERE id = $${ENTRY_COLS.length + 1}`, [...ENTRY_COLS.map((k) => value[k]), id]);
-  await logEntry(client, id, logAction, userId, { before, after: action === "delete" ? null : await rowOf(client, id), note });
-  return true;
-}
 
 async function inTransaction(work) {
   const client = await pool.connect();
@@ -282,8 +275,6 @@ async function inTransaction(work) {
   }
 }
 
-// A direct update / delete in one transaction, with its log line.
-const applyChange = (id, action, value, userId) => inTransaction((client) => changeIn(client, id, action, value, userId));
 
 // One row in full: the row, its history (with date and time), a waiting request, and what this user may do with it.
 cashflowRouter.get("/entries/:id", async (req, res) => {
@@ -307,7 +298,9 @@ cashflowRouter.get("/entries/:id", async (req, res) => {
     ),
   ]);
   if (!row) return log.length ? res.json({ entry: null, log, right: "none" }) : res.status(404).json({ error: "Not found" });
-  res.json({ entry: row, log, pending_request: pending ?? null, right: changeRight(req.user, row), is_management: isCashflowManagement(req.user.role) });
+  // the purchase cost this row paid (C6): "Purchase <no> · <kind>" opens the purchase
+  const link = await linkOfEntry(pool, id);
+  res.json({ entry: row, log, pending_request: pending ?? null, right: changeRight(req.user, row), is_management: isCashflowManagement(req.user.role), purchase_link: link });
 });
 
 cashflowRouter.put("/entries/:id", async (req, res) => {
@@ -319,7 +312,12 @@ cashflowRouter.put("/entries/:id", async (req, res) => {
   if (changeRight(req.user, row) !== "now") return tooOld(res);
   const c = await cleanEntry(req.body ?? {});
   if (c.error) return res.status(400).json({ error: c.error });
-  await applyChange(id, "update", c.value, req.user.id);
+  try {
+    // a row that paid a purchase cost changes the cost with it; "For purchase" on an unlinked row links it (C6)
+    await changeCash(id, "update", c.value, req.user, { purchase: purchaseOf(req.body) });
+  } catch (err) {
+    return linkFail(res, err);
+  }
   res.json({ ok: true });
   afterLedgerChange();
 });
@@ -331,7 +329,12 @@ cashflowRouter.delete("/entries/:id", async (req, res) => {
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
   if (changeRight(req.user, row) !== "now") return tooOld(res);
-  await applyChange(id, "delete", null, req.user.id);
+  try {
+    // ?partner=delete removes the purchase cost it paid too; anything else (an older app sends nothing) leaves the cost, unpaid (C6)
+    await changeCash(id, "delete", null, req.user, { partner: req.query.partner });
+  } catch (err) {
+    return linkFail(res, err);
+  }
   res.json({ ok: true });
   afterLedgerChange();
 });
@@ -357,12 +360,15 @@ cashflowRouter.post("/entries/:id/requests", async (req, res) => {
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
   const action = req.body?.action === "delete" ? "delete" : "update";
+  // a row that paid a purchase cost: only who may change the cost asks (C6); a delete keeps the screen's choice for its cost
+  const linked = await linkOfEntry(pool, id);
+  if (linked && !mayLink(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   let payload = null;
   if (action === "update") {
     const c = await cleanEntry(req.body?.data ?? {});
     if (c.error) return res.status(400).json({ error: c.error });
     payload = c.value;
-  }
+  } else if (linked) payload = { partner: req.body?.partner === "delete" ? "delete" : "unlink" };
   const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 300) || null : null;
   try {
     const { rows } = await pool.query(
@@ -400,7 +406,8 @@ cashflowRouter.post("/requests/:id/:decision", async (req, res) => {
   const reason = decision === "reject" ? cleanReason(req.body?.reason) : "";
   if (decision === "reject" && !reason) return res.status(400).json({ error: "Write why it is rejected" });
   // The decision, the change and both log lines commit together: a change that fails leaves the request waiting, not "approved" with nothing done.
-  const outcome = await inTransaction(async (client) => {
+  // runLinkTx (C6): a deadlock with a purchase writer, or the row's link changing meanwhile, runs the whole decision once more
+  const outcome = await runLinkTx(() => inTransaction(async (client) => {
     const { rows: [r] } = await client.query(
       "UPDATE cash_entry_requests SET status = $2, decided_by = $3, decided_at = now(), decision_reason = $4 WHERE id = $1 AND status = 'pending' RETURNING *",
       [Number(req.params.id), decision === "approve" ? "approved" : "rejected", req.user.id, reason || null]
@@ -417,14 +424,24 @@ cashflowRouter.post("/requests/:id/:decision", async (req, res) => {
     const { rows: [cur] } = await client.query("SELECT updated_at > $2 AS newer FROM cash_entries WHERE id = $1", [r.entry_id, r.requested_at]);
     if (!cur) return { status: 404, error: "The row no longer exists", rollback: true };
     if (cur.newer && r.action === "update") return { status: 409, error: "The row was changed after this request was made; reject it and ask again", rollback: true };
-    await changeIn(client, r.entry_id, r.action, r.payload, req.user.id, r.action, `approved request #${r.id}`);
+    // a row that paid a purchase cost changes the cost only now, on approval, through the same path as a direct change (C6)
+    await changeCashIn(client, r.entry_id, r.action, r.action === "delete" ? null : r.payload, req.user, { partner: r.payload?.partner ?? null, note: `approved request #${r.id}` });
     await logEntry(client, r.entry_id, "approve", req.user.id, { note: `#${r.id}` });
     return { ok: true };
+  })).catch((err) => {
+    if (err instanceof PurchaseCostError) return { status: err.status, error: err.message, code: err.code };
+    throw err;
   });
-  if (outcome.error) return res.status(outcome.status).json({ error: outcome.error });
+  if (outcome.error) return res.status(outcome.status).json({ error: outcome.error, ...(outcome.code ? { code: outcome.code } : {}) });
   res.json({ ok: true });
   if (decision === "approve") afterLedgerChange();
   notifyDecisionOf("cashflow", Number(req.params.id), { deciderId: req.user.id, approved: decision === "approve", reason });
+});
+
+// "For purchase" (C6): the purchases to link a Goods & import expense to, newest first, by number or supplier
+cashflowRouter.get("/purchase-link/purchases", async (req, res) => {
+  if (!mayLink(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  res.json({ purchases: await purchasesToLink(req.query.q) });
 });
 
 // Customers for the "Customer ID" field of the Add sheet: ERP id, name and the channel of the rep the customer is assigned to.
@@ -515,6 +532,9 @@ cashflowRouter.patch("/categories/:id", async (req, res) => {
     next.parent_id = parent?.id ?? null;
     if (parent) Object.assign(next, { direction: parent.direction, section: parent.section, kind: kindFor(parent.direction, parent.section) });
   }
+  // rows that pay purchase costs (C6) stay under Goods & import: the leaf is not moved out, the group keeps its name
+  const linkedOut = await categoryChangeRefusal(pool, cat, { parentId: next.parent_id, name: next.name });
+  if (linkedOut) return res.status(linkedOut.status).json(linkedOut);
   if (cat.is_group && (b.direction !== undefined || b.section !== undefined)) {
     if (b.direction !== undefined && !DIRECTIONS.includes(b.direction)) return res.status(400).json({ error: "Unknown direction" });
     if (b.section !== undefined && !SECTIONS.includes(b.section)) return res.status(400).json({ error: "Unknown section" });
@@ -563,6 +583,9 @@ cashflowRouter.delete("/categories/:id", async (req, res) => {
     if (children.length && !target.is_group) return res.status(400).json({ error: "The subcategories need a category to move to", code: "group_required" });
     if (!cat.is_group && target.parent_id === id) return res.status(400).json({ error: "Choose another category" });
   }
+  // rows that pay purchase costs (C6) move only to another leaf of Goods & import
+  const linkedOut = await categoryChangeRefusal(pool, cat, { remove: true, moveTo: target });
+  if (linkedOut) return res.status(linkedOut.status).json(linkedOut);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");

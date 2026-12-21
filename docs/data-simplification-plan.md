@@ -280,7 +280,12 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       and the Products page's "Net cost looks wrong" banner are gone, the price-list import ignores a "Net Cost" column, and
       `net_cost_workbook_amd` is no longer sent. Every product answer's `net_cost_amd` is the computed number, so a phone still on an older
       app shows it. The Excel sync still writes the column (dropped in E2); special-price history rows keep what was stored then.
-- [ ] **C6** Purchase costs linked to the cash ledger rows that paid them (unloading 20,000 AMD is typed once: in cash, linked to the purchase).
+- [x] **C6** Purchase costs linked to the cash ledger rows that paid them (unloading 20,000 AMD is typed once: in cash, linked to the purchase).
+      Owner decisions (2026-12-21): (1) typed once on EITHER screen: a Cashflow expense under Goods & import gets "For purchase"
+      (creates the cost on the purchase), a purchase's extra cost gets "Paid from" (account + date, creates the Cashflow row) or links an
+      existing app row; (2) a correction on either side updates both in one save, logged on both, landed cost recalculated (C-6);
+      (3) deleting one asks and by default deletes both, "Unlink only" offered; (4) the supplier's own invoice payments are a later step.
+      Only app rows (manual / bank) are linked: Excel rows are replaced at every sync while the Cashflow switch is on.
 
 ## Phase D. One place for each duplicated fact
 
@@ -339,3 +344,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-21 C4 explicit opening value per product (deploy-day snapshot), corrected by accountant / CEO / admin with a reason, replay and log, PR #802, 1.685.0
 - 2026-12-21 Fix (not a plan step, ahead of D4): the accountant's customer payments typed on the Cashflow screen lower the live debt everywhere until the Excel shows the money, never twice (owner: "the debt balance doesn't change at all"), PR #803, server only (app 1.685.0)
 - 2026-12-21 C5 net cost always computed from the cost model: website sync, pivot Net cost and Stock value, duplicates list; Excel net_cost_amd no longer read; no landing cost = cost unknown (owner: "1. yes 2. computed 3. no need it"), PR #804, 1.686.0
+- 2026-12-21 C6 purchase extra costs linked to the Cashflow rows that paid them, typed once on either screen, a correction updates both and recalculates the landed cost, delete asks (both / unlink), PR #805, 1.687.0

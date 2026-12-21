@@ -4,12 +4,16 @@
 // cost (the cost ledger, plan step C2): every line says "Average: before -> after", or "would be" while Settings keeps that switch off.
 // Who: everybody who sees product costs reads (seesProductCosts); the accountant, operations director, CEO and admin type
 // (canEditPurchaseCosts). The sharing rule is the server's own (shared/purchaseCostAllocation.js); the server answers the preview.
+// Plan step C6 (owner 2026-12-21): each cost says whether it is paid ("Paid · account · date", a tap opens that Cashflow row; else "Not paid
+// yet"); the sheet's "Paid" pays it now from an account (the Cashflow row is made), links an existing app row, or unlinks it; removing a
+// paid cost asks "Delete both" / "Unlink only". Who: roles.js canLinkPurchaseCash (the server checks the same: money/purchaseCashLink.js).
 import { api } from "../../api.js";
 import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
-import { activateDialog, escapeHtml, formatAmd, groupDigits, openInfoPopup } from "../../util.js";
+import { activateDialog, escapeHtml, formatAmd, formatDateDMY, groupDigits, openInfoPopup, yerevanToday } from "../../util.js";
 import { state } from "../../state.js";
-import { canEditPurchaseCosts, seesProductCosts } from "../../shared/roles.js";
+import { canEditPurchaseCosts, canLinkPurchaseCash, canSeeCashflow, seesProductCosts } from "../../shared/roles.js";
+import { askPartner, linkErrorText } from "../../purchaseCashLink.js";
 import { COST_CURRENCIES, DEFAULT_DISTRIBUTION, DISTRIBUTIONS, cleanPurchaseCost, parseCostAmount } from "../../shared/purchaseCostAllocation.js";
 
 // the kinds in three labelled groups (a long chip list is split into parts)
@@ -29,17 +33,27 @@ export const showsExtraCosts = () => seesProductCosts(state.user?.role);
 /** The empty section the invoice sheet places; wireExtraCosts fills it. */
 export const extraCostsHtml = () => `<section class="pcost" id="pu-costs" aria-busy="true"><p class="loading-state" role="status">${t("loading")}</p></section>`;
 
+// "Paid · account · date" (a tap opens the Cashflow row), or "Not paid yet" in muted text (plan step C6). Only for who sees Cashflow: the
+// server leaves the payment out for anyone else (products/routes/purchaseCosts.js), so they see nothing about it.
+const seesPaid = () => canSeeCashflow(state.user?.role);
+const paidText = (c) => t("pcl_paid_chip").replace("{account}", c.paid_account ?? "—").replace("{date}", c.paid_date ? formatDateDMY(c.paid_date) : "—");
+function paidHtml(c) {
+  if (!c.cash_entry_id || !seesPaid()) return "";
+  return `<button type="button" class="pcost-paid" data-paid-entry="${c.cash_entry_id}" aria-label="${escapeHtml(`${t("pcl_open_cash")}: ${paidText(c)}`)}">${icons.checkCircle}<span>${escapeHtml(paidText(c))}</span></button>`;
+}
+
 function costRowHtml(c, canEdit) {
   const amd = c.amount_amd ?? null;
   const tail = c.currency === "AMD" ? "" : ` <span class="muted">× ${escapeHtml(Number(c.rate).toLocaleString("en-US", { maximumFractionDigits: 4 }))}</span>`;
-  const main = `<span class="pcost-row-main"><strong>${escapeHtml(kindLabel(c.kind))}</strong><span class="muted">${escapeHtml(distLabel(c.distribution))}${c.note ? ` · ${escapeHtml(c.note)}` : ""}</span></span>`;
+  const main = `<span class="pcost-row-main"><strong>${escapeHtml(kindLabel(c.kind))}</strong><span class="muted">${escapeHtml(distLabel(c.distribution))}${c.note ? ` · ${escapeHtml(c.note)}` : ""}</span>${c.cash_entry_id || !seesPaid() ? "" : `<span class="pcost-unpaid">${t("pcl_unpaid")}</span>`}</span>`;
   // the amount, and on an editable row the chevron with it (it wraps under the name together at 320 px)
   const sum = (chevron) =>
     `<span class="pcost-row-sum">${escapeHtml(amountText(c))}${tail}${c.currency !== "AMD" && amd !== null ? `<span class="muted">${escapeHtml(formatAmd(amd))}</span>` : ""}${chevron}</span>`;
   const inner = main + sum("");
-  return canEdit
+  const row = canEdit
     ? `<button type="button" class="pcost-row" data-cost="${c.id}" aria-label="${escapeHtml(`${kindLabel(c.kind)}, ${amountText(c)}`)}">${main}${sum(icons.chevronRight)}</button>`
     : `<div class="pcost-row">${inner}</div>`;
+  return `<div class="pcost-item">${row}${paidHtml(c)}</div>`;
 }
 
 function weightText(l) {
@@ -133,6 +147,9 @@ export async function wireExtraCosts(section, app, { onChanged, onTypeWeights } 
       section.querySelector("[data-pcost-weights]")?.addEventListener("click", () => onTypeWeights());
       section.querySelector("[data-pcost-hint]").addEventListener("click", () => openInfoPopup(`<p>${escapeHtml(t("pcost_hint"))}</p>`));
       section.querySelector("[data-pcost-add]")?.addEventListener("click", () => openCostSheet(app, null, { onSaved: changed }));
+      // the Cashflow row that paid a cost (C6): the Cashflow screen opens it
+      // (the router closes the purchase sheet on the way)
+      section.querySelectorAll("[data-paid-entry]").forEach((b) => b.addEventListener("click", () => (location.hash = `#/cashflow?entry=${b.dataset.paidEntry}`)));
       section.querySelectorAll("[data-cost]").forEach((b) =>
         b.addEventListener("click", () => openCostSheet(app, p.costs.find((c) => c.id === Number(b.dataset.cost)), { onSaved: changed }))
       );
@@ -150,18 +167,49 @@ export async function wireExtraCosts(section, app, { onChanged, onTypeWeights } 
 }
 
 // The sheet of one cost: what for (three labelled groups), amount, currency, the rate (USD: the invoice's rate offered), how it is shared
-// (the kind's default until the person picks another), note. Save / Remove (two taps). Checked here by the server's own rule first.
+// (the kind's default until the person picks another), note, and how it was paid (C6). Save / Remove. Checked here by the server's own
+// rule first; a refusal is shown next to the field or the button and everything typed stays.
 function openCostSheet(app, cost, { onSaved }) {
   const editing = Boolean(cost);
-  const ref = newRef(); // one id for this sheet's add: a retry after a lost answer makes no second cost
+  const ref = newRef(); // one id for this sheet's add: a retry after a lost answer makes no second cost (nor a second Cashflow row)
   let kind = cost?.kind ?? null;
   let currency = cost?.currency ?? "AMD";
   let distribution = cost?.distribution ?? null;
   let distTouched = editing;
+  // C6: "keep" (linked, stays), "none" (not paid yet / unlink), "now" (paid now from an account), "link" (an existing Cashflow row)
+  const linked = Boolean(cost?.cash_entry_id);
+  const canPay = canLinkPurchaseCash(state.user?.role);
+  let payMode = linked ? "keep" : "none";
+  let pickedRow = null;
+  let confirmTwin = false;
   const overlay = document.createElement("div");
   overlay.className = "sheet-overlay";
   const chip = (attr, value, label, on) => `<button type="button" class="pu-chip ${on ? "pu-chip-on" : ""}" role="radio" aria-checked="${on}" ${attr}="${value}"><strong>${escapeHtml(label)}</strong></button>`;
   const rateValue = cost?.rate ?? (currency === "USD" ? app.usd_rate ?? "" : "");
+  const payModes = linked ? [["keep", paidText(cost)], ["none", t("pcl_unpaid")]] : [["none", t("pcl_unpaid")], ["now", t("pcl_mode_now")], ["link", t("pcl_mode_link")]];
+  const paidBlock = canPay
+    ? `<fieldset class="pu-block pcl-block">
+        <legend>${t("pcl_paid")}</legend>
+        <div class="pu-supplier-pick pcl-modes" role="radiogroup" aria-label="${escapeHtml(t("pcl_paid"))}">${payModes.map(([m, label]) => chip("data-pay", m, label, m === payMode)).join("")}</div>
+        ${linked ? `<p class="muted pcl-hint">${t("pcl_linked_hint")}</p>` : ""}
+        <div class="pcl-now" id="pcl-now" hidden>
+          <div class="pcl-now-grid">
+            <div class="pu-field"><label for="pcl-account">${t("pcl_account")}</label><select id="pcl-account"><option value="">…</option></select>
+              <p class="pu-field-err" data-err="paid_account" role="alert" hidden></p></div>
+            <div class="pu-field"><label for="pcl-date">${t("pcl_date")}</label><input type="date" id="pcl-date" value="${yerevanToday()}" />
+              <p class="pu-field-err" data-err="paid_date" role="alert" hidden></p></div>
+          </div>
+          <p class="muted pcl-hint">${t("pcl_now_hint")}</p>
+        </div>
+        <div class="pcl-link" id="pcl-link" hidden>
+          <p class="muted pcl-hint">${t("pcl_link_hint")}</p>
+          <div class="pcl-cands" id="pcl-cands" role="radiogroup" aria-label="${escapeHtml(t("pcl_mode_link"))}"></div>
+        </div>
+        <p class="pu-field-err" data-err="paid" role="alert" hidden></p>
+      </fieldset>`
+    : linked
+      ? `<div class="pu-block pcl-block"><p class="pcl-static">${icons.checkCircle}<span>${escapeHtml(paidText(cost))}</span></p><p class="muted pcl-hint">${t("pcl_linked_hint")}</p></div>`
+      : "";
   overlay.innerHTML = `<div class="sheet pcost-sheet" role="dialog" aria-label="${t(editing ? "pcost_edit_title" : "pcost_new_title")}">
       <button type="button" class="icon-btn sheet-close-x" data-close aria-label="${t("close")}">${icons.close}</button>
       <h2>${t(editing ? "pcost_edit_title" : "pcost_new_title")}</h2>
@@ -198,7 +246,9 @@ function openCostSheet(app, cost, { onSaved }) {
           <label for="pcost-note">${t("pcost_note")}</label>
           <input id="pcost-note" name="note" maxlength="500" autocomplete="off" value="${escapeHtml(cost?.note ?? "")}" />
         </div>
+        ${paidBlock}
         <p class="form-error" data-err="form" role="alert" hidden></p>
+        <div class="pcl-ask" data-twin hidden role="alert"><p>${escapeHtml(t("pcl_twin_q"))}</p><button type="button" class="btn" data-twin-yes>${t("pcl_twin_yes")}</button></div>
         <div class="sheet-actions">
           ${editing ? `<button type="button" class="btn btn-danger" data-del>${t("pcost_delete")}</button>` : ""}
           <button type="submit" class="btn btn-primary" data-save>${t("save")}</button>
@@ -237,22 +287,93 @@ function openCostSheet(app, cost, { onSaved }) {
     b.classList.toggle("pu-chip-on", on);
     b.setAttribute("aria-checked", String(on));
   });
+  const setCurrency = (c) => {
+    currency = c;
+    pick("data-cur", currency);
+    form.querySelector("#pcost-rate-wrap").hidden = currency === "AMD";
+    form.querySelector("#pcost-rate-label").textContent = t("pcost_rate").replace("{cur}", currency);
+  };
   paintDist();
   paintAmd();
+
+  // ---- "Paid" (C6) ----
+  let accountsLoaded = false;
+  async function loadAccounts() {
+    if (accountsLoaded) return;
+    accountsLoaded = true;
+    const sel = form.querySelector("#pcl-account");
+    try {
+      const m = await api.getCashMeta();
+      const list = (m.accounts ?? []).filter((a) => a.active !== false);
+      const usual = list.find((a) => a.name.toLowerCase() === "cash") ?? list[0];
+      sel.innerHTML = list.map((a) => `<option value="${a.id}" ${a === usual ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("");
+    } catch (err) {
+      accountsLoaded = false;
+      showErr("paid", navigator.onLine === false ? t("pcost_offline") : err.message);
+    }
+  }
+  const candHtml = (r) => {
+    const amount = r.currency === "USD" ? `${Math.abs(r.amount).toLocaleString("en-US")} USD` : formatAmd(Math.abs(r.amount));
+    const on = pickedRow?.id === r.id;
+    return `<button type="button" class="pcl-cand" role="radio" aria-checked="${on}" data-cand="${r.id}">
+        <span class="pcl-cand-main"><strong>${escapeHtml(formatDateDMY(r.date))} · ${escapeHtml(r.account ?? "—")}</strong><span class="muted">${escapeHtml([r.category, r.info].filter(Boolean).join(" · "))}</span></span>
+        <span class="pcl-cand-amt">−${escapeHtml(amount)}</span></button>`;
+  };
+  let cands = [];
+  async function loadCandidates() {
+    const box = form.querySelector("#pcl-cands");
+    box.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
+    const a = parseCostAmount(amountEl.value);
+    const r = currency === "AMD" ? 1 : parseCostAmount(rateEl.value);
+    try {
+      cands = (await api.getPurchaseCashCandidates(app.id, Number.isFinite(a) && a > 0 && r > 0 ? Math.round(a * r) : null)).entries;
+      box.innerHTML = cands.length ? cands.map(candHtml).join("") : `<p class="muted">${t("pcl_link_none")}</p>`;
+    } catch (err) {
+      box.innerHTML = "";
+      showErr("paid", navigator.onLine === false ? t("pcost_offline") : err.message);
+    }
+  }
+  const paintPay = () => {
+    if (!canPay) return;
+    pick("data-pay", payMode);
+    form.querySelector("#pcl-now").hidden = payMode !== "now";
+    form.querySelector("#pcl-link").hidden = payMode !== "link";
+  };
+  paintPay();
+
   form.addEventListener("click", (e) => {
-    const b = e.target.closest("button[data-kind], button[data-cur], button[data-dist]");
+    const cand = e.target.closest("button[data-cand]");
+    if (cand) {
+      // the row is what was paid: its amount (and currency) fill the cost
+      pickedRow = cands.find((r) => r.id === Number(cand.dataset.cand)) ?? null;
+      form.querySelectorAll("[data-cand]").forEach((b) => b.setAttribute("aria-checked", String(b === cand)));
+      if (pickedRow) {
+        amountEl.value = String(Math.abs(pickedRow.amount));
+        setCurrency(pickedRow.currency === "USD" ? "USD" : "AMD");
+        if (pickedRow.currency === "USD" && pickedRow.amount_amd) rateEl.value = String(Math.round((pickedRow.amount_amd / pickedRow.amount) * 10000) / 10000);
+        paintAmd();
+      }
+      showErr("paid", "");
+      return;
+    }
+    const b = e.target.closest("button[data-kind], button[data-cur], button[data-dist], button[data-pay]");
     if (!b) return;
-    if (b.dataset.kind) {
+    confirmTwin = false;
+    form.querySelector("[data-twin]").hidden = true;
+    if (b.dataset.pay) {
+      payMode = b.dataset.pay;
+      paintPay();
+      showErr("paid", "");
+      if (payMode === "now") loadAccounts();
+      if (payMode === "link") loadCandidates();
+    } else if (b.dataset.kind) {
       kind = b.dataset.kind;
       pick("data-kind", kind);
       if (!distTouched) distribution = DEFAULT_DISTRIBUTION[kind];
       paintDist();
       showErr("kind", "");
     } else if (b.dataset.cur) {
-      currency = b.dataset.cur;
-      pick("data-cur", currency);
-      form.querySelector("#pcost-rate-wrap").hidden = currency === "AMD";
-      form.querySelector("#pcost-rate-label").textContent = t("pcost_rate").replace("{cur}", currency);
+      setCurrency(b.dataset.cur);
       // USD: the invoice's own rate is offered; EUR: the person types it
       if (currency === "USD" && !rateEl.value && app.usd_rate) rateEl.value = String(app.usd_rate);
       if (currency === "EUR" && String(rateEl.value) === String(app.usd_rate ?? "")) rateEl.value = "";
@@ -268,11 +389,27 @@ function openCostSheet(app, cost, { onSaved }) {
   rateEl.addEventListener("input", paintAmd);
   if (!editing) setTimeout(() => form.querySelector("[data-kind]")?.focus(), 50);
 
+  // A refusal next to its field, or above the buttons (C6 codes in the person's language); nothing typed is lost
+  const showFailure = (err) => {
+    const code = err.body?.code;
+    const f = err.body?.field;
+    if (navigator.onLine === false) return showErr("form", t("pcost_offline"));
+    if (code === "excel_twin") {
+      form.querySelector("[data-twin]").hidden = false;
+      return;
+    }
+    if (f === "paid_date" || f === "paid_account") return showErr(f, t(`pcl_err_${f}`));
+    const linkText = linkErrorText(err);
+    if (linkText) return showErr(canPay ? "paid" : "form", linkText);
+    showErr(f ?? "form", f ? t(`pcost_err_${f}`) : err.message);
+  };
+
   let busy = false;
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (busy) return;
     clearErrs();
+    form.querySelector("[data-twin]").hidden = true;
     const amount = parseCostAmount(amountEl.value);
     const rateTyped = currency === "AMD" ? null : parseCostAmount(rateEl.value);
     const typed = { kind, amount: Number.isFinite(amount) ? amount : "x", currency, rate: rateTyped === null || Number.isFinite(rateTyped) ? rateTyped : "x", distribution: distribution ?? (kind ? DEFAULT_DISTRIBUTION[kind] : null), note: form.querySelector("#pcost-note").value };
@@ -281,52 +418,81 @@ function openCostSheet(app, cost, { onSaved }) {
       showErr(field, t(error));
       return;
     }
+    let paid = null;
+    if (payMode === "now") {
+      const accountId = Number(form.querySelector("#pcl-account").value);
+      const date = form.querySelector("#pcl-date").value;
+      if (!accountId) return showErr("paid_account", t("pcl_err_paid_account"));
+      if (!date) return showErr("paid_date", t("pcl_err_paid_date"));
+      paid = { mode: "now", account_id: accountId, date, ...(confirmTwin ? { confirm_twin: true } : {}) };
+    } else if (payMode === "link") {
+      if (!pickedRow) return showErr("paid", t("pcl_err_pick_row"));
+      paid = { mode: "link", cash_entry_id: pickedRow.id };
+    } else if (payMode === "none" && linked) paid = { mode: "none" };
     busy = true;
     const btn = form.querySelector("[data-save]");
     btn.classList.add("is-busy");
     btn.disabled = true;
     try {
-      if (editing) await api.updatePurchaseCost(app.id, cost.id, typed);
-      else await api.addPurchaseCost(app.id, { ...typed, client_ref: ref });
+      const body = paid ? { ...typed, paid } : typed;
+      if (editing) await api.updatePurchaseCost(app.id, cost.id, body);
+      else await api.addPurchaseCost(app.id, { ...body, client_ref: ref });
       close();
       await onSaved?.();
     } catch (err) {
-      const f = err.body?.field;
-      showErr(f ?? "form", navigator.onLine === false ? t("pcost_offline") : f ? t(`pcost_err_${f}`) : err.message);
+      showFailure(err);
     } finally {
       busy = false;
+      confirmTwin = false;
       btn.classList.remove("is-busy");
       btn.disabled = false;
     }
   });
+  // Excel already has the same movement: saved as a second one only when the person says so
+  form.querySelector("[data-twin-yes]").addEventListener("click", () => {
+    confirmTwin = true;
+    form.querySelector("[data-twin]").hidden = true;
+    form.requestSubmit();
+  });
+
   let removing = false;
+  async function remove(btn, partner) {
+    if (removing) return; // a third tap while the first remove is on its way sends nothing more
+    removing = true;
+    btn.classList.add("is-busy");
+    btn.disabled = true;
+    try {
+      await api.deletePurchaseCost(app.id, cost.id, partner);
+      close();
+      await onSaved?.();
+    } catch (err) {
+      showFailure(err);
+    } finally {
+      removing = false;
+      btn.classList.remove("is-busy");
+      btn.disabled = false;
+    }
+  }
   form.querySelector("[data-del]")?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
-    if (removing) return; // a third tap while the first remove is on its way sends nothing more
-    // one tap arms, the second removes (no confirm dialogs in this app)
+    // a paid cost (C6): the sheet asks what happens to its Cashflow row; "Delete both" first
+    if (linked && canPay) {
+      const partner = await askPartner(form.querySelector(".sheet-actions"), "pcl_del_q");
+      if (partner) await remove(btn, partner);
+      return;
+    }
+    // one tap arms, the second removes; a paid cost removed by who may not touch Cashflow leaves the row, unlinked
     if (!btn.dataset.armed) {
       btn.dataset.armed = "1";
       btn.textContent = t("pcost_delete_sure");
+      if (linked) showErr("form", t("pcl_del_stays"));
       setTimeout(() => {
         delete btn.dataset.armed;
         btn.textContent = t("pcost_delete");
       }, 3000);
       return;
     }
-    removing = true;
-    btn.classList.add("is-busy");
-    btn.disabled = true;
-    try {
-      await api.deletePurchaseCost(app.id, cost.id);
-      close();
-      await onSaved?.();
-    } catch (err) {
-      showErr("form", navigator.onLine === false ? t("pcost_offline") : err.message);
-    } finally {
-      removing = false;
-      btn.classList.remove("is-busy");
-      btn.disabled = false;
-    }
+    await remove(btn, linked ? "unlink" : null);
   });
 }
 

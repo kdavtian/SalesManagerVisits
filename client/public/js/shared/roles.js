@@ -704,6 +704,11 @@ export function isCashflowManagement(role) {
 }
 // The accountant edits / deletes a row up to this many days after it was made; an older row needs a request to management.
 export const CASH_EDIT_WINDOW_DAYS = 3;
+// Pay a purchase's extra cost from Cashflow ("Paid now from", "Link a Cashflow row") or type a Cashflow expense "For purchase" (plan step
+// C6, owner 2026-12-21): the money is written on both sides, so both rights are needed, the Cashflow write right AND the purchase-cost right.
+export function canLinkPurchaseCash(role) {
+  return canEditCashflow(role) && canEditPurchaseCosts(role);
+}
 
 // Staff (owner, 2026-10-23): people, hierarchy, payroll. Everything about money is the owner's circle: admin, CEO and the accountant see and edit
 // everyone; the CEO / admin alone set the company rules. Anyone else sees only themselves and the people below them in the tree (the sales

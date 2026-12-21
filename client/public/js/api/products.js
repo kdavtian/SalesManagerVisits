@@ -23,7 +23,9 @@ export const productsApi = {
   getPurchaseLandedPreview: (id) => request(`/purchases/${id}/landed-preview`, { fresh: true }),
   addPurchaseCost: (id, data) => json(`/purchases/${id}/costs`, "POST", data),
   updatePurchaseCost: (id, costId, data) => json(`/purchases/${id}/costs/${costId}`, "PATCH", data),
-  deletePurchaseCost: (id, costId) => request(`/purchases/${id}/costs/${costId}`, { method: "DELETE" }),
+  // partner (plan step C6): "delete" removes the Cashflow row that paid it too, "unlink" keeps it unlinked
+  deletePurchaseCost: (id, costId, partner = null) => request(`/purchases/${id}/costs/${costId}${partner ? `?partner=${encodeURIComponent(partner)}` : ""}`, { method: "DELETE" }),
+  getPurchaseCashCandidates: (id, amountAmd = null) => request(`/purchases/${id}/costs/cash-candidates${amountAmd ? `?amount_amd=${encodeURIComponent(amountAmd)}` : ""}`, { fresh: true }),
   listSuppliers: () => request("/purchases/suppliers", { fresh: true }),
   // adds a supplier, or makes an existing one active again (the same name, any case): the row the product card can choose
   addSupplier: (name) => json("/purchases/suppliers", "POST", { name }),

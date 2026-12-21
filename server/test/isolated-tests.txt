@@ -77,3 +77,5 @@ test/integration/costHistory.test.js
 test/integration/costOpening.test.js
 # the accountant's Cashflow rows in the live debt: moves the payments cutover (app_settings) back and restores it
 test/integration/ledgerDebt.test.js
+# plan step C6: writes an Excel-origin Cashflow row (cashflow.test.js counts every Excel row; any Excel refresh deletes them all) and checks the Excel twin of a cost paid now
+test/integration/purchaseCashLink.test.js

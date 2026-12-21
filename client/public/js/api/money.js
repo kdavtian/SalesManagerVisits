@@ -16,7 +16,9 @@ export const moneyApi = {
   getCashEntries: (params = {}) => request(`/cashflow/entries?${new URLSearchParams(params)}`, { fresh: true }),
   addCashEntry: (data) => json("/cashflow/entries", "POST", data),
   updateCashEntry: (id, data) => json(`/cashflow/entries/${id}`, "PUT", data),
-  deleteCashEntry: (id) => request(`/cashflow/entries/${id}`, { method: "DELETE" }),
+  // partner (plan step C6): a row that paid a purchase cost, "delete" removes the cost too, "unlink" leaves it unpaid
+  deleteCashEntry: (id, partner = null) => request(`/cashflow/entries/${id}${partner ? `?partner=${encodeURIComponent(partner)}` : ""}`, { method: "DELETE" }),
+  getCashPurchasesToLink: (q = "") => request(`/cashflow/purchase-link/purchases?q=${encodeURIComponent(q)}`, { fresh: true }),
   getCashEntry: (id) => request(`/cashflow/entries/${id}`, { fresh: true }),
   markCashTwinOk: (id) => json(`/cashflow/entries/${id}/twin-ok`, "POST", {}),
   requestCashChange: (id, body) => json(`/cashflow/entries/${id}/requests`, "POST", body),

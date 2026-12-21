@@ -12,7 +12,7 @@ export const TEXT_AREAS = ["common", "customers", "orders", "field", "money", "p
 export const ROUTE_TEXT_AREAS = {
   "#/wh-home": ["orders"],
   "#/driver-home": [],
-  "#/cashflow": ["money"],
+  "#/cashflow": ["money", "products"], // products: the purchase cost kinds of "For purchase" (pcost_kind_*, pcl_*; plan step C6)
   "#/purchases": ["products"],
   "#/purchases/suggestions": ["orders", "products"],
   "#/bank-desk": ["money", "settings"],

@@ -681,10 +681,23 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
       if (!btn.dataset.armed) {
         btn.dataset.armed = "1";
         btn.textContent = `${t("pu_delete")}?`;
+        // extra costs paid from Cashflow rows (C6): the rows stay in Cashflow, unlinked -- said before the second tap
+        const paid = await api.getPurchaseLandedPreview(app.id).then((p) => (p.costs ?? []).filter((c) => c.cash_entry_id).length).catch(() => 0);
+        let note = null;
+        if (paid && btn.dataset.armed) {
+          note = document.createElement("p");
+          note.className = "muted pu-del-note";
+          note.setAttribute("role", "status");
+          note.textContent = t("pu_delete_cash_links").replace("{n}", paid);
+          btn.parentElement.classList.add("pu-del-armed");
+          btn.parentElement.prepend(note);
+        }
         setTimeout(() => {
           delete btn.dataset.armed;
           btn.textContent = t("pu_delete");
-        }, 3000);
+          note?.remove();
+          btn.parentElement?.classList.remove("pu-del-armed");
+        }, note ? 6000 : 3000);
         return;
       }
       try {
