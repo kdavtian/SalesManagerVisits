@@ -71,10 +71,13 @@ function redactProduct(row, role, rates) {
   if (!seesProductCosts(role)) {
     return Object.fromEntries(Object.entries(row).filter(([key]) => ALLOWED_FOR_ALL.has(key)));
   }
-  // The workbook's net cost (2.1.0) is wrong for packs over 1 L: show it per pack at the wholesale price instead (discountPolicy.js,
-  // costModel.js) and keep the workbook value next to it. A product with a landing cost but no Excel net cost shows the computed number
-  // too (plan step B2, costBasis); `net_cost_workbook_amd` is then null: it is what the net cost FIELD of a form holds, never the computed one.
-  row.net_cost_workbook_amd = row.net_cost_amd != null ? Number(row.net_cost_amd) : null;
+  return withComputedNetCost(row, rates);
+}
+
+// net_cost_amd in every product answer is the COMPUTED net cost (discountPolicy.js shownNetCost: per pack at the wholesale price, null
+// without a landing cost), never Excel's stored number (plan step C5, owner 2026-12-21: "no need it"). The field keeps its name so a phone
+// still on an older app shows the computed number, not nothing. `rates` = the company cost model.
+export function withComputedNetCost(row, rates) {
   row.net_cost_amd = shownNetCost(row, rates);
   return row;
 }
@@ -283,9 +286,10 @@ productsRouter.post("/card-preview", requireCostAdder, async (req, res) => {
 
 productsRouter.post("/", requireProductAdder, async (req, res) => {
   const costs = seesProductCosts(req.user.role);
-  // a role that does not see costs cannot set them either (net cost, Gold, purchase price, supplier): they are dropped
-  const body = costs ? (req.body ?? {}) : { ...(req.body ?? {}), net_cost_amd: undefined, gold_price_amd: undefined, pack_cost_usd: undefined, supplier_id: undefined };
-  const { name, sku, brand, unit, unit_price_amd, retail_price_amd, net_cost_amd, silver_price_amd, family, hc_code, size_l, allow_duplicate } = body;
+  // a role that does not see costs cannot set them either (Gold, purchase price, supplier): they are dropped. A net cost sent by an
+  // older app is ignored for everyone: it is computed, never stored (plan step C5).
+  const body = costs ? (req.body ?? {}) : { ...(req.body ?? {}), gold_price_amd: undefined, pack_cost_usd: undefined, supplier_id: undefined };
+  const { name, sku, brand, unit, unit_price_amd, retail_price_amd, silver_price_amd, family, hc_code, size_l, allow_duplicate } = body;
   // the product card's purchase side (owner 2026-12-10): all optional; the landing cost is calculated from them below
   const extra = {};
   for (const key of ["gold_price_amd", "pack_cost_usd", "items_per_pack", "pack_netto_kg"]) {
@@ -317,13 +321,6 @@ productsRouter.post("/", requireProductAdder, async (req, res) => {
   if (!Number.isFinite(retail) || retail < 0) {
     return res.status(400).json({ error: "retail_price_amd must be a non-negative number" });
   }
-  let netCost = null;
-  if (net_cost_amd !== undefined && net_cost_amd !== null && net_cost_amd !== "") {
-    netCost = Number(net_cost_amd);
-    if (!Number.isFinite(netCost) || netCost < 0) {
-      return res.status(400).json({ error: "net_cost_amd must be a non-negative number" });
-    }
-  }
   const silver = silver_price_amd !== undefined && silver_price_amd !== null && silver_price_amd !== "" ? Number(silver_price_amd) : null;
   if (silver !== null && (!Number.isFinite(silver) || silver < 0)) return res.status(400).json({ error: "silver_price_amd must be a non-negative number" });
   const sizeL = size_l !== undefined && size_l !== null && size_l !== "" ? strictNumber(size_l) : null;
@@ -348,10 +345,10 @@ productsRouter.post("/", requireProductAdder, async (req, res) => {
   // The product, its landing cost and the start of its cost history are ONE change (plan step B3): all or nothing.
   const saved = await inTransaction(async (client) => {
     const { rows } = await client.query(
-      `INSERT INTO products (name, sku, brand, unit, unit_price_amd, bronze_price_amd, retail_price_amd, net_cost_amd, silver_price_amd, family, hc_code, size_l,
+      `INSERT INTO products (name, sku, brand, unit, unit_price_amd, bronze_price_amd, retail_price_amd, silver_price_amd, family, hc_code, size_l,
                              gold_price_amd, pack_cost_usd, items_per_pack, pack_netto_kg, supplier_id)
-       VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING *`,
-      [String(name).trim(), skuVal, brand ? String(brand).trim() : null, unit || null, price, retail, netCost, silver, family ? String(family).trim() : null, hc_code ? String(hc_code).trim() : null, sizeL,
+       VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
+      [String(name).trim(), skuVal, brand ? String(brand).trim() : null, unit || null, price, retail, silver, family ? String(family).trim() : null, hc_code ? String(hc_code).trim() : null, sizeL,
        extra.gold_price_amd ?? null, extra.pack_cost_usd ?? null, extra.items_per_pack ?? null, extra.pack_netto_kg ?? null, extra.supplier_id ?? null]
     );
     // the landing cost from the purchase price (exact with the pack figures, else an estimate), as the Excel sync does for its products;
@@ -368,9 +365,10 @@ productsRouter.use(requireProductManager);
 // catalog management screen -- the public GET above hides them from order
 // entry.
 productsRouter.get("/all", async (req, res) => {
-  const [{ rows }, switches] = await Promise.all([pool.query("SELECT * FROM products ORDER BY active DESC, brand NULLS LAST, name"), getExcelSwitches()]);
-  // excel_locked: the fields the Excel sync is in charge of (the edit sheet shows them as "from Excel"; erp/excelSwitches.js)
-  res.json(rows.map((p) => ({ ...p, excel_locked: excelLockedFields("product", p, switches) })));
+  const [{ rows }, switches, rates] = await Promise.all([pool.query("SELECT * FROM products ORDER BY active DESC, brand NULLS LAST, name"), getExcelSwitches(), getCostModel()]);
+  // excel_locked: the fields the Excel sync is in charge of (the edit sheet shows them as "from Excel"; erp/excelSwitches.js);
+  // net_cost_amd: the computed one (C5; an older admin form prefills its net cost field with it, the edit ignores it)
+  res.json(rows.map((p) => ({ ...withComputedNetCost({ ...p }, rates), excel_locked: excelLockedFields("product", p, switches) })));
 });
 
 // Landing cost (migration 064) is entirely ERP-sync-fed -- the app itself
@@ -381,35 +379,23 @@ productsRouter.get("/all", async (req, res) => {
 // in-app bug -- this exists to make that visible without needing direct
 // DB access, since support requests for "landing cost isn't showing" have
 // no other way to distinguish "sync never sent it" from "app dropped it".
-// net_cost_amd is synced too (PriceList "Net Cost" / Products "Net Cost AMD", computed in the workbook
-// on the BRONZE price), so net_cost_suspect lists the values that cannot be right: net below landing,
-// net equal to landing (no bronze price, so the 4% + profit-tax add-ons are 0) or a selling price at or
-// under net.
+// Until plan step C5 (1.686.0) this also listed Excel net costs that could not be right (net_cost_suspect). The net cost is computed now
+// (discountPolicy.js), never read from Excel: an older app still reads net_cost_suspect_count, so it is sent as 0 (no banner), and
+// missing_net_cost counts the active products whose net cost is unknown (no landing cost).
 productsRouter.get("/sync-diagnostics", async (req, res) => {
   const { rows } = await pool.query(
     `SELECT
        count(*) FILTER (WHERE erp_product_id IS NOT NULL) AS synced_count,
        count(*) FILTER (WHERE erp_product_id IS NOT NULL AND landing_cost_amd IS NULL) AS missing_landing_cost,
-       count(*) FILTER (WHERE net_cost_amd IS NULL) AS missing_net_cost,
+       count(*) FILTER (WHERE NOT COALESCE(landing_cost_amd > 0, false)) AS missing_net_cost,
        max(synced_at) AS last_synced_at
      FROM products
      WHERE active`
   );
   const r = rows[0];
-  const { rows: suspect } = await pool.query(
-    `SELECT name, unit, landing_cost_amd, net_cost_amd,
-            CASE WHEN net_cost_amd < landing_cost_amd THEN 'below_landing'
-                 WHEN net_cost_amd = landing_cost_amd THEN 'equals_landing'
-                 ELSE 'price_below_net' END AS reason
-     FROM products
-     WHERE active AND net_cost_amd > 0 AND landing_cost_amd > 0
-       AND (net_cost_amd <= landing_cost_amd
-            OR COALESCE(NULLIF(silver_price_amd, 0), NULLIF(bronze_price_amd, 0)) <= net_cost_amd)
-     ORDER BY name`
-  );
   res.json({
-    net_cost_suspect_count: suspect.length,
-    net_cost_suspect: suspect.slice(0, 8),
+    net_cost_suspect_count: 0,
+    net_cost_suspect: [],
     synced_count: Number(r.synced_count),
     missing_landing_cost: Number(r.missing_landing_cost),
     missing_net_cost: Number(r.missing_net_cost),
@@ -457,6 +443,9 @@ productsRouter.get("/duplicates", async (req, res) => {
      WHERE p.active
      ORDER BY dup.ident_brand, dup.ident_name, dup.ident_unit, p.id`
   );
+  // net_cost_amd carries the computed net cost here too (C5: Excel's stored number never reaches a client)
+  const rates = await getCostModel();
+  for (const p of rows) withComputedNetCost(p, rates);
   const groups = new Map();
   for (const p of rows) {
     const key = `${(normalizeErpText(p.brand) || "").toLowerCase()}|${(normalizeErpText(p.name) || "").toLowerCase()}|${normalizeErpUnitKey(p.unit)}`;
@@ -478,7 +467,7 @@ const EDITABLE_FIELDS = [
   "silver_price_amd",
   "gold_price_amd",
   "retail_price_amd",
-  "net_cost_amd",
+  // net_cost_amd: no longer editable (plan step C5: computed, never stored); an older app still sends it with the whole form: ignored
   "stock_qty",
   // ՀԾ-Հաշվապահ product code (Lily integration); editing it alone must not
   // lock the product against catalog price sync -- see the PATCH below.
@@ -506,7 +495,6 @@ const NUMERIC_FIELDS = new Set([
   "silver_price_amd",
   "gold_price_amd",
   "retail_price_amd",
-  "net_cost_amd",
   "stock_qty",
   "size_l",
   "pack_cost_usd",
@@ -535,7 +523,9 @@ const LANDING_INPUTS = new Set(["brand", "size_l", "pack_cost_usd", "items_per_p
 
 productsRouter.patch("/:id", async (req, res) => {
   let updates = Object.entries(req.body ?? {}).filter(([key]) => EDITABLE_FIELDS.includes(key));
-  if (!updates.length) return res.status(400).json({ error: "No editable fields provided" });
+  // an older app may send only the net cost it showed or someone typed: no longer editable (C5), answered as "nothing to change"
+  const legacyNetOnly = Object.hasOwn(req.body ?? {}, "net_cost_amd");
+  if (!updates.length && !legacyNetOnly) return res.status(400).json({ error: "No editable fields provided" });
 
   const { rows: beforeRows } = await pool.query("SELECT * FROM products WHERE id = $1", [req.params.id]);
   const before = beforeRows[0];
@@ -554,16 +544,7 @@ productsRouter.patch("/:id", async (req, res) => {
   if (lockedChanges.length) return res.status(409).json(excelLockedBody(lockedChanges));
   const locked = excelLockedFields("product", before, switches);
   updates = updates.filter(([key]) => !locked.includes(key));
-  // The net cost the lists SHOW is computed (redactProduct: net_cost_amd), and the older admin form prefills its net cost field with it
-  // and sends it back with every save. The number the server itself showed, sent back, is no change: it is not stored as if it were
-  // Excel's or typed by hand (plan step B2; since then a product with nothing stored shows a computed number too).
-  const sentNet = updates.find(([key]) => key === "net_cost_amd")?.[1];
-  if (sentNet !== undefined && sentNet !== null && sentNet !== "" && Number.isFinite(Number(sentNet))) {
-    const shown = shownNetCost(before, await getCostModel());
-    const stored = before.net_cost_amd === null ? null : Number(before.net_cost_amd);
-    if (shown !== null && Math.abs(Number(sentNet) - shown) <= 1 && Number(sentNet) !== stored) updates = updates.filter(([key]) => key !== "net_cost_amd");
-  }
-  if (!updates.length) return res.json({ ...before, excel_locked: locked });
+  if (!updates.length) return res.json({ ...withComputedNetCost({ ...before }, await getCostModel()), excel_locked: locked });
 
   const setClauses = updates.map(([key], i) => `${key} = $${i + 1}`);
   const visc = updates.find(([key]) => key === "viscosity");
@@ -646,7 +627,7 @@ productsRouter.patch("/:id", async (req, res) => {
     throw err;
   }
 
-  res.json({ ...after, excel_locked: excelLockedFields("product", after, switches) });
+  res.json({ ...withComputedNetCost({ ...after }, await getCostModel()), excel_locked: excelLockedFields("product", after, switches) });
 });
 
 // Bulk KAD sku -> HC code mapping: [{ sku, hc_code }]. Unknown skus are
@@ -704,7 +685,7 @@ productsRouter.post("/:id/resync", async (req, res) => {
     [req.params.id]
   );
   if (!rows[0]) return res.status(404).json({ error: "Product not found" });
-  res.json(rows[0]);
+  res.json(withComputedNetCost(rows[0], await getCostModel()));
 });
 
 // Deactivates rather than deletes (item 41: no silent deletion). A hard

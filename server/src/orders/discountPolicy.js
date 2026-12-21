@@ -7,20 +7,22 @@
 //    LANDING cost (owner, 2026-11-05; before that landing needed the CEO or an admin). The operations director approves only while every
 //    line stays at or above net cost;
 //  - a line below LANDING cost always needs a person's approval, with or without a discount (price floor, 2026-10-15).
-// NET COST BASIS of a product (plan step B2, 2026-12-18; costBasis below is the ONE rule, every check and screen asks it):
+// NET COST BASIS of a product (plan step B2, 2026-12-18; C5, 2026-12-21; costBasis below is the ONE rule, every check and screen asks it):
 //  - "model": the product has a landing cost -> the net cost is COMPUTED at the line's real selling price, per pack, by costModel.js:
 //    landing + commissions (by the customer's sales channel: SM 4 %, CVO/PCO/OEM 2 %, KF/CAS 0 %) + overhead (17.5 % of the price +
-//    vehicle running costs per litre, measured from the cash ledger) + VAT + profit tax. Excel's own Net Cost (products.net_cost_amd)
-//    plays NO part in the number: the workbook computes it at the Silver price and mixes a per-LITER landing cost into a per-PACK price
-//    (Products!AA/AB, workbook 2.1.0), which overstates it by ~18 % for packs over 1 L. Litres are NOT needed (owner, 2026-12-18: a
+//    vehicle running costs per litre, measured from the cash ledger) + VAT + profit tax. Litres are NOT needed (owner, 2026-12-18: a
 //    filter, merch and other items without litres need no litres field): with 0 litres the per-litre overhead items add nothing, and
 //    commissions, the %-of-price overhead and the taxes all count. Litres = products.size_l, else the unit text (costModel.js productLiters).
-//  - "excel": no landing cost, but Excel gave a net cost -> that flat number is used.
-//  - "none": no landing cost and no Excel net cost (a stored 0 is "none" too). The cost is truly unknown: the line cannot be checked and
-//    is left out of the margin, and the checks SAY so (unknownCostProductIds) instead of treating it as fine.
+//  - "none": no landing cost. The cost is truly unknown: the line cannot be checked and is left out of the margin, and the checks SAY
+//    so (unknownCostProductIds) instead of treating it as fine.
 // Before B2 a product was checked only when Excel's net cost was filled in, although the number itself came from the landing cost: a
-// new product, one missing from the workbook's cost sheet or one whose Excel switch is off was silently never "below net cost". And a
-// product with a landing cost but no litres in its unit used Excel's flat number: it now uses the computed one like every other product.
+// new product, one missing from the workbook's cost sheet or one whose Excel switch is off was silently never "below net cost".
+// The "excel" basis was REMOVED by plan step C5 (owner, 2026-12-21: "no need it"; 1.686.0). Until then a product with no landing cost
+// but an Excel Net Cost (products.net_cost_amd) used that flat number. The workbook computes it at the Silver price and mixes a per-LITER
+// landing cost into a per-PACK price (Products!AA/AB, workbook 2.1.0), which overstates it by ~18 % for packs over 1 L, and a flat
+// number cannot follow the price sold, the channel or the company cost model. Net cost is now never stored, always computed: nothing in
+// the app reads products.net_cost_amd any more (the Excel sync still writes it until Phase E2 drops the column). An API field named
+// net_cost_amd (product lists, warehouse, website sync, pivot) carries the COMPUTED number (shownNetCost), null when unknown.
 // The rates (commissions, overhead items, taxes, VAT method) are the COMPANY cost model (products/costModelStore.js getCostModel, plan
 // step B1): every caller reads it once and passes it in. The functions refuse to run without it, so no check can fall back to the code's
 // built-in values by accident.
@@ -37,11 +39,10 @@ export function effectiveDiscountPct(subtotal, discountPct, discountAmd) {
   return Number(discountPct) || 0;
 }
 
-// Where a product's net cost comes from: "model" | "excel" | "none" (the rule is written out at the top of this file).
-// product: { net_cost_amd, landing_cost_amd } (+ size_l / unit for the litres of the computed number).
-export function costBasis({ net_cost_amd, landing_cost_amd } = {}) {
-  if (Number(landing_cost_amd) > 0) return "model";
-  return Number(net_cost_amd) > 0 ? "excel" : "none";
+// Where a product's net cost comes from: "model" | "none" (the rule is written out at the top of this file).
+// product: { landing_cost_amd } (+ size_l / unit for the litres of the computed number). A stored Excel net cost plays no part (C5).
+export function costBasis({ landing_cost_amd } = {}) {
+  return Number(landing_cost_amd) > 0 ? "model" : "none";
 }
 /** true when the product's net cost can be worked out at all (costBasis is not "none"). */
 export const hasNetCost = (product) => costBasis(product) !== "none";
@@ -50,17 +51,17 @@ export const hasNetCost = (product) => costBasis(product) !== "none";
 // lives in client/public/js/costModel.js, shared with the Products-page calculator. `rates` = the company cost model (await getCostModel()).
 export function netCostAtPrice(product, price, channel, rates) {
   if (!rates || typeof rates !== "object") throw new Error("netCostAtPrice needs the company cost model (getCostModel)");
-  const flat = Number(product.net_cost_amd) || 0;
   const landing = Number(product.landing_cost_amd) || 0;
   const p = Number(price) || 0;
-  if (costBasis(product) !== "model") return flat; // "excel": the flat workbook number; "none": 0
-  // given away (price 0): no price to take commissions or taxes from. Excel's number when there is one (as before B2), else what the pack cost us.
-  if (!(p > 0)) return flat > 0 ? flat : landing;
+  if (costBasis(product) !== "model") return 0; // "none": unknown
+  // given away (price 0): no price to take commissions or taxes from: what the pack cost us
+  if (!(p > 0)) return landing;
   return netCost({ landing, price: p, liters: productLiters(product) }, rates, { channel: channel ?? null }).net;
 }
 
 // The net cost SHOWN on the Products page, warehouse and price-list PDF: per pack at the product's default wholesale
-// price (silver, else bronze, else the unit price). The workbook's own number is kept as `net_cost_workbook_amd`.
+// price (silver, else bronze, else the unit price). Also the number the public website gets (erp/platformSync.js) and the pivot report's
+// "Net cost" (reports/pivot/sources.js).
 export function displayNetCost(row, rates) {
   const basis = Number(row.silver_price_amd) || Number(row.bronze_price_amd) || Number(row.unit_price_amd) || 0;
   return netCostAtPrice(row, basis, null, rates);
@@ -87,7 +88,7 @@ export async function orderCostCheck(db, lines, subtotal, total, { customerId = 
     channel = c[0]?.sales_channel || null;
   }
   const ids = [...new Set(lines.map((l) => Number(l.product_id)).filter(Number.isInteger))];
-  const { rows } = ids.length ? await db.query("SELECT id, net_cost_amd, landing_cost_amd, unit, size_l FROM products WHERE id = ANY($1)", [ids]) : { rows: [] };
+  const { rows } = ids.length ? await db.query("SELECT id, landing_cost_amd, unit, size_l FROM products WHERE id = ANY($1)", [ids]) : { rows: [] };
   const products = new Map(rows.map((r) => [r.id, r]));
   const factor = subtotal > 0 ? Number(total) / subtotal : 1;
   let netCostTotal = 0;

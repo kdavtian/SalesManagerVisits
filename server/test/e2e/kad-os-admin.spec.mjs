@@ -47,7 +47,7 @@ test.describe("KAD OS orders (supplier admin)", () => {
     const admin = await fixtures.createUser("admin");
     const customer = await fixtures.createCustomer({ created_by: admin.id, name: `E2E KOS Shop ${Date.now()}`, erp_customer_id: `E2E-KOS-${Date.now()}` });
     const product = await fixtures.createProduct({ unit_price_amd: 10000, name: `E2E KOS Oil ${Date.now()}` });
-    await pool.query("UPDATE products SET bronze_price_amd = 10000, silver_price_amd = 10000, net_cost_amd = 6000 WHERE id = $1", [product.id]);
+    await pool.query("UPDATE products SET bronze_price_amd = 10000, silver_price_amd = 10000, landing_cost_amd = 4500, net_cost_amd = NULL WHERE id = $1", [product.id]);
     let acctId = null;
     await loginViaUi(page, admin.email);
     try {
@@ -81,7 +81,7 @@ test.describe("KAD OS orders (supplier admin)", () => {
       await page.locator("#kc-create").click();
       await expect(page.locator("#kc-error")).toBeVisible();
       await page.locator("#kc-title").fill("E2E autumn offer");
-      await page.locator("#kc-percent").fill("45"); // would sell under cost (6000 net, 10000 list)
+      await page.locator("#kc-percent").fill("45"); // would sell under cost (landing 4,500: the net cost at 5,500 is above 5,500; 10000 list)
       await page.locator("#kc-prod-q").fill(product.name);
       await page.locator("[data-add-prod]").first().click();
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/campaign-440.png` });

@@ -50,22 +50,19 @@ test("POST /api/products: a product manager (admin) can create a product; a sale
   assert.equal(created.data.net_cost_amd, null, "net_cost_amd has no default -- unlike retail, there's no sane value to assume");
 });
 
-test("POST /api/products: net_cost_amd is optional (admin-entered, no ERP source), and rejects a negative value", async () => {
-  const withCost = await apiRequest("/api/products", {
-    method: "POST",
-    cookie: cookies.admin,
-    body: { name: `Itest NetCost ${Date.now()}`, unit_price_amd: 500, net_cost_amd: 300 },
-  });
-  assert.equal(withCost.status, 201);
-  trackProduct(withCost.data.id);
-  assert.equal(Number(withCost.data.net_cost_amd), 300);
-
-  const negative = await apiRequest("/api/products", {
-    method: "POST",
-    cookie: cookies.admin,
-    body: { name: "Itest NetCost Negative", unit_price_amd: 500, net_cost_amd: -1 },
-  });
-  assert.equal(negative.status, 400);
+test("POST /api/products: a net cost sent is ignored, whatever its value (plan step C5: computed from the landing cost, never stored)", async () => {
+  for (const net of [300, -1, "x"]) {
+    const res = await apiRequest("/api/products", {
+      method: "POST",
+      cookie: cookies.admin,
+      body: { name: `Itest NetCost ${net} ${Date.now()}`, unit_price_amd: 500, net_cost_amd: net },
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.data));
+    trackProduct(res.data.id);
+    assert.equal(res.data.net_cost_amd, null, "no landing cost: unknown");
+    const { rows } = await pool.query("SELECT net_cost_amd FROM products WHERE id = $1", [res.data.id]);
+    assert.equal(rows[0].net_cost_amd, null);
+  }
 });
 
 // --- Invalid / boundary input -----------------------------------------------------
@@ -94,15 +91,17 @@ test("PATCH /api/products/:id: a sales_manager gets 403; accountant (a product m
   assert.equal(rows.length, 1, "a bronze_price_amd change must be logged as a 'standard' price-history entry");
 });
 
-test("PATCH /api/products/:id: net_cost_amd round-trips and is not logged to product_price_history (it's a cost basis, not a price)", async () => {
+test("PATCH /api/products/:id: net_cost_amd is no longer editable (C5): not stored, not logged, the answer carries the computed one", async () => {
   const product = await createProduct({ unit_price_amd: 1000 });
 
   const res = await apiRequest(`/api/products/${product.id}`, { method: "PATCH", cookie: cookies.admin, body: { net_cost_amd: 650 } });
   assert.equal(res.status, 200);
-  assert.equal(Number(res.data.net_cost_amd), 650);
+  assert.equal(res.data.net_cost_amd, null, "no landing cost: unknown, never the 650 sent");
+  const { rows: [stored] } = await pool.query("SELECT net_cost_amd FROM products WHERE id = $1", [product.id]);
+  assert.equal(stored.net_cost_amd, null);
 
   const { rows } = await pool.query("SELECT * FROM product_price_history WHERE product_id = $1", [product.id]);
-  assert.equal(rows.length, 0, "net_cost_amd is not one of the tracked price-history fields");
+  assert.equal(rows.length, 0, "nothing changed, nothing logged");
 });
 
 test("PATCH /api/products/:id: a hand edit of Silver and of Gold writes one 'silver' / 'gold' history row each, with old, new and the user; an unchanged value writes none", async () => {

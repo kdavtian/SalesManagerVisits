@@ -8,6 +8,8 @@
 import { liveDebtors } from "../../money/liveDebt.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { NAME_SHOWN_JOIN } from "../../products/nameKeySql.js";
+import { shownNetCost } from "../../orders/discountPolicy.js";
+import { getCostModel } from "../../products/costModelStore.js";
 
 const L = (en, hy) => ({ en, hy });
 const day = (col) => `((${col} AT TIME ZONE 'Asia/Yerevan')::date)`;
@@ -44,6 +46,24 @@ const SHELF_ROWS = `(SELECT o.customer_id, o.user_id, o.timestamp, o.grp, v.val,
            CROSS JOIN LATERAL jsonb_each(ch.brand_status) g
           WHERE ch.brand_status IS NOT NULL AND jsonb_typeof(g.value) = 'array') o
    CROSS JOIN LATERAL jsonb_array_elements_text(o.value) v(val))`;
+
+// [ids, net costs] of every product whose net cost is known: discountPolicy.js shownNetCost (per pack at the default wholesale price,
+// whole AMD), the same number as the Products page, the warehouse and the website sync.
+export async function productNetCostParams(db) {
+  const [{ rows }, rates] = await Promise.all([
+    db.query("SELECT id, landing_cost_amd, unit, size_l, silver_price_amd, bronze_price_amd, unit_price_amd FROM products"),
+    getCostModel(db),
+  ]);
+  const ids = [];
+  const nets = [];
+  for (const r of rows) {
+    const net = shownNetCost(r, rates);
+    if (net === null) continue;
+    ids.push(r.id);
+    nets.push(net);
+  }
+  return [ids, nets];
+}
 
 export const SOURCES = [
   {
@@ -249,7 +269,18 @@ export const SOURCES = [
     label: L("Products and stock", "Ապրանքներ և պաշար"),
     from: "FROM products p",
     // one spelling per brand and line (owner, 2026-12-11)
-    joins: { brandName: NAME_SHOWN_JOIN("pbn", "brand", "p.brand"), familyName: NAME_SHOWN_JOIN("pfn", "family", "p.family") },
+    joins: {
+      brandName: NAME_SHOWN_JOIN("pbn", "brand", "p.brand"),
+      familyName: NAME_SHOWN_JOIN("pfn", "family", "p.family"),
+      // The net cost is COMPUTED, never stored (plan step C5, owner 2026-12-21): worked out per product in JS by the one rule
+      // (orders/discountPolicy.js shownNetCost, the number the Products page shows) and handed to the query as a list, like the live debt.
+      // No SQL copy of the formula. A product without a landing cost is not in the list: its net cost is unknown (empty, not 0).
+      net: "LEFT JOIN (SELECT unnest(:p0::int[]) AS id, unnest(:p1::float8[]) AS net) pnc ON pnc.id = p.id",
+    },
+    prepare: async (db, joins) => {
+      if (!joins.has("net")) return [];
+      return productNetCostParams(db);
+    },
     fields: [
       { key: "name", type: "text", expr: "p.name", label: L("Product", "Ապրանք") },
       { key: "sku", type: "text", expr: "p.sku", label: L("SKU", "Կոդ") },
@@ -265,9 +296,9 @@ export const SOURCES = [
       { key: "silver", type: "number", expr: "p.silver_price_amd", label: L("Silver price", "Արծաթե գին"), agg: "avg" },
       { key: "gold", type: "number", expr: "p.gold_price_amd", label: L("Gold price", "Ոսկե գին"), agg: "avg" },
       { key: "retail", type: "number", expr: "p.retail_price_amd", label: L("Retail price", "Մանրածախ գին"), agg: "avg" },
-      { key: "net_cost", type: "number", expr: "p.net_cost_amd", label: L("Net cost", "Զուտ ինքնարժեք"), agg: "avg" },
+      { key: "net_cost", type: "number", expr: "pnc.net", join: "net", label: L("Net cost", "Զուտ ինքնարժեք"), agg: "avg" },
       { key: "landing_cost", type: "number", expr: "p.landing_cost_amd", label: L("Landing cost", "Ներմուծման ինքնարժեք"), agg: "avg" },
-      { key: "stock_value", type: "number", expr: "COALESCE(p.stock_qty, 0) * COALESCE(p.net_cost_amd, 0)", label: L("Stock value at net cost", "Պաշարի արժեք (զուտ ինքնարժեքով)") },
+      { key: "stock_value", type: "number", expr: "COALESCE(p.stock_qty, 0) * pnc.net", join: "net", label: L("Stock value at net cost", "Պաշարի արժեք (զուտ ինքնարժեքով)") },
     ],
   },
   {

@@ -76,7 +76,8 @@ function inputsHtml(d) {
 function netHtml(net) {
   if (!net || net.basis === "none") return `<p class="muted pcost-small">${escapeHtml(t("pc_net_none"))}</p>`;
   if (net.commission == null) {
-    return `${row(escapeHtml(t("pc_net_excel")), whole(net.net))}${net.net_margin_pct != null ? row(escapeHtml(t("pc_net_margin")), `${net.net_margin_pct}%`) : ""}`;
+    // no selling price to take commissions or taxes from: the net cost is the landing cost (discountPolicy.js netCostAtPrice)
+    return `${row(escapeHtml(t("pc_net_no_price")), whole(net.net))}${net.net_margin_pct != null ? row(escapeHtml(t("pc_net_margin")), `${net.net_margin_pct}%`) : ""}`;
   }
   const tier = t(net.price_kind === "silver" ? "col_silver" : net.price_kind === "bronze" ? "col_bronze" : "pc_tier_unit");
   const itemLabel = (i) => escapeHtml(i.labelKey ? t(i.labelKey) : (i.label ?? ""));

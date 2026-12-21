@@ -84,8 +84,8 @@ function costReasons(row, source) {
 
 // The net cost the lists show: `net` IS discountPolicy.js shownNetCost of the same row (at the default wholesale price, no channel = the
 // dearest commission, the raw stored landing cost, one rounding), so the card and the lists never differ by a dram. With the model, its
-// parts in whole AMD that add up to `net` exactly (landing, commission, each overhead item, VAT, profit tax); Excel's flat number has no
-// parts. The net margin is said for every product that has a net cost (owner's old card did), Excel's flat number too.
+// parts in whole AMD that add up to `net` exactly (landing, commission, each overhead item, VAT, profit tax). With no selling price the net
+// cost is the landing cost and has no parts. Excel's own net cost plays no part (plan step C5: basis "model" or "none" only).
 function netCostPart(priced, model) {
   const basis = costBasis(priced);
   const priceKind = Number(priced.silver_price_amd) > 0 ? "silver" : Number(priced.bronze_price_amd) > 0 ? "bronze" : Number(priced.unit_price_amd) > 0 ? "unit" : null;

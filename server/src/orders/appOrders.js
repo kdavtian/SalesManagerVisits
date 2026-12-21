@@ -256,7 +256,7 @@ export async function campaignBelowCost({ percent, productIds, customerIds = nul
       const list = tierListPrice(p, tier);
       if (!(list > 0)) continue;
       const price = Math.round(list * (1 - percent / 100));
-      const net = hasNetCost(p) ? netCostAtPrice(p, price, null, rates) : 0; // also a product without an Excel net cost (discountPolicy.js costBasis)
+      const net = hasNetCost(p) ? netCostAtPrice(p, price, null, rates) : 0; // computed from the landing cost; unknown without one (discountPolicy.js costBasis)
       if ((net > 0 && price < net - 0.5) || (landing > 0 && price < landing - 0.5)) {
         bad.push(p.name);
         break;

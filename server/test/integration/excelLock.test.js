@@ -303,7 +303,7 @@ test("price-list import: a row that changes a price Excel is in charge of is sho
     const ws = wb.addWorksheet("Prices");
     ws.addRow(["Brand", "Product Code", "Product Name", "Package", "Standard Price", "Retail Price", "Net Cost"]);
     ws.addRow([locked.brand, locked.sku, locked.name, locked.unit, 9900, 12000, 7000]); // the Standard (= base and Bronze) price changes: locked
-    ws.addRow([costOnly.brand, costOnly.sku, costOnly.name, costOnly.unit, 9800, 12000, 7100]); // only the net cost: nothing locked changes
+    ws.addRow([costOnly.brand, costOnly.sku, costOnly.name, costOnly.unit, 9800, 12000, 7100]); // only the net cost: no change at all since C5 (the column is ignored)
     ws.addRow([own.brand, own.sku, own.name, own.unit, 5200, 6300, null]);
     const f = new FormData();
     f.set("file", new Blob([Buffer.from(await wb.xlsx.writeBuffer())], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "prices.xlsx");
@@ -312,18 +312,19 @@ test("price-list import: a row that changes a price Excel is in charge of is sho
   const preview = await apiFormRequest("/api/products/import/preview", { cookie: adminCookie, form: await form() });
   assert.equal(preview.status, 200, JSON.stringify(preview.data));
   assert.deepEqual(preview.data.excelLocked.map((r) => [r.productId, r.fields.sort()]), [[locked.id, ["bronze_price_amd", "unit_price_amd"]]]);
-  assert.deepEqual(preview.data.changedPrices.map((c) => c.productId).sort(), [costOnly.id, own.id].sort());
+  assert.deepEqual(preview.data.changedPrices.map((c) => c.productId).sort(), [own.id]);
+  assert.ok(preview.data.unchanged.some((u) => u.productId === costOnly.id), "a net cost alone is no change (plan step C5)");
   assert.ok(preview.data.missingProducts.every((m) => !("erp_family" in m)), "the list of missing products keeps its short shape");
   const applied = await apiFormRequest("/api/products/import/apply", { cookie: adminCookie, form: await form() });
   assert.equal(applied.status, 200, JSON.stringify(applied.data));
-  assert.equal(applied.data.updated, 2);
+  assert.equal(applied.data.updated, 1);
   // the result itself says what was left out (count and names), not only the preview
   assert.equal(applied.data.excelLockedCount, 1);
   assert.deepEqual(applied.data.excelLocked.map((r) => [r.productId, r.name]), [[locked.id, locked.name]]);
   const l = await prow(locked.id);
   assert.deepEqual([Number(l.unit_price_amd), Number(l.bronze_price_amd), l.net_cost_amd, l.manually_edited_at], [10000, 9800, null, null], "the locked row was not applied at all");
   const c = await prow(costOnly.id);
-  assert.deepEqual([Number(c.unit_price_amd), Number(c.bronze_price_amd), Number(c.retail_price_amd), Number(c.net_cost_amd)], [10000, 9800, 12000, 7100], "an untouched Standard price does not rewrite the base price");
+  assert.deepEqual([Number(c.unit_price_amd), Number(c.bronze_price_amd), Number(c.retail_price_amd), c.net_cost_amd], [10000, 9800, 12000, null], "untouched; the sheet's net cost is never stored (C5)");
   const o = await prow(own.id);
   assert.deepEqual([Number(o.unit_price_amd), Number(o.bronze_price_amd), Number(o.retail_price_amd)], [5200, 5200, 6300]);
   // switch off: the same file changes the product
@@ -479,12 +480,12 @@ test("a locked price that differs only by rounding is never written: price-list 
   assert.equal(preview.status, 200, JSON.stringify(preview.data));
   assert.deepEqual(preview.data.excelLocked, []);
   assert.ok(preview.data.unchanged.some((u) => u.productId === sameOnly.id), "a rounded copy of Excel's prices is no change");
-  const shown = preview.data.changedPrices.find((c) => c.productId === withCost.id);
-  assert.deepEqual([shown.newStandard, shown.oldStandard, shown.newRetail, shown.oldRetail, shown.newNetCost], [6363.6364, 6363.6364, 7777.7, 7777.7, 5000]);
+  // the sheet's net cost is ignored (plan step C5): with rounded prices only, the row is no change either
+  assert.ok(preview.data.unchanged.some((u) => u.productId === withCost.id), "a net cost and rounded prices: no change");
   const applied = await apiFormRequest("/api/products/import/apply", { cookie: adminCookie, form: form() });
   assert.equal(applied.status, 200, JSON.stringify(applied.data));
   const a = await prow(withCost.id);
-  assert.deepEqual([Number(a.unit_price_amd), Number(a.bronze_price_amd), Number(a.retail_price_amd), Number(a.net_cost_amd)], [6363.6364, 6363.6364, 7777.7, 5000], "only the net cost was written");
+  assert.deepEqual([Number(a.unit_price_amd), Number(a.bronze_price_amd), Number(a.retail_price_amd), a.net_cost_amd, a.manually_edited_at], [6363.6364, 6363.6364, 7777.7, null, null], "nothing was written");
   const b = await prow(sameOnly.id);
   assert.deepEqual([Number(b.unit_price_amd), Number(b.bronze_price_amd), Number(b.retail_price_amd), b.manually_edited_at], [6363.6364, 6363.6364, 7777.7, null]);
   // each column on its own: the free Bronze takes the file's price, the locked base price keeps Excel's

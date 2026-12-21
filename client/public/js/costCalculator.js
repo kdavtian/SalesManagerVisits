@@ -445,13 +445,12 @@ export function openCostCalculator({ products: given = [], product = null } = {}
     const ok = hasLanding && hasPrice;
     const n = netCost({ landing: c.landingAmd, price: c.price, liters: c.liters }, rates, opts);
     const perL = (v) => (c.liters > 0 ? `${amd(v / c.liters)} ${t("cc_per_l")}` : "");
-    const excelNet = mode === "catalog" && picked && Number(picked.net_cost_workbook_amd) > 0 ? Number(picked.net_cost_workbook_amd) : null;
     // what is missing, in this mode's words: a catalog product needs its landing cost, a new product its box figures
     const enterLanding = mode === "catalog" ? t("cc_enter_landing") : t("cc_enter_pack");
 
     let html = `${caption}<div class="cc-figs">
       ${fig(t("landing_cost"), hasLanding ? amd(c.landingAmd) : "—", hasLanding ? [c.landing ? `$${usd(c.landing.usd)}` : "", perL(c.landingAmd)].filter(Boolean).join(" · ") : enterLanding)}
-      ${fig(t("net_cost"), ok ? amd(n.net) : "—", ok ? [perL(n.net), excelNet ? t("cc_excel_shows").replace("{amount}", amd(excelNet)) : ""].filter(Boolean).join(" · ") : hasPrice ? enterLanding : t("cc_enter_price"))}
+      ${fig(t("net_cost"), ok ? amd(n.net) : "—", ok ? perL(n.net) : hasPrice ? enterLanding : t("cc_enter_price"))}
       ${fig(t("cc_profit"), ok ? amd(n.profit) : "—", ok ? perL(n.profit) : "", ok && n.profit < 0 ? "cc-neg" : "")}
       ${fig(t("cc_net_margin"), ok ? pct(n.netMargin) : "—", ok ? t("cc_net_margin_sub") : "", `cc-hero ${ok && n.netMargin < 0 ? "cc-neg" : ""}`)}
     </div>`;

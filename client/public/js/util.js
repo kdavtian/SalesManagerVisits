@@ -689,20 +689,12 @@ export function tierSelectorHtml(selected = "potential", inputName = "customer_t
 }
 
 // "No cost data for: <products>" (plan step B2): a small neutral note for the person deciding a discount or reviewing special prices.
-// These products have no landing cost and no Excel net cost, so the server could not check them against cost; `withMargin` adds that
+// These products have no landing cost (so no net cost: plan steps B2, C5), so the server could not check them against cost; `withMargin` adds that
 // the margin shown leaves them out. Empty when there is nothing to say.
 export function noCostNoteHtml(names, { withMargin = false } = {}) {
   const list = [...new Set((names ?? []).filter(Boolean))];
   if (!list.length) return "";
   return `<p class="no-cost-note" role="note">${escapeHtml(t("no_cost_data_for").replace("{names}", list.join(", ")))}${withMargin ? ` ${escapeHtml(t("no_cost_margin_hint"))}` : ""}</p>`;
-}
-
-// The net cost a product FORM holds: the stored number (Excel's, or one typed by hand), never the computed one the lists show.
-// Since plan step B2 `net_cost_amd` is the computed net cost also for a product with no stored one, and `net_cost_workbook_amd`
-// (null = none stored) is the stored number; an answer cached from before that has no such key when nothing is stored.
-export function storedNetCost(product) {
-  if (!product) return null;
-  return ("net_cost_workbook_amd" in product ? product.net_cost_workbook_amd : product.net_cost_amd) ?? null;
 }
 
 export function tierBadgeHtml(tier) {

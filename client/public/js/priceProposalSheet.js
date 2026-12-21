@@ -16,13 +16,9 @@ import { state } from "./state.js";
 import { canApprovePriceProposals } from "./shared/roles.js";
 import { PROPOSAL_NOTE_MAX, PROPOSAL_PRICE_FIELDS, PROPOSAL_TIER_FIELDS, analyseProposal, changedPrices, cleanProposalPrices, proposalNetCost, tierDefaults } from "./shared/priceProposal.js";
 
-// The product as the shared rules read it: its prices, the landing cost and Excel's own net cost (a list row of a cost-seeing role carries
-// net_cost_workbook_amd; net_cost_amd there is the computed one).
-const costedProduct = (p) => ({ ...p, excel_net_cost_amd: p.net_cost_workbook_amd ?? null });
-
 /** product: a catalogue row (cost-seeing roles), base: the price chosen in the calculator. */
 export function openPriceProposalSheet({ product, base }) {
-  const p = costedProduct(product);
+  const p = product; // its prices and landing cost: the net cost is computed from them (shared/priceProposal.js proposalNetCost)
   const startBase = Math.round(Number(base)) || "";
   // what each field holds as typed (text); the tiers follow the base price until the person types one of them
   const typed = { unit_price_amd: String(startBase), retail_price_amd: "" };

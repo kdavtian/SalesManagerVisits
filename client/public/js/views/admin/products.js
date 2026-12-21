@@ -1,7 +1,7 @@
 // Settings > Administration > Products: the product list, bulk price edit and the import sheet (moved out of admin.js with the
 // refactor tool, docs/architecture-roadmap.md step 6).
 import { api } from "../../api.js";
-import { activateDialog, bindAmdInput, compressImage, escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, parseAmd, storedNetCost, yerevanToday } from "../../util.js";
+import { activateDialog, bindAmdInput, compressImage, escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, parseAmd, yerevanToday } from "../../util.js";
 import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
 import { compareProducts } from "../../productSort.js";
@@ -54,13 +54,6 @@ export async function renderProductsSection(container) {
     if (!diag.synced_count) {
       bannerEl.innerHTML = `<p class="sync-diagnostic-banner">${t("landing_cost_diag_never_synced")}</p>`;
       return;
-    }
-    if (diag.net_cost_suspect_count) {
-      bannerEl.innerHTML += `
-        <p class="sync-diagnostic-banner sync-diagnostic-banner-warning">
-          ${t("net_cost_diag_suspect").replace("{count}", diag.net_cost_suspect_count)}
-          ${diag.net_cost_suspect.map((p) => `${escapeHtml(p.name)} ${escapeHtml(p.unit ?? "")} (${t(`net_cost_diag_${p.reason}`)})`).join("; ")}
-        </p>`;
     }
     if (diag.missing_landing_cost === 0) {
       return; // Nothing more to flag -- every synced product has a landing cost.
@@ -324,7 +317,6 @@ export async function renderProductsSection(container) {
           }
           <label>${t("price_standard")}<input name="unit_price_amd" class="amd-input" inputmode="numeric" value="${product ? groupDigits(product.unit_price_amd) : ""}" required /></label>
           <label>${t("price_retail")}<input name="retail_price_amd" class="amd-input" inputmode="numeric" value="${product && product.retail_price_amd !== null ? groupDigits(product.retail_price_amd) : ""}" placeholder="${t("price_retail_hint")}" /></label>
-          <label>${t("net_cost")}<input name="net_cost_amd" class="amd-input" inputmode="numeric" value="${storedNetCost(product) != null ? groupDigits(storedNetCost(product)) : ""}" placeholder="${t("net_cost_hint")}" /></label>
           ${
             product
               ? `<label class="settings-toggle-row"><span>${t("active")}</span>
@@ -408,7 +400,6 @@ export async function renderProductsSection(container) {
       const standardPrice = parseAmd(form.elements.unit_price_amd.value);
       const retailInput = form.elements.retail_price_amd.value;
       const priceLocked = form.elements.unit_price_amd.disabled;
-      const netCostInput = data.get("net_cost_amd");
       const payload = {
         name: data.get("name"),
         brand: data.get("brand") || null,
@@ -420,7 +411,6 @@ export async function renderProductsSection(container) {
         unit_price_amd: standardPrice,
         bronze_price_amd: standardPrice,
         retail_price_amd: parseAmd(retailInput) ?? standardPrice,
-        net_cost_amd: parseAmd(netCostInput),
       };
       try {
         if (product) {
@@ -778,11 +768,6 @@ export function openImportSheet(onDone) {
                     ${
                       c.oldRetail !== c.newRetail
                         ? `<span>${t("price_retail")}${labelColon()}${formatAmd(c.oldRetail ?? 0)} &rarr; ${formatAmd(c.newRetail ?? 0)}</span>`
-                        : ""
-                    }
-                    ${
-                      c.oldNetCost !== c.newNetCost
-                        ? `<span>${t("net_cost")}${labelColon()}${c.oldNetCost != null ? formatAmd(c.oldNetCost) : "—"} &rarr; ${c.newNetCost != null ? formatAmd(c.newNetCost) : "—"}</span>`
                         : ""
                     }
                   </div>

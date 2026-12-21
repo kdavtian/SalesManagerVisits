@@ -15,10 +15,10 @@ test.describe("Cost & margin calculator", () => {
     await page.locator("#calc-btn").click();
     await page.locator("#cc-search").fill("CalcTest");
     await page.locator(".cc-result").first().click();
-    // silver price is the default; net cost is per pack at the dearest channel (4 %), VAT-payer method (default): 25,109, and the Excel's 28,170 is shown for comparison
+    // silver price is the default; net cost is per pack at the dearest channel (4 %), VAT-payer method (default): 25,109; Excel's 28,170 is not shown any more (plan step C5)
     await expect(page.locator("#cc-price")).toHaveValue("31000");
     await expect(page.locator(".cc-figs")).toContainText("25,109");
-    await expect(page.locator(".cc-figs")).toContainText("28,170");
+    await expect(page.locator(".cc-figs")).not.toContainText("28,170");
     // the other method is always on one line under the figures
     await expect(page.locator(".cc-alt")).toContainText("26,731");
     // every price level in one table; tapping a row tries that price
@@ -82,7 +82,7 @@ test.describe("Cost & margin calculator", () => {
     // the products API shows the new net cost to management and nothing cost-related to a rep
     const adminList = await page.evaluate(async () => (await (await fetch("/api/products")).json()).find((x) => x.name === "CalcTest Edge 4L"));
     expect(adminList.net_cost_amd).toBe(25109);
-    expect(adminList.net_cost_workbook_amd).toBe(28170);
+    expect(adminList.net_cost_workbook_amd).toBeUndefined(); // Excel's own number is not sent any more (C5)
     await fixtures.trackRow?.("products", p.id);
 
     await page.context().clearCookies();

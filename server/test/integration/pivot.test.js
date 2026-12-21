@@ -3,9 +3,11 @@
 // values as parameters only, saved views (private / shared) and Excel / PDF export.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs } from "./helpers.js";
+import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, createProduct, apiRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { buildMatrix } from "../../../client/public/js/shared/pivotMatrix.js";
+import { shownNetCost } from "../../src/orders/discountPolicy.js";
+import { getCostModel } from "../../src/products/costModelStore.js";
 
 let users, cookies, shops;
 const stamp = Date.now().toString(36);
@@ -104,6 +106,38 @@ test("customers: live debt and date grouping work; a field or operator that does
   assert.equal(quote.data.rows.length, 0);
   const values = await apiRequest("/api/pivot/values", { method: "POST", cookie: cookies.ceo, body: { spec: { source: "customers" }, field: "subregion", q: "abov" } });
   assert.ok(values.data.values.some((v) => v.v === "Abovyan" && v.n >= 2));
+});
+
+test("products: 'Net cost' and 'Stock value at net cost' are the COMPUTED net cost (shownNetCost), never Excel's stored number (plan step C5)", async () => {
+  // made-up figures: (1) landing + an Excel number, (2) landing only, (3) Excel's number only = unknown
+  const made = [];
+  for (const [i, landing, excel] of [[1, 14033, 28170], [2, 3000, null], [3, null, 5500]]) {
+    const p = await createProduct({ name: `ITest PV Product ${i} ${stamp}`, unit: i === 1 ? "4L" : "pcs", unit_price_amd: 20000 });
+    await pool.query("UPDATE products SET landing_cost_amd = $2, net_cost_amd = $3, silver_price_amd = 20000, bronze_price_amd = 21000, stock_qty = $4 WHERE id = $1", [p.id, landing, excel, 10 * i]);
+    made.push(p.id);
+  }
+  const rates = await getCostModel(pool);
+  const { rows: stored } = await pool.query("SELECT * FROM products WHERE id = ANY($1) ORDER BY id", [made]);
+  const net = stored.map((r) => shownNetCost(r, rates));
+  assert.ok(net[0] > 14033 && net[0] !== 28170 && net[1] > 3000, JSON.stringify(net));
+  assert.equal(net[2], null);
+  const filter = [{ field: "name", op: "contains", value: `PV Product` }, { field: "name", op: "contains", value: stamp }];
+  const list = await run("ceo", { source: "products", mode: "list", fields: ["name", "net_cost", "stock_value"], filters: filter });
+  assert.equal(list.status, 200, JSON.stringify(list.data));
+  const byName = Object.fromEntries(list.data.rows.map((r) => [r[0], [r[1] === null ? null : Number(r[1]), r[2] === null ? null : Number(r[2])]]));
+  assert.deepEqual(byName[`ITest PV Product 1 ${stamp}`], [net[0], 10 * net[0]]);
+  assert.deepEqual(byName[`ITest PV Product 2 ${stamp}`], [net[1], 20 * net[1]]);
+  assert.deepEqual(byName[`ITest PV Product 3 ${stamp}`], [null, null], "Excel's 5,500 alone is no net cost: empty, and its stock value is empty too (unknown, not 0)");
+  // pivot: the average and the total stock value over the three
+  const pv = await run("admin", { source: "products", values: [{ field: "net_cost", agg: "avg" }, { field: "stock_value", agg: "sum" }], filters: filter });
+  assert.equal(pv.status, 200, JSON.stringify(pv.data));
+  const [avg, total] = buildMatrix(pv.data).grand.map(Number);
+  assert.ok(Math.abs(avg - (net[0] + net[1]) / 2) < 1e-6, `${avg}`);
+  assert.equal(total, 10 * net[0] + 20 * net[1]);
+  // filtering on the computed field works too
+  const dear = await run("ceo", { source: "products", mode: "list", fields: ["name"], filters: [...filter, { field: "net_cost", op: "gte", value: net[1] + 1 }] });
+  assert.equal(dear.status, 200, JSON.stringify(dear.data));
+  assert.deepEqual(dear.data.rows.map((r) => r[0]), [`ITest PV Product 1 ${stamp}`]);
 });
 
 test("saved views: private to the owner until shared; the owner (or admin) changes or deletes it", async () => {

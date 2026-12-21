@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { landingCost, netCost, priceForNetMargin, litersOfUnit, productLiters, commissionPct, brandKey, normalizeCostModel, costModelChanges, costModelPatch, applyTrial, trialAfterEdit, pruneTrial, defaultCostModel, COST_MODEL_FIELDS, COST_RATES_DEFAULT, DEFAULT_COST_ITEMS } from "../../client/public/js/costModel.js";
-import { displayNetCost } from "../src/orders/discountPolicy.js";
+import { displayNetCost, shownNetCost } from "../src/orders/discountPolicy.js";
 import { createRevalidatingCache } from "../../client/public/js/costModelCache.js";
 
 // The owner's defaults since 1.359.0 are the market USD rate (366) and the VAT-payer method; the workbook's own numbers
@@ -187,9 +187,10 @@ test("litersOfUnit reads 4L, 0.5L, 208 L", () => {
 test("the net cost shown for a product is per pack at the silver price (workbook value is not used)", () => {
   const row = { landing_cost_amd: 14033, net_cost_amd: 28170, unit: "4L", silver_price_amd: 31000, bronze_price_amd: 35000 };
   assert.ok(Math.abs(displayNetCost(row, COST_RATES_DEFAULT) - netCost({ landing: 14033, price: 31000, liters: 4 }).net) < 0.01);
-  // no silver -> bronze; no landing -> the workbook value
+  // no silver -> bronze; no landing -> unknown, the workbook value is not used either (plan step C5)
   assert.ok(Math.abs(displayNetCost({ ...row, silver_price_amd: null }, COST_RATES_DEFAULT) - netCost({ landing: 14033, price: 35000, liters: 4 }).net) < 0.01);
-  assert.equal(displayNetCost({ net_cost_amd: 800, unit: "1L", silver_price_amd: 900 }, COST_RATES_DEFAULT), 800);
+  assert.equal(displayNetCost({ net_cost_amd: 800, unit: "1L", silver_price_amd: 900 }, COST_RATES_DEFAULT), 0);
+  assert.equal(shownNetCost({ net_cost_amd: 800, unit: "1L", silver_price_amd: 900 }, COST_RATES_DEFAULT), null);
 });
 
 // ---- trial values: the set of values the person changed, never a snapshot (plan step B1, review 2026-12-17) ----------------------------

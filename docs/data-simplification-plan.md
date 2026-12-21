@@ -268,7 +268,18 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       Deploy window (deploy/deploy.sh migrates, then runs the tests, then restarts the app: the old app serves in between, minutes): please
       do not delete an arrived purchase or move one back from "Arrived" during the deploy; the old code would drop that product's new
       starting value if it was its only counted purchase (it would be taken again at its next receipt, from that moment's landed cost).
-- [ ] **C5** Net cost = landed average + commission + overhead + taxes from the company cost model (B1); never stored, always computed.
+- [x] **C5** Net cost = landed average + commission + overhead + taxes from the company cost model (B1); never stored, always computed.
+      Done 1.686.0. B2 already computed it for the discount check, special prices, the Cost card, the warehouse and the price list; C5
+      takes Excel's own Net Cost (`products.net_cost_amd`) out of everything else. Owner decisions (2026-12-21): (1) the website sync
+      (`erp/platformSync.js` `platformProductPayload`) sends the COMPUTED net cost (`shownNetCost` at the default wholesale price, the
+      Products page's number) under the same field name `net_cost_amd`, null when unknown; (2) the pivot's "Net cost" and "Stock value at
+      net cost" use the computed one: the products source's `net` join is a per-request list of product ids and `shownNetCost` values built
+      in JS (like the live debt), no SQL copy of the formula; (3) Excel's own net cost is not needed ("no need it"): `costBasis` loses its
+      `excel` basis (no landing cost = net cost unknown, the checks say "No cost data for: ..."), no form has a net cost field (product
+      edit, product card; the server ignores one an older app sends), the calculator's "Excel: X", the Cost card's "Net cost from Excel"
+      and the Products page's "Net cost looks wrong" banner are gone, the price-list import ignores a "Net Cost" column, and
+      `net_cost_workbook_amd` is no longer sent. Every product answer's `net_cost_amd` is the computed number, so a phone still on an older
+      app shows it. The Excel sync still writes the column (dropped in E2); special-price history rows keep what was stored then.
 - [ ] **C6** Purchase costs linked to the cash ledger rows that paid them (unloading 20,000 AMD is typed once: in cash, linked to the purchase).
 
 ## Phase D. One place for each duplicated fact
@@ -294,7 +305,8 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 
 - [ ] **E1** Usage audit: for every table and column, who writes it, who reads it, rows, last write. List of candidates to the owner.
 - [ ] **E2** Drop approved candidates (after one release as unused), legacy columns first (`customers.category`,
-      `products.net_cost_amd` after C5, `route_distribution.assigned_manager_id` after D1). From B1: `app_settings.landing_usd_rate`
+      `products.net_cost_amd`: C5 stopped every read of it on 1.686.0, only the Excel sync (`erpSync.js` / `erpTransform.js`), the demo
+      seed and `roleRedaction.js` still name it; drop it with those after one release, `route_distribution.assigned_manager_id` after D1). From B1: `app_settings.landing_usd_rate`
       and `landing_cost_rates` (nothing reads them since 1.674.0; `costModelStore.js` still writes a copy, remove that too) and the old
       `PATCH /api/settings` fields `landing_usd_rate` / `landing_rates` once no phone runs a client older than 1.674.0.
 
@@ -326,3 +338,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-20 C3 "How this cost was built": every receipt behind a product's landed cost, Excel beside for 2 months from the switch-on, PR #801, 1.684.0
 - 2026-12-21 C4 explicit opening value per product (deploy-day snapshot), corrected by accountant / CEO / admin with a reason, replay and log, PR #802, 1.685.0
 - 2026-12-21 Fix (not a plan step, ahead of D4): the accountant's customer payments typed on the Cashflow screen lower the live debt everywhere until the Excel shows the money, never twice (owner: "the debt balance doesn't change at all"), PR #803, server only (app 1.685.0)
+- 2026-12-21 C5 net cost always computed from the cost model: website sync, pivot Net cost and Stock value, duplicates list; Excel net_cost_amd no longer read; no landing cost = cost unknown (owner: "1. yes 2. computed 3. no need it"), PR #804, 1.686.0

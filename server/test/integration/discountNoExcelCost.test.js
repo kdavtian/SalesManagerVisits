@@ -1,5 +1,6 @@
 // Plan step B2: the discount / price checks cover a product that has a landing cost but no Excel net cost, and say so when a product
 // has no cost data at all. Three products, the same pack and price: (A) Excel net cost + landing cost, (B) landing cost only, (C) nothing.
+// Plan step C5 (owner 2026-12-21): (D) Excel's net cost only, no landing cost = no cost data, exactly like (C).
 // Reads the company cost model (never writes it), so it runs with the built-in values in a shard. Made-up data only.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -16,7 +17,7 @@ const PRICE = 20000; // a 4 L pack; landing 14,033: fine at the list price and a
 const LANDING = 14033;
 const people = {};
 const cookies = {};
-let customer, gold, A, B, C;
+let customer, gold, A, B, C, D;
 const tag = `B2${Date.now().toString(36)}`;
 
 test.before(async () => {
@@ -31,10 +32,12 @@ test.before(async () => {
   A = await createProduct({ name: `${tag} Oil with Excel cost 4L`, unit: "4L", unit_price_amd: PRICE });
   B = await createProduct({ name: `${tag} Oil landing only 4L`, unit: "4L", unit_price_amd: PRICE });
   C = await createProduct({ name: `${tag} Oil without any cost 4L`, unit: "4L", unit_price_amd: PRICE });
-  await pool.query("UPDATE products SET bronze_price_amd = $2, silver_price_amd = $2, gold_price_amd = $2, stock_qty = 500 WHERE id = ANY($1)", [[A.id, B.id, C.id], PRICE]);
+  D = await createProduct({ name: `${tag} Oil with only an Excel cost 4L`, unit: "4L", unit_price_amd: PRICE });
+  await pool.query("UPDATE products SET bronze_price_amd = $2, silver_price_amd = $2, gold_price_amd = $2, stock_qty = 500 WHERE id = ANY($1)", [[A.id, B.id, C.id, D.id], PRICE]);
   await pool.query("UPDATE products SET landing_cost_amd = $2, net_cost_amd = 28170 WHERE id = $1", [A.id, LANDING]);
   await pool.query("UPDATE products SET landing_cost_amd = $2, net_cost_amd = NULL WHERE id = $1", [B.id, LANDING]);
   await pool.query("UPDATE products SET landing_cost_amd = NULL, net_cost_amd = NULL WHERE id = $1", [C.id]);
+  await pool.query("UPDATE products SET landing_cost_amd = NULL, net_cost_amd = 28170 WHERE id = $1", [D.id]);
 });
 test.after(async () => {
   await pool.query("DELETE FROM customer_product_prices WHERE customer_id = $1", [gold.id]);
@@ -203,14 +206,19 @@ test("a campaign may not sell a landing-only product below its net cost; no cost
   assert.deepEqual(await campaignBelowCost({ percent: 10, productIds: [C.id] }), []);
 });
 
-test("the product list and the warehouse show the computed net cost for a landing-only product; the form's stored number stays apart", async () => {
+test("the product list and the warehouse show the computed net cost for a landing-only product; Excel's number is never shown (C5)", async () => {
   const list = (await apiRequest(`/api/products?q=${encodeURIComponent(tag)}`, { cookie: cookies.admin })).data;
   const rows = Array.isArray(list) ? list : list.items ?? list.products;
-  const by = Object.fromEntries(rows.filter((p) => [A.id, B.id, C.id].includes(p.id)).map((p) => [p.id, p]));
+  const by = Object.fromEntries(rows.filter((p) => [A.id, B.id, C.id, D.id].includes(p.id)).map((p) => [p.id, p]));
   assert.ok(by[A.id].net_cost_amd > LANDING && by[A.id].net_cost_amd < PRICE, String(by[A.id].net_cost_amd));
-  assert.equal(by[A.id].net_cost_workbook_amd, 28170);
-  assert.deepEqual([by[B.id].net_cost_amd, by[B.id].net_cost_workbook_amd], [by[A.id].net_cost_amd, null]);
-  assert.deepEqual([by[C.id].net_cost_amd, by[C.id].net_cost_workbook_amd], [null, null]);
+  // Excel's own number is not sent at all any more (it was net_cost_workbook_amd until 1.685.0)
+  for (const p of [A, B, C, D]) assert.equal("net_cost_workbook_amd" in by[p.id], false);
+  assert.equal(by[B.id].net_cost_amd, by[A.id].net_cost_amd);
+  assert.deepEqual([by[C.id].net_cost_amd, by[D.id].net_cost_amd], [null, null], "Excel's 28,170 alone is no net cost");
+  // the product managers' full list (an older admin form prefills its net cost field from it): the computed number too
+  const all = (await apiRequest("/api/products/all", { cookie: cookies.admin })).data;
+  const allBy = Object.fromEntries(all.filter((p) => [A.id, D.id].includes(p.id)).map((p) => [p.id, p.net_cost_amd]));
+  assert.deepEqual([allBy[A.id], allBy[D.id]], [by[A.id].net_cost_amd, null]);
   // a rep gets no cost fields at all
   const repRows = (await apiRequest(`/api/products?q=${encodeURIComponent(tag)}`, { cookie: cookies.sales_manager })).data;
   const repB = (Array.isArray(repRows) ? repRows : repRows.items ?? repRows.products).find((p) => p.id === B.id);
@@ -219,8 +227,8 @@ test("the product list and the warehouse show the computed net cost for a landin
   const inv = await apiRequest(`/api/warehouse/inventory?q=${encodeURIComponent(tag)}`, { cookie: cookies.admin });
   assert.equal(inv.status, 200, JSON.stringify(inv.data).slice(0, 200));
   const invRows = Array.isArray(inv.data) ? inv.data : inv.data.items ?? inv.data.products;
-  const w = Object.fromEntries(invRows.filter((p) => [A.id, B.id, C.id].includes(p.id)).map((p) => [p.id, p.net_cost_amd]));
-  assert.deepEqual([w[B.id], w[C.id]], [w[A.id], null]);
+  const w = Object.fromEntries(invRows.filter((p) => [A.id, B.id, C.id, D.id].includes(p.id)).map((p) => [p.id, p.net_cost_amd]));
+  assert.deepEqual([w[B.id], w[C.id], w[D.id]], [w[A.id], null, null]);
   assert.equal(w[A.id], by[A.id].net_cost_amd);
 });
 
@@ -278,13 +286,13 @@ test("a stored net cost of exactly 0 with no landing cost is 'no cost data': sho
   await pool.query("UPDATE products SET net_cost_amd = 0, landing_cost_amd = NULL, silver_price_amd = $2 WHERE id = $1", [zero.id, PRICE]);
   const rows = (await apiRequest(`/api/products?q=${encodeURIComponent(tag)}`, { cookie: cookies.admin })).data;
   const row = (Array.isArray(rows) ? rows : rows.items ?? rows.products).find((p) => p.id === zero.id);
-  assert.deepEqual([row.net_cost_amd, row.net_cost_workbook_amd], [null, 0]);
+  assert.deepEqual([row.net_cost_amd, "net_cost_workbook_amd" in row], [null, false]);
   const inv = (await apiRequest(`/api/warehouse/inventory?q=${encodeURIComponent(tag)}`, { cookie: cookies.admin })).data;
   assert.equal((Array.isArray(inv) ? inv : inv.items ?? inv.products).find((p) => p.id === zero.id).net_cost_amd, null);
   assert.deepEqual((await check([zero], 10)).unknownCostProductIds, [zero.id]);
 });
 
-test("an older app sending back the net cost the server showed does not store it; a number a person types is stored", async () => {
+test("the app never stores a net cost (C5): an older app's form sending one, shown or typed, saves the rest and leaves the column alone", async () => {
   const shownOf = async (p) => {
     const rows = (await apiRequest(`/api/products?q=${encodeURIComponent(tag)}`, { cookie: cookies.admin })).data;
     return (Array.isArray(rows) ? rows : rows.items ?? rows.products).find((x) => x.id === p.id).net_cost_amd;
@@ -297,28 +305,52 @@ test("an older app sending back the net cost the server showed does not store it
   await pool.query("UPDATE products SET net_cost_amd = 28170 WHERE id = $1", [withExcel.id]);
   const shown = await shownOf(landingOnly);
   assert.ok(shown > LANDING);
+  assert.equal(await shownOf(withExcel), shown, "Excel's 28,170 changes nothing");
 
-  // nothing stored: the whole form comes back with the shown number (exact, or off by a rounding) -> the name is saved, the net cost is not
-  for (const [i, sent] of [shown, shown + 1, shown - 1, String(shown)].entries()) {
+  // the whole form comes back with the shown number or a typed one -> the name is saved, the net cost is not
+  for (const [i, sent] of [shown, shown + 1, String(shown), shown + 500, 0, null].entries()) {
     const r = await patch(landingOnly, { name: `${landingOnly.name} v${i}`, net_cost_amd: sent });
     assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.net_cost_amd, shown, "the answer carries the computed net cost");
     assert.deepEqual(await stored(landingOnly), { net_cost_amd: null, name: `${landingOnly.name} v${i}` });
   }
-  // only the echoed number in the request: nothing to save, still an answer
-  assert.equal((await patch(landingOnly, { net_cost_amd: shown })).status, 200);
-  assert.equal((await stored(landingOnly)).net_cost_amd, null);
-  // a product with Excel's number: the echoed computed one does not replace it either
-  assert.equal(await shownOf(withExcel), shown);
-  assert.equal((await patch(withExcel, { net_cost_amd: shown })).status, 200);
-  assert.equal(Number((await stored(withExcel)).net_cost_amd), 28170);
+  // only a net cost in the request: nothing to save, still an answer (an older edit sheet sends only what changed)
+  for (const sent of [shown, 30000, null]) {
+    const r = await patch(withExcel, { net_cost_amd: sent });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.net_cost_amd, shown);
+    assert.equal(Number((await stored(withExcel)).net_cost_amd), 28170, "the Excel sync's column is left alone");
+  }
+  // an empty request is still refused
+  assert.equal((await patch(withExcel, {})).status, 400);
+  // a new product: a net cost sent by an older add sheet is not stored either
+  const created = await apiRequest("/api/products", { method: "POST", cookie: cookies.admin, body: { name: `${tag} New with typed net`, unit: "pcs", unit_price_amd: 5000, net_cost_amd: 4200 } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  trackProduct(created.data.id);
+  assert.deepEqual([(await stored(created.data)).net_cost_amd, created.data.net_cost_amd], [null, null]);
+});
 
-  // a number a person types (not the shown one) is stored, and so is clearing it
-  assert.equal((await patch(landingOnly, { net_cost_amd: shown + 500 })).status, 200);
-  assert.equal(Number((await stored(landingOnly)).net_cost_amd), shown + 500);
-  assert.equal((await patch(withExcel, { net_cost_amd: 30000 })).status, 200);
-  assert.equal(Number((await stored(withExcel)).net_cost_amd), 30000);
-  assert.equal((await patch(withExcel, { net_cost_amd: null })).status, 200);
-  assert.equal((await stored(withExcel)).net_cost_amd, null);
+test("C5: a product with Excel's net cost but no landing cost is 'cost unknown' in the discount check and on the order, like one with nothing", async () => {
+  const d = await check([D], 10);
+  const c = await check([C], 10);
+  assert.deepEqual([d.belowCost, d.belowLanding, d.marginPct, d.netCostTotal], [false, false, null, 0], "before C5 Excel's 28,170 made -10 % 'below net cost'");
+  assert.deepEqual(d.unknownCostProductIds, [D.id]);
+  assert.deepEqual({ ...d, unknownCostProductIds: null }, { ...c, unknownCostProductIds: null });
+  // with a costed line: the margin is that of the costed line alone
+  const ad = await check([A, D], 10);
+  assert.deepEqual(ad.unknownCostProductIds, [D.id]);
+  assert.equal(ad.netCostTotal, (await check([A], 10)).netCostTotal);
+  // on a real order the approver reads "No cost data for: D"
+  const order = await placeOrder([{ product_id: D.id, quantity: 2 }], 10);
+  assert.equal(order.approval_status, "pending", "a typed discount still needs approval");
+  const seen = await pricing(order.id, "sales_director");
+  assert.deepEqual([seen.below_cost, seen.no_cost_product_ids, seen.no_cost_products], [false, [D.id], [D.name]]);
+  assert.deepEqual((await card(order.id, "sales_director")).data.details.no_cost_products, [D.name]);
+  // the special-price review and a campaign treat it as unknown too, and the price history keeps no number for it
+  await pool.query("INSERT INTO customer_product_prices (customer_id, product_id, price_amd) VALUES ($1, $2, 15000) ON CONFLICT DO NOTHING", [gold.id, D.id]);
+  const review = (await specialPricesToReview({ customerId: gold.id, withNoCost: true })).find((r) => r.product_id === D.id);
+  assert.deepEqual([review.no_cost_data, review.below_net_cost, review.net_cost_amd], [true, false, null]);
+  assert.deepEqual(await campaignBelowCost({ percent: 50, productIds: [D.id] }), []);
 });
 
 test("the product card without litres: merch and a filter get a landing cost from the purchase price; an Excel product's landing cost does not move", async () => {
@@ -351,4 +383,22 @@ test("the product card without litres: merch and a filter get a landing cost fro
   assert.deepEqual((await pool.query("SELECT landing_cost_amd::float8 AS amd, landing_source FROM products WHERE id = $1", [excel.id])).rows[0], { amd: 1777, landing_source: "workbook" });
   const excelPreview = await apiRequest("/api/products/card-preview", { method: "POST", cookie: cookies.admin, body: { brand, pack_cost_usd: 30, items_per_pack: 10, pack_netto_kg: 2.5, excel: true } });
   assert.equal(excelPreview.data.landing_cost_amd, null, "an older app (no has_workbook): the card keeps the workbook's figure");
+});
+
+test("the duplicates list carries the computed net cost, never Excel's stored number", async () => {
+  const twinA = await createProduct({ name: `${tag} Twin 4L`, unit: "4L", unit_price_amd: PRICE });
+  const twinD = await createProduct({ name: `${tag} Twin 4L`, unit: "4L", unit_price_amd: PRICE });
+  trackProduct(twinA.id);
+  trackProduct(twinD.id);
+  await pool.query("UPDATE products SET landing_cost_amd = $2, net_cost_amd = 28170 WHERE id = $1", [twinA.id, LANDING]);
+  await pool.query("UPDATE products SET landing_cost_amd = NULL, net_cost_amd = 28170 WHERE id = $1", [twinD.id]);
+  const r = await apiRequest("/api/products/duplicates", { cookie: cookies.admin });
+  assert.equal(r.status, 200);
+  const rows = r.data.flat();
+  const a = rows.find((p) => p.id === twinA.id);
+  const d = rows.find((p) => p.id === twinD.id);
+  assert.ok(a && d, "both copies listed");
+  assert.notEqual(a.net_cost_amd, 28170, "computed from the landing cost, not Excel's 28,170");
+  assert.ok(a.net_cost_amd > LANDING, "the computed net cost is above the landing cost");
+  assert.equal(d.net_cost_amd, null, "no landing cost: unknown, not Excel's number");
 });
