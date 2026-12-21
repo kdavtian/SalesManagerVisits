@@ -77,6 +77,8 @@ export const productsApi = {
   getProduct: (id) => request(`/products/${id}`),
   // the product page's Cost card (plan step B3): breakdown, source, history; the live preview of an edit (saved by updateProduct)
   getProductCost: (id) => request(`/products/${Number(id)}/cost`, { fresh: true }),
+  // "How this cost was built" (plan step C3): the cost ledger of one product (opening, receipts, the average's changes)
+  getProductCostHistory: (id) => request(`/products/${Number(id)}/cost-history`, { fresh: true }),
   previewProductCost: (id, data) => json(`/products/${Number(id)}/cost/preview`, "POST", data),
   // "Propose this price" from the cost calculator (plan step B6): the proposal waiting for a product, propose, and the approver's decision
   getPendingPriceProposal: (productId) => request(`/price-proposals/product/${Number(productId)}`, { fresh: true }),

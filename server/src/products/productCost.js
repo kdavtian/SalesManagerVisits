@@ -14,6 +14,7 @@ import { getCostModel } from "./costModelStore.js";
 import { decideLanding, estimatePack, exactPack, getLandingSettings, landingRatesAt, OUTLIER_SHARE } from "./landingCalc.js";
 import { COST_INPUT_FIELDS, listProductCostLog } from "./productCostLog.js";
 import { excelLockedFields, getExcelSwitches } from "../erp/excelSwitches.js";
+import { excelBeside } from "./costHistory.js";
 
 /** Where a product's landing cost comes from, as the card says it ('purchases': the moving average of its purchases, plan step C2). */
 export const COST_SOURCES = Object.freeze(["purchases", "excel", "calculated", "estimated", "none"]);
@@ -226,16 +227,20 @@ async function loadProduct(productId, db) {
 export async function productCostBreakdown(productId, { db = pool, history = true } = {}) {
   const row = await loadProduct(productId, db);
   if (!row) return null;
-  const [settings, model, switches, log] = await Promise.all([
+  const [settings, model, switches, log, beside] = await Promise.all([
     getLandingSettings(db),
     getCostModel(),
     getExcelSwitches(db),
     history ? listProductCostLog(row.id, { db }) : Promise.resolve([]),
+    // Excel's figure beside a landing cost from purchases, for 2 months from the first receipt (C-3; costHistory.js, one rule)
+    excelBeside(row, { db }),
   ]);
   return {
     product_id: row.id,
     active: row.active,
     ...costBreakdownOf(row, settings, model),
+    excel_beside_amd: beside.excel_beside_amd,
+    excel_beside_until: beside.excel_beside_until,
     excel_locked: excelLockedFields("product", row, switches).filter((f) => COST_INPUT_FIELDS.includes(f)),
     history: log,
   };

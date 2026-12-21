@@ -790,6 +790,37 @@
 .pcost-sheet .pcost-in-err[hidden] { display: none; }
 .pcost-sheet input[aria-invalid] { border-color: var(--danger, #b3261e); }
 .pcost-preview { margin-top: 8px; }
+/* The Cost card's "How this cost was built" and its sheet (plan step C3): one card per receipt, never a wide table */
+.pcost-built { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 44px; margin: 0 0 4px; padding: 6px 0; background: none; border: 0; border-top: 1px solid var(--border); color: var(--accent); font: inherit; font-size: 0.9rem; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.pcost-built-chev { display: inline-flex; flex: none; }
+.pcost-built-chev svg { width: 16px; height: 16px; }
+.pch-product { margin-top: -4px; overflow-wrap: anywhere; }
+.pch-small { margin: 4px 0; font-size: 0.8rem; overflow-wrap: anywhere; }
+.pch-sub { margin: 14px 0 4px; font-size: 0.85rem; font-weight: 600; color: var(--text-dim); }
+.pch-row { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; min-height: 28px; padding: 2px 0; font-variant-numeric: tabular-nums; }
+.pch-label { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+.pch-value { flex: none; margin-left: auto; white-space: nowrap; text-align: right; }
+.pch-indent .pch-label { padding-left: 10px; color: var(--text-dim); }
+.pch-out .pch-value { text-decoration: line-through; opacity: 0.7; }
+.pch-total { border-top: 1px solid var(--border); margin-top: 2px; padding-top: 4px; }
+.pch-per { margin: 6px 0 0; font-size: 0.78rem; }
+.pch-summary { padding: 10px 12px; border-radius: 10px; background: var(--bg-card-pressed); }
+.pch-would { margin: 6px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.pch-empty { margin: 12px 0; }
+.pch-opening { padding: 0 2px; }
+.pch-layers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.pch-layer { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); }
+.pch-layer-pending { border-style: dashed; }
+.pch-layer-head { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 6px; }
+.pch-layer-no { flex: none; min-width: 22px; height: 22px; padding: 0 4px; border-radius: 11px; background: var(--bg-card-pressed); font-size: 0.75rem; line-height: 22px; text-align: center; color: var(--text-dim); }
+.pch-layer-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.pch-link { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.pch-pending { margin: 4px 0; padding: 4px 8px; border-radius: 8px; background: color-mix(in srgb, var(--warning) 16%, transparent); font-weight: 600; font-size: 0.85rem; }
+.pch-avg { margin: 6px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pch-changes { margin-top: 14px; border-top: 1px solid var(--border); }
+.pch-changes summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; font-weight: 600; color: var(--accent); }
+.pch-change-list { list-style: none; margin: 0; padding: 0; }
+.pch-change-list li { padding: 6px 0; border-top: 1px solid var(--border); }
 /* Purchases > invoice > Extra costs and the landed cost per piece (plan step C1) */
 .pcost { margin: 4px 0 8px; }
 .pcost-title { display: flex; align-items: center; gap: 6px; }

@@ -221,8 +221,22 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       **Release note (owner):** after the deploy nothing changes for product costs; purchases that arrive from now on are counted in the
       shadow and each purchase sheet shows what it would do to the average. When the numbers look right, turn it on in Settings >
       Finance > "Landed cost from purchases" (it says how many products change first). Turning it off puts Excel's figures back.
-- [ ] **C3** Tap on the landing cost -> "How this cost was built": every receipt (date, qty, supplier price, each cost share,
-      landed unit cost), stock before, average before and after.
+- [x] **C3** Tap on the landing cost -> "How this cost was built": every receipt (date, qty, supplier price, each cost share,
+      landed unit cost), stock before, average before and after. Done 1.684.0: on the Cost card, under the figure, "The cost purchase by
+      purchase" (a row of its own: the figure's own tap keeps opening the breakdown) opens the sheet (`views/product/costHistorySheet.js`,
+      shell `costSheet.js`; Back closes it): the cost in use; while the switch is off (or no receipt is priced yet) "From purchases it
+      would be X — not used yet" and the cost in use stays Excel's; the opening (average before the first purchase, where it came from);
+      one card per receipt in chain order (date, purchase number + supplier as a link to `#/purchases?open=<id>` for `canManagePurchases`,
+      pieces received, supplier price and each extra cost per piece with the C1 kind labels, import VAT left out struck through, landed
+      cost per piece, stock before, "Average: before -> after" or "would move"); a receipt without its USD rate "Needs the USD rate" with
+      its pieces only; the average's changes (why, who, when) folded under "Changes". No layers: "No purchases counted yet; the cost is
+      Excel's." Server: `GET /api/products/:id/cost-history` (`server/src/products/costHistory.js`; `seesProductCosts`, others 403),
+      unrounded, the client rounds once. Decision C-3 made one rule (`costLedger.js excelBesideUntil` / `costHistory.js excelBeside`) for
+      the sheet and the Cost card: "Excel: X" beside a cost from purchases for 2 months counted from the LATER of the product's first
+      in-app receipt (first layer's `arrived_at`, Yerevan date) and the day the switch was turned on (`landing_from_purchases_since`;
+      receipts counted in the shadow do not use up the 2 months; switch off = nothing beside); the text names the last day it is shown
+      ("through 14 Feb"); the card no longer shows it after that (its `workbook_amd` field stays for old clients). A receipt whose parts
+      per piece, rounded one by one, do not add up to its rounded landed cost says "Rounded to whole dram" (independent review of C3).
 - [ ] **C4** Opening layer for every product from today's stock and today's landing cost, so the average starts from a true base.
       Adjustable (decision C-2): accountant, CEO and admin correct a product's opening value; every change is logged.
 - [ ] **C5** Net cost = landed average + commission + overhead + taxes from the company cost model (B1); never stored, always computed.
@@ -277,3 +291,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-20 C1 extra costs on a purchase (kind, amount, currency, rate, distribution), exact allocation, landed cost preview, PR #798, 1.681.0
 - 2026-12-20 C1 follow-up: line weight on the purchase form, "Type their weight", line weight / count kept on their own line through an edit, thousands in piece counts, PR #799, 1.682.0
 - 2026-12-20 C2 cost ledger: moving average landed cost from arrived purchases, replay on edits and later costs, shadow mode and the Settings switch, PR #800, 1.683.0
+- 2026-12-20 C3 "How this cost was built": every receipt behind a product's landed cost, Excel beside for 2 months from the switch-on, PR #801, 1.684.0

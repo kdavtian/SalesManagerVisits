@@ -95,3 +95,28 @@ const round3 = (n) => Math.round(Number(n) * 1000) / 1000;
 
 /** Two ledger values are the same (stored with 6 decimals). */
 export const sameValue = (a, b) => (a === null || a === undefined ? b === null || b === undefined : b !== null && b !== undefined && Math.abs(Number(a) - Number(b)) < 1e-6);
+
+/** Owner decision C-3: once a product's cost comes from its purchases, Excel's own figure is shown beside it for this many months. */
+export const EXCEL_BESIDE_MONTHS = 2;
+
+/**
+ * The first Yerevan day Excel's figure is NOT shown any more (C-3; independent review of C3): 2 calendar months (clamped to the month's
+ * end: 31 Oct -> 31 Dec, 31 Dec -> 28/29 Feb) from the day the app's average really replaced Excel's, i.e. the LATER of the Yerevan date of
+ * the product's first in-app receipt (its first layer's arrived_at) and the day the company switch was turned on (since, "YYYY-MM-DD"):
+ * receipts counted in the shadow do not use up the 2 months. No receipt or no switch-on day = null (nothing beside: Excel is the cost).
+ * firstArrivedAt: a Date or an ISO moment. The last day it IS shown is the day before.
+ */
+export function excelBesideUntil(firstArrivedAt, { since = null, months = EXCEL_BESIDE_MONTHS } = {}) {
+  if (!firstArrivedAt || !since) return null;
+  const at = new Date(firstArrivedAt);
+  if (Number.isNaN(at.getTime()) || !/^\d{4}-\d{2}-\d{2}$/.test(String(since))) return null;
+  const firstDay = new Date(at.getTime() + 4 * 60 * 60 * 1000).toISOString().slice(0, 10); // Yerevan, UTC+4 all year (utils/yerevanDate.js)
+  const start = firstDay > since ? firstDay : String(since);
+  const [y, m0, d] = start.split("-").map(Number);
+  const m = m0 - 1 + months;
+  const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(d, lastDay))).toISOString().slice(0, 10);
+}
+
+/** Excel's figure still beside the purchases' average on `today` (Yerevan "YYYY-MM-DD"): before the day excelBesideUntil gives. */
+export const showsExcelBeside = (until, today) => Boolean(until) && String(today) < String(until);

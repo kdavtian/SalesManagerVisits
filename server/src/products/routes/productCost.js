@@ -6,6 +6,7 @@ import { Router } from "express";
 import { requireAuth } from "../../middleware/auth.js";
 import { canManageProducts, seesProductCosts } from "../../shared/roles.js";
 import { CostInputError, previewProductCost, productCostBreakdown } from "../productCost.js";
+import { productCostHistory } from "../costHistory.js";
 
 export const productCostRouter = Router();
 // (the login is checked per route, not router.use: this router sits in front of every /api/products request and must not add a session
@@ -24,6 +25,15 @@ productCostRouter.get("/:id/cost", requireAuth, requireCostReader, async (req, r
   // an inactive product is for the product managers only, as on the product page itself
   if (!card || (!card.active && !canManageProducts(req.user.role))) return res.status(404).json({ error: "Product not found" });
   res.json({ ...card, can_edit: editsProductCost(req.user.role) });
+});
+
+// "How this cost was built" (plan step C3): the opening, every receipt of the cost ledger in chain order, the average's changes. The same
+// readers as the card. { on, used, landing_amd, average_amd, workbook_amd, excel_beside_amd, opening, layers, changes, ... } (../costHistory.js)
+productCostRouter.get("/:id/cost-history", requireAuth, requireCostReader, async (req, res, next) => {
+  if (!isId(req.params.id)) return next();
+  const h = await productCostHistory(Number(req.params.id));
+  if (!h || (!h.active && !canManageProducts(req.user.role))) return res.status(404).json({ error: "Product not found" });
+  res.json(h);
 });
 
 // { pack_cost_usd?, items_per_pack?, pack_netto_kg?, size_l? } (null = empty) -> the card as it would be after saving them. Saves nothing.
