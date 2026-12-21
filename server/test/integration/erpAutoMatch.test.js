@@ -164,8 +164,17 @@ test("the late match never takes an Excel order that a near order, a second orde
   const packed = await addOldOrder(d.id, rep.id, "packed_stock_out", 73000, `T${stamp}-N7`, 9, 4);
   await addErpOrder(d, `E${stamp}N5`, 73000, 5);
 
+  // 5. a delivered order of 100,000 with a 20,000 return does NOT reserve a plain 80,000 Excel sale (no return lines in it): the delivered
+  //    order could never be paired with that one, so the packed 80,000 order takes it (Codex review of #805)
+  const e = await customerWithErp(rep, "NETRET");
+  const withReturn = await addOldOrder(e.id, rep.id, "delivered", 100000, `T${stamp}-N8`, 12, 5);
+  await pool.query("INSERT INTO order_returns (order_id, customer_id, kind, status, reason, order_status_at_request, credit_amd, requested_by) VALUES ($1, $2, 'return', 'done', 'other', 'delivered', 20000, $3)", [withReturn, e.id, rep.id]);
+  const packed80 = await addOldOrder(e.id, rep.id, "packed_stock_out", 80000, `T${stamp}-N9`, 9, 4);
+  await addErpOrder(e, `E${stamp}N6`, 80000, 4);
+
   const delivered = await run(autoDeliverOrdersFromErp);
-  assert.deepEqual(delivered.filter((id) => [today, old, two1, two2, twoErp, deliveredOrder, packed].includes(id)), [today]);
+  assert.deepEqual(delivered.filter((id) => [today, old, two1, two2, twoErp, deliveredOrder, packed, withReturn, packed80].includes(id)).sort(), [today, packed80].sort());
+  assert.equal((await orderRow(packed80)).erp_matched_order_id, `E${stamp}N6`);
   assert.equal((await orderRow(today)).erp_matched_order_id, `E${stamp}N1`);
   for (const id of [old, two1, two2, twoErp, packed]) assert.deepEqual(await orderRow(id), { status: "packed_stock_out", delivered_from_erp: false, erp_matched_order_id: null });
   // the delivered order takes its Excel order in the next step of the sync, the packed one stays for a person
