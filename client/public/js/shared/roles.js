@@ -103,9 +103,10 @@ export function canSortOutChannels(role) {
   return role === "admin" || role === "ceo" || role === "sales_director";
 }
 // One rep per channel: when another person's period is in the way, the Staff screen offers to end it the day before (one tap) or remove
-// it. Admin and CEO only (owner's reviewer, 2026-12-22); the end itself goes through the usual Staff row change, logged in History.
+// it. Whoever manages Staff (admin, CEO, accountant; owner 2026-12-22: "Accountant also can do changes"), the same right the server
+// checks; the end itself goes through the usual Staff row change, logged in History.
 export function endsBlockingChannelRow(role) {
-  return role === "admin" || role === "ceo";
+  return canManageStaff(role);
 }
 
 // Sales channel alone (not region/subregion/manager) is also carved out from

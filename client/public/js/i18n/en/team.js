@@ -481,7 +481,7 @@ export const enTeam = {
     st_ch_block_end: "End it on {a}",
     st_ch_block_remove: "Remove this period",
     st_ch_block_done: "Ended. Now tap the button above again.",
-    st_ch_block_ask: "Only the admin or the CEO can end another person's period.",
+    st_ch_block_ask: "Only the admin, the CEO or the accountant can end another person's period.",
     st_hist_a_channel_given: "Channel given",
     st_hist_a_channel_ended: "Channel dates changed",
     st_commission_all: "All channels count",
