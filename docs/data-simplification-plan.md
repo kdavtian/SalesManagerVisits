@@ -294,6 +294,27 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       owned the customer on the document's date. Mismatch report app channel vs Excel channel. Then retire:
       `customers.assigned_manager_id`, `route_distribution.assigned_manager_id`, per-customer `staff_assignments`, `users.position`
       as a channel source, `staff_members.channel` / `commission_channels`.
+      Owner decisions (2026-12-22): (1) the APP's channel is in charge; Excel's "Assigned sales rep" is a reference, a mismatch list
+      offers "take Excel's" per customer; (2) per-customer rep exceptions end: each such customer is put into a channel once;
+      (3) ONE rep per channel per period: the app refuses a second rep on the same channel for an overlapping period (no "share"), and
+      arranging channels and reps must be very easy (add, edit, remove, merge channels; give a channel to a rep from a date);
+      (4) admin, CEO and sales director may backdate a customer's channel change with a reason (logged); sales managers only from today.
+      Today (2026-12-22 map): nothing keeps channel history (a change re-buckets the customer's whole past); `assigned_manager_id` has
+      55 server readers (visibility, debt tasks, orders, notifications); pay already works by date (Excel line channel + dated
+      `staff_assignments`). The rep of a customer on a day = the rep holding the customer's channel that day: derived, never stored.
+      Steps, one PR each:
+  - [x] **D1a** History and one-rep rule: `customer_channel_history` (backfilled from today's channel), rep periods per channel
+        that cannot overlap (database constraint), a "To sort out" list (overlapping shares, per-customer rows, customers without a
+        channel, app vs Excel channel) with one-tap fixes. No screen reads change yet.
+  - [ ] **D1b** "Channels & reps" screen: add / rename / deactivate / merge a channel, give a channel to a rep from a date (the
+        previous rep's period ends the day before), move one or many customers to another channel from a date.
+  - [ ] **D1c** One owner rule (`ownerOn(customer, date)`) and visibility, debt tasks and notifications read it instead of
+        `assigned_manager_id`.
+  - [ ] **D1d** Reports, the pivot and the payments snapshot take the channel that owned the customer on the document's date.
+        Reports join customer_channel_history by range (LATERAL / from_date <= day AND (to_date IS NULL OR to_date >= day)), not
+        customer_channel_on per row.
+  - [ ] **D1e** Writers stop writing the old fields (`assigned_manager_id`, `users.position` as channel, `staff_members.channel`,
+        `commission_channels`, per-customer `staff_assignments`); the columns are dropped in E2 one release later.
 - [ ] **D2** Route plans: the active set IS the live plan (no copying), one reader for Map, Home and pay, areas are a picker,
       one-off day changes are overrides, visit frequency only on the customer.
 - [ ] **D3** Payments: write `customer_payments` directly; drop the copy job and `checkins.amount_collected_amd`.
@@ -345,3 +366,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-21 Fix (not a plan step, ahead of D4): the accountant's customer payments typed on the Cashflow screen lower the live debt everywhere until the Excel shows the money, never twice (owner: "the debt balance doesn't change at all"), PR #803, server only (app 1.685.0)
 - 2026-12-21 C5 net cost always computed from the cost model: website sync, pivot Net cost and Stock value, duplicates list; Excel net_cost_amd no longer read; no landing cost = cost unknown (owner: "1. yes 2. computed 3. no need it"), PR #804, 1.686.0
 - 2026-12-21 C6 purchase extra costs linked to the Cashflow rows that paid them, typed once on either screen, a correction updates both and recalculates the landed cost, delete asks (both / unlink), PR #819, 1.687.0
+- 2026-12-22 D1a customer channel history (dated, kept by a database trigger), one rep per channel per period (database rule, "share" refused, blocking periods can be ended in one tap), "To sort out" API, PR #NNN, 1.688.0

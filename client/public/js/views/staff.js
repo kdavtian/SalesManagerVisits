@@ -6,7 +6,7 @@ import { t, getLang } from "../i18n.js";
 import { escapeHtml, showToast, bindAmdInput, parseAmd, formatDayMonth, yerevanToday } from "../util.js";
 import { deskSelectChips } from "../deskTable.js";
 import { state } from "../state.js";
-import { seesAllStaff, staffIsStructureOnly } from "../shared/roles.js";
+import { seesAllStaff, staffIsStructureOnly, endsBlockingChannelRow } from "../shared/roles.js";
 import { renderTimesheetGrid } from "./staffGrid.js";
 import { nf, fill, HY_MONTHS, HY_WEEKDAYS_NARROW, monthTitle, signed, ymdDate, openSheet, STATE_CLASS, LEGEND, markSign, dayClass, stateLabel, DAY_KIND_TEXT, openDaySheet } from "./staffShared.js";
 
@@ -41,6 +41,50 @@ const HIST_FIELD_KEY = {
 const histField = (k) => (HIST_FIELD_KEY[k] ? t(HIST_FIELD_KEY[k]) : k);
 // a day mark in the history: its kind and note, or "—" (not marked)
 const histMark = (m) => (m?.status ? `${t(DAY_KIND_TEXT[m.status]?.[0] ?? m.status)}${m.note ? ` · ${m.note}` : ""}` : "—");
+// One rep per channel (owner, 2026-12-22; plan D1a): a 409 one_rep_per_channel lists the periods in the way (taken: row id, name, dates,
+// left). Each gets a way out next to it: end it the day before the new start (one tap), or remove it when it only starts on or after that
+// day (two taps) -- admin and CEO, through the usual Staff row change (logged in the person's History). Then the first button is tapped again.
+const ymdBefore = (ymd) => new Date(Date.parse(`${ymd}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+const blockDay = (d) => formatDayMonth(ymdDate(d), { year: true });
+function blockersHtml(taken, from) {
+  const end = ymdBefore(from);
+  const may = endsBlockingChannelRow(state.user?.role);
+  return `<div class="st-ch-block"><p class="st-small">${escapeHtml(t("st_ch_err_one_rep_per_channel"))}</p>
+    ${taken.map((r) => `<div class="st-ch-block-row">
+      <span class="st-small"><strong>${escapeHtml(r.name ?? "")}</strong>${r.inactive ? ` <small class="muted">${escapeHtml(t("st_inactive"))}</small>` : ""}
+        <small class="muted">${escapeHtml(r.to_date ? fill("st_channel_dates", { a: blockDay(r.from_date), b: blockDay(r.to_date) }) : fill("st_channel_since", { a: blockDay(r.from_date) }))}</small></span>
+      ${!may || !r.id ? "" : r.from_date <= end
+        ? `<button type="button" class="btn btn-sm" data-block-end="${r.id}" data-to="${end}">${escapeHtml(fill("st_ch_block_end", { a: blockDay(end) }))}</button>`
+        : `<button type="button" class="btn btn-sm" data-block-del="${r.id}">${escapeHtml(t("st_ch_block_remove"))}</button>`}
+      <p class="form-error st-small" hidden></p>
+    </div>`).join("")}
+    ${may ? "" : `<p class="muted st-small">${escapeHtml(t("st_ch_block_ask"))}</p>`}</div>`;
+}
+// the buttons of blockersHtml inside `box`
+function wireBlockers(box) {
+  box.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-block-end], [data-block-del]");
+    if (!btn || btn.disabled) return;
+    const errEl = btn.parentElement.querySelector(".form-error");
+    errEl.hidden = true;
+    if (btn.dataset.blockDel && !btn.dataset.armed) {
+      btn.dataset.armed = "1";
+      btn.textContent = t("st_channel_remove_confirm");
+      return;
+    }
+    btn.disabled = true;
+    try {
+      if (btn.dataset.blockEnd) await api.endStaffAssignment(btn.dataset.blockEnd, btn.dataset.to);
+      else await api.removeStaffAssignment(btn.dataset.blockDel);
+      btn.outerHTML = `<span class="st-small">✓ ${escapeHtml(t("st_ch_block_done"))}</span>`;
+    } catch (err) {
+      btn.disabled = false;
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+    }
+  });
+}
+
 function historyEntry(e) {
   const when = new Date(e.created_at).toLocaleString(getLang() === "hy" ? "hy-AM" : "en-GB", { timeZone: "Asia/Yerevan", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
   const b = e.before ?? {};
@@ -437,7 +481,8 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         ${check.can_finish ? `<button type="button" class="btn btn-primary" id="st-chk-finish">${t("st_chk_finish")}</button>` : ""}
       </div>`);
     const errEl = overlay.querySelector("#st-chk-error");
-    const fail = (err) => ((errEl.textContent = err.message), (errEl.hidden = false));
+    // one rep per channel (owner, 2026-12-22): said in the person's language, next to the buttons
+    const fail = (err) => ((errEl.textContent = err.body?.code === "one_rep_per_channel" ? t("st_ch_err_one_rep_per_channel") : err.message), (errEl.hidden = false));
     overlay.querySelector("#st-chk-close").addEventListener("click", () => overlay.remove());
     // the Admin owner is right: the channel is given to that person in Staff from the day chosen, today or later (the person Staff names loses it then)
     overlay.querySelectorAll("[data-admin-right]").forEach((b) =>
@@ -450,9 +495,22 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
           await api.giveStaffChannel(Number(b.dataset.staff), { channel_code: b.dataset.code, from_date: from < today ? today : from, mode: "move", replace_staff_id: Number(b.dataset.replace) });
           const row = b.closest(".st-chk-row");
           row.querySelector(".st-chk-acts").innerHTML = `<p class="st-small">✓ ${escapeHtml(t("st_chk_done"))}</p>`;
+          row.querySelector(".st-ch-block-box")?.remove(); // the way out was taken: nothing left in the way
         } catch (err) {
           b.disabled = false;
-          fail(err);
+          const row = b.closest(".st-chk-row");
+          let box = row.querySelector(".st-ch-block-box");
+          // one rep per channel: the periods in the way, each with its way out, under this channel; then "... is right" again
+          if (err.body?.code === "one_rep_per_channel" && err.body.taken?.length) {
+            if (!box) {
+              box = document.createElement("div");
+              box.className = "st-ch-block-box";
+              row.append(box);
+              wireBlockers(box);
+            }
+            const from = row.querySelector(".st-chk-from").value;
+            box.innerHTML = blockersHtml(err.body.taken, from < today ? today : from);
+          } else fail(err);
         }
       })
     );
@@ -612,17 +670,26 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
           codeEl.value = "";
           await paintRows();
         } catch (err) {
+          if (err.body?.code === "one_rep_per_channel" && err.body.taken?.length) {
+            // the periods in the way, each with its way out; then "Add" again
+            takenEl.innerHTML = blockersHtml(err.body.taken, fromEl.value);
+            takenEl.hidden = false;
+            return;
+          }
           if (err.body?.code !== "taken") {
             fail(err);
             return;
           }
-          // somebody else has it then: move it (theirs ends the day before) or count it for both
+          // somebody else has it then: move it (theirs ends the day before); a single client may also be counted for both. A channel never:
+          // one rep per channel per period (owner, 2026-12-22), said next to the button.
           // (a client nobody has by name, counted for the people of its direction: said by name, one answer)
           const who = [...new Set(err.body.taken.map((x) => x.name))].join(", ");
+          const channel = Boolean(cur.key.channel_code);
           what = cur;
           takenEl.innerHTML = `<p class="st-small">${escapeHtml(fill(err.body.through ? "st_client_through" : "st_channel_taken", { who, ch: cur.label, a: day(fromEl.value) }))}</p>
             <div class="st-ch-acts"><button type="button" class="btn btn-primary btn-sm" data-ch-mode="move">${escapeHtml(fill(err.body.through ? "st_client_through_ok" : "st_channel_move", { a: day(fromEl.value) }))}</button>
-            ${err.body.through ? "" : `<button type="button" class="btn btn-sm" data-ch-mode="share">${t("st_channel_share")}</button>`}</div>`;
+            ${err.body.through || channel ? "" : `<button type="button" class="btn btn-sm" data-ch-mode="share">${t("st_channel_share")}</button>`}</div>
+            ${channel ? `<p class="muted st-small">${escapeHtml(t("st_channel_one_rep"))}</p>` : ""}`;
           takenEl.hidden = false;
         } finally {
           giving = false;
@@ -677,6 +744,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
         start({ key: { erp_customer_id: hit.dataset.cl }, label: hit.dataset.name });
       });
       takenEl.addEventListener("click", (e) => e.target.dataset.chMode && give(e.target.dataset.chMode));
+      wireBlockers(takenEl);
       const hideTaken = () => (takenEl.hidden = true); // another direction or day is another question
       codeEl.addEventListener("change", hideTaken);
       fromEl.addEventListener("change", hideTaken);

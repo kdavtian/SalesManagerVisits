@@ -377,3 +377,13 @@ test("admin can do everything the CEO can", async () => {
   }
   for (const [key, a] of Object.entries(roles.APPROVALS)) if (a.roles.includes("ceo")) assert.ok(a.roles.includes("admin"), `APPROVALS.${key}: the CEO approves, so admin must`);
 });
+
+test("canSortOutChannels: admin, CEO and sales director (plan D1a, owner 2026-12-22)", async () => {
+  const { canSortOutChannels } = await import("../src/shared/roles.js");
+  for (const role of ROLES) assert.equal(canSortOutChannels(role), ["admin", "ceo", "sales_director"].includes(role), role);
+});
+
+test("endsBlockingChannelRow: admin and CEO (plan D1a review)", async () => {
+  const { endsBlockingChannelRow } = await import("../src/shared/roles.js");
+  for (const role of ROLES) assert.equal(endsBlockingChannelRow(role), ["admin", "ceo"].includes(role), role);
+});
