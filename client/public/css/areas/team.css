@@ -338,6 +338,15 @@
 .st-ch-to { min-height: 44px; max-width: 150px; }
 .st-ch-taken { padding: 8px 10px; border-radius: 10px; background: var(--surface-2, rgba(0, 0, 0, 0.05)); }
 .st-ch-taken p { margin: 0 0 8px; }
+/* a long Armenian "Move it here from <day>" wraps inside the box at 320 px instead of running past it (plan D1a screenshots) */
+.st-ch-taken .btn { white-space: normal; max-width: 100%; text-align: center; }
+/* one rep per channel: the periods in the way, each with its way out (plan D1a review) */
+.st-ch-block-box { margin-top: 8px; }
+.st-ch-block > p { margin: 0 0 8px; }
+.st-ch-block-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 0; border-top: 1px solid var(--border, rgba(0, 0, 0, 0.1)); }
+.st-ch-block-row > span { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.st-ch-block-row .btn { min-height: 44px; white-space: normal; max-width: 100%; text-align: center; }
+.st-ch-block-row .form-error { flex-basis: 100%; margin: 0; }
 .st-cl-found { display: flex; flex-direction: column; gap: 4px; }
 .st-cl-hit { min-height: 44px; padding: 8px 10px; text-align: left; border: 1px solid var(--border); border-radius: 10px; background: transparent; color: inherit; font: inherit; overflow-wrap: anywhere; }
 

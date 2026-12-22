@@ -95,10 +95,23 @@ test("the check lists what differs; finishing makes Admin follow Staff, and the 
   assert.equal((await call("admin", `/api/staff/people/${people.rep}`, "PUT", { active: false })).status, 200);
   assert.equal(await ownerOf(CH), null);
 
-  // "X is right" from the check ends only the row of the person Staff names (replace_staff_id): 0 = nobody's, the left person's row stays
+  // "X is right" from the check ends only the row of the person Staff names (replace_staff_id): 0 = nobody's, the left person's row stays.
+  // Owner, 2026-12-22 (plan D1a): one rep per channel per period -- while the left person's row still runs, giving it to a second person
+  // on the same days is refused (nothing written), until that row is ended or removed.
+  const kept = await call("admin", `/api/staff/people/${people.rep2}/assignments`, "POST", { channel_code: CH, from_date: yerevanToday(), mode: "move", replace_staff_id: 0 });
+  assert.equal(kept.status, 409);
+  assert.equal(kept.data.code, "one_rep_per_channel");
+  // the way out: the answer names the row in the way (id, person, dates, left) -- the overlay offers to end it the day before, or, as
+  // here, where it only starts that day, to remove it; both through the usual Staff row change, logged in the person's History
+  const { rows: [left] } = await pool.query("SELECT id FROM staff_assignments WHERE staff_id = $1 AND channel_code = $2 AND to_date IS NULL", [people.rep, CH]);
+  assert.ok(left, "the left person's row stays");
+  assert.deepEqual(kept.data.taken.map((r) => [r.id, r.staff_id, r.from_date, r.to_date, r.inactive]), [[left.id, people.rep, yerevanToday(), null, true]]);
+  assert.equal(await ownerOf(CH), null, "nothing written");
+  assert.equal((await call("admin", `/api/staff/assignments/${left.id}`, "DELETE")).status, 200);
+  assert.ok((await call("admin", `/api/staff/people/${people.rep}/history`)).data.entries.some((h) => h.action === "channel_ended" && h.after === null), "logged");
+  // then the same "X is right" again
   assert.equal((await call("admin", `/api/staff/people/${people.rep2}/assignments`, "POST", { channel_code: CH, from_date: yerevanToday(), mode: "move", replace_staff_id: 0 })).status, 201);
-  assert.equal((await pool.query("SELECT count(*)::int AS n FROM staff_assignments WHERE staff_id = $1 AND channel_code = $2 AND to_date IS NULL", [people.rep, CH])).rows[0].n, 1);
-  assert.equal(await ownerOf(CH), rep2.id);
+  assert.equal(await ownerOf(CH), rep2.id, "the owner follows");
   // the person deleted in Staff no longer owns it
   assert.equal((await call("admin", `/api/staff/people/${people.rep2}`, "DELETE", {})).status, 200);
   assert.equal(await ownerOf(CH), null);

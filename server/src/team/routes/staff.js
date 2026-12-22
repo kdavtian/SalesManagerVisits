@@ -12,7 +12,7 @@ import { yerevanToday } from "../../utils/yerevanDate.js";
 import { isRealBirthday } from "../birthdays.js";
 import { monthBounds, getStaffSettings, saveStaffSettings, payForStaff, holidaysOf, salaryLines, unmatchedSalaryLines, onPayrollOf, commissionPartsOf } from "../../money/payroll.js";
 import { payDiff, payFieldsOf, logStaffChange, staffHistory, inTransaction, cleanReason, staffNameOf as nameOf, allItemsOf, setClaimNotDuplicate } from "../staffAudit.js";
-import { assignmentsOf, giveAssignment, changeAssignment } from "../staffAssignments.js";
+import { assignmentsOf, giveAssignment, changeAssignment, channelBlockers, rowBlockers } from "../staffAssignments.js";
 import { loginName } from "../staffLink.js";
 import { channelCheck, staffLeads, startStaffLead, syncChannelOwners, afterSync } from "../channelOwners.js";
 import { checkDayKind, writeDayMark, isRealDay, DAY_RULE_ERRORS, applyBulkMarks, buildTimesheet, timesheetWorkbook, MAX_BULK_MARKS } from "../staffTimesheet.js";
@@ -335,8 +335,16 @@ const ASSIGN_ERRORS = {
   already: [409, "The person already has this on these days"],
   bad_date: [400, "Bad date"],
   not_found: [404, "Not found"],
+  // owner, 2026-12-22 (plan D1a): one rep per channel per period, "count for both" is no more for a channel
+  one_rep_per_channel: [409, "One rep per channel: somebody else has this channel on these days. End their period first, then try again."],
 };
-const assignError = (res, code) => res.status(ASSIGN_ERRORS[code][0]).json({ error: ASSIGN_ERRORS[code][1], code });
+const assignError = (res, code, taken) => res.status(ASSIGN_ERRORS[code][0]).json({ error: ASSIGN_ERRORS[code][1], code, ...(taken ? { taken } : {}) });
+// the database's own refusal (migration 263, trigger staff_assignments_one_rep) of a write that would put two reps on one channel
+const ONE_REP_SQLSTATE = "KD001";
+const oneRepRefused = (err) => {
+  if (err?.code === ONE_REP_SQLSTATE) return { error: "one_rep_per_channel" };
+  throw err;
+};
 
 // Give a direction ({ channel_code }) or one client ({ erp_customer_id }) from a day on. Somebody else has it then -> 409 { code: "taken", taken: [...] } until the request says what to do:
 // mode "move" (theirs ends the day before) or "share" (both count).
@@ -350,9 +358,11 @@ staffRouter.post("/people/:id/assignments", async (req, res) => {
     // the channel's owner and the rep's admin "Sales channel" follow the list (channelOwners.js), in the same transaction
     if (given.id) given.synced = await syncChannelOwners(db);
     return given;
-  });
+  }).catch(oneRepRefused);
   await afterSync(out.synced);
-  if (out.error) return assignError(res, out.error);
+  // refused by the database itself: the rows in the way are read again, so the screen can offer to end them
+  if (out.error === "one_rep_per_channel" && !out.taken) out.taken = await channelBlockers(pool, { channel: req.body?.channel_code, from: req.body?.from_date, exceptStaff: id });
+  if (out.error) return assignError(res, out.error, out.taken);
   if (out.taken) return res.status(409).json({ error: "Somebody else has this direction on these days", code: "taken", taken: out.taken, through: out.through === true });
   res.status(201).json({ id: out.id });
 });
@@ -366,10 +376,12 @@ staffRouter.put("/assignments/:id", async (req, res) => {
     const changed = await changeAssignment(db, Number(req.params.id), { to, mode: req.body?.mode, actor: req.user });
     if (changed.ok) changed.synced = await syncChannelOwners(db);
     return changed;
-  });
+  }).catch(oneRepRefused);
   await afterSync(out.synced);
+  if (out.error === "one_rep_per_channel" && !out.taken) out.taken = await rowBlockers(pool, Number(req.params.id), to);
+  if (out.error) return assignError(res, out.error, out.taken);
   if (out.taken) return res.status(409).json({ error: "Somebody else has this direction on these days", code: "taken", taken: out.taken });
-  out.error ? assignError(res, out.error) : res.json({ ok: true });
+  res.json({ ok: true });
 });
 staffRouter.delete("/assignments/:id", async (req, res) => {
   if (!canManageStaff(req.user.role)) return res.status(403).json({ error: "Not allowed" });

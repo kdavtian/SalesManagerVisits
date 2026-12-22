@@ -65,6 +65,7 @@ import { notificationSettingsRouter } from "./system/routes/notificationSettings
 import { notificationsRouter } from "./system/routes/notifications.js";
 import { teamPerformanceRouter } from "./reports/routes/teamPerformance.js";
 import { salesChannelsRouter } from "./team/routes/salesChannels.js";
+import { channelSortOutRouter } from "./customers/routes/channelSortOut.js";
 import { cashExpensesRouter } from "./money/routes/cashExpenses.js";
 import { reportsRouter } from "./reports/routes/reports.js";
 import { fuelRouter } from "./field/routes/fuel.js";
@@ -278,6 +279,7 @@ app.use("/api/notification-settings", express.json(), notificationSettingsRouter
 app.use("/api/notifications", express.json(), notificationsRouter);
 app.use("/api/team-performance", express.json(), teamPerformanceRouter);
 app.use("/api/sales-channels", express.json(), salesChannelsRouter);
+app.use("/api/channel-sort-out", express.json(), channelSortOutRouter);
 app.use("/api/cash-expenses", express.json(), cashExpensesRouter);
 app.use("/api/reports", express.json(), reportsRouter);
 app.use("/api/fuel", express.json(), fuelRouter);

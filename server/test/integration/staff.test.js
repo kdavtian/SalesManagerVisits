@@ -416,10 +416,11 @@ test("commission: a rep gets the % of the money collected in their channel; the 
   const two = (await api("admin", `/people/${ids.rep2}/pay?month=2026-10`)).data;
   assert.equal(two.commission.base_amd, full, "and the new person is paid from the 15th on");
   // review: the rep whose only direction was moved away stays editable (the red note says what is missing); making that state is refused
-  await pool.query("UPDATE staff_assignments SET from_date = '2026-10-16', to_date = NULL WHERE id = $1", [mine[0].id]);
   assert.equal((await give(ids.rep2, { channel_code: "SM YVN", from_date: "2026-10-01", mode: "share" })).data.code, "already");
   const { rows: [second] } = await pool.query("SELECT id FROM staff_assignments WHERE staff_id = $1", [ids.rep2]);
   await pool.query("DELETE FROM staff_assignments WHERE id = $1", [second.id]);
+  // (after rep two's row is gone: one rep per channel, the database refuses two open rows of SM YVN -- plan D1a)
+  await pool.query("UPDATE staff_assignments SET from_date = '2026-10-16', to_date = NULL WHERE id = $1", [mine[0].id]);
   assert.equal((await give(ids.rep2, { channel_code: "SM YVN", from_date: "2026-10-01", mode: "move" })).status, 201);
   assert.deepEqual(await rowsOf(ids.rep), [], "a row that only starts after the day is removed whole");
   assert.equal((await api("admin", `/people/${ids.rep}`, "PUT", { note: "left" })).status, 200);

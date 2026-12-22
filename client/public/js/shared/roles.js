@@ -97,6 +97,17 @@ export function canReassignCustomers(role) {
   return role === "admin" || role === "sales_director" || role === "ceo" || role === "operations_director";
 }
 
+// The "To sort out" list of channels and reps (plan D1a, owner 2026-12-22): two reps on one channel, per-client reps, customers without
+// a channel, app vs Excel channel. The same people may later move a customer's channel back in time (D1b).
+export function canSortOutChannels(role) {
+  return role === "admin" || role === "ceo" || role === "sales_director";
+}
+// One rep per channel: when another person's period is in the way, the Staff screen offers to end it the day before (one tap) or remove
+// it. Admin and CEO only (owner's reviewer, 2026-12-22); the end itself goes through the usual Staff row change, logged in History.
+export function endsBlockingChannelRow(role) {
+  return role === "admin" || role === "ceo";
+}
+
 // Sales channel alone (not region/subregion/manager) is also carved out from
 // the rest of REASSIGNMENT_FIELDS: a sales_manager can't reassign a customer
 // to someone else's territory or book, but they legitimately need to fix the
