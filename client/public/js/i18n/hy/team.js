@@ -478,7 +478,7 @@ export const hyTeam = {
     st_ch_block_end: "Ավարտել {a}-ին",
     st_ch_block_remove: "Հեռացնել այս ժամկետը",
     st_ch_block_done: "Ավարտված է։ Հիմա նորից սեղմեք վերևի կոճակը։",
-    st_ch_block_ask: "Ուրիշի ժամկետը կարող է ավարտել միայն ադմինը կամ CEO-ն։",
+    st_ch_block_ask: "Ուրիշի ժամկետը կարող են ավարտել միայն ադմինը, CEO-ն կամ հաշվապահը։",
     st_hist_a_channel_given: "Ուղղություն է տրվել",
     st_hist_a_channel_ended: "Ուղղության օրերը փոխվել են",
     st_commission_all: "Հաշվվում են բոլոր ուղղությունները",

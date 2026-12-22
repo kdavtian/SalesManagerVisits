@@ -184,6 +184,14 @@ test("today's writers keep the history in step: create, edit, edit-request appro
   // any other writer (raw SQL) is caught by the trigger too
   await pool.query("UPDATE customers SET sales_channel = $2 WHERE id = $1", [id, B]);
   assert.deepEqual(await periods(id), [[B, "2000-01-01", null]], "back to the channel of yesterday: one period again");
+  // who did it (migration 264, Codex review of #820): the edit logs its user, the approval logs the approver, raw SQL logs nobody
+  const { rows: who } = await pool.query("SELECT new_channel, created_by FROM customer_channel_log WHERE customer_id = $1 ORDER BY id", [id]);
+  assert.deepEqual(who.map((l) => [l.new_channel, l.created_by]), [[A, users.admin.id], [B, users.admin.id], [C, users.sales_director.id], [B, null]]);
+  // a later plain write logs no actor (set_config(..., true) ends with its transaction; checked by hand in psql: an autocommit
+  // set_config then current_setting on the same connection gives '', which migration 264 reads as no actor)
+  await pool.query("UPDATE customers SET sales_channel = $2 WHERE id = $1", [id, C]);
+  const { rows: last } = await pool.query("SELECT created_by FROM customer_channel_log WHERE customer_id = $1 ORDER BY id DESC LIMIT 1", [id]);
+  assert.equal(last[0].created_by, null);
 });
 
 test("a new card's first channel corrected the same day: the same past whether it was made with a channel or without", async () => {

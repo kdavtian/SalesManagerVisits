@@ -53,6 +53,8 @@ async function applyRequestChanges(client, request, reviewerId) {
   }
   if (updates.length) {
     params.push(request.customer_id);
+    // the approver is the actor of a channel change in the history (migration 264); local to this transaction
+    await client.query("SELECT set_config('app.actor_id', $1, true)", [String(reviewerId)]);
     await client.query(`UPDATE customers SET ${updates.join(", ")} WHERE id = $${params.length}`, params);
     await recordPlaceReviews(client, request.customer_id, reviewerId, placeOutcome);
     await supersedePending(client, request.customer_id, request.id, changedFields, reviewerId);

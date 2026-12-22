@@ -1124,8 +1124,12 @@ customersRouter.patch("/:id", async (req, res) => {
   params.push(req.params.id);
   let rows;
   try {
+    // the acting user for the channel history (migration 264): a transaction-local setting the customers trigger reads; the FROM
+    // subquery sets it in this same statement (pool.query has no transaction to put a separate set_config in)
+    params.push(String(req.user.id));
     ({ rows } = await pool.query(
-      `UPDATE customers SET ${updates.join(", ")} WHERE id = $${params.length} RETURNING *`,
+      `UPDATE customers SET ${updates.join(", ")} FROM (SELECT set_config('app.actor_id', $${params.length}, true)) AS actor
+        WHERE customers.id = $${params.length - 1} RETURNING customers.*`,
       params
     ));
   } catch (err) {
