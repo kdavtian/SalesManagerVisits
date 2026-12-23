@@ -53,6 +53,22 @@ test("deleting a director keeps the tasks they created and were given: they pass
   assert.ok(await taskRow(done), "a finished task stays in the history");
 });
 
+test("two managers deleted at the same moment: both go, and their tasks land on a manager who still exists", async () => {
+  const x = await createUser("sales_director");
+  const y = await createUser("sales_director");
+  const tx = await addTask(admin.id, x.id);
+  const ty = await addTask(admin.id, y.id);
+  const [rx, ry] = await Promise.all([x, y].map((u) => apiRequest(`/api/users/${u.id}`, { method: "DELETE", cookie: adminCookie })));
+  assert.equal(rx.status, 204, JSON.stringify(rx.data));
+  assert.equal(ry.status, 204, JSON.stringify(ry.data));
+  for (const id of [tx, ty]) {
+    const t = await taskRow(id);
+    assert.ok(t, "the task is kept");
+    assert.ok(![x.id, y.id].includes(t.assignee_id), "never handed to the other deleted director");
+    assert.ok(managers.has(await roleOf(t.assignee_id)), "a manager who still exists has it");
+  }
+});
+
 test("deleting a rep keeps their open task, now with a manager", async () => {
   const rep = await createUser("sales_manager");
   const id = await addTask(admin.id, rep.id);

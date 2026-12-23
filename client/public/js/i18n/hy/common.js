@@ -1590,6 +1590,7 @@ export const hyCommon = {
     qa_purchases: "Գնումներ",
     qa_cashflow: "Դրամական հոսք",
     qa_staff: "Անձնակազմ",
+    qa_channels: "Ուղղություններ և ներկայացուցիչներ",
     st_tab_pay: "Աշխատավարձ",
     st_tab_people: "Աշխատակիցներ",
     st_tab_tree: "Կառուցվածք",

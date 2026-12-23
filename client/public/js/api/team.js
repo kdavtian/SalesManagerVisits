@@ -80,5 +80,17 @@ export const teamApi = {
   endStaffAssignment: (assignmentId, toDate) => json(`/staff/assignments/${assignmentId}`, "PUT", { to_date: toDate }),
   removeStaffAssignment: (assignmentId) => request(`/staff/assignments/${assignmentId}`, { method: "DELETE" }),
   getStaffHistory: (id) => request(`/staff/people/${id}/history`, { fresh: true }),
+  // the "Channels & reps" screen (plan D1b; server team/routes/channels.js)
+  getChannelCards: () => request("/channels", { fresh: true }),
+  getChannelCustomers: (id) => request(`/channels/${id}/customers`, { fresh: true }),
+  renameChannel: (id, data) => json(`/channels/${id}/rename`, "POST", data),
+  mergeChannel: (id, data) => json(`/channels/${id}/merge`, "POST", data),
+  giveChannel: (id, data) => json(`/channels/${id}/give`, "POST", data),
+  moveChannelCustomers: (id, data) => json(`/channels/${id}/move-customers`, "POST", data),
+  setChannelActive: (id, active, confirm = false) => json(`/channels/${id}`, "PATCH", { active, confirm }),
+  removeChannel: (id) => request(`/channels/${id}`, { method: "DELETE" }),
+  // the "To sort out" list of plan D1a (server customers/routes/channelSortOut.js)
+  getChannelSortOut: () => request("/channel-sort-out", { fresh: true }),
+  takeExcelChannel: (customerId) => json(`/channel-sort-out/customers/${customerId}/take-excel`, "POST", {}),
   setClaimNotDuplicate: (claimId, notDuplicate, reason = "") => json(`/staff/claims/${claimId}/not-duplicate`, "PUT", { not_duplicate: notDuplicate, reason }),
 };

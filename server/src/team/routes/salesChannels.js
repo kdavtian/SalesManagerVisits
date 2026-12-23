@@ -1,15 +1,17 @@
 // Sales directions (owner, 2026-11-12: "let me add a new sales direction on the admin panel"). One place to create a direction and set its
 // rules (migration 204); every screen and rule reads them from here (GET), so a new direction needs no code change.
 //   GET    /api/sales-channels        every signed-in user (the dropdowns, the map, the cost model)
-//   POST   /api/sales-channels        admin: a new direction
+//   POST   /api/sales-channels        admin, CEO, sales director, accountant (canArrangeChannels, plan D1b): a new direction
 //   PATCH  /api/sales-channels/:id    admin: name, order, active, manager, owner, rules (the code never changes: the Excel and every customer
-//                                     carry it -- a wrong code is fixed by making the right direction and deactivating this one)
+//                                     carry it; a rename goes through POST /api/channels/:id/rename, plan D1b, which rewrites every copy)
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
-import { ownsSalesChannels } from "../../shared/roles.js";
+import { ownsSalesChannels, canArrangeChannels } from "../../shared/roles.js";
 import { staffLeads, STAFF_LEADS } from "../channelOwners.js";
-import { refreshChannelRules, RULE_COLUMNS, VISIT_MODES, DEBT_MODES, COMMISSION_KINDS, VISIT_TYPE_KEYS, RESERVED_CODES } from "../../shared/salesChannelRules.js";
+import { refreshChannelRules, RULE_COLUMNS, VISIT_MODES, DEBT_MODES, COMMISSION_KINDS, VISIT_TYPE_KEYS } from "../../shared/salesChannelRules.js";
+import { normalizeCode, codeProblem } from "../channelArrangeRules.js";
+import { logChannelChange } from "../channelArrange.js";
 
 export const salesChannelsRouter = Router();
 salesChannelsRouter.use(requireAuth);
@@ -103,14 +105,23 @@ async function readFields(body, { partial, currentManagerId = undefined }) {
 
 const sendInvalid = (res, err) => res.status(err.code === "staff_leads" ? 409 : 400).json({ error: err.message, code: err.code });
 
-salesChannelsRouter.post("/", requireAdmin, async (req, res) => {
-  const body = req.body ?? {};
-  const code = String(body.code ?? "").trim().replace(/\s+/g, " ");
+// admin, CEO, sales director, accountant (the "Channels & reps" screen, plan D1b); the rules of a direction stay admin-only (PATCH)
+function requireArranger(req, res, next) {
+  if (!canArrangeChannels(req.user?.role)) return res.status(403).json({ error: "Not allowed" });
+  next();
+}
+
+salesChannelsRouter.post("/", requireArranger, async (req, res) => {
+  // the rules and the manager of a new direction are the admin's (Settings > Admin > Sales directions); the others give code, name, order
+  const raw = req.body ?? {};
+  const body = req.user.role === "admin" ? raw : Object.fromEntries(["code", "name", "display_order"].filter((k) => raw[k] !== undefined).map((k) => [k, raw[k]]));
+  const code = normalizeCode(body.code);
   // the code is how the Excel writes the direction ("Sales Rep" / "Assigned To"); letters, digits, spaces, - and _ only
-  if (!code || code.length > 40 || !/^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u.test(code)) {
+  const problem = codeProblem(code);
+  if (problem === "code_invalid") {
     return res.status(400).json({ error: "The code must be 1-40 letters, digits, spaces, - or _, exactly as in the Excel", code: "code_invalid" });
   }
-  if (RESERVED_CODES.includes(code.toUpperCase())) return res.status(400).json({ error: "This code is reserved", code: "code_reserved" });
+  if (problem === "code_reserved") return res.status(400).json({ error: "This code is reserved", code: "code_reserved" });
   let fields;
   try {
     fields = await readFields({ name: code, ...body }, { partial: true });
@@ -137,6 +148,9 @@ salesChannelsRouter.post("/", requireAdmin, async (req, res) => {
     if (err.code === "23505") return res.status(409).json({ error: `The direction "${code}" already exists`, code: "code_exists" });
     throw err;
   }
+  await logChannelChange(pool, { kind: "create", channelId: rows[0].id, newCode: code, counts: { name: fields.name }, actor: req.user }).catch((err) =>
+    console.error("Sales direction change could not be logged:", err.message)
+  );
   await refreshQuietly();
   const created = (await listChannels(pool, { counts: true })).find((c) => c.id === rows[0].id);
   res.status(201).json(created);

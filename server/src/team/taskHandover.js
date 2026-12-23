@@ -5,9 +5,15 @@
 // first, then the CEO, then an admin (the same order the automatic tasks use, src/money/debtCollectionTasks.js systemCreatorId).
 // Runs inside the caller's transaction; returns who received them and how many, or null when nobody else can take them.
 export async function handOverTasks(client, userId) {
+  // lock the user being deleted first: a delete running at the same time then skips them as an heir (SKIP LOCKED below) instead of
+  // both deletes holding each other's heir and waiting forever
+  await client.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [userId]);
   const { rows } = await client.query(
     `SELECT id FROM users WHERE id <> $1 AND role IN ('sales_director', 'ceo', 'admin')
-     ORDER BY (status = 'active') DESC, CASE role WHEN 'sales_director' THEN 0 WHEN 'ceo' THEN 1 ELSE 2 END, id LIMIT 1`,
+     ORDER BY (status = 'active') DESC, CASE role WHEN 'sales_director' THEN 0 WHEN 'ceo' THEN 1 ELSE 2 END, id LIMIT 1
+     -- two managers deleted at once must not hand to each other: skip a user another transaction is deleting (its row is locked),
+     -- and hold the heir (KEY SHARE blocks its delete) until this transaction ends, so the tasks never point at a deleted user
+     FOR KEY SHARE SKIP LOCKED`,
     [userId]
   );
   const heir = rows[0]?.id;

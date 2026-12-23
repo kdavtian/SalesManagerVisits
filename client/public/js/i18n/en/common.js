@@ -1589,6 +1589,7 @@ export const enCommon = {
     qa_purchases: "Purchases",
     qa_cashflow: "Cashflow",
     qa_staff: "Staff",
+    qa_channels: "Channels & reps",
     st_tab_pay: "Payroll",
     st_tab_people: "People",
     st_tab_tree: "Structure",

@@ -262,12 +262,14 @@ export function paintSettingsMarkup(ctx) {
           ${ctx.admin ? settingsRow({ icon: ICON.gps, label: t("offices_title"), id: "row-offices", color: "blue" }) : ""}
           ${settingsRow({ icon: ICON.book, label: t("doc_texts_title"), id: "row-doc-texts", color: "orange" })}
           ${settingsRow({ icon: ICON.database, label: t("sales_directions_title"), id: "row-sales-channel-owners", color: "purple" })}
+          ${ctx.canArrangeChannels ? settingsRow({ icon: ICON.team, label: t("qa_channels"), id: "row-channels", color: "purple" }) : ""}
           ${canReassignCustomers() ? settingsRow({ icon: ICON.gps, label: t("pin_review_title"), id: "row-pin-review", color: "red" }) : ""}
           ${ctx.canManageArrival ? settingsRow({ icon: ICON.gps, label: t("arrival_section"), id: "row-delivery-arrival", color: "green" }) : ""}
           ${ctx.canManageLines ? settingsRow({ icon: ICON.database, label: t("pla_title"), id: "row-potential-lines", color: "orange" }) : ""}
         </div>`
-            : canReassignCustomers() || ctx.canManageArrival || ctx.canManageLines
+            : canReassignCustomers() || ctx.canManageArrival || ctx.canManageLines || ctx.canArrangeChannels
               ? `<div class="card settings-list">
+          ${ctx.canArrangeChannels ? settingsRow({ icon: ICON.team, label: t("qa_channels"), id: "row-channels", color: "purple" }) : ""}
           ${canReassignCustomers() ? settingsRow({ icon: ICON.gps, label: t("pin_review_title"), id: "row-pin-review", color: "red" }) : ""}
           ${ctx.canManageArrival ? settingsRow({ icon: ICON.gps, label: t("arrival_section"), id: "row-delivery-arrival", color: "green" }) : ""}
           ${ctx.canManageLines ? settingsRow({ icon: ICON.database, label: t("pla_title"), id: "row-potential-lines", color: "orange" }) : ""}

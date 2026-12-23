@@ -102,6 +102,16 @@ export function canReassignCustomers(role) {
 export function canSortOutChannels(role) {
   return role === "admin" || role === "ceo" || role === "sales_director";
 }
+// The "Channels & reps" screen (plan D1b, owner 2026-12-23): add, rename, close, remove and merge channels, give a channel to a rep from a
+// day, move customers between channels. Admin, CEO, sales director and the accountant.
+export function canArrangeChannels(role) {
+  return role === "admin" || role === "ceo" || role === "sales_director" || role === "accountant";
+}
+// Moving a customer's channel back in time (a "from" day before today, with a reason that is logged): admin, CEO and sales director only
+// (owner decision 4 of plan D1a, 2026-12-22). Everybody else who may move customers moves them from today.
+export function canBackdateChannelMove(role) {
+  return role === "admin" || role === "ceo" || role === "sales_director";
+}
 // One rep per channel: when another person's period is in the way, the Staff screen offers to end it the day before (one tap) or remove
 // it. Whoever manages Staff (admin, CEO, accountant; owner 2026-12-22: "Accountant also can do changes"), the same right the server
 // checks; the end itself goes through the usual Staff row change, logged in History.

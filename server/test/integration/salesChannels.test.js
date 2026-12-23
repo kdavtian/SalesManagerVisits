@@ -42,7 +42,7 @@ test("today's ten directions keep their rules (the seed of migration 204 = the o
   assert.equal(commissionPct("KF"), 0);
 });
 
-test("only the admin creates or edits a direction; the code is unique (any case), not reserved, and never changes", async () => {
+test("admin, CEO, sales director and accountant create a direction (plan D1b), only the admin edits it; the code is unique (any case), not reserved, and never changes here", async () => {
   const rep = await createUser("sales_manager");
   const repCookie = await loginAs(rep.email);
   assert.equal((await apiRequest("/api/sales-channels", { method: "POST", cookie: repCookie, body: { code: CODE } })).status, 403);
