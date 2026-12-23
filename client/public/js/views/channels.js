@@ -6,7 +6,7 @@
 import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { state } from "../state.js";
-import { escapeHtml, formatDayMonth, showToast, yerevanToday } from "../util.js";
+import { escapeHtml, formatDayMonth, loadSalesChannels, showToast, yerevanToday } from "../util.js";
 import { canArrangeChannels, canBackdateChannelMove, canSortOutChannels, canReassignCustomers } from "../shared/roles.js";
 import { fill, ymdDate, openSheet } from "./staffShared.js";
 import { blockersHtml, wireBlockers } from "./channelBlockers.js";
@@ -44,11 +44,16 @@ export async function renderChannels(root, navigate) {
   const pageErr = root.querySelector("#chr-page-error");
   let data = { channels: [], excel_old: [], people: [], today: yerevanToday() };
 
+  // after a change here (create, rename, merge, close, reopen, remove) every channel dropdown and rule of the app follows at once, as
+  // the Sales directions screen does (Codex review of #822); the first load needs no refresh (app start already loaded the list)
+  let changed = false;
   async function load() {
     try {
       data = await api.getChannelCards();
       pageErr.hidden = true;
       paint();
+      if (changed) loadSalesChannels(api.listSalesChannels);
+      changed = true;
     } catch (err) {
       pageErr.textContent = errText(err);
       pageErr.hidden = false;
