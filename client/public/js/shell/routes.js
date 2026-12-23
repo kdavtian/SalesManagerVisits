@@ -375,6 +375,9 @@ export async function renderRoute(ctx) {
     (await fresh(import("../views/returns.js"))).renderReturns(ctx.app, ctx.navigate);
   } else if (path === "#/staff" || /^#\/staff\/\d+$/.test(path)) {
     (await fresh(import("../views/staff.js"))).renderStaff(ctx.app, ctx.navigate, path.split("/")[2] ?? null, query);
+  } else if (path === "#/channels") {
+    // Channels & reps (plan D1b): admin, CEO, sales director, accountant (the screen and the server check canArrangeChannels)
+    await (await fresh(import("../views/channels.js"))).renderChannels(ctx.app, ctx.navigate);
   } else if (path === "#/bank-desk") {
     ctx.currentCleanup = await (await fresh(import("../views/bankDesk.js"))).renderBankDesk(ctx.app, ctx.navigate, query);
   } else if (path === "#/stock-count") {

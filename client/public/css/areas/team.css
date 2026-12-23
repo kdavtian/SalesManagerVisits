@@ -363,3 +363,47 @@
 /* (.sheet fieldset drops every fieldset's frame: this one keeps it, like the channels box under it; the legend keeps the sheet's style) */
 .sheet .st-rule-card { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 12px; min-width: 0; }
 .sheet .st-rule-card legend { padding: 0 6px; margin-bottom: 0; }
+
+/* ---- "Channels & reps" (views/channels.js, plan D1b): phone first, 44 px targets, the theme's colours (dark mode follows) ---- */
+.chr-new { align-self: stretch; min-height: 44px; }
+.chr-stack { display: flex; flex-direction: column; gap: 8px; }
+.chr-stack:empty { display: none; }
+.chr-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: 100%; min-height: 44px; padding: 12px; text-align: start;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; color: inherit; font: inherit; cursor: pointer; }
+.chr-card-off { opacity: 0.7; }
+.chr-card-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+.chr-card-top strong { overflow-wrap: anywhere; }
+.chr-code, .chr-meta { font-size: 0.8rem; overflow-wrap: anywhere; }
+.chr-rep { font-size: 0.9rem; overflow-wrap: anywhere; }
+/* "No rep" is said in words and in amber: never by colour alone */
+.chr-norep { font-size: 0.9rem; font-weight: 600; color: var(--warning); }
+.chr-off-tag { padding: 0 6px; border-radius: 8px; border: 1px solid var(--border); font-size: 0.72rem; color: var(--text-dim); }
+.chr-closed > summary, .chr-sort > summary, .chr-sort-group > summary { min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; cursor: pointer; }
+.chr-closed > .st-list { margin-top: 6px; }
+.chr-warn { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 10px 12px; border-radius: 12px; overflow-wrap: anywhere;
+  border: 1px solid var(--warning); background: color-mix(in srgb, var(--warning) 12%, var(--bg-card)); }
+.chr-sort { padding: 4px 12px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; }
+.chr-sort-counts { display: flex; flex-wrap: wrap; gap: 4px; }
+.chr-pill { padding: 2px 8px; border-radius: 10px; font-size: 0.76rem; background: var(--bg-card-pressed); }
+.chr-sort-group { border-top: 1px solid var(--border); }
+.chr-sort-list { margin: 0 0 8px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.chr-sort-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; font-size: 0.85rem; overflow-wrap: anywhere; }
+.chr-sort-list .btn { min-height: 44px; white-space: normal; }
+.chr-sort-list .form-error { flex-basis: 100%; margin: 0; }
+.chr-sheet { max-height: 90vh; overflow-y: auto; }
+.chr-sheet-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.chr-sheet-head h2 { margin: 0; font-size: 1.15rem; overflow-wrap: anywhere; }
+.chr-sheet h3 { margin: 0; font-size: 1rem; }
+.chr-actions { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.chr-actions .btn { min-height: 44px; white-space: normal; }
+.chr-danger { color: var(--danger); border-color: var(--danger); }
+.chr-periods { margin: 6px 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 2px; }
+.chr-preview:empty { display: none; }
+.chr-cust-list { display: flex; flex-direction: column; max-height: 40vh; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; }
+.chr-cust { min-height: 44px; padding: 6px 10px; align-items: center; border-bottom: 1px solid var(--border); }
+.chr-cust:last-child { border-bottom: 0; }
+.chr-cust > span { display: flex; flex-direction: column; min-width: 0; }
+.chr-cust-name { overflow-wrap: anywhere; }
+.chr-all { min-height: 44px; align-items: center; }
+.chr-search { min-height: 44px; }
+.chr-blockers[hidden] { display: none; }

@@ -306,8 +306,13 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
   - [x] **D1a** History and one-rep rule: `customer_channel_history` (backfilled from today's channel), rep periods per channel
         that cannot overlap (database constraint), a "To sort out" list (overlapping shares, per-customer rows, customers without a
         channel, app vs Excel channel) with one-tap fixes. No screen reads change yet.
-  - [ ] **D1b** "Channels & reps" screen: add / rename / deactivate / merge a channel, give a channel to a rep from a date (the
+  - [x] **D1b** "Channels & reps" screen: add / rename / deactivate / merge a channel, give a channel to a rep from a date (the
         previous rep's period ends the day before), move one or many customers to another channel from a date.
+        Owner decisions (2026-12-23): admin, CEO, sales director and accountant open the screen and change things there
+        (`canArrangeChannels`); a customer move before today stays admin, CEO, sales director with a reason (`canBackdateChannelMove`);
+        rename changes the CODE too (every app copy rewritten in one transaction; Excel is renamed by hand, the screen warns "Excel still
+        uses OLD: N lines" until it is); merge = the app moves A's customers and ends A's rep from the day, closes A, Excel renamed by the
+        owner; remove only a channel nothing ever used, otherwise close. Every action is logged in `sales_channel_changes` (migration 265).
   - [ ] **D1c** One owner rule (`ownerOn(customer, date)`) and visibility, debt tasks and notifications read it instead of
         `assigned_manager_id`.
   - [ ] **D1d** Reports, the pivot and the payments snapshot take the channel that owned the customer on the document's date.
@@ -368,3 +373,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-21 C6 purchase extra costs linked to the Cashflow rows that paid them, typed once on either screen, a correction updates both and recalculates the landed cost, delete asks (both / unlink), PR #819, 1.687.0
 - 2026-12-22 D1a customer channel history (dated, kept by a database trigger), one rep per channel per period (database rule, "share" refused, blocking periods can be ended in one tap), "To sort out" API, PR #820, 1.688.0
 - 2026-12-22 D1a follow-up: the accountant may also end a blocking channel period on Staff (owner), and the channel history records who made a customer-card or approved edit-request change (migration 264, Codex review of #820), PR #821, 1.689.0
+- 2026-12-23 D1b Channels & reps screen (#/channels): cards with the rep now and customers, give to a rep from a day, move customers, rename (code too, Excel warning), merge, close / reopen, remove only when never used, To sort out list; `sales_channel_changes` log (migration 265); also a deleted manager's tasks never go to another manager deleted at the same moment (taskHandover lock), PR #822, 1.690.0

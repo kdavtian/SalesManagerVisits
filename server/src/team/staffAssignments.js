@@ -76,6 +76,39 @@ const SAME = { channel: "channel_key(a.channel_code) = channel_key($1)", client:
 const keyOf = (a) => a.erp_customer_id ?? a.channel_code;
 const logged = (a, name = a.customer_name) => (kindOf(a) === "client" ? { client: a.erp_customer_id, client_name: name ?? null } : { channel: a.channel_code });
 
+/** A channel's rows that still run on or after `from` (locked), as endRowsFrom takes them. Run inside the caller's transaction. */
+export async function liveChannelRows(db, channel, from) {
+  const { rows } = await db.query(
+    `SELECT ${COLS}, s.name FROM staff_assignments a JOIN staff_members s ON s.id = a.staff_id
+      WHERE a.channel_code IS NOT NULL AND channel_key(a.channel_code) = channel_key($1) AND (a.to_date IS NULL OR a.to_date >= $2)
+      ORDER BY a.from_date, a.id FOR UPDATE OF a`,
+    [String(channel ?? ""), from]
+  );
+  return rows;
+}
+
+/**
+ * Ends rows (as read by giveAssignment: COLS + s.name) from a day on: a row that only starts on or after the day is not theirs any more
+ * at all (removed); an earlier one ends the day before. Each is logged in the person's History. Run inside the caller's transaction.
+ * name = the channel's / client's name for the History; movedTo = who (or what) has it from that day. -> { ended, removed }
+ */
+export async function endRowsFrom(db, rows, from, { name, movedTo, actor }) {
+  const out = { ended: 0, removed: 0 };
+  for (const a of rows) {
+    const kind = kindOf(a);
+    if (a.from_date >= from) await db.query("DELETE FROM staff_assignments WHERE id = $1", [a.id]);
+    else await db.query("UPDATE staff_assignments SET to_date = $2 WHERE id = $1", [a.id, dayBefore(from)]);
+    out[a.from_date >= from ? "removed" : "ended"] += 1;
+    await logStaffChange(db, {
+      staffId: a.staff_id, staffName: a.name, action: `${kind}_ended`,
+      before: { ...logged(a, name), from_date: a.from_date, to_date: a.to_date },
+      after: a.from_date >= from ? null : { ...logged(a, name), from_date: a.from_date, to_date: dayBefore(from), moved_to: movedTo },
+      actor,
+    });
+  }
+  return out;
+}
+
 /**
  * Gives a direction (channel) or one client (customer = its ERP id) to a person from a day on. Run inside the caller's transaction.
  * A client row beats the direction rows: that client's payments and sales count for the person named on it, whoever has the direction.
@@ -136,17 +169,7 @@ export async function giveAssignment(db, { staff, channel, customer, from, mode,
   }
   if (mode === "move") {
     const ending = replace != null ? live.filter((a) => a.staff_id === Number(replace)) : live;
-    for (const a of ending) {
-      // a row that only starts on or after the day is not theirs any more at all; an earlier one ends the day before
-      if (a.from_date >= from) await db.query("DELETE FROM staff_assignments WHERE id = $1", [a.id]);
-      else await db.query("UPDATE staff_assignments SET to_date = $2 WHERE id = $1", [a.id, dayBefore(from)]);
-      await logStaffChange(db, {
-        staffId: a.staff_id, staffName: a.name, action: `${kind}_ended`,
-        before: { ...logged(a, known[0].name), from_date: a.from_date, to_date: a.to_date },
-        after: a.from_date >= from ? null : { ...logged(a, known[0].name), from_date: a.from_date, to_date: dayBefore(from), moved_to: staff.name },
-        actor,
-      });
-    }
+    await endRowsFrom(db, ending, from, { name: known[0].name, movedTo: staff.name, actor });
   }
   const { rows } = await db.query(
     `INSERT INTO staff_assignments (staff_id, ${kind === "client" ? "erp_customer_id" : "channel_code"}, from_date, created_by) VALUES ($1, $2, $3, $4) RETURNING id`,

@@ -7,6 +7,8 @@
 // with underscores swapped for hyphens, the tile's DOM id (#qa-check-in) --
 // so there is exactly one string per action, no lookup table of aliases.
 
+import { canArrangeChannels } from "./shared/roles.js";
+
 export const ALL_ROLES = [
   "sales_manager",
   "sales_director",
@@ -93,6 +95,9 @@ export const QUICK_ACTIONS = [
   { id: "qa_purchases", defaultRoles: ["admin", "ceo", "operations_director", "sales_director", "accountant"] },
   // Staff: people, structure, payroll. Everybody opens it to see their own pay; a boss sees the team, the CEO / accountant everyone (server: routes/staff.js).
   { id: "qa_staff", defaultRoles: ALL_ROLES },
+  // Channels & reps (plan D1b, owner 2026-12-23): who has each sales channel, its customers. Only the roles that arrange channels see it,
+  // whatever an admin ticks (allowed), the same rule the screen and the server check.
+  { id: "qa_channels", defaultRoles: ["admin", "ceo", "sales_director", "accountant"], allowed: canArrangeChannels },
   // Order returns / cancellations: the rep sees their own, management and the accountant decide, the warehouse manager receives (server: routes/returns.js).
   { id: "qa_returns", defaultRoles: ["admin", "ceo", "operations_director", "sales_director", "accountant", "sales_manager"] },
   // Not in the owner's list of 15, kept (not removed) and placed last.
@@ -119,6 +124,7 @@ export const QUICK_ACTION_ROUTE = {
   qa_cashflow: "#/cashflow",
   qa_purchases: "#/purchases",
   qa_staff: "#/staff",
+  qa_channels: "#/channels",
   qa_returns: "#/returns",
   qa_team_performance: "#/team-performance",
   qa_reports: "#/reports",
@@ -134,6 +140,8 @@ export const QUICK_ACTION_ROUTE = {
 };
 
 export const QUICK_ACTION_IDS = QUICK_ACTIONS.map((a) => a.id);
+// a tile that only some roles may ever see (its `allowed` rule from shared/roles.js), whatever the admin's tile settings say
+const ALLOWED_BY_RULE = new Map(QUICK_ACTIONS.filter((a) => a.allowed).map((a) => [a.id, a.allowed]));
 
 export function defaultQuickActionIds(role) {
   return QUICK_ACTIONS.filter((a) => a.defaultRoles.includes(role)).map((a) => a.id);
@@ -154,7 +162,7 @@ export function withMergedTiles(ids) {
 // A tile added AFTER an admin customized a role's tiles must not stay hidden for that role (owner, 2026-11-07: "I don't see the Purchases
 // module" -- the admin's saved list predates it). The saved settings carry `_known`, the tile ids that existed when they were saved (admin.js
 // sends it); older saves without it knew every tile except the ones listed here. A tile the admin did not know about follows the defaults.
-export const TILES_ADDED_AFTER_VISIBILITY = ["qa_purchases", "qa_requests", "qa_funnel"];
+export const TILES_ADDED_AFTER_VISIBILITY = ["qa_purchases", "qa_requests", "qa_funnel", "qa_channels"];
 export function visibleQuickActionIds(role, visibility) {
   const override = visibility && Object.prototype.hasOwnProperty.call(visibility, role) ? visibility[role] : null;
   const known = Array.isArray(visibility?._known) ? visibility._known : QUICK_ACTION_IDS.filter((id) => !TILES_ADDED_AFTER_VISIBILITY.includes(id));
@@ -162,7 +170,7 @@ export function visibleQuickActionIds(role, visibility) {
   const allowed = Array.isArray(override) ? [...withMergedTiles(override), ...unknownDefaults] : defaultQuickActionIds(role);
   // Filtered through QUICK_ACTION_IDS so a stale id saved before a tile was
   // renamed or removed can never resurrect a tile that no longer exists.
-  return QUICK_ACTION_IDS.filter((id) => allowed.includes(id));
+  return QUICK_ACTION_IDS.filter((id) => allowed.includes(id) && (ALLOWED_BY_RULE.get(id)?.(role) ?? true));
 }
 
 // This person's own order of their Home buttons (Settings > Home buttons, saved on the server: users.home_tile_order). The ids they put

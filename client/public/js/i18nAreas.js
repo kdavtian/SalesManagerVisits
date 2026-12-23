@@ -19,6 +19,7 @@ export const ROUTE_TEXT_AREAS = {
   "#/returns": ["orders"],
   "#/requests": ["customers"],
   "#/staff": ["team"],
+  "#/channels": ["team"],
   "#/wh-pack": ["customers", "money", "orders"],
   "#/stock-count": ["orders"],
   "#/activity": ["customers", "field", "money", "orders"],

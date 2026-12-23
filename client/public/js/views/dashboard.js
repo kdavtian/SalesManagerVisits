@@ -37,6 +37,7 @@ const QUICK_ACTION_ICON = {
     `<span class="quick-action-icon quick-action-icon-warehouse">${icons.purchase}<span class="nav-badge count-badge" id="qa-purchases-badge" data-badge="purchase-prices" hidden></span></span>`,
   qa_returns: () => `<span class="quick-action-icon quick-action-icon-debt">${icons.undo}</span>`,
   qa_staff: () => `<span class="quick-action-icon quick-action-icon-team">${icons.person}</span>`,
+  qa_channels: () => `<span class="quick-action-icon quick-action-icon-team">${icons.route}</span>`,
   qa_stock_count: () => `<span class="quick-action-icon quick-action-icon-warehouse">${icons.clipboardCheck}</span>`,
   qa_wh_home: () => `<span class="quick-action-icon quick-action-icon-warehouse">${icons.box}</span>`,
   qa_driver_home: () => `<span class="quick-action-icon quick-action-icon-delivery">${icons.truck}</span>`,

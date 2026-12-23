@@ -383,6 +383,14 @@ test("canSortOutChannels: admin, CEO and sales director (plan D1a, owner 2026-12
   for (const role of ROLES) assert.equal(canSortOutChannels(role), ["admin", "ceo", "sales_director"].includes(role), role);
 });
 
+test("canArrangeChannels: admin, CEO, sales director and accountant; canBackdateChannelMove: admin, CEO, sales director (plan D1b, owner 2026-12-23)", async () => {
+  const { canArrangeChannels, canBackdateChannelMove } = await import("../src/shared/roles.js");
+  for (const role of ROLES) {
+    assert.equal(canArrangeChannels(role), ["admin", "ceo", "sales_director", "accountant"].includes(role), role);
+    assert.equal(canBackdateChannelMove(role), ["admin", "ceo", "sales_director"].includes(role), role);
+  }
+});
+
 test("endsBlockingChannelRow: admin, CEO and accountant, the roles that manage Staff (owner 2026-12-22)", async () => {
   const { endsBlockingChannelRow, canManageStaff } = await import("../src/shared/roles.js");
   for (const role of ROLES) {
