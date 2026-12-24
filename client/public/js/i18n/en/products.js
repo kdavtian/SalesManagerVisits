@@ -795,6 +795,8 @@ export const enProducts = {
     sales_cmp_missing_in_excel_hint: "The app has these orders, the Excel does not.",
     sales_cmp_not_delivered: "Not delivered in the app",
     sales_cmp_not_delivered_hint: "The Excel has the sale, but the app order is not marked delivered. Open it and mark it.",
+    sales_cmp_perhaps: "Perhaps the same sale: check",
+    sales_cmp_perhaps_hint: "The customer has another order in the app that the Excel does not explain. If it is this sale, do not enter it again. If it is a different sale, create the Excel order in the app.",
     sales_cmp_different: "Different in the two",
     sales_cmp_different_hint: "Both have the order, but the amount, the order number or the customer differs. Check it and correct the one that is wrong; do not enter it again.",
     sales_cmp_none: "Nothing is missing on either side.",

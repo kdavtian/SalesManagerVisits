@@ -6,7 +6,7 @@ import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
 import { activateDialog, escapeHtml, formatAmd, formatDateDMY, leaveSheetTo, saveBlob } from "../../util.js";
 
-const LISTS = ["missing_in_app", "missing_in_excel", "not_delivered", "different"];
+const LISTS = ["missing_in_app", "perhaps", "different", "not_delivered", "missing_in_excel"];
 const sum = (rows, side) => rows.reduce((n, r) => n + r[side].reduce((m, o) => m + o.amount, 0), 0);
 
 export function openCompareSheet({ from, to, navigate }) {

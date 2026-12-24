@@ -6,14 +6,16 @@
 //   missing_in_excel  the app counts it (a delivered app order, or an order of its Excel copy), the file does not have it
 //   not_delivered     both have it, the app order is not delivered yet (so the app does not count it as a sale)
 //   different         both have it, but the amount (by more than 1 AMD), the order number or the customer differs: a person looks
+//   perhaps           the Excel has it, and the same customer has an order in the app that no Excel order explains (any status, an amount of the same size):
+//                     it may be this sale, typed late, renumbered or corrected -- or another one. Never called missing, never called the same
 //   same              both have it with the same amount (only counted)
 //   in_copy           no app order, but the app's copy of the last upload (erp_order_lines) holds it with the same amount: it already counts
 //                     in sales, debt and stock, so nobody may enter it again (only counted; another amount, number or customer: `different`)
 //   returns           the Excel's own return orders (a total below zero): counted apart, the app keeps a return on its order
 // A pair whose two dates lie on both sides of the period's edge belongs to the period when either date does.
 // Who answers for whom, the surest first: the link the app holds (orders.erp_matched_order_id); the copy's order of the same number; the
-// pairing of the sales totals (appSales.js); the same sale typed into the app up to TYPED_LATE_DAYS later (an order made from this very list
-// carries the day it was typed); an app order beside an order the copy holds; an order of the copy renumbered or moved to another customer.
+// pairing of the sales totals (appSales.js); an app order beside an order the copy holds; an order of the copy renumbered or moved to another
+// customer. "Missing in the app" makes someone enter an order, so whatever is still unexplained on both sides goes to `perhaps` first.
 import ExcelJS from "exceljs";
 import { pool } from "../db/pool.js";
 import { plain, text, num, day } from "../shared/excelCells.js";
@@ -21,7 +23,7 @@ import { isDone } from "../orders/orderRecord.js";
 import { pairAlike, ITEMS_SQL } from "./appSales.js";
 
 const INTERNAL_STOCK_ACCOUNT = "10000";
-const TYPED_LATE_DAYS = 60;
+const PERHAPS_DAYS = 60; // how far apart the two sides of `perhaps` may be dated
 const RENUMBERED_DAYS = 3; // an order of the copy that got another number in the file: same customer and amount, dated this close
 const LOOK_BACK_DAYS = 60; // an app order typed this long before the period can still be the period's Excel order
 const shift = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
@@ -166,33 +168,67 @@ export async function compareWithExcel(excel, { from, to }, db = pool) {
     usedCopy.add(c);
     if (!taken.has(e)) heldBy.set(e, c);
   }
-  // 3. the pairing of the sales totals, delivered orders first; 4. the same sale typed into the app later
+  // 3. the pairing of the sales totals, delivered orders first
   for (const done of [true, false]) joinPairs(open(done), pairAlike(open(done), free()));
-  joinPairs(open(true), pairAlike(open(true), free().filter((e) => e.date >= from && e.date <= to), { sameBefore: TYPED_LATE_DAYS }));
-  // 5. an app order beside an order the copy holds: one sale (the sales totals count the copy's only)
+  // 4. an app order beside an order the copy holds: one sale (the sales totals count the copy's only)
   joinPairs(open(true), pairAlike(open(true), [...heldBy.keys()].filter((e) => e.total >= 1)));
-  // 6. what is left of the copy: renumbered in the file since (also when an app order answers for the new number), or moved to another customer
-  const moved = new Map(); // Excel order -> the copy's order it probably was
+  // 5. what is left of the copy: renumbered in the file since (a free Excel order first, else one an app order was paired with), or moved to
+  //    another customer
+  const moved = new Map(); // Excel order -> the copy's order it was
+  const sameMoney = (e, x) => Math.abs(e.total - x.total) <= 1;
+  const linkedByNumber = (e) => (taken.get(e) ?? []).some((o) => o.linked === e.order_id);
   for (const c of copy) {
     if (usedCopy.has(c) || c.total < 1) continue;
-    const sameMoney = (e) => Math.abs(e.total - c.total) <= 1;
+    const loose = (x) => !heldBy.has(x) && !moved.has(x) && !copyByKey.has(keyOf(x)) && sameMoney(x, c);
+    const renumbered = (x) => loose(x) && x.erp_customer_id === c.erp_customer_id && x.date >= shift(c.date, -RENUMBERED_DAYS) && x.date <= shift(c.date, RENUMBERED_DAYS);
     const e =
-      excel.find((x) => x.order_id === c.order_id && x.erp_customer_id !== c.erp_customer_id && sameMoney(x) && !taken.has(x) && !heldBy.has(x) && !moved.has(x)) ??
-      excel.find((x) => x.erp_customer_id === c.erp_customer_id && sameMoney(x) && !heldBy.has(x) && !moved.has(x) && !copyByKey.has(keyOf(x))
-        && x.date >= shift(c.date, -RENUMBERED_DAYS) && x.date <= shift(c.date, RENUMBERED_DAYS));
+      excel.find((x) => loose(x) && !taken.has(x) && x.order_id === c.order_id) ??
+      excel.find((x) => renumbered(x) && !taken.has(x)) ??
+      excel.find((x) => renumbered(x) && !linkedByNumber(x));
     if (!e) continue;
     usedCopy.add(c);
     if (!taken.has(e)) moved.set(e, c);
   }
-  // 7. an app order and an order of the copy, neither in the file: one sale, one line
+  // 6. an app order and an order of the copy the file does not have as such: one sale, one line. `beside` = shown with that copy order's row
+  const beside = new Set();
+  const movedCopies = [...moved.values()];
+  for (const id of pairAlike(open(true), movedCopies).keys()) beside.add(id);
   const lone = copy.filter((c) => !usedCopy.has(c) && c.total >= 1);
-  for (const c of pairAlike(open(true), lone).values()) for (const part of c.parts ?? [c]) usedCopy.add(part);
+  for (const c of pairAlike(open(true).filter((o) => !beside.has(o.id)), lone).values()) for (const part of c.parts ?? [c]) usedCopy.add(part);
+
+  // 7. perhaps the same sale: every Excel order of the period still unexplained, against what is unexplained in the app: first an order linked
+  //    to that number (its customer was corrected in the file), then the same customer's, the nearest amount and day first
+  const perhaps = new Map(); // Excel order -> { app: order } | { copy: order }
+  const days = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+  const unexplained = free().filter((e) => e.date >= from && e.date <= to && !moved.has(e));
+  const leftApp = app.filter((o) => o.gross > 0 && !answers.has(o.id) && !beside.has(o.id));
+  const leftCopy = copy.filter((c) => !usedCopy.has(c) && c.total >= 1);
+  // the smaller at least a third of the larger: a typing mistake, a changed order or one half of a split -- not 15,000 beside 1,000,000
+  const sameSize = (a, b) => Math.min(a, b) * 3 >= Math.max(a, b);
+  const guesses = [];
+  for (const e of unexplained) {
+    for (const o of leftApp) {
+      const byNumber = o.linked === e.order_id;
+      const gap = Math.min(Math.abs(o.gross - e.total), Math.abs(o.amount - e.total));
+      const far = Math.min(days(o.created, e.date), o.done ? days(o.date, e.date) : Infinity);
+      if ((byNumber && gap <= 1) || (o.erp_customer_id === e.erp_customer_id && far <= PERHAPS_DAYS && sameSize(o.gross, e.total))) guesses.push({ e, app: o, key: `a${o.id}`, first: byNumber ? 0 : 1, gap, far });
+    }
+    for (const c of leftCopy) if (c.erp_customer_id === e.erp_customer_id && sameSize(c.total, e.total)) guesses.push({ e, copy: c, key: `c${keyOf(c)}`, first: 1, gap: Math.abs(c.total - e.total), far: days(c.date, e.date) });
+  }
+  guesses.sort((a, b) => a.first - b.first || a.gap - b.gap || a.far - b.far);
+  const guessed = new Set();
+  for (const g of guesses) {
+    if (perhaps.has(g.e) || guessed.has(g.key)) continue;
+    perhaps.set(g.e, g);
+    guessed.add(g.key);
+    if (g.copy) usedCopy.add(g.copy);
+  }
 
   const appRow = (o) => ({ id: o.id, order_code: o.order_code || `#${o.id}`, date: o.done ? o.date : o.created, status: o.status, amount: o.amount });
   const excelRow = (e) => ({ order_id: e.order_id, date: e.date, amount: Math.round(e.total) });
   const who = (x) => ({ customer_name: x.customer_name, erp_customer_id: x.erp_customer_id || "", channel: x.channel });
   const inPeriod = (d) => d >= from && d <= to;
-  const out = { missing_in_app: [], missing_in_excel: [], not_delivered: [], different: [], same: { count: 0, amount: 0 }, returns: { count: 0, amount: 0 }, in_copy: { count: 0, amount: 0 } };
+  const out = { missing_in_app: [], missing_in_excel: [], not_delivered: [], different: [], perhaps: [], same: { count: 0, amount: 0 }, returns: { count: 0, amount: 0 }, in_copy: { count: 0, amount: 0 } };
   const copyRow = (c) => ({ id: null, order_code: c.order_id, date: c.date, status: "excel_copy", amount: Math.round(c.total) });
   for (const e of excel) {
     if (!inPeriod(e.date)) continue;
@@ -212,6 +248,9 @@ export async function compareWithExcel(excel, { from, to }, db = pool) {
         out.in_copy.count += 1;
         out.in_copy.amount += Math.round(e.total);
       }
+    } else if (perhaps.has(e)) {
+      const g = perhaps.get(e);
+      out.perhaps.push({ ...who(e), excel: [excelRow(e)], app: [g.app ? appRow(g.app) : copyRow(g.copy)] });
     } else if (e.total >= 1) out.missing_in_app.push({ ...who(e), excel: [excelRow(e)], app: [] });
   }
   const seen = new Set();
@@ -233,7 +272,7 @@ export async function compareWithExcel(excel, { from, to }, db = pool) {
     } else out.different.push(row);
   }
   for (const o of app) {
-    if (!o.done || o.amount <= 0 || !inPeriod(o.date) || answers.has(o.id)) continue;
+    if (!o.done || o.amount <= 0 || !inPeriod(o.date) || answers.has(o.id) || beside.has(o.id) || guessed.has(`a${o.id}`)) continue;
     // goods sent instead of returned ones, the original standing in the Excel in full: the Excel's amount is right as it is (appSales.js)
     if (o.replaces != null && !o.return_booked && answers.has(o.replaces)) continue;
     if (String(o.linked ?? "").startsWith("excel-stop-")) continue; // a person answered "Already in Excel" (orders/excelStopReview.js)
@@ -241,7 +280,7 @@ export async function compareWithExcel(excel, { from, to }, db = pool) {
   }
   for (const c of copy) if (!usedCopy.has(c) && inPeriod(c.date) && c.total >= 1) out.missing_in_excel.push({ ...who(c), excel: [], app: [copyRow(c)] });
   const newest = (r) => (r.excel[0] ?? r.app[0]).date;
-  for (const list of [out.missing_in_app, out.missing_in_excel, out.not_delivered, out.different]) list.sort((a, b) => newest(b).localeCompare(newest(a)));
+  for (const list of [out.missing_in_app, out.missing_in_excel, out.not_delivered, out.different, out.perhaps]) list.sort((a, b) => newest(b).localeCompare(newest(a)));
   const held = excel.filter((e) => inPeriod(e.date) && e.total >= 1);
   return { ...out, excel: { count: held.length, amount: Math.round(held.reduce((n, e) => n + e.total, 0)), last_day: excel.reduce((d, e) => (e.date > d ? e.date : d), "") || null } };
 }
