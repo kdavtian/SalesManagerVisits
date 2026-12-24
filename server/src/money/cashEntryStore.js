@@ -2,6 +2,7 @@
 // (cash_entry_log), and what a person may do with a row. Shared by the Cashflow routes (routes/cashflow.js) and the purchase-cost link
 // (purchaseCashLink.js, plan step C6), so a row paid from a purchase is written exactly as one typed on the Cashflow screen.
 import { canEditCashflow, isCashflowManagement, CASH_EDIT_WINDOW_DAYS } from "../shared/roles.js";
+import { paymentTwinOf, paymentTwinRefusal } from "./cashTwins.js";
 
 export const ENTRY_COLS = ["entry_date", "amount", "currency", "fx_rate", "amount_amd", "category_id", "account_id", "erp_customer_id", "ref", "info", "sales_rep"];
 
@@ -33,10 +34,35 @@ export async function insertEntry(db, value, userId, { note = null } = {}) {
 // The customer an ERP id (SQL expression `erp`) names, NULL when it is empty or names nobody.
 const CUSTOMER_OF_ERP_SQL = (erp) => `(SELECT c.id FROM customers c WHERE NULLIF(btrim(${erp}::text), '') IS NOT NULL AND btrim(c.erp_customer_id) = btrim(${erp}::text) ORDER BY c.id LIMIT 1)`;
 
+// A change refused once the row is locked (plan X2, Codex on #827): the row records an app payment (from_payment), or the edit makes it
+// the same money as a payment already in Cashflow (twin_of_payment). 409 with the code.
+export class CashRowRefused extends Error {
+  constructor(message, code, extra = {}) {
+    super(message);
+    this.status = 409;
+    this.code = code;
+    this.extra = extra;
+  }
+}
+
 // Apply an update / delete with its log line, inside the caller's transaction. false = the row is gone.
-export async function changeIn(client, id, action, value, userId, logAction = action, note = null) {
-  const before = await rowOf(client, id);
+// The row is locked first, then its payment links read in a statement of their own (they may have been committed while the lock was waited
+// for): a linked row is refused unless the payment itself takes it back (paymentRowOk, paymentCashRow.js). guardTwin: the edit's
+// "already in Cashflow from payment N" check, run again under the lock.
+export async function changeIn(client, id, action, value, userId, logAction = action, note = null, { paymentRowOk = false, guardTwin = false } = {}) {
+  const before = await rowOf(client, id, { lock: true });
   if (!before) return false;
+  if (!paymentRowOk) {
+    const { rows: linked } = await client.query("SELECT 1 FROM payment_cash_links WHERE cash_entry_id = $1 LIMIT 1", [id]);
+    if (linked.length) throw new CashRowRefused(FROM_PAYMENT_REFUSAL, "from_payment");
+  }
+  if (guardTwin && action === "update") {
+    const paymentId = await paymentTwinOf(value, id, client);
+    if (paymentId) {
+      const { error, code, ...extra } = paymentTwinRefusal(paymentId);
+      throw new CashRowRefused(error, code, extra);
+    }
+  }
   if (action === "delete") await client.query("DELETE FROM cash_entries WHERE id = $1", [id]);
   // an edited row is a new movement for the "entered twice" check: an earlier "both are right" no longer holds
   // the customer follows the ERP id typed (plan X2, second review 6): an edited row never keeps the customer of its old id

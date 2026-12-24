@@ -13,7 +13,7 @@ import { pool } from "../db/pool.js";
 import { cashflowByCustomer } from "./cashflowCopy.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { netDebt, frozenApplied } from "../shared/netDebt.js";
-import { BOOKS_BOOKED_SQL, BOOKS_LINKS_SQL, settleWithCashflow } from "./paymentExcelMatch.js";
+import { BOOKS_BOOKED_SQL, BOOKS_LINKS_SQL, FROM_EXCEL_SQL, settleWithCashflow } from "./paymentExcelMatch.js";
 import { planMatches } from "./payments2/matching.js";
 import { BOOK_ROWS_SQL, withRowKeys } from "./payments2/books.js";
 import { EXCEL_CLOCK_DAY_SQL, EXCEL_CLOCK_SQL, EXCEL_LAST_ORDER_DAY_SQL, afterExcelStopSql, excelStopped, returnNotBookedSql } from "../erp/excelStopped.js";
@@ -157,7 +157,7 @@ const shiftDay = (day, days) => new Date(Date.parse(`${day}T00:00:00Z`) + days *
 //   3. settling (settleLedger): the paired payments and what is left of the rows are matched against the Excel's cashflow lines that step 2
 //      did not use (one shared pool: an Excel line answers for one piece of money only), by the same rule (splits and groups included).
 //      What the Excel holds is in the Excel debt already; the rest is taken off.
-// A payment the Excel sync itself approved (approved_from_erp) is in the Excel by definition.
+// A payment the Excel sync itself approved (approved_from_erp), or answered "Already in Excel" (plan X2), is in the Excel by definition.
 async function ledgerPairs(db, customers) {
   const out = { rows: [], payments: [], pairs: [], pairedCash: new Set(), pairedBank: new Set(), internalOf: new Map() };
   // a customer without an ERP id is named "#<internal id>" (plan X2: the app's own rows name it by cash_entries.customer_id)
@@ -185,7 +185,7 @@ async function ledgerPairs(db, customers) {
   const since = shiftDay(out.rows[0].day, -MATCH_DAYS);
   const { rows: apps } = await db.query(
     `SELECT 'cash' AS kind, p.id, ${CUSTOMER_KEY_SQL} AS erp, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS day,
-            round(p.amount_amd)::int AS amount, COALESCE(p.approved_from_erp, false) AS from_erp, p.client_ref, ${afterExcelStopSql("p.payment_date")} AS after_stop
+            round(p.amount_amd)::int AS amount, ${FROM_EXCEL_SQL} AS from_erp, p.client_ref, ${afterExcelStopSql("p.payment_date")} AS after_stop
        FROM payments p JOIN customers c ON c.id = p.customer_id
       WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date >= $2::date
      UNION ALL
@@ -511,7 +511,7 @@ export async function loadUnrecordedPayments(rows, user, db = pool, { skip = new
     `SELECT p.id, p.customer_id, p.amount_amd, p.client_ref, ${BOOKS_BOOKED_SQL} AS books_booked, ${BOOKS_LINKS_SQL} AS books_links,
             to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date, ${afterExcelStopSql("p.payment_date")} AS after_stop
        FROM payments p
-      WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND NOT COALESCE(p.approved_from_erp, false)
+      WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND NOT ${FROM_EXCEL_SQL}
         AND (${afterExcelStopSql("p.payment_date")} OR p.payment_date >= ${EXCEL_CLOCK_SQL} - ($2 || ' days')::interval) ${scope}
       ORDER BY p.payment_date, p.id`,
     params

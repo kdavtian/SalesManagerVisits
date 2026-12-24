@@ -31,7 +31,11 @@ const CUTOVER_SQL = "COALESCE((SELECT s.payments_cutover FROM app_settings s WHE
 export const BOOKS_BOOKED_SQL = `(SELECT bk.books_state <> 'open' FROM customer_payments bk
     WHERE bk.legacy_payment_id = p.id AND bk.voided_at IS NULL AND bk.pay_day >= ${CUTOVER_SQL}
       AND (bk.books_state <> 'open' OR (SELECT MAX(ce.entry_date) FROM cash_entries ce WHERE ce.origin = 'excel' AND ce.entry_date <= (now() AT TIME ZONE 'Asia/Yerevan')::date) >= bk.pay_day))`;
-export const IN_EXCEL_SQL = `(COALESCE(p.approved_from_erp, false) OR COALESCE(${BOOKS_BOOKED_SQL}, ${OLD_RULE_IN_EXCEL_SQL}))`;
+// In the Excel by definition (step 1): the Excel sync approved it, or -- plan X2 -- the accountant answered "Already in Excel" for a payment
+// approved before the Excel stopped (payment_cash_checks decision in_excel, money/paymentCashRow.js): the Excel's balance holds it.
+export const EXCEL_DECIDED_SQL = "EXISTS (SELECT 1 FROM payment_cash_checks xk WHERE xk.payment_id = p.id AND xk.decision = 'in_excel')";
+export const FROM_EXCEL_SQL = `(COALESCE(p.approved_from_erp, false) OR ${EXCEL_DECIDED_SQL})`;
+export const IN_EXCEL_SQL = `(${FROM_EXCEL_SQL} OR COALESCE(${BOOKS_BOOKED_SQL}, ${OLD_RULE_IN_EXCEL_SQL}))`;
 export const DAYS_OLD_SQL = `((now() AT TIME ZONE 'Asia/Yerevan')::date - ${PAYMENT_DAY})`;
 // "Not in Excel": recorded in the app, older than the grace days, and the workbook still shows nothing like it. ONE condition for the
 // Payments list's filter and the Cash screen's number, so the number and the list a tap opens are the same payments. A payment made after
@@ -40,7 +44,7 @@ export const EXCEL_MISSING_SQL = `(p.status <> 'rejected' AND p.erp_customer_id_
 
 /**
  * The same decision in JS, for code that already holds the facts:
- *   fromErp     payments.approved_from_erp
+ *   fromErp     FROM_EXCEL_SQL: the Excel sync approved it, or the accountant answered "Already in Excel" (plan X2)
  *   booksBooked BOOKS_BOOKED_SQL's value (true / false / null)
  *   oldRule     () => boolean, the old one-line-per-payment match, only asked when the books track has no result
  *   forMoney    true for the live debt and anything that adds money up: the old rule is also asked when the books track says open, and

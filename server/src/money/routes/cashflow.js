@@ -17,7 +17,7 @@ import { refuseWhenSwitchedOff } from "../../erp/excelSwitches.js";
 import { bankRouter } from "./bankStatements.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { excelTwins, excelHasSame, markTwinChecked, paymentTwinOf, paymentTwinRefusal } from "../cashTwins.js";
-import { changeRight, insertEntry, logEntry, rowOf, isPaymentRow, FROM_PAYMENT_REFUSAL } from "../cashEntryStore.js";
+import { changeRight, insertEntry, logEntry, rowOf, isPaymentRow, FROM_PAYMENT_REFUSAL, CashRowRefused } from "../cashEntryStore.js";
 // plan step C6: a Goods & import expense linked to the purchase cost it paid (rules: purchaseCashLinkRules.js, SQL: purchaseCashLink.js)
 import { addCashWithCost, categoryChangeRefusal, changeCash, changeCashIn, linkMeta, linkOfEntry, purchasesToLink, runLinkTx } from "../purchaseCashLink.js";
 import { mayLink } from "../purchaseCashLinkRules.js";
@@ -220,6 +220,8 @@ const tooOld = (res) =>
 
 // a refusal of the purchase-cost link (purchaseCashLink.js): its status, message and code; anything else is a real error
 const linkFail = (res, err) => {
+  // refused under the row lock (plan X2): a payment linked the row meanwhile, or the edit makes it a payment's money
+  if (err instanceof CashRowRefused) return res.status(err.status).json({ error: err.message, code: err.code, ...err.extra });
   if (!(err instanceof PurchaseCostError)) throw err;
   res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}), ...(err.code === "needs_request" ? { needs_request: true } : {}) });
 };
@@ -329,7 +331,7 @@ cashflowRouter.put("/entries/:id", async (req, res) => {
   if (paidTwin) return res.status(409).json(paymentTwinRefusal(paidTwin));
   try {
     // a row that paid a purchase cost changes the cost with it; "For purchase" on an unlinked row links it (C6)
-    await changeCash(id, "update", c.value, req.user, { purchase: purchaseOf(req.body) });
+    await changeCash(id, "update", c.value, req.user, { purchase: purchaseOf(req.body), guardTwin: req.body?.confirm_twin !== true && moneyChanged });
   } catch (err) {
     return linkFail(res, err);
   }
@@ -448,7 +450,7 @@ cashflowRouter.post("/requests/:id/:decision", async (req, res) => {
     await logEntry(client, r.entry_id, "approve", req.user.id, { note: `#${r.id}` });
     return { ok: true };
   })).catch((err) => {
-    if (err instanceof PurchaseCostError) return { status: err.status, error: err.message, code: err.code };
+    if (err instanceof PurchaseCostError || err instanceof CashRowRefused) return { status: err.status, error: err.message, code: err.code };
     throw err;
   });
   if (outcome.error) return res.status(outcome.status).json({ error: outcome.error, ...(outcome.code ? { code: outcome.code } : {}) });

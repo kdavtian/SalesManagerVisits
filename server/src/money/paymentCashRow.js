@@ -32,7 +32,7 @@ export async function dropPaymentCashRow(db, paymentId, actorId = null, reason =
   let unlinked = 0;
   for (const l of links) {
     if (l.how === "app") {
-      await changeIn(db, l.id, "delete", null, actorId, "delete", note); // its link goes with it (ON DELETE CASCADE)
+      await changeIn(db, l.id, "delete", null, actorId, "delete", note, { paymentRowOk: true }); // its link goes with it (ON DELETE CASCADE)
       deleted += 1;
     } else {
       const before = await rowOf(db, l.id);

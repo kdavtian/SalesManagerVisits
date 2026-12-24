@@ -14,6 +14,9 @@ import { unrecordOrder, recordOrder } from "../../src/orders/orderRecord.js";
 import { confirmHandoffInTx } from "../../src/money/handoffConfirm.js";
 import { ensurePaymentCashRow } from "../../src/money/paymentCashRow.js";
 import { purgeUser } from "../../src/team/userPurge.js";
+import { changeCash } from "../../src/money/purchaseCashLink.js";
+import { CashRowRefused } from "../../src/money/cashEntryStore.js";
+import { IN_EXCEL_SQL, EXCEL_MISSING_SQL } from "../../src/money/paymentExcelMatch.js";
 import { liveAdjustments } from "../../src/money/liveDebt.js";
 import { voidPayment } from "../../src/money/payments2/service.js";
 import { refreshChannelRules, cashSourceOf } from "../../src/shared/salesChannelRules.js";
@@ -652,4 +655,41 @@ test("a customer relinked to another ERP id keeps its app row in the debt, once"
   assert.equal(await debtPaid(c), 6700);
   await pool.query("UPDATE customers SET erp_customer_id = $2 WHERE id = $1", [c.id, `X2RELINK${stamp}`]);
   assert.equal(await debtPaid(c), 6700);
+});
+
+// ---- Codex on #827 -----------------------------------------------------------------------------------------------------------------
+test("a row linked while its edit waited is refused under the lock (edit and delete), and the twin check runs there too", async () => {
+  await setStopped(true);
+  const c = await newCustomer();
+  const own = await ownRow(c, "2026-12-22", 33000);
+  const p = await payment(c, "2026-12-22", 33000, { status: "approved" });
+  // the approval that adopts the row commits after the route's own check: here the link is simply there when the store runs
+  await pool.query("INSERT INTO payment_cash_links (payment_id, cash_entry_id, amount_amd, how) VALUES ($1, $2, 33000, 'adopted')", [p, own]);
+  const value = { entry_date: "2026-12-22", amount: 34000, currency: "AMD", fx_rate: null, amount_amd: 34000, category_id: oilCat, account_id: deskA, erp_customer_id: c.erp_customer_id, ref: null, info: "x", sales_rep: null };
+  for (const action of ["update", "delete"]) {
+    await assert.rejects(changeCash(own, action, action === "delete" ? null : value, users.accountant), (err) => err instanceof CashRowRefused && err.code === "from_payment", action);
+  }
+  const still = (await pool.query("SELECT amount_amd::float8 AS a, (SELECT count(*)::int FROM payment_cash_links WHERE cash_entry_id = $1) AS links FROM cash_entries WHERE id = $1", [own])).rows[0];
+  assert.deepEqual(still, { a: 33000, links: 1 }, "nothing changed");
+  // another row of hers edited into that payment's money: the twin check under the lock
+  const other = await ownRow(c, "2026-12-23", 1000);
+  await assert.rejects(changeCash(other, "update", { ...value, amount: 33000, amount_amd: 33000 }, users.accountant, { guardTwin: true }), (err) => err.code === "twin_of_payment" && err.extra.payment_id === p);
+  assert.equal((await pool.query("SELECT amount_amd::float8 AS a FROM cash_entries WHERE id = $1", [other])).rows[0].a, 1000);
+});
+
+test("'Already in Excel' counts as in the Excel for the debt, the chip and the missing lists (the discount case)", async () => {
+  await setStopped(true);
+  const c = await newCustomer();
+  const p = await payment(c, "2026-12-07", 100000, { status: "approved" });
+  await pool.query("UPDATE payments SET approved_at = $2::timestamptz - interval '3 days', created_at = $2::timestamptz - interval '4 days' WHERE id = $1", [p, STOP_AT]);
+  await pool.query("INSERT INTO erp_cashflow_lines (erp_customer_id, cashflow_date, amount_amd) VALUES ($1, '2026-12-09', 99500)", [c.erp_customer_id]);
+  assert.equal((await ensurePaymentCashRow(pool, p, null)).action, "held");
+  const state = async () => (await pool.query(`SELECT ${IN_EXCEL_SQL} AS in_excel, ${EXCEL_MISSING_SQL} AS missing FROM payments p WHERE p.id = $1`, [p])).rows[0];
+  assert.equal(await debtPaid(c), 100000, "before her answer: the payment lowers the debt");
+  assert.equal((await state()).in_excel, false);
+  assert.equal((await decide(p, { decision: "in_excel" })).status, 200);
+  assert.equal(await debtPaid(c), 0, "the Excel's balance holds it: not lowered again");
+  assert.deepEqual(await state(), { in_excel: true, missing: false });
+  const shown = (await apiRequest(`/api/payments/${p}`, { cookie: cookies.ceo })).data;
+  assert.equal(shown.in_excel, true, "the payment shows as in Excel");
 });
