@@ -118,11 +118,69 @@ test("orders the app already holds from its last Excel upload are not missing: n
   await put(`K4${KEY}`, "2026-12-05", 80000); // gone from the file
   const r = await compareWithExcel([x(`K1${KEY}`, "2026-12-02", 50000), x(`K2${KEY}`, "2026-12-03", 65000), x("K9", "2026-12-05", 70000), x("K10", "2026-12-15", 90000)], PERIOD);
   const mine = (k) => r[k].filter((y) => y.erp_customer_id === E);
-  assert.deepEqual(r.in_copy, { count: 2, amount: 120000 });
+  assert.deepEqual(r.in_copy, { count: 1, amount: 50000 });
   assert.deepEqual(mine("missing_in_app").map((y) => y.excel[0].order_id), ["K10"]);
-  assert.deepEqual(mine("different").map((y) => [y.excel[0].amount, y.app[0].amount, y.app[0].id]), [[65000, 60000, null]]);
+  assert.deepEqual(mine("different").map((y) => [y.excel[0].amount, y.app[0].amount, y.app[0].id]), [[70000, 70000, null], [65000, 60000, null]]);
   assert.deepEqual(mine("missing_in_excel").map((y) => y.app[0].order_code), [`K4${KEY}`]);
   await pool.query("DELETE FROM erp_order_lines WHERE erp_customer_id = $1", [E]);
+});
+
+test("no way to be told to enter a sale the app already has", async () => {
+  const E = `EW${KEY}`;
+  const shop2 = await createCustomer({ created_by: rep.id, erp_customer_id: E });
+  const x = (id, d, total, c = E) => ({ order_id: `${id}${KEY}`, erp_customer_id: c, customer_name: "Shop", channel: null, date: d, total, items: [] });
+  const put = (id, d, total, c = E) => pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, qty, revenue_amd) VALUES ($1, $2, $3, 1, $4)", [c, `${id}${KEY}`, d, total]);
+  const add = async (total, day, status = "delivered", linked = null) => {
+    const id = await appOrder(total, day, status, linked && `${linked}${KEY}`);
+    await pool.query("UPDATE orders SET customer_id = $2, updated_at = $3 WHERE id = $1", [id, shop2.id, `${day}T10:00:00+04:00`]);
+    return id;
+  };
+  const run = async (file, period = PERIOD) => {
+    const r = await compareWithExcel(file, period);
+    const of = (k) => r[k].filter((y) => [E, `${E}X`].includes(y.erp_customer_id)).map((y) => [y.excel.map((o) => o.order_id.replace(KEY, "")).join(), y.app.map((o) => o.amount).join()]);
+    return { r, lists: { app: of("missing_in_app"), excel: of("missing_in_excel"), waiting: of("not_delivered"), different: of("different") } };
+  };
+  const none = { app: [], excel: [], waiting: [], different: [] };
+  const clear = async () => {
+    await pool.query("DELETE FROM orders WHERE customer_id = $1", [shop2.id]);
+    await pool.query("DELETE FROM erp_order_lines WHERE btrim(erp_customer_id) = $1", [E]);
+  };
+
+  // made from this very list, 19 days after the sale: the line is gone, for a period that ended before it was typed too
+  await add(50000, "2026-12-24");
+  assert.deepEqual((await run([x("A", "2026-12-05", 50000)])).lists, none);
+  assert.deepEqual((await run([x("A", "2026-12-05", 50000)], { from: "2026-12-01", to: "2026-12-09" })).lists, none);
+  await clear();
+  // the date corrected in the file; the linked app order cancelled: the copy still holds the sale
+  await put("B", "2026-11-20", 51000);
+  await put("C", "2026-12-04", 52000);
+  await pool.query("UPDATE orders SET cancelled_at = now() WHERE id = $1", [await add(52000, "2026-12-04", "confirmed", "C")]);
+  assert.deepEqual((await run([x("B", "2026-12-02", 51000), x("C", "2026-12-04", 52000)])).lists, none);
+  await clear();
+  // the same basket twice: the app order goes to the sale the copy does not hold
+  await put("D", "2026-12-08", 53000);
+  await add(53000, "2026-12-09");
+  assert.deepEqual((await run([x("D", "2026-12-08", 53000), x("F", "2026-12-11", 53000)])).lists, none);
+  await clear();
+  // an app order beside a sale the copy holds is that sale; both gone from the file: one line, not two
+  await put("G", "2026-12-08", 54000);
+  await add(54000, "2026-12-08");
+  assert.deepEqual((await run([x("G", "2026-12-08", 54000)])).lists, none);
+  assert.deepEqual((await run([])).lists, { ...none, excel: [["", "54000"]] });
+  await clear();
+  // another customer in the file, and a customer id with a space: a difference, never "missing"
+  await put("H", "2026-12-08", 55000, `${E} `);
+  assert.deepEqual((await run([x("H", "2026-12-08", 55000, `${E}X`)])).lists, { ...none, different: [["H", "55000"]] });
+  assert.deepEqual((await run([x("H", "2026-12-08", 55000)])).lists, none);
+  await clear();
+  // an order still on its way whose Excel order left the file: the copy still counts it, so it is shown; a return is counted with the returns
+  await put("I", "2026-12-08", 56000);
+  await put("J", "2026-12-08", -6000);
+  await add(56000, "2026-12-08", "confirmed", "I");
+  const last = await run([x("J", "2026-12-08", -6000)]);
+  assert.deepEqual(last.lists, { ...none, excel: [["", "56000"]] });
+  assert.deepEqual(last.r.returns, { count: 1, amount: 6000 });
+  await clear();
 });
 
 test("one app order typed as two Excel orders is one line, compared by its sum", async () => {

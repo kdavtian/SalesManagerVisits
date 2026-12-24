@@ -97,17 +97,18 @@ function addsUp(list, total, value) {
   }
   return null;
 }
-const near = (o, e, after = DAYS_AFTER) => e.date >= shift(o.created, -DAYS_BEFORE) && e.date <= shift(o.date, after);
+const near = (o, e, after = DAYS_AFTER, before = DAYS_BEFORE) => e.date >= shift(o.created, -before) && e.date <= shift(o.date, after);
 
 // Pairs each app order with at most one free Excel order and the reverse, the most alike first, then the nearest day: the same sales, then
 // the groups that add up exactly (an app order typed as 2-3 Excel orders, 2-3 app orders typed as one), then the only alike ones. Map(app order id -> the Excel order(s) as one).
-export function pairAlike(orders, excelOrders) {
+// sameBefore: how many days before the app order the Excel order of the SAME sale may be dated.
+export function pairAlike(orders, excelOrders, { sameBefore = DAYS_BEFORE } = {}) {
   const byCustomer = new Map();
   for (const e of excelOrders) byCustomer.set(e.erp_customer_id, [...(byCustomer.get(e.erp_customer_id) ?? []), e]);
   const pairs = [];
   for (const o of orders) {
     for (const e of byCustomer.get(o.erp_customer_id) ?? []) {
-      if (!near(o, e, DAYS_AFTER_SAME)) continue;
+      if (!near(o, e, DAYS_AFTER_SAME, sameBefore)) continue;
       const score = alike(o, e);
       if (score != null && (score === 0 || near(o, e))) pairs.push({ o, e, score, days: Math.abs(Date.parse(e.date) - Date.parse(o.date)) });
     }
