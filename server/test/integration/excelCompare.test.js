@@ -1,0 +1,116 @@
+// "Compare with Excel" on the Sales screen (server/src/reports/excelCompare.js): what is only in the workbook, only in the app, or different.
+import test from "node:test";
+import assert from "node:assert/strict";
+import ExcelJS from "exceljs";
+import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, loginAs, trackOrder, apiFormRequest } from "./helpers.js";
+import { pool } from "../../src/db/pool.js";
+import { compareWithExcel, parseOrdersWorkbook } from "../../src/reports/excelCompare.js";
+
+const KEY = Date.now().toString(36);
+const PERIOD = { from: "2026-12-01", to: "2026-12-24" };
+let admin, rep, shop, erp;
+let seq = 0;
+test.before(async () => {
+  await startTestServer();
+  admin = await createUser("admin");
+  rep = await createUser("sales_manager");
+  erp = `EC${KEY}`;
+  shop = await createCustomer({ created_by: rep.id, erp_customer_id: erp });
+});
+test.after(async () => {
+  await pool.query("DELETE FROM orders WHERE customer_id = $1", [shop.id]);
+  await cleanupAll();
+  await stopTestServer();
+});
+async function appOrder(total, day, status = "delivered", linked = null) {
+  const at = `${day}T10:00:00+04:00`;
+  const { rows: [o] } = await pool.query(
+    "INSERT INTO orders (customer_id, user_id, status, total_amd, order_code, created_at, updated_at, erp_matched_order_id) VALUES ($1, $2, $3, $4, $5, $6, $6, $7) RETURNING id",
+    [shop.id, rep.id, status, total, `EC-${KEY}-${++seq}`, at, linked]
+  );
+  trackOrder(o.id);
+  if (status === "delivered") await pool.query("INSERT INTO order_status_history (order_id, old_status, new_status, changed_by, changed_at) VALUES ($1, 'confirmed', 'delivered', $2, $3)", [o.id, admin.id, at]);
+  return o.id;
+}
+const row = (id, d, total, customer = erp) => [id, d, customer, "Shop", "P1", 1, total, 0, total];
+async function workbook(rows, name = "ORDERS") {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(name);
+  ws.addRow([null, null, 5]);
+  ws.addRow(["Order ID", "Date", "Customer ID", "Company Name", "ProductID", "Qty", "UnitPrice", "Discount", "Total"]);
+  rows.forEach((r) => ws.addRow(r));
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+test("the ORDERS sheet: lines become orders, typed dates are read, a formula without its result is worked out, stock account left out", async () => {
+  const r = await parseOrdersWorkbook(await workbook([
+    row(26120101, new Date("2026-12-01T00:00:00Z"), 100), row(26120101, "01.12.2026", "1,400"), row(26120102, "nonsense", 5), row(26120103, "2026-12-02", 7, 10000),
+    [26120104, "2026-12-03", erp, "Shop", "P1", 3, 50, -10, null],
+  ]));
+  assert.equal(r.skipped, 1);
+  assert.deepEqual(r.orders.map((o) => [o.order_id, o.date, o.total]), [["26120101", "2026-12-01", 1500], ["26120104", "2026-12-03", 120]]);
+  // dates saved without their value: the number holds the day; nothing readable at all is an error, not an empty Excel
+  assert.equal((await parseOrdersWorkbook(await workbook([row(26120702, null, 9)]))).orders[0].date, "2026-12-07");
+  await assert.rejects(async () => parseOrdersWorkbook(await workbook([row("A", null, 9)])), /No order could be read/);
+  await assert.rejects(parseOrdersWorkbook(Buffer.from("no")), /not an Excel/);
+  await assert.rejects(async () => parseOrdersWorkbook(await workbook([], "Other")), /ORDERS/);
+});
+
+test("each order ends in one list; nothing is written; the wrong role is refused", async () => {
+  const linked = await appOrder(200000, "2026-12-03", "delivered", "26120301");
+  await appOrder(90000, "2026-12-05"); // the same, not linked
+  const waiting = await appOrder(440000, "2026-12-08", "confirmed");
+  const onlyApp = await appOrder(1000000, "2026-12-20");
+  const before = (await pool.query("SELECT json_agg(o ORDER BY id) AS j FROM orders o WHERE customer_id = $1", [shop.id])).rows[0].j;
+  const file = await workbook([
+    row(26120301, "2026-12-03", 210000), row(26120501, "2026-12-05", 90000), row(26120801, "2026-12-08", 440000),
+    row(26121001, "2026-12-10", 15000), row(26110101, "2026-11-01", 333000),
+  ]);
+  const send = async (user) => {
+    const form = new FormData();
+    form.set("file", new Blob([file]), "c.xlsx");
+    return apiFormRequest(`/api/sales/compare-excel?from=${PERIOD.from}&to=${PERIOD.to}`, { form, cookie: await loginAs(user.email) });
+  };
+  assert.equal((await send(rep)).status, 403);
+  const { status, data } = await send(admin);
+  assert.equal(status, 200, JSON.stringify(data));
+  const mine = (k) => data[k].filter((r) => r.erp_customer_id === erp);
+  assert.deepEqual(mine("missing_in_app").map((r) => r.excel[0].order_id), ["26121001"]);
+  assert.deepEqual(mine("missing_in_excel").map((r) => r.app[0].id), [onlyApp]);
+  assert.deepEqual(mine("not_delivered").map((r) => [r.app[0].id, r.excel[0].order_id]), [[waiting, "26120801"]]);
+  assert.deepEqual(mine("different").map((r) => [r.app[0].id, r.app[0].amount, r.excel[0].amount]), [[linked, 200000, 210000]]);
+  assert.deepEqual(data.same, { count: 1, amount: 90000 });
+  assert.deepEqual(data.excel, { count: 4, amount: 755000, last_day: "2026-12-10" });
+  assert.deepEqual((await pool.query("SELECT json_agg(o ORDER BY id) AS j FROM orders o WHERE customer_id = $1", [shop.id])).rows[0].j, before);
+});
+
+test("the period's edge, returns and replacements", async () => {
+  const other = await createCustomer({ created_by: rep.id, erp_customer_id: `EE${KEY}` });
+  const x = (id, d, total) => ({ order_id: id, erp_customer_id: `EE${KEY}`, customer_name: "Shop", channel: null, date: d, total, items: [] });
+  const add = async (total, day, linked) => {
+    const id = await appOrder(total, day, "delivered", linked);
+    await pool.query("UPDATE orders SET customer_id = $2, updated_at = $3 WHERE id = $1", [id, other.id, `${day}T10:00:00+04:00`]);
+    return id;
+  };
+  const back = async (order, credit) => (await pool.query("INSERT INTO order_returns (order_id, customer_id, kind, status, credit_amd, reason, order_status_at_request) VALUES ($1, $2, 'return', 'done', $3, 'other', 'delivered') RETURNING id", [order, other.id, credit])).rows[0].id;
+  const edge = await add(150000, "2026-12-02", "E1");
+  const sold = await add(100000, "2026-12-06", "E2");
+  const ret = await back(sold, 40000);
+  const instead = await add(40000, "2026-12-08", null);
+  await pool.query("UPDATE orders SET replacement_for_return_id = $2, updated_at = '2026-12-08T10:00:00+04:00' WHERE id = $1", [instead, ret]);
+  await back(await add(77000, "2026-12-09", null), 77000); // fully returned, the sale is in the Excel under its own number
+  const r = await compareWithExcel([x("E1", "2026-11-30", 100000), x("E2", "2026-12-06", 100000), x("E3", "2026-12-09", 77000), x("E4", "2026-12-10", -6000)], PERIOD);
+  const mine = (k) => r[k].filter((y) => y.erp_customer_id === `EE${KEY}`);
+  assert.deepEqual(mine("different").map((y) => y.app[0].id), [edge]);
+  assert.deepEqual([mine("missing_in_app"), mine("missing_in_excel")], [[], []]);
+  assert.deepEqual([r.same, r.returns, r.excel.count], [{ count: 2, amount: 177000 }, { count: 1, amount: 6000 }, 2]);
+  await pool.query("DELETE FROM order_returns WHERE customer_id = $1", [other.id]);
+  await pool.query("DELETE FROM orders WHERE customer_id = $1", [other.id]);
+});
+
+test("one app order typed as two Excel orders is one line, compared by its sum", async () => {
+  await appOrder(500000, "2026-12-15");
+  const { orders } = await parseOrdersWorkbook(await workbook([row(26121501, "2026-12-15", 280000), row(26121502, "2026-12-16", 220000)]));
+  const r = await compareWithExcel(orders, PERIOD);
+  assert.deepEqual([r.same, r.missing_in_app.length], [{ count: 2, amount: 500000 }, 0]);
+});

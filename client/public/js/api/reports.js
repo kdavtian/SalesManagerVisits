@@ -147,6 +147,11 @@ export const reportsApi = {
     const qs = new URLSearchParams(params).toString();
     return request(`/sales${qs ? `?${qs}` : ""}`);
   },
+  compareSalesWithExcel: (file, period) => {
+    const form = new FormData();
+    form.set("file", file);
+    return request(`/sales/compare-excel?${new URLSearchParams(period).toString()}`, { method: "POST", body: form });
+  },
   getSalesOrder: (erpCustomerId, orderId) =>
     request(`/sales/order?${new URLSearchParams({ erp_customer_id: erpCustomerId, order_id: orderId }).toString()}`),
 };
