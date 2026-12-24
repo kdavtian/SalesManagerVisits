@@ -25,10 +25,13 @@ export function productCategory(product) {
   return match || (family.toLowerCase() === "transmission oils" ? "Transmission" : "Engine oil");
 }
 
-// null/undefined stock_qty means the catalog doesn't track stock for this
-// product -- treated as available, same as stockWarning below does.
+// Can it be sold now: the FREE stock (server available_qty: Excel stock - held by orders + returns and purchases received in the app and not
+// in Excel yet; orders/appStock.js), the same number the order screen's warning and the server's save check use. Owner, 2026-12-24: Royal
+// 5w40 with 0 in Excel and 10 received in Warehouse > Incoming was hidden by "Available only" (it read the Excel stock_qty alone).
+// null/undefined stock means the catalog doesn't track stock for this product -- treated as available, same as stockWarning does.
 export function isAvailable(product) {
-  return product.stock_qty === null || product.stock_qty === undefined || Number(product.stock_qty) > 0;
+  const free = product.available_qty ?? product.stock_qty;
+  return free === null || free === undefined || Number(free) > 0;
 }
 
 // "−2,000" / "+17,000" / "0" -- the difference of a price to the Silver price.
