@@ -1,11 +1,13 @@
 import { exactErpId } from "../../shared/searchQuery.js";
 import { Router } from "express";
+import multer from "multer";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { seesFinancialExports } from "../../shared/roles.js";
 import { yerevanToday, yerevanMonthStart } from "../../utils/yerevanDate.js";
 import { erpSyncFreshness } from "../../erp/erpSyncFreshness.js";
 import { appSales } from "../appSales.js";
+import { compareWithExcel, parseOrdersWorkbook, CompareError } from "../excelCompare.js";
 import { loadUnpaidOrders, dueDays } from "../../money/debtAge.js";
 
 export const salesRouter = Router();
@@ -178,6 +180,25 @@ salesRouter.get("/", async (req, res) => {
     app_order_id: o.id, order_code: o.order_code || `#${o.id}`, date: o.date, customer_name: o.customer_name, channel: o.channel, amount: o.amount, excel: o.excel,
   }));
   res.json({ from, to, searching, rows: all, to_check: toCheck, sync: await erpSyncFreshness("erp_customer_data") });
+});
+
+// "Compare with Excel": the workbook picked on the Sales screen next to the app's orders of ?from&to. Read only (excelCompare.js).
+const workbookUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024, files: 1 } });
+salesRouter.post("/compare-excel", (req, res, next) => {
+  workbookUpload.single("file")(req, res, (err) => {
+    if (err) return res.status(400).json({ error: err.code === "LIMIT_FILE_SIZE" ? "The file is larger than 25 MB" : "The file could not be uploaded" });
+    next();
+  });
+}, async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "Choose the Excel file" });
+  const { from, to } = resolveDateRange(req.query);
+  try {
+    const { orders, skipped } = await parseOrdersWorkbook(req.file.buffer);
+    res.json({ from, to, skipped, ...(await compareWithExcel(orders, { from, to })) });
+  } catch (err) {
+    if (err instanceof CompareError) return res.status(400).json({ error: err.message });
+    throw err;
+  }
 });
 
 // Line-item detail for one order -- erp_customer_id + order_id together,

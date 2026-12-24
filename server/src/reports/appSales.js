@@ -49,7 +49,7 @@ const ORDERS_SQL = `
   ) x WHERE date::date >= $1::date ORDER BY date, id`;
 
 // the pieces kept: ordered less returned
-const ITEMS_SQL = `
+export const ITEMS_SQL = `
   SELECT oi.order_id, lower(btrim(p.erp_product_id)) AS pid, concat_ws(' ', oi.brand, oi.product_name, p.unit) AS label,
          GREATEST(oi.quantity - COALESCE((SELECT SUM(ri.quantity) FROM order_return_items ri JOIN order_returns r ON r.id = ri.return_id
              WHERE ri.order_item_id = oi.id AND r.kind = 'return' AND r.status IN ('approved', 'done')), 0), 0)::float8 AS qty,
@@ -124,7 +124,7 @@ export function pairAlike(orders, excelOrders) {
       const parts = addsUp(free().filter((e) => near(o, e)), o.amount, (e) => e.total);
       if (!parts) continue;
       parts.forEach((e) => used.add(e));
-      result.set(o.id, { ...parts[0], order_id: parts.map((e) => e.order_id).join(" + "), total: parts.reduce((n, e) => n + e.total, 0) });
+      result.set(o.id, { ...parts[0], order_id: parts.map((e) => e.order_id).join(" + "), total: parts.reduce((n, e) => n + e.total, 0), parts });
     }
     for (const e of free()) {
       const parts = addsUp(left().filter((o) => near(o, e)), e.total, (o) => o.amount);

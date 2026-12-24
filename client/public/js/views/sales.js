@@ -147,6 +147,7 @@ async function renderSalesTab(root, navigate) {
       </div>
       <p class="muted sales-incl-app" id="sales-incl-app" hidden></p>
       <button type="button" class="btn sales-check-btn" id="sales-check-btn" hidden></button>
+      <button type="button" class="btn sales-check-btn" id="sales-compare-btn">${t("sales_cmp_btn")}</button>
       <div id="sales-list" class="card-list"></div>
     </div>
   `;
@@ -163,6 +164,7 @@ async function renderSalesTab(root, navigate) {
   const searchInput = container.querySelector("#sales-search");
   const inclAppEl = container.querySelector("#sales-incl-app");
   const checkBtn = container.querySelector("#sales-check-btn");
+  container.querySelector("#sales-compare-btn").addEventListener("click", async () => (await import("./sales/compareSheet.js")).openCompareSheet({ from, to, navigate }));
   let toCheck = [];
   checkBtn.addEventListener("click", () => openCheckSheet(toCheck.filter((o) => !channel || o.channel === channel), navigate));
   let lastRows = [];
