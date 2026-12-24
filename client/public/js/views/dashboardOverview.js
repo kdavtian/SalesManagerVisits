@@ -211,13 +211,15 @@ function renderPlanSalesSection(leaderboard) {
       sales_amd: sum.sales_amd + safeAmd(r.sales_amd),
       collected_amd: sum.collected_amd + safeAmd(r.collected_amd),
       plan_amd: sum.plan_amd + safeAmd(r.plan_amd),
+      app_only_amd: sum.app_only_amd + safeAmd(r.app_only_amd),
     }),
-    { sales_amd: 0, collected_amd: 0, plan_amd: 0 }
+    { sales_amd: 0, collected_amd: 0, plan_amd: 0, app_only_amd: 0 }
   );
 
   return `
     <h2 class="section-title">${t("company_dashboard_sales")}</h2>
     ${comparisonBarHtml(t("company_dashboard_sales_label"), totals.sales_amd, totals.plan_amd, totals.collected_amd)}
+    ${totals.app_only_amd > 0 ? `<p class="muted company-dashboard-app-only">${escapeHtml(t("sales_incl_app").replace("{amount}", formatAmd(Math.round(totals.app_only_amd))).replace(" ({n})", ""))}</p>` : ""}
     <div class="stat-grid">
       <div class="stat-card">
         <span class="stat-value">${formatAmd(Math.round(totals.collected_amd))}${collectedPctSuffix(totals.collected_amd, totals.sales_amd)}</span>

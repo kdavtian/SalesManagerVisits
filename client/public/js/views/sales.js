@@ -1,9 +1,8 @@
-// Read-only Sales viewer -- ERP order history (erp_order_lines) grouped
-// into orders, company-wide, mirroring the existing per-customer "show all
+// Read-only Sales viewer -- ERP order history (erp_order_lines) plus the app's
+// delivered orders the Excel does not hold, grouped into orders, company-wide, mirroring the existing per-customer "show all
 // orders" screen (customerOrders.js) but scoped by date range/channel/
 // customer search instead of a single customer. See server/src/routes/
-// sales.js: no write-back, ERP/Excel stays the source of truth, same
-// contract as Debt Balances.
+// sales.js: no write-back.
 import { api } from "../api.js";
 import { loadWithCache } from "../listCache.js";
 import { escapeHtml, saveBlob, openInfoPopup, formatAmd, formatLiters, channelDisplayLabel, activateDialog, syncBadgeHtml, parseDateOnly, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, monthShort, labelColon, formatDateDMY } from "../util.js";
@@ -85,6 +84,24 @@ async function openSalesOrderSheet(erpCustomerId, orderId, navigate) {
   activateCustomerNameLinks(overlay, (hash) => leaveSheetTo(overlay, navigate, hash));
 }
 
+// The app orders that look like an Excel order with another amount: both sides next to each other, a tap opens the app order, where it is
+// linked to its Excel order or corrected.
+function openCheckSheet(orders, navigate) {
+  const overlay = openInfoPopup(`
+    <h2>${t("sales_check_title")}</h2>
+    <p class="muted">${t("sales_check_hint")}</p>
+    <div class="card-list">${orders
+      .map(
+        (o) => `<button type="button" class="card sales-check-row" data-id="${Number(o.app_order_id)}">
+          <strong>${escapeHtml(o.customer_name || "")}</strong>
+          <span class="sales-check-line"><span class="muted">${t("sales_check_app")} ${escapeHtml(o.order_code)} · ${escapeHtml(formatDateDMY(o.date))}</span><span>${formatAmd(o.amount)}</span></span>
+          <span class="sales-check-line"><span class="muted">${t("sales_src_excel")} ${escapeHtml(o.excel.order_id)} · ${escapeHtml(formatDateDMY(o.excel.date))}</span><span>${formatAmd(o.excel.total)}</span></span>
+        </button>`
+      )
+      .join("")}</div>`);
+  overlay.querySelectorAll(".sales-check-row").forEach((b) => b.addEventListener("click", () => leaveSheetTo(overlay, navigate, `#/orders?open=${b.dataset.id}`)));
+}
+
 // The Sales tab: renders into `root` (the page body under the Sales | Payments
 // switch). Returns what the shell needs: the Excel rows.
 async function renderSalesTab(root, navigate) {
@@ -128,6 +145,8 @@ async function renderSalesTab(root, navigate) {
         <button type="button" class="settings-hint-icon" id="sales-sync-hint-btn" aria-label="${t("more_info")}">!</button>
         <p class="sales-subtotal-bar" id="sales-subtotal"></p>
       </div>
+      <p class="muted sales-incl-app" id="sales-incl-app" hidden></p>
+      <button type="button" class="btn sales-check-btn" id="sales-check-btn" hidden></button>
       <div id="sales-list" class="card-list"></div>
     </div>
   `;
@@ -142,6 +161,10 @@ async function renderSalesTab(root, navigate) {
   const toInput = container.querySelector("#sales-to");
   const channelBarEl = container.querySelector("#sales-channel-bar");
   const searchInput = container.querySelector("#sales-search");
+  const inclAppEl = container.querySelector("#sales-incl-app");
+  const checkBtn = container.querySelector("#sales-check-btn");
+  let toCheck = [];
+  checkBtn.addEventListener("click", () => openCheckSheet(toCheck.filter((o) => !channel || o.channel === channel), navigate));
   let lastRows = [];
   let channelPills = [{ value: "", label: t("all_statuses"), count: 0 }];
 
@@ -177,12 +200,17 @@ async function renderSalesTab(root, navigate) {
   // -- order_date is a date-only server field, so it's identical across
   // every card in one group and would just repeat.
   // Where the order came from (owner, 2026-11-12): "App" = placed in the app and found in the Excel by the sync, "Excel" = entered in the
-  // Excel directly. Sits just left of the amount.
+  // Excel directly, "App · not in Excel" = a delivered app order the Excel does not hold yet (2026-12-24). Sits just left of the amount.
   const sourceChipHtml = (o) =>
-    `<span class="badge ${o.from_app ? "badge-info" : "badge-neutral"} sales-src-chip">${t(o.from_app ? "sales_src_app" : "sales_src_excel")}</span>`;
+    o.app_order_id
+      ? `<span class="badge badge-warning sales-src-chip">${t("sales_not_in_excel")}</span>`
+      : `<span class="badge ${o.from_app ? "badge-info" : "badge-neutral"} sales-src-chip">${t(o.from_app ? "sales_src_app" : "sales_src_excel")}</span>`;
+  const appAttr = (o) => (o.app_order_id ? `data-app-order-id="${Number(o.app_order_id)}" ` : "");
+  // an order only the app has opens as the app order; the others as the Excel order
+  const openRow = ({ appOrderId, erpCustomerId, orderId }) => (appOrderId ? navigate(`#/orders?open=${appOrderId}`) : openSalesOrderSheet(erpCustomerId, orderId, navigate));
   function rowHtml(o) {
     return `
-      <button type="button" class="card sales-order-card ${unpaidRowClass(o)}" data-erp-customer-id="${escapeHtml(o.erp_customer_id)}" data-order-id="${escapeHtml(o.order_id)}">
+      <button type="button" class="card sales-order-card ${unpaidRowClass(o)}" ${appAttr(o)}data-erp-customer-id="${escapeHtml(o.erp_customer_id)}" data-order-id="${escapeHtml(o.order_id)}">
         <div class="sales-order-row">
           <span class="muted">${[o.order_id, o.erp_customer_id, o.channel ? channelDisplayLabel(o.channel) : ""].filter(Boolean).map(escapeHtml).join(" · ")}</span>
           ${sourceChipHtml(o)}<span class="text-amount sales-order-amount">${formatAmd(Number(o.total_amd))}</span>
@@ -224,7 +252,7 @@ async function renderSalesTab(root, navigate) {
   function deskRowHtml(o) {
     const cell = (main, sub, cls = "") => `<div class="dtl-cell ${cls}"><span class="dtl-main">${main}</span>${sub ? `<span class="dtl-sub muted">${sub}</span>` : ""}</div>`;
     const unpaid = Number(o.unpaid_amd) > 0;
-    return `<div class="list-row dtl-row sales-desk-row ${unpaidRowClass(o)}" role="button" tabindex="0" data-erp-customer-id="${escapeHtml(o.erp_customer_id)}" data-order-id="${escapeHtml(o.order_id)}">
+    return `<div class="list-row dtl-row sales-desk-row ${unpaidRowClass(o)}" role="button" tabindex="0" ${appAttr(o)}data-erp-customer-id="${escapeHtml(o.erp_customer_id)}" data-order-id="${escapeHtml(o.order_id)}">
       <span></span>
       ${cell(escapeHtml(formatDateDMY(String(o.order_date).slice(0, 10))), "")}
       ${cell(`<strong>${escapeHtml(o.customer_name || "")}</strong>`, `ID ${escapeHtml(o.erp_customer_id || "")}`, "dtl-name")}
@@ -272,7 +300,7 @@ async function renderSalesTab(root, navigate) {
       renderDesk(rows);
     });
     listEl.querySelectorAll(".sales-desk-row").forEach((row) => {
-      const open = () => openSalesOrderSheet(row.dataset.erpCustomerId, row.dataset.orderId, navigate);
+      const open = () => openRow(row.dataset);
       row.addEventListener("click", open);
       row.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), open()));
     });
@@ -283,7 +311,16 @@ async function renderSalesTab(root, navigate) {
   // from size_l), and order count. Same one-pass-totals-then-render shape
   // as Orders' own per-day grouping (views/orders.js's paint()), so a long
   // date range doesn't re-scan `rows` once per row it contains.
+  function renderAppNotes(rows) {
+    const own = rows.filter((o) => o.app_order_id);
+    inclAppEl.hidden = !own.length;
+    inclAppEl.textContent = own.length ? t("sales_incl_app").replace("{amount}", formatAmd(own.reduce((n, o) => n + Number(o.total_amd || 0), 0))).replace("{n}", own.length) : "";
+    const n = toCheck.filter((o) => !channel || o.channel === channel).length;
+    checkBtn.hidden = !n;
+    checkBtn.textContent = n ? t("sales_check_btn").replace("{n}", n) : "";
+  }
   function render(rows) {
+    renderAppNotes(rows);
     if (!rows.length) {
       subtotalEl.textContent = "";
       listEl.classList.remove("dtl-list", "sales-desk-list");
@@ -325,7 +362,7 @@ async function renderSalesTab(root, navigate) {
       .join("");
 
     listEl.querySelectorAll(".sales-order-card").forEach((card) => {
-      card.addEventListener("click", () => openSalesOrderSheet(card.dataset.erpCustomerId, card.dataset.orderId, navigate));
+      card.addEventListener("click", () => openRow(card.dataset));
     });
   }
 
@@ -384,10 +421,11 @@ async function renderSalesTab(root, navigate) {
       if (!painted && seq === loadSeq) listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
     }, 120);
     try {
-      await loadWithCache(baseKey(), () => api.getSales(baseParams()), ({ rows, sync }) => {
+      await loadWithCache(baseKey(), () => api.getSales(baseParams()), ({ rows, sync, to_check }) => {
         if (seq !== loadSeq) return;
         painted = true;
         allRows = rows;
+        toCheck = to_check ?? [];
         allComplete = rows.length < ROW_LIMIT();
         syncBadgeEl.innerHTML = syncBadgeHtml(sync);
         paintPills();
