@@ -55,9 +55,9 @@ export function openCompareSheet({ from, to, navigate }) {
   function rowHtml(r) {
     const inner = `<strong>${escapeHtml(r.customer_name || r.erp_customer_id)}</strong>
       ${r.excel.map((o) => orderLine(t("sales_src_excel"), o.order_id, o)).join("")}
-      ${r.app.map((o) => orderLine(t("sales_src_app"), o.order_code, o)).join("")}`;
-    // an order the app has opens there; one only the Excel has is just named
-    return r.app.length
+      ${r.app.map((o) => orderLine(t(o.id ? "sales_src_app" : "sales_cmp_copy"), o.order_code, o)).join("")}`;
+    // an app order opens there; one only the Excel or the app's Excel copy has is just named
+    return r.app[0]?.id
       ? `<button type="button" class="card sales-check-row" data-id="${Number(r.app[0].id)}">${inner}</button>`
       : `<div class="card sales-check-row">${inner}</div>`;
   }
@@ -67,6 +67,7 @@ export function openCompareSheet({ from, to, navigate }) {
     resultEl.innerHTML = `
       <p class="sales-cmp-same">${escapeHtml(t("sales_cmp_same").replace("{n}", d.same.count).replace("{total}", d.excel.count).replace("{amount}", formatAmd(d.same.amount)))}</p>
       ${d.excel.last_day && d.excel.last_day < to ? `<p class="muted">${escapeHtml(t("sales_cmp_last_day").replace("{d}", formatDateDMY(d.excel.last_day)))}</p>` : ""}
+      ${d.in_copy.count ? `<p class="muted">${escapeHtml(t("sales_cmp_in_copy").replace("{n}", d.in_copy.count).replace("{amount}", formatAmd(d.in_copy.amount)))}</p>` : ""}
       ${d.returns.count ? `<p class="muted">${escapeHtml(t("sales_cmp_returns").replace("{n}", d.returns.count).replace("{amount}", formatAmd(d.returns.amount)))}</p>` : ""}
       ${d.skipped ? `<p class="muted">${escapeHtml(t("sales_cmp_skipped").replace("{n}", d.skipped))}</p>` : ""}
       ${LISTS.filter((k) => d[k].length)

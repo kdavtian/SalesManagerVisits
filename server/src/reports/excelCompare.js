@@ -2,11 +2,13 @@
 // workbook a person picks on the Sales screen next to the app's own orders. It only reads: nothing of the file is stored, no order changes.
 //
 // Every Excel order of the period and every app order delivered in it ends in exactly one list:
-//   missing_in_app    the Excel has it, no app order answers for it
-//   missing_in_excel  delivered in the app, no Excel order answers for it
+//   missing_in_app    the Excel has it, the app does not: no app order answers for it and the app's Excel copy does not hold it either
+//   missing_in_excel  the app counts it (a delivered app order, or an order of its Excel copy), the file does not have it
 //   not_delivered     both have it, the app order is not delivered yet (so the app does not count it as a sale)
 //   different         both have it, delivered, the amounts differ by more than 1 AMD
 //   same              both have it with the same amount (only counted)
+//   in_copy           no app order, but the app's copy of the last upload (erp_order_lines) holds it with the same amount: it already counts
+//                     in sales, debt and stock, so nobody may enter it again (only counted; another amount: `different`)
 //   returns           the Excel's own return orders (a total below zero): counted apart, the app keeps a return on its order
 // A pair whose two dates lie on both sides of the period's edge belongs to the period when either date does.
 // Who answers for whom: the link the app already holds (orders.erp_matched_order_id), then the pairing of the sales totals (appSales.js).
@@ -17,6 +19,7 @@ import { isDone } from "../orders/orderRecord.js";
 import { pairAlike, ITEMS_SQL } from "./appSales.js";
 
 const INTERNAL_STOCK_ACCOUNT = "10000";
+const RENUMBERED_DAYS = 3; // an order of the copy that got another number in the file: same customer and amount, dated this close
 const LOOK_BACK_DAYS = 60; // an app order typed this long before the period can still be the period's Excel order
 const shift = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
@@ -108,6 +111,20 @@ async function appOrders(db, from, to) {
   });
 }
 
+// The orders of the app's Excel copy around the period that no app order is linked to.
+async function copyOrders(db, from, to) {
+  const { rows } = await db.query(
+    `SELECT l.order_id, btrim(l.erp_customer_id) AS erp_customer_id, COALESCE(MAX(c.name), l.erp_customer_id) AS customer_name, MAX(l.sales_rep) AS channel,
+            to_char(MIN(l.order_date), 'YYYY-MM-DD') AS date, SUM(COALESCE(l.revenue_amd, 0))::float8 AS total
+       FROM erp_order_lines l LEFT JOIN customers c ON c.erp_customer_id = l.erp_customer_id
+      WHERE l.order_date BETWEEN $1::date AND $2::date AND l.erp_customer_id <> '${INTERNAL_STOCK_ACCOUNT}'
+        AND NOT EXISTS (SELECT 1 FROM orders x JOIN customers xc ON xc.id = x.customer_id WHERE x.erp_matched_order_id = l.order_id AND xc.erp_customer_id = l.erp_customer_id)
+      GROUP BY l.order_id, l.erp_customer_id ORDER BY MIN(l.order_date), l.order_id`,
+    [shift(from, -RENUMBERED_DAYS), shift(to, RENUMBERED_DAYS)]
+  );
+  return rows;
+}
+
 /** The lists described above for from..to (YYYY-MM-DD, both included). `excel` = parseOrdersWorkbook's orders. */
 export async function compareWithExcel(excel, { from, to }, db = pool) {
   const app = await appOrders(db, from, to);
@@ -133,9 +150,37 @@ export async function compareWithExcel(excel, { from, to }, db = pool) {
   const excelRow = (e) => ({ order_id: e.order_id, date: e.date, amount: Math.round(e.total) });
   const who = (x) => ({ customer_name: x.customer_name, erp_customer_id: x.erp_customer_id || "", channel: x.channel });
   const inPeriod = (d) => d >= from && d <= to;
-  const out = { missing_in_app: [], missing_in_excel: [], not_delivered: [], different: [], same: { count: 0, amount: 0 }, returns: { count: 0, amount: 0 } };
+  const out = { missing_in_app: [], missing_in_excel: [], not_delivered: [], different: [], same: { count: 0, amount: 0 }, returns: { count: 0, amount: 0 }, in_copy: { count: 0, amount: 0 } };
+  // what the app holds from its last Excel upload: by order number first, then an order that was renumbered in the file since
+  const copy = await copyOrders(db, from, to);
+  const copyOf = new Map();
+  const usedCopy = new Set();
+  const keep = (e, c) => {
+    if (e) copyOf.set(e, c);
+    usedCopy.add(c);
+  };
+  for (const c of copy) {
+    const e = byKey.get(`${c.erp_customer_id}|${c.order_id}`);
+    if (e) keep(taken.has(e) ? null : e, c);
+  }
+  for (const c of copy) {
+    if (usedCopy.has(c)) continue;
+    const e = excel.find((x) => !taken.has(x) && !copyOf.has(x) && x.erp_customer_id === c.erp_customer_id && Math.abs(x.total - c.total) <= 1
+      && x.date >= shift(c.date, -RENUMBERED_DAYS) && x.date <= shift(c.date, RENUMBERED_DAYS));
+    if (e) keep(e, c);
+  }
+  const copyRow = (c) => ({ id: null, order_code: c.order_id, date: c.date, status: "excel_copy", amount: Math.round(c.total) });
   for (const e of excel) {
     if (taken.has(e) || !inPeriod(e.date)) continue;
+    const held = copyOf.get(e);
+    if (held) {
+      if (Math.abs(held.total - e.total) > 1) out.different.push({ ...who(e), excel: [excelRow(e)], app: [copyRow(held)] });
+      else if (e.total >= 1) {
+        out.in_copy.count += 1;
+        out.in_copy.amount += Math.round(e.total);
+      }
+      continue;
+    }
     if (e.total <= -1) {
       out.returns.count += 1;
       out.returns.amount += Math.round(-e.total);
@@ -163,8 +208,10 @@ export async function compareWithExcel(excel, { from, to }, db = pool) {
     if (!o.done || o.amount <= 0 || !inPeriod(o.date) || answers.has(o.id)) continue;
     // goods sent instead of returned ones, the original standing in the Excel in full: the Excel's amount is right as it is (appSales.js)
     if (o.replaces != null && !o.return_booked && answers.has(o.replaces)) continue;
+    if (String(o.linked ?? "").startsWith("excel-stop-")) continue; // a person answered "Already in Excel" (orders/excelStopReview.js)
     out.missing_in_excel.push({ ...who(o), excel: [], app: [appRow(o)] });
   }
+  for (const c of copy) if (!usedCopy.has(c) && inPeriod(c.date) && c.total >= 1) out.missing_in_excel.push({ ...who(c), excel: [], app: [copyRow(c)] });
   const newest = (r) => (r.excel[0] ?? r.app[0]).date;
   for (const list of [out.missing_in_app, out.missing_in_excel, out.not_delivered, out.different]) list.sort((a, b) => newest(b).localeCompare(newest(a)));
   const held = excel.filter((e) => inPeriod(e.date) && e.total >= 1);

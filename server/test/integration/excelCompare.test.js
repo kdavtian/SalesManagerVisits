@@ -108,6 +108,23 @@ test("the period's edge, returns and replacements", async () => {
   await pool.query("DELETE FROM orders WHERE customer_id = $1", [other.id]);
 });
 
+test("orders the app already holds from its last Excel upload are not missing: nobody enters them twice", async () => {
+  const E = `EK${KEY}`;
+  const x = (id, d, total) => ({ order_id: id, erp_customer_id: E, customer_name: "Shop", channel: null, date: d, total, items: [] });
+  const put = (id, d, total) => pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, qty, revenue_amd) VALUES ($1, $2, $3, 1, $4)", [E, id, d, total]);
+  await put(`K1${KEY}`, "2026-12-02", 50000);
+  await put(`K2${KEY}`, "2026-12-03", 60000); // corrected in the file since
+  await put(`K3${KEY}`, "2026-12-04", 70000); // renumbered in the file since
+  await put(`K4${KEY}`, "2026-12-05", 80000); // gone from the file
+  const r = await compareWithExcel([x(`K1${KEY}`, "2026-12-02", 50000), x(`K2${KEY}`, "2026-12-03", 65000), x("K9", "2026-12-05", 70000), x("K10", "2026-12-15", 90000)], PERIOD);
+  const mine = (k) => r[k].filter((y) => y.erp_customer_id === E);
+  assert.deepEqual(r.in_copy, { count: 2, amount: 120000 });
+  assert.deepEqual(mine("missing_in_app").map((y) => y.excel[0].order_id), ["K10"]);
+  assert.deepEqual(mine("different").map((y) => [y.excel[0].amount, y.app[0].amount, y.app[0].id]), [[65000, 60000, null]]);
+  assert.deepEqual(mine("missing_in_excel").map((y) => y.app[0].order_code), [`K4${KEY}`]);
+  await pool.query("DELETE FROM erp_order_lines WHERE erp_customer_id = $1", [E]);
+});
+
 test("one app order typed as two Excel orders is one line, compared by its sum", async () => {
   await appOrder(500000, "2026-12-15");
   const { orders } = await parseOrdersWorkbook(await workbook([row(26121501, "2026-12-15", 280000), row(26121502, "2026-12-16", 220000)]));
