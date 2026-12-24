@@ -154,18 +154,18 @@ const RUNNERS = {
 
   async debt(input, { db, today }) {
     const params = [];
-    const conds = ["c.erp_customer_id <> '10000'"];
+    const conds = ["COALESCE(c.erp_customer_id, '') <> '10000'"]; // (with Excel live the join already needs an ERP id)
     if (input?.region) {
       params.push(String(input.region).trim());
       conds.push(eqCi("c.region", params.length));
     }
     if (input?.channel) {
       params.push(String(input.channel).trim());
-      conds.push(eqCi("erp.assigned_sales_rep", params.length));
+      conds.push(eqCi("CASE WHEN erp.erp_customer_id IS NULL THEN c.sales_channel ELSE erp.assigned_sales_rep END", params.length)); // no Excel row (Excel stopped, plan X1): the app's channel
     }
     // the LIVE debt (release 5, money/liveDebt.js), so the answer matches the customer card and the reports
     const rows = await liveDebtors(db, {
-      select: "erp.aging_bucket, erp.days_since_payment, erp.last_payment_date, erp.assigned_sales_rep AS channel, c.region",
+      select: "erp.aging_bucket, erp.days_since_payment, erp.last_payment_date, CASE WHEN erp.erp_customer_id IS NULL THEN c.sales_channel ELSE erp.assigned_sales_rep END AS channel, c.region",
       where: conds.join(" AND "),
       params,
       today,
@@ -187,7 +187,7 @@ const RUNNERS = {
       excel_debt_amd: Math.round(rows.reduce((t, r) => t + r.live.excel_amd, 0)),
       by_aging_bucket: [...buckets].map(([bucket, v]) => ({ bucket, amd: Math.round(v.amd), customers: v.customers })).sort((a, b) => b.amd - a.amd),
       biggest: rows.slice(0, limitOf(input?.limit, 15)).map((r) => ({
-        customer: customerCode(r.erp_customer_id),
+        customer: customerCode(r.erp_customer_id, r.id),
         debt_amd: Math.round(r.live.debt_amd),
         overdue_amd: Math.round(r.live.aging.overdue_amd),
         oldest_days_past_term: r.live.aging.oldest_due_days,

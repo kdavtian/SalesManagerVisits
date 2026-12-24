@@ -4,7 +4,7 @@
 // clear by themselves when the sync finds the order (erp_matched_order_id) or the accountant marks it recorded. Runs with the ops jobs.
 import { pool } from "../db/pool.js";
 import { createOpsTask, closeOpsTasks, usersWithRole } from "../team/opsTasks.js";
-import { DELIVERED_AT, EXCEL_NOW_SQL, MATCH_WINDOW_DAYS } from "./appStock.js";
+import { DELIVERED_AT, WINDOW_START_SQL } from "./appStock.js";
 
 const KIND = "order_not_in_excel";
 const MAX_ITEMS = 60;
@@ -22,7 +22,7 @@ export async function flagOrdersNotInExcel(db = pool) {
      WHERE o.not_in_excel_at IS NULL AND o.status = 'delivered' AND o.cancelled_at IS NULL AND NOT o.recorded
        AND o.updated_at > now() - interval '${LOOK_BACK_DAYS} days' -- (a delivery is never later than the order's last change: a cheap pre-filter)
        AND o.erp_matched_order_id IS NULL AND NOT o.delivered_from_erp
-       AND ${DELIVERED_AT} <= ${EXCEL_NOW_SQL} - interval '${MATCH_WINDOW_DAYS} days'
+       AND ${DELIVERED_AT} <= ${WINDOW_START_SQL}
        AND ${DELIVERED_AT} > now() - interval '${LOOK_BACK_DAYS} days'`
   );
   const { rows } = await db.query(

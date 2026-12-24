@@ -332,6 +332,57 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - [ ] **D7** People: name and position in one record (`staff_members` for HR, `users` for login).
 - [ ] **D8** Constants in code moved to settings (pay-from date, check-in radius, grace days).
 
+## Phase X. Excel stopped (owner 2026-12-24)
+
+The Excel uploads stopped for good: the last workbook reached the app on 2026-12-11 (newest Excel order day 2026-12-09). From then on the
+app is the only source of stock, sales and debt. Phase X makes every rule say so; it comes before the rest of Phase D and E.
+
+Owner decisions (2026-12-24):
+1. **Pay "sales" basis** from 2026-12-10: app orders with status RECORDED (the accountant marks an order recorded). Excel lines up to
+   2026-12-09 stay as they are.
+2. **Pay "collected" basis**: one source, the accountant's Cashflow. When the accountant confirms a payment a rep collected, the app records
+   it in her Cashflow automatically, so she never types it twice.
+3. **Rule: every sale goes into the app**, including the direct and walk-in sales the accountant used to put only in Excel: the accountant
+   creates the app order.
+4. **Stock baseline**: a full stock count in January sets the real quantities (opening stock, logged). Until then the baseline is the
+   Excel stock of 2026-12-11 plus the app's movements.
+
+- [x] **X1** Excel stopped: `app_settings.excel_stopped_at` + `excel_last_order_day` (migration 266, set once from the data, admin / CEO
+      can set or clear it in Settings > Integrations > Excel stopped). While set: the stock and debt "not in Excel yet" windows run on the
+      stop's clock (purchases, deliveries and payments after it count with no time limit; older ones keep the old rule measured from the
+      stop); a customer with no Excel row has an Excel debt of 0 (card, papers, debt lists, order warning, KAD OS); nothing after the stop
+      is "missing from Excel" (anti-fraud, reconciler, Cash / Payments / Home counts) and the Excel-age alarms are quiet (workbook push,
+      sync freshness, data card, sync card, report badges, the accountant's daily "send the file" task); the workbook push no longer
+      repeats daily. One-off review card on the Recorded screen for the unmatched app deliveries of 25.11..09.12 ("Already in Excel" /
+      "Not in Excel", logged). Rules: `server/src/erp/excelStopped.js`. Review follow-up: the stop = the first run of the newest workbook;
+      every Excel push and "Sync now" refused (423) while stopped; Debt balances, the customer-debt report and the debt tasks take
+      customers with no Excel row; items before the stop expire against the moment the stop was set (nothing already expired comes back);
+      a stock typed by hand after the stop is that product's new baseline; stock and debt windows start the same day. Second review:
+      returns decided after the stop on orders the Excel held lower the live debt (not shown again as a pending credit); a payment after
+      the stop is never matched with an old Excel line; the baseline compares with when the goods left the shelf (first packing);
+      task auto-complete, the debt statement, visit priorities and credit-limit suggestions read "no Excel row = 0"; Excel's old values
+      cannot come back through a switch, a take-Excel or a price hand-back (409); debt tasks close as cancelled when the review (no
+      money) settled them and done when any payment cleared the overdue part. The review card also lists the returns decided in the
+      window before the stop and never booked: "Already in Excel" stops showing the credit as pending, "Not in Excel" takes it off the
+      live debt; the stock side of the return never moves (recorded_at untouched). Third review: "Recorded in Excel" on a return,
+      the hand link of an app order to an Excel order (delivered after the stop) and the manual Cashflow / Purchase_IN uploads are
+      refused; a stray manual "recorded" after the stop is ignored; the customer list never leaks an office customer's debt to a rep;
+      the card, Debt balances and the statement explain the returns part; the review card reloads after every answer.
+- [ ] **X2** Pay / commission from the app: sales = RECORDED app orders from 2026-12-10 (Excel lines up to 2026-12-09 unchanged);
+      collected = the accountant's Cashflow, with a Cashflow row made automatically when she confirms a rep's payment, paired with that
+      payment (one money, counted once: never the payment and its row both). Known items for X2: the accountant's Cashflow rows of a
+      customer without an ERP code do not lower the live debt yet (`liveDebt.js` ledgerPairs pairs by ERP code); the data card's
+      "customers_no_erp_id" will grow, since new customers made in the app have no Excel code.
+- [ ] **X3** Debt tasks, visit priorities, KAD OS payments and the returns credit from the live debt (no Excel figure = 0 everywhere).
+- [ ] **X4** Stock count sets the stock: the January full count is the opening stock (logged, per product), the app's movements count
+      from it; demand from app deliveries. The count must WRITE `products.stock_qty` (with `stock_changed_at`), which re-baselines the
+      product (`appStock.js afterStockBaselineSql`): `stockCount.js` does not write the stock today; it needs a real "count sets the
+      stock" path (a product card PATCH now stamps `stock_changed_at` only when the number really changes, so it is no substitute). Performance (second X1 review): after
+      the stop the stock window start is fixed (`WINDOW_START_SQL`), so every delivery since then stays in the stock sums and they slow
+      down over time (a year after: the products list about 1.5 s); the re-baseline fixes most of it; consider an index on, or a stored,
+      delivered-at / left-the-shelf time.
+- [ ] **X5** Reports and team KPIs from app data.
+
 ## Phase E. Remove what nothing uses
 
 - [ ] **E1** Usage audit: for every table and column, who writes it, who reads it, rows, last write. List of candidates to the owner.
@@ -374,3 +425,4 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
 - 2026-12-22 D1a customer channel history (dated, kept by a database trigger), one rep per channel per period (database rule, "share" refused, blocking periods can be ended in one tap), "To sort out" API, PR #820, 1.688.0
 - 2026-12-22 D1a follow-up: the accountant may also end a blocking channel period on Staff (owner), and the channel history records who made a customer-card or approved edit-request change (migration 264, Codex review of #820), PR #821, 1.689.0
 - 2026-12-23 D1b Channels & reps screen (#/channels): cards with the rep now and customers, give to a rep from a day, move customers, rename (code too, Excel warning), merge, close / reopen, remove only when never used, To sort out list; `sales_channel_changes` log (migration 265); also a deleted manager's tasks never go to another manager deleted at the same moment (taskHandover lock), PR #822, 1.690.0
+- 2026-12-24 X1 Excel stopped: the stop's clock for stock and debt (after the stop counts for good), no Excel row = debt 0, no false "not in Excel" / Excel-age alarms, workbook push once per file, one-off review of 25.11..09.12 deliveries (migration 266), PR #826, 1.691.0

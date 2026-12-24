@@ -10046,6 +10046,24 @@ input.ghost-active::placeholder { color: var(--text-dim); opacity: 0.75; }
 .es-accepted { background: color-mix(in srgb, var(--success, #2e9e5b) 12%, transparent); }
 .es-pause-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 6px 0; border-top: 1px solid var(--border); }
 .es-pause-row .health-label { display: flex; flex-direction: column; }
+/* Excel stopped for good (plan X1): an information line, not a fault */
+.es-stopped { margin: 6px 0; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 10%, transparent); font-size: 0.85rem; overflow-wrap: anywhere; }
+/* the one-off review card on the Recorded screen (views/excelStopReview.js) */
+.xsr-card { margin: 12px 0; }
+.xsr-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.xsr-head h2 { margin: 0; font-size: 1.05rem; }
+.xsr-intro { margin: 8px 0 4px; font-size: 0.85rem; }
+.xsr-help { margin: 4px 0 8px; padding-left: 18px; font-size: 0.82rem; }
+.xsr-help li { margin: 2px 0; }
+.xsr-sub { margin: 14px 0 4px; font-size: 0.95rem; }
+.xsr-list { list-style: none; margin: 0; padding: 0; }
+.xsr-row { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); }
+.xsr-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.xsr-name, .xsr-facts, .xsr-who { overflow-wrap: anywhere; }
+.xsr-facts, .xsr-who { font-size: 0.82rem; }
+.xsr-actions { display: flex; gap: 8px; }
+.xsr-btn { flex: 1; min-height: 44px; min-width: 0; white-space: normal; }
+.xsr-btn-on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); font-weight: 600; }
 .es-pause-since { font-size: 0.78rem; font-weight: 400; }
 
 /* Customer card header: how likely a potential customer is to buy (owner, 2026-10-24) */

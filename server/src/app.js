@@ -40,6 +40,7 @@ import { integrationAdminRouter } from "./erp/routes/integrationAdmin.js";
 import { opsApiRouter } from "./reports/routes/opsApi.js";
 import { erpSyncRouter } from "./erp/routes/erpSync.js";
 import { excelSwitchesRouter } from "./erp/routes/excelSwitches.js";
+import { excelStoppedRouter } from "./erp/routes/excelStopped.js";
 import { costModelRouter } from "./products/routes/costModel.js";
 import { landingFromPurchasesRouter } from "./products/routes/landingFromPurchases.js";
 import { geocodeRouter } from "./customers/routes/geocode.js";
@@ -243,6 +244,8 @@ app.use("/api/files", express.json(), filesRouter);
 app.use("/api/dashboard", express.json(), dashboardRouter);
 // the Excel sync switches (Settings > Excel sync): mounted before /api/settings, whose router holds the rest of the settings
 app.use("/api/settings/excel-sync", express.json(), excelSwitchesRouter);
+// Excel stopped for good (plan X1): the setting and the one-off review of the last deliveries before the stop
+app.use("/api/excel-stopped", express.json(), excelStoppedRouter);
 // the company cost model (Settings > Finance > Cost model, and the calculator): mounted before /api/settings for the same reason
 app.use("/api/settings/cost-model", express.json(), costModelRouter);
 app.use("/api/settings/landing-from-purchases", express.json(), landingFromPurchasesRouter);

@@ -95,6 +95,15 @@ test("in the Excel too: counted once, whether linked or not; a link to an order 
   assert.equal(r.to_check[0].excel.order_id, `X${KEY}c`);
 });
 
+test("answered \"Already in Excel\" on the Excel-stopped review card: the Excel holds it, the order adds nothing (plan X1)", async () => {
+  const reviewed = await appOrder({ total: 70000 });
+  await pool.query("UPDATE orders SET erp_matched_order_id = 'excel-stop-' || id WHERE id = $1", [reviewed.id]);
+  const plain = await appOrder({ total: 30000 });
+  const { counted, amount } = await own();
+  assert.deepEqual(counted.map((o) => o.id), [plain.id]);
+  assert.equal(amount, 30000);
+});
+
 test("an Excel order with a corrected amount is the same sale: to check, not added; one Excel order answers for one app order", async () => {
   await excelOrder(`X${KEY}d`, "2026-12-16", 782500, 78);
   await appOrder({ total: 780500, qty: 78 });

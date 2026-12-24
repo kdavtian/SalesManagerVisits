@@ -3,6 +3,7 @@
 // a problem recording a run never fails the sync.
 import { pool } from "../db/pool.js";
 import { ERP_STALE_AFTER_HOURS } from "./erpSyncFreshness.js";
+import { excelStopped, presentExcelStopped } from "./excelStopped.js";
 
 export const REQUEST_OPEN_MINUTES = 10;
 
@@ -45,14 +46,17 @@ export async function getSyncStatus() {
   const fileAge = hours(last?.workbook_modified_at);
   const failure = failures[0] ?? null;
   const request = requests[0] ?? null;
+  // Excel stopped (plan X1, excelStopped.js): the app is the source, an old sync or file is not a fault (the cards say "Excel stopped on ...")
+  const stopped = await excelStopped();
   return {
+    excel_stopped: presentExcelStopped(stopped),
     last_success: last,
     last_failure: failure && (!last || new Date(failure.at) > new Date(last.at)) ? failure : null,
     sync_age_hours: syncAge,
     workbook_age_hours: fileAge,
     stale_after_hours: ERP_STALE_AFTER_HOURS,
-    sync_stale: syncAge == null || syncAge > ERP_STALE_AFTER_HOURS,
-    workbook_stale: fileAge != null && fileAge > ERP_STALE_AFTER_HOURS,
+    sync_stale: !stopped && (syncAge == null || syncAge > ERP_STALE_AFTER_HOURS),
+    workbook_stale: !stopped && fileAge != null && fileAge > ERP_STALE_AFTER_HOURS,
     request: request ? { ...request, open: !request.finished_at && new Date(request.requested_at).getTime() > Date.now() - REQUEST_OPEN_MINUTES * 60000 } : null,
   };
 }

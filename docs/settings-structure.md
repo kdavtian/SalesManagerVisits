@@ -52,6 +52,7 @@ says so, the question for any of them lists all five and why, the server switche
 says that while they are off debt and stock continue from the app's own orders and payments only. "Retail price from Excel" and "Tier prices from Excel" moved here from Finance (keys `product_retail`, `product_prices`):
 one place for each switch. An older app still saves them through `PATCH /api/settings`, which writes the same store and the same log.
 Server rules and API: `server/src/erp/excelSwitches.js`, `docs/erp-sync-contract.md`.
+Next to it, **Excel stopped** (`views/settings/excelStopped.js`, admin and CEO = `canSetExcelStopped`, plan X1): "Excel is live" or "Since <day>"; a tap asks first, then stops the Excel for good from the last sync the app holds, or makes it live again.
 
 **Differences sheet (1.673.0, plan step A3;** `client/public/js/views/settings/excelDifferences.js`**).** "N differ from Excel" on any of the
 eight comparable switches (product names, tier prices, retail price, active / inactive, HC code and SKU, pack data, stock, customer tier)

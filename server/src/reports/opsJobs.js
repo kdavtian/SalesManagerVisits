@@ -33,6 +33,8 @@ export async function runOpsJobs(now = new Date(), db = pool) {
 
   const excel = await excelStatus(db, now);
   if (excel.today_synced) await closeOpsTasks("excel_upload", "Ֆայլը ստացվել է", db);
+  // Excel stopped for good (plan X1): no file is expected any more
+  else if (excel.excel_stopped) await closeOpsTasks("excel_upload", "Excel-ը դադարեցված է, ծրագիրն է աղբյուրը", db);
 
   // approved cancels whose order was delivered (or cancelled) since: closed, so they leave the warehouse's "To receive" list (orders/orderReturns.js)
   await closeStaleCancels(db).catch((err) => console.error("Closing stale cancels failed:", err.message));
@@ -46,7 +48,7 @@ export async function runOpsJobs(now = new Date(), db = pool) {
   // voice notes whose text is still missing (a restart mid-way, a failure, or made before the key was set)
   retryTranscriptions({ db }).catch((err) => console.error("Voice note retry failed:", err.message));
 
-  if (!excel.today_synced && minute >= 10 * 60) {
+  if (!excel.today_synced && !excel.excel_stopped && minute >= 10 * 60) {
     for (const id of await accountants(db)) {
       if (await createOpsTask({ kind: "excel_upload", title: "Ուղարկիր այսօրվա Excel ֆայլը (Telegram-ի խմբում)", assigneeId: id, items: ["Առանց այս ֆայլի պարտքը, մնացորդը և գները հնացած են"], db })) result.excelTasks++;
     }

@@ -13,7 +13,9 @@ export async function renderReturns(root, navigate) {
   const role = state.user.role;
   const isApprover = canApproveReturns(role);
   const isWarehouse = canReceiveReturns(role);
-  const canRecord = canRecordReturns(role);
+  // Excel stopped for good (plan X1): nothing is recorded in Excel any more -- no "Record" tab or button (the server refuses it: 409)
+  const excelStopped = canRecordReturns(role) ? Boolean((await api.getReturnCounts().catch(() => null))?.excel_stopped) : false;
+  const canRecord = canRecordReturns(role) && !excelStopped;
   const tabs = [
     ...(isApprover ? [["decide", (r) => r.status === "requested"]] : []),
     ...(isWarehouse ? [["receive", (r) => r.status === "approved"]] : []),

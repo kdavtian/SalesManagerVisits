@@ -10,6 +10,7 @@ import { notifyUser } from "../shared/notifications.js";
 import { liveDebtMap } from "../money/liveDebt.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { paymentCountsForTask } from "./taskPaymentRule.js";
+import { excelStopped } from "../erp/excelStopped.js";
 
 const amd = (n) => `${Math.round(Number(n)).toLocaleString("en-US")} դր`;
 
@@ -54,7 +55,9 @@ export async function autoCompleteCollectionTasks({ customerId, actorId, amountA
     [customerId]
   );
   const row = rows[0];
-  const live = row?.erp_customer_id && row.debt_amd != null ? (await liveDebtMap(pool, [row], yerevanToday())).get(row.id) : null;
+  // Excel stopped (plan X1, second review M2): no Excel row is an Excel debt of 0, the live debt still decides
+  const stopped = row ? await excelStopped(pool) : null;
+  const live = row && (stopped || (row.erp_customer_id && row.debt_amd != null)) ? (await liveDebtMap(pool, [row], yerevanToday())).get(row.id) : null;
   const debt = Number(row?.debt_amd ?? 0);
   // a tiny payment does not close the task (taskPaymentRule.js): at least MIN(20,000, what was owed before this payment). The live debt
   // already contains the payment just recorded, so what was owed before is that plus the payment.

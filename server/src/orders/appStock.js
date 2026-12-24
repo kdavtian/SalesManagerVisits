@@ -19,24 +19,44 @@
 // "how much can still be sold"). Unknown Excel stock stays unknown (NULL).
 //
 // `p` must be the products row alias of the surrounding query.
+import { EXCEL_CLOCK_DAY_SQL, EXCEL_CLOCK_SQL, EXCEL_LAST_ORDER_DAY_SQL, EXCEL_STOPPED_AT_SQL, afterExcelStopSql } from "../erp/excelStopped.js";
+
 export const MATCH_WINDOW_DAYS = 14; // erpAutoMatch.js markAppRowsInExcel: erp.d <= delivered_d + 14
 // The three corrections as separate pieces, so the stock count can SHOW where its number comes from (appStockParts) and the total below
 // is built from exactly the same SQL. `p` must be the products row alias of the surrounding query.
 // The Excel's "now": the newest order date the workbook holds (+1 day). An unmatched delivery is released after MATCH_WINDOW_DAYS of THAT clock,
 // not of the wall clock: when the upload stops for two weeks (a holiday, a broken bot) the app must not hand those pieces back to sale while the
 // Excel stock still includes them (review of 2026-11-11). No Excel orders at all: the wall clock.
-export const EXCEL_NOW_SQL = `LEAST(now(), COALESCE((SELECT max(order_date) FROM erp_order_lines)::timestamp AT TIME ZONE 'Asia/Yerevan' + interval '1 day', now()))`;
+// Excel stopped (plan X1, erp/excelStopped.js): the newest order day Excel held when it stopped, read from the setting, so a stray late
+// upload cannot move the clock: what the app delivered after the stop then stays "not in Excel" (subtracted) for good.
+export const EXCEL_NOW_SQL = `LEAST(now(), COALESCE(COALESCE(${EXCEL_LAST_ORDER_DAY_SQL}, (SELECT max(order_date) FROM erp_order_lines))::timestamp AT TIME ZONE 'Asia/Yerevan' + interval '1 day', now()))`;
+// Where the match window starts. Excel stopped (plan X1): from 00:00 (Yerevan) of the Excel's last order day - MATCH_WINDOW_DAYS, the same
+// first day as the debt (money/liveDebt.js LIMITS_SQL) and the one-off review list (orders/excelStopReview.js). Live: as before.
+export const WINDOW_START_SQL = `COALESCE((${EXCEL_LAST_ORDER_DAY_SQL} - ${MATCH_WINDOW_DAYS})::timestamp AT TIME ZONE 'Asia/Yerevan' - interval '1 microsecond', ${EXCEL_NOW_SQL} - interval '${MATCH_WINDOW_DAYS} days')`;
+// Excel stopped (plan X1, review M2): a stock typed by hand after the stop (products.stock_changed_at later than the stop: a shelf count)
+// is that product's new baseline -- what left or came back BEFORE it is inside the typed number, so it is not subtracted / added again.
+// true = the movement at `timeSql` of the product `productIdCol` still counts. Always true while Excel is live.
+export const afterStockBaselineSql = (productIdCol, timeSql) => `(${EXCEL_STOPPED_AT_SQL} IS NULL
+     OR NOT COALESCE((SELECT pb.stock_changed_at FROM products pb WHERE pb.id = ${productIdCol}) > GREATEST(${EXCEL_STOPPED_AT_SQL}, ${timeSql}), false))`;
 export const PACKED_AT = `COALESCE((SELECT max(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'packed_stock_out'), o.updated_at)`;
 // Packed and taken out, inside the match window (updated_at first: a packing is never later than the order's last change). `o` = the orders alias.
-export const PACKED_OUT_COND = `(o.status = 'packed_stock_out' AND o.updated_at > ${EXCEL_NOW_SQL} - interval '${MATCH_WINDOW_DAYS} days' AND ${PACKED_AT} > ${EXCEL_NOW_SQL} - interval '${MATCH_WINDOW_DAYS} days')`;
+// `oi` = the order_items alias (the stock baseline is the line's product).
+// The goods LEFT THE SHELF when the order was first packed and taken out (else when it was delivered): what a stock baseline typed after
+// the stop is compared with (second review M1: packed before a shelf count, delivered after it, was subtracted twice).
+export const LEFT_SHELF_AT = `COALESCE((SELECT min(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'packed_stock_out'),
+     COALESCE((SELECT max(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'), o.updated_at))`;
+export const PACKED_OUT_COND = `(o.status = 'packed_stock_out' AND o.updated_at > ${WINDOW_START_SQL} AND ${PACKED_AT} > ${WINDOW_START_SQL}
+     AND ${afterStockBaselineSql("oi.product_id", LEFT_SHELF_AT)})`;
 export const PACKED_OUT_SQL = `COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id = oi.order_id
               WHERE oi.product_id = p.id AND o.cancelled_at IS NULL AND ${PACKED_OUT_COND}), 0)`;
 export const DELIVERED_AT = `COALESCE((SELECT max(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'), o.updated_at)`;
 // Delivered in the app, not found in the Excel, inside the match window. `o` = the orders alias. updated_at is checked first (a delivery is never
 // later than the order's last change), so the history lookup runs only for the few recent ones -- the products list stays fast.
+// `oi` = the order_items alias (the stock baseline is the line's product).
 export const DELIVERED_NOT_IN_EXCEL_COND = `(o.status IN ('delivered', 'recorded') AND o.erp_matched_order_id IS NULL AND NOT o.delivered_from_erp
-     AND o.updated_at > ${EXCEL_NOW_SQL} - interval '${MATCH_WINDOW_DAYS} days'
-     AND ${DELIVERED_AT} > ${EXCEL_NOW_SQL} - interval '${MATCH_WINDOW_DAYS} days')`;
+     AND o.updated_at > ${WINDOW_START_SQL}
+     AND ${DELIVERED_AT} > ${WINDOW_START_SQL}
+     AND ${afterStockBaselineSql("oi.product_id", LEFT_SHELF_AT)})`;
 export const DELIVERED_NOT_IN_EXCEL_SQL = `COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id = oi.order_id
               WHERE oi.product_id = p.id AND o.cancelled_at IS NULL AND ${DELIVERED_NOT_IN_EXCEL_COND}), 0)`;
 // FOR INFORMATION, never subtracted: delivered in the app 15..180 days ago and still not found in Excel. After MATCH_WINDOW_DAYS the app stops
@@ -45,10 +65,11 @@ export const DELIVERED_NOT_IN_EXCEL_SQL = `COALESCE((SELECT SUM(oi.quantity) FRO
 export const DELIVERED_OLDER_NOT_IN_EXCEL_SQL = `COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id = oi.order_id
               WHERE oi.product_id = p.id AND o.cancelled_at IS NULL
                 AND o.status IN ('delivered', 'recorded') AND o.erp_matched_order_id IS NULL AND NOT o.delivered_from_erp
-                AND ${DELIVERED_AT} BETWEEN ${EXCEL_NOW_SQL} - interval '180 days' AND ${EXCEL_NOW_SQL} - interval '${MATCH_WINDOW_DAYS} days'), 0)`;
+                AND ${DELIVERED_AT} BETWEEN ${EXCEL_NOW_SQL} - interval '180 days' AND ${WINDOW_START_SQL}), 0)`;
 // `r` = order_returns, `ri` = order_return_items, `p` = products.
 export const RETURNS_BACK_COND = `(r.kind = 'return' AND r.status = 'done' AND COALESCE(ri.condition, 'good') = 'good'
-                AND (r.recorded_at IS NULL OR (r.recorded_via = 'manual' AND p.synced_at IS NOT NULL AND r.recorded_at > p.synced_at)))`;
+                AND (r.recorded_at IS NULL OR (r.recorded_via = 'manual' AND p.synced_at IS NOT NULL AND r.recorded_at > p.synced_at))
+                AND ${afterStockBaselineSql("ri.product_id", "COALESCE(r.received_at, r.decided_at, r.requested_at)")})`;
 export const RETURNS_BACK_SQL = `COALESCE((SELECT SUM(ri.quantity) FROM order_return_items ri JOIN order_returns r ON r.id = ri.return_id
               WHERE ri.product_id = p.id AND ${RETURNS_BACK_COND}), 0)`;
 // Purchases received in the app that the Excel cannot hold yet (review 2026-11-23). Counted only while ALL of these hold, so a doubt always
@@ -57,13 +78,16 @@ export const RETURNS_BACK_SQL = `COALESCE((SELECT SUM(ri.quantity) FROM order_re
 //   - no Excel purchase invoice of the same number and date yet (erp_purchase_lines, the same pairing as the Purchases screen);
 //   - the product's Excel stock has not changed since the goods arrived (products.stock_changed_at, migration 223): once it has, the Excel
 //     may well include them -- an invoice entered with another number or date must not be added a second time.
+// Excel stopped (plan X1, erp/excelStopped.js): a purchase that arrived AFTER the stop counts with no time limit (Excel will never hold
+// it); one that arrived before keeps the window above, measured from the stop instead of now (EXCEL_CLOCK_SQL is now() while Excel is live).
 // `i` = purchase_invoices, `p` = products.
 export const ARRIVED_WINDOW_DAYS = 14;
 const INVOICE_KEY = (col) => `lower(regexp_replace(trim(${col}), '\\s+', ' ', 'g'))`;
 // the Excel holds this purchase invoice (same number and date)
 const IN_EXCEL_PURCHASES = `EXISTS (SELECT 1 FROM erp_purchase_lines e WHERE e.invoice_date = i.invoice_date AND ${INVOICE_KEY("e.invoice_no")} = ${INVOICE_KEY("i.invoice_no")})`;
-export const ARRIVED_NOT_IN_EXCEL_COND = `(i.status = 'arrived' AND i.arrived_at IS NOT NULL AND i.arrived_at > now() - interval '${ARRIVED_WINDOW_DAYS} days'
-     AND i.invoice_date > (now() AT TIME ZONE 'Asia/Yerevan')::date - ${ARRIVED_WINDOW_DAYS}
+export const ARRIVED_NOT_IN_EXCEL_COND = `(i.status = 'arrived' AND i.arrived_at IS NOT NULL
+     AND (${afterExcelStopSql("i.arrived_at")} OR (i.arrived_at > ${EXCEL_CLOCK_SQL} - interval '${ARRIVED_WINDOW_DAYS} days'
+          AND i.invoice_date > ${EXCEL_CLOCK_DAY_SQL} - ${ARRIVED_WINDOW_DAYS}))
      AND i.arrived_at > COALESCE(p.stock_changed_at, '-infinity'::timestamptz)
      AND NOT ${IN_EXCEL_PURCHASES})`;
 // The pieces of an arrived purchase that the app's stock (APP_STOCK_SQL) HOLDS: added as "not in Excel yet" (the condition above), or inside

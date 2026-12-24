@@ -71,7 +71,7 @@ exportsRouter.get("/payments.csv", async (req, res) => {
 // debt + app orders it does not have yet - app payments it does not have yet; the Excel figure next to it.
 exportsRouter.get("/debt.csv", async (req, res) => {
   const rows = await liveDebtors(pool, {
-    select: "c.name AS customer_name, erp.assigned_sales_rep, erp.last_payment_date, erp.days_since_payment, erp.aging_bucket, erp.synced_at",
+    select: "c.name AS customer_name, CASE WHEN erp.erp_customer_id IS NULL THEN c.sales_channel ELSE erp.assigned_sales_rep END AS assigned_sales_rep, erp.last_payment_date, erp.days_since_payment, erp.aging_bucket, erp.synced_at",
     today: yerevanToday(),
   });
 

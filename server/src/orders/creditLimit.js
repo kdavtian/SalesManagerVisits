@@ -24,7 +24,8 @@ export async function creditSnapshot(db, customerId, excludeOrderId = null) {
   // Release 4 (owner, 2026-11-02: the live debt everywhere): payments the Excel does not have yet (cash in the app, bank / card in Bank &
   // cash desks) lower the exposure, so a customer who has just paid can order again before the accountant enters it.
   const adj = (await liveAdjustments(db, [customerId])).get(Number(customerId));
-  const paid = adj?.payments_amd ?? 0;
+  // + returns the Excel can no longer book once it is stopped (plan X1, liveDebt.js RETURNS_AFTER_STOP_SQL)
+  const paid = (adj?.payments_amd ?? 0) + (adj?.returns_amd ?? 0);
   // delivered app orders the Excel does not show yet: the live debt's own list (owner, 2026-11-11: "same rule for the credit check"). It used
   // "delivered and changed after the customer's last sync", which counted a delivered order the Excel already holds a second time.
   const deliveredNotInExcel = (adj?.orders ?? []).filter((o) => o.app_order_id !== Number(excludeOrderId)).reduce((sum, o) => sum + o.total, 0);

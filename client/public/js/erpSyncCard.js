@@ -49,10 +49,14 @@ function cardHtml(st) {
       ? row(t("es_last_request"), escapeHtml(formatDateTime(req.finished_at)), `<span class="badge ${req.ok ? "badge-success" : "badge-danger"}">${t(req.ok ? "es_ok" : "es_failed")}</span>`) +
         (req.message ? `<p class="muted health-note">${escapeHtml(req.message)}</p>` : "")
       : "";
+  // Excel stopped for good (plan X1): information, not a fault -- no fresh / stale badges, one line saying since when
+  const stopped = st.excel_stopped;
+  const ageBadge = (ok) => (stopped ? `<span class="badge">${t("xst_badge")}</span>` : badge(ok));
   return `
     <h3 class="health-title">${t("es_title")}<button type="button" class="settings-hint-icon" id="es-hint" aria-label="${t("more_info")}">!</button></h3>
-    ${row(t("es_last_sync"), last ? escapeHtml(formatDateTime(last.at)) : t("es_never"), badge(!st.sync_stale))}
-    ${row(t("es_file"), last?.workbook_modified_at ? escapeHtml(formatDateDMY(last.workbook_modified_at)) : "—", `<span class="muted">${escapeHtml(fileAgeText(st.workbook_age_hours))}</span> ${st.workbook_age_hours == null ? "" : badge(!st.workbook_stale)}`)}
+    ${stopped ? `<p class="es-stopped">${escapeHtml(t("xst_stopped_on").replace("{d}", formatDateDMY(stopped.day)))}</p>` : ""}
+    ${row(t("es_last_sync"), last ? escapeHtml(formatDateTime(last.at)) : t("es_never"), ageBadge(!st.sync_stale))}
+    ${row(t("es_file"), last?.workbook_modified_at ? escapeHtml(formatDateDMY(last.workbook_modified_at)) : "—", `<span class="muted">${escapeHtml(fileAgeText(st.workbook_age_hours))}</span> ${st.workbook_age_hours == null ? "" : ageBadge(!st.workbook_stale)}`)}
     ${last?.warnings?.length ? row(t("es_skipped"), String(last.warnings.length)) : ""}
     ${st.last_failure && !(st.guard?.refused_open && /^Big drop/.test(st.last_failure.error ?? "")) ? `<div class="es-problem"><strong>${t("es_problem")}</strong> ${escapeHtml(formatDateTime(st.last_failure.at))}<br>${escapeHtml(st.last_failure.error ?? "")}</div>` : ""}
     ${dropHtml(st)}
@@ -68,7 +72,8 @@ function cardHtml(st) {
     }
     ${st.pause?.paused ? `<div class="es-problem es-paused">${t("es_paused_note")}</div>` : ""}
     <p class="muted health-note" id="es-state" role="status" hidden></p>
-    <button type="button" class="btn btn-primary health-update-btn" id="es-sync-now" ${st.pause?.paused ? "disabled" : ""}>${t("es_sync_now")}</button>`;
+    ${stopped ? `<p class="muted health-note">${escapeHtml(t("xst_sync_refused"))}</p>` : ""}
+    <button type="button" class="btn btn-primary health-update-btn" id="es-sync-now" ${st.pause?.paused || stopped ? "disabled" : ""}>${t("es_sync_now")}</button>`;
 }
 
 // Fills `container` (a .card) and keeps itself current; returns nothing.
@@ -155,7 +160,9 @@ export async function renderErpSyncHomeLine(slot, navigate) {
   if (!slot.isConnected) return;
   const bad = syncNeedsAttention(st);
   const last = st.last_success;
-  const text = last
+  const text = st.excel_stopped
+    ? t("xst_stopped_on").replace("{d}", formatDateDMY(st.excel_stopped.day))
+    : last
     ? `${t("es_home_label")}: ${formatDateTime(last.at)}${last.workbook_modified_at ? ` · ${t("es_home_file").replace("{d}", formatDateDMY(last.workbook_modified_at))} (${fileAgeText(st.workbook_age_hours)})` : ""}`
     : `${t("es_home_label")}: ${t("es_never")}`;
   slot.innerHTML = `<button type="button" class="card es-home ${bad ? "es-home-bad" : ""}" aria-label="${escapeHtml(t("es_title"))}"><span class="es-home-dot" aria-hidden="true"></span><span class="es-home-text">${st.pause?.paused ? `${escapeHtml(t("es_paused_short"))} · ` : ""}${escapeHtml(text)}${st.last_failure ? ` · ${escapeHtml(t("es_failed"))}` : ""}</span><span class="chevron">&#8250;</span></button>`;

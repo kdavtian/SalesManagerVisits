@@ -194,6 +194,12 @@ export function canPauseErpSync(role) {
   return role === "admin" || role === "ceo";
 }
 
+// Mark the Excel as stopped for good, or live again (Settings > Excel sync, plan step X1, owner 2026-12-24): from the stop the app is the
+// only source of stock, sales and debt (server/src/erp/excelStopped.js).
+export function canSetExcelStopped(role) {
+  return role === "admin" || role === "ceo";
+}
+
 export function canManageProducts(role) {
   return role === "admin" || role === "ceo" || role === "operations_director" || role === "accountant";
 }

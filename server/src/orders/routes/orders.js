@@ -11,6 +11,7 @@ import { loadBlankOrders, previousDebts } from "../orderBlankData.js";
 import { canChangeSignedOrder, SIGNED_ORDER_ERROR } from "../signedActs.js";
 import { outOfStockProducts, outOfStockResponse, shortStockProducts, lockAndCheckStock } from "../orderStock.js";
 import { DELIVERED_AT } from "../appStock.js";
+import { excelStopped, afterExcelStopSql } from "../../erp/excelStopped.js";
 import { VAGHINAK_CHECKED_SQL } from "../vaghinakChecked.js";
 import { isDone, recordOrder, unrecordOrder } from "../orderRecord.js";
 import { orderReturnSummary, REPLACEMENT_LOCKED_ERROR } from "../returnReplacement.js";
@@ -1776,6 +1777,21 @@ ordersRouter.post("/:id/link-erp", async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(409).json({ error: `Only a confirmed, packed or delivered order not yet in the Excel can be linked (this one is "${order.status}")` });
     }
+    // Excel stopped (plan X1, third review L4): the Excel cannot hold a sale delivered after the stop (or one delivered by this link now)
+    // Fourth review L-1: a confirmed / packed order made BEFORE the stop may be in the last workbook (the sync could not pair it): linking
+    // it is the only way to clear it without counting the sale twice. One made after the stop cannot be in the Excel.
+    const stopped = await excelStopped(client);
+    if (stopped) {
+      const { rows: [d] } = await client.query(
+        `SELECT (${DELIVERED_AT}) > $2::timestamptz AS delivered_after, o.created_at > $2::timestamptz AS created_after FROM orders o WHERE o.id = $1`,
+        [order.id, stopped.at]
+      );
+      if (delivered ? d?.delivered_after : d?.created_after) {
+        await client.query("ROLLBACK");
+        const what = delivered ? "an order delivered after the stop" : "an order made after the stop";
+        return res.status(409).json({ error: `Excel is marked stopped: ${what} cannot be in the Excel`, code: "excel_stopped" });
+      }
+    }
     // linking a delivered sale takes it out of the counted debt and records it: the roles that record orders only
     if (delivered && !canRecordOrders(req.user.role)) {
       await client.query("ROLLBACK");
@@ -1797,7 +1813,9 @@ ordersRouter.post("/:id/link-erp", async (req, res) => {
       const { rows: [neg] } = await client.query("SELECT BOOL_OR(revenue_amd < 0) AS has_return FROM erp_order_lines WHERE order_id = $1 AND erp_customer_id = $2", [erpOrderId, order.erp_customer_id]);
       if (neg?.has_return) {
         await client.query(
-          "UPDATE order_returns SET recorded_at = now(), recorded_via = 'erp', updated_at = now() WHERE order_id = $1 AND kind = 'return' AND status IN ('approved', 'done') AND recorded_at IS NULL",
+          // Excel stopped (fourth review M-1): a return decided after the stop is not in that Excel order, whatever its negative lines
+          `UPDATE order_returns SET recorded_at = now(), recorded_via = 'erp', updated_at = now() WHERE order_id = $1 AND kind = 'return' AND status IN ('approved', 'done') AND recorded_at IS NULL
+             AND NOT ${afterExcelStopSql("COALESCE(decided_at, requested_at)")}`,
           [order.id]
         );
       }

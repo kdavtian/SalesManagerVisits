@@ -6,6 +6,7 @@ import { pool } from "../../db/pool.js";
 import { planMatches, MATCH_DAYS } from "./matching.js";
 import { addEvent, getCutover, withBooksLock } from "./service.js";
 import { runBridge } from "./bridge.js";
+import { afterExcelStopSql } from "../../erp/excelStopped.js";
 
 const roundAmd = (n) => Math.round(Number(n) || 0);
 const ymd = (d) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10));
@@ -13,7 +14,7 @@ const ymd = (d) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d)
 /** The Excel income rows of customers since the cutover (minus the matching window), each with its stable key. */
 export async function loadExcelRows(db, cutover) {
   const { rows } = await db.query(
-    `SELECT e.id, e.erp_customer_id AS erp, e.entry_date, e.amount_amd, e.account_id, a.name AS account_name, a.kind AS account_kind, e.excel_row
+    `SELECT e.id, e.erp_customer_id AS erp, e.entry_date, e.amount_amd, e.account_id, a.name AS account_name, a.kind AS account_kind, e.excel_row, e.origin
      FROM cash_entries e
      JOIN cash_categories c ON c.id = e.category_id AND c.kind = 'income'
      LEFT JOIN cash_accounts a ON a.id = e.account_id
@@ -21,7 +22,7 @@ export async function loadExcelRows(db, cutover) {
      ORDER BY e.erp_customer_id, e.entry_date, round(e.amount_amd), e.account_id NULLS FIRST, e.excel_row NULLS LAST, e.id`,
     [cutover, MATCH_DAYS]
   );
-  return withRowKeys(rows).map((r) => ({ key: r.key, erp: String(r.erp).trim(), day: ymd(r.entry_date), amount: roundAmd(r.amount_amd), accountName: r.account_name, accountKind: r.account_kind, excelRow: r.excel_row }));
+  return withRowKeys(rows).map((r) => ({ key: r.key, erp: String(r.erp).trim(), day: ymd(r.entry_date), amount: roundAmd(r.amount_amd), accountName: r.account_name, accountKind: r.account_kind, excelRow: r.excel_row, origin: r.origin }));
 }
 
 // The rows of the Cash table loadExcelRows reads (that WHERE and ORDER BY), for the given customers only (erp ids): also the app's own rows
@@ -78,11 +79,12 @@ export async function runBooks(db = pool) {
      WHERE p.voided_at IS NULL GROUP BY l.entry_key`
   );
   const usedBy = new Map(used.map((u) => [u.entry_key, roundAmd(u.used)]));
-  const entries = excel.map((r) => ({ key: r.key, erp: r.erp, day: r.day, free: r.amount - (usedBy.get(r.key) ?? 0) })).filter((e) => e.free > 0);
+  const entries = excel.map((r) => ({ key: r.key, erp: r.erp, day: r.day, free: r.amount - (usedBy.get(r.key) ?? 0), origin: r.origin })).filter((e) => e.free > 0);
 
   // 3. open payments
   const { rows: open } = await db.query(
-    `SELECT id, erp_customer_id_snapshot AS erp, to_char(pay_day, 'YYYY-MM-DD') AS day, amount_amd, books_note FROM customer_payments
+    `SELECT id, erp_customer_id_snapshot AS erp, to_char(pay_day, 'YYYY-MM-DD') AS day, amount_amd, books_note, ${afterExcelStopSql("paid_at")} AS after_stop
+       FROM customer_payments
      WHERE books_state = 'open' AND voided_at IS NULL AND pay_day >= $1`,
     [cutover]
   );
@@ -91,10 +93,18 @@ export async function runBooks(db = pool) {
     stats.noErp += 1;
     if (p.books_note !== NO_ERP) await db.query("UPDATE customer_payments SET books_note = $2 WHERE id = $1", [p.id, NO_ERP]);
   }
-  const plan = planMatches(
-    open.filter((p) => p.erp).map((p) => ({ id: p.id, erp: String(p.erp).trim(), day: p.day, amount: roundAmd(p.amount_amd) })),
-    entries
-  );
+  // Excel stopped (plan X1, Codex on #826): a payment made after the stop is never in the Excel -- it is matched only with the app's own
+  // Cashflow rows (the same money typed twice), never with an Excel row of the same amount a few days before the stop. The others first,
+  // as before; the after-stop ones then take what is left of the app rows.
+  const toPlan = (list) => list.filter((p) => p.erp).map((p) => ({ id: p.id, erp: String(p.erp).trim(), day: p.day, amount: roundAmd(p.amount_amd) }));
+  const plan = planMatches(toPlan(open.filter((p) => !p.after_stop)), entries);
+  const afterStop = open.filter((p) => p.after_stop);
+  if (afterStop.length) {
+    const taken = new Map();
+    for (const m of plan) for (const l of m.links) taken.set(l.key, (taken.get(l.key) ?? 0) + l.amount);
+    const appRows = entries.filter((e) => e.origin !== "excel").map((e) => ({ ...e, free: e.free - (taken.get(e.key) ?? 0) })).filter((e) => e.free > 0);
+    plan.push(...planMatches(toPlan(afterStop), appRows));
+  }
   for (const m of plan) {
     const rows = m.links.map((l) => ({ ...byKey.get(l.key), part: l.amount }));
     for (const r of rows) {

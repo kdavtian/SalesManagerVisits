@@ -955,8 +955,10 @@ export function labelColon() {
 // number is old" one, so it only turns into a warning well past a normal
 // sync gap. `sync` is the {synced_at, stale, stale_after_hours} shape
 // erpSyncFreshness() returns.
+// Excel stopped for good (plan X1): `sync.excel_stopped` = { day, last_order_day }: "Excel up to <its newest order day>", never a warning.
 export function syncBadgeHtml(sync) {
   if (!sync) return "";
+  if (sync.excel_stopped) return `<p class="sync-badge">${t("report_sync_excel_up_to").replace("{d}", formatDateDMY(sync.excel_stopped.last_order_day))}</p>`;
   if (!sync.synced_at) return `<p class="sync-badge sync-badge-stale">${t("report_sync_never")}</p>`;
   const label = t("report_sync_as_of").replace("{time}", formatDateTime(sync.synced_at));
   if (!sync.stale) return `<p class="sync-badge">${label}</p>`;

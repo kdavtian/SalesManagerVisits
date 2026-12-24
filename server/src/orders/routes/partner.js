@@ -43,6 +43,7 @@ import { recordCustomerDispute } from "../../money/antiFraud.js";
 import { normalizePhoneForStorage } from "../../shared/phoneFormat.js";
 import { OFFICE_PHONE } from "../../products/pricelistPdf.js";
 import { partnerDocumentsRouter } from "./partnerDocuments.js";
+import { excelStopped } from "../../erp/excelStopped.js";
 
 export const partnerRouter = Router();
 partnerRouter.use(requireAuth);
@@ -76,14 +77,17 @@ async function balanceFor(customer) {
     debt_amd: 0, unconfirmed_amd: 0, unconfirmed_orders_amd: 0, unconfirmed_payments_amd: 0, overdue_amd: 0, oldest_due_days: 0,
     credit_limit_amd: null, open_orders_amd: 0, available_credit_amd: null, unrecorded_amd: 0, payments: [], as_of: null,
   };
-  if (!erpId) return out;
-  const { rows } = await pool.query("SELECT debt_amd, synced_at FROM erp_customer_data WHERE erp_customer_id = $1", [erpId]);
+  // Excel stopped (plan X1, erp/excelStopped.js): a customer with no Excel row (or no ERP id) has an Excel debt of 0, so the app's own
+  // orders and payments make their debt
+  const stopped = await excelStopped(pool);
+  if (!erpId && !stopped) return out;
+  const { rows } = erpId ? await pool.query("SELECT debt_amd, synced_at FROM erp_customer_data WHERE erp_customer_id = $1", [erpId]) : { rows: [] };
   out.as_of = rows[0]?.synced_at ?? null;
-  const live = rows[0]?.debt_amd == null
+  const live = rows[0]?.debt_amd == null && !stopped
     ? null
-    : (await liveDebtMap(pool, [{ id: customer.id, erp_customer_id: erpId, debt_amd: rows[0].debt_amd, credit_term_days: customer.credit_term_days ?? 45 }], yerevanToday())).get(customer.id);
+    : (await liveDebtMap(pool, [{ id: customer.id, erp_customer_id: erpId, debt_amd: rows[0]?.debt_amd ?? null, credit_term_days: customer.credit_term_days ?? 45 }], yerevanToday())).get(customer.id);
   if (live) {
-    out.debt_amd = live.excel_amd + live.orders_not_in_excel_amd - live.payments_not_in_excel_amd; // signed: below zero = paid in advance
+    out.debt_amd = live.excel_amd + live.orders_not_in_excel_amd - live.payments_not_in_excel_amd - (live.returns_not_in_excel_amd ?? 0); // signed: below zero = paid in advance
     out.unconfirmed_orders_amd = live.orders_not_in_excel_amd;
     out.unconfirmed_payments_amd = live.payments_not_in_excel_amd;
     out.unconfirmed_amd = Math.abs(live.orders_not_in_excel_amd - live.payments_not_in_excel_amd);

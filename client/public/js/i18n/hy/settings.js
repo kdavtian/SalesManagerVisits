@@ -492,6 +492,17 @@ export const hySettings = {
     pla_add: "Ավելացնել",
     // Settings > Excel sync (views/settings/excelSync.js)
     exs_title: "Excel-ի համաժամացում",
+    // Settings > Excel sync > Excel stopped (plan X1, views/settings/excelStopped.js)
+    xst_row: "Excel-ի դադարեցում",
+    xst_live: "Excel-ը գործում է",
+    xst_on: "{d}-ից",
+    xst_by: "Նշել է՝ {who}",
+    xst_stop_title: "Նշե՞լ, որ Excel-ը վերջնականապես դադարեցված է",
+    xst_stop_text: "Ծրագրում եղած վերջին Excel-ը {d}-ինն է։ Դրանից հետո մնացորդի, վաճառքի և պարտքի միակ աղբյուրը ծրագիրն է. դրանից հետո գրանցված առաքումները, գնումները և վճարումները հաշվվում են առանց ժամկետի, իսկ Excel-ի հնացման ազդանշանները դադարում են։",
+    xst_stop_btn: "Նշել դադարեցված",
+    xst_restart_title: "Excel-ը կրկին գործո՞ւմ է",
+    xst_restart_text: "Ծրագիրը կրկին սպասում է Excel-ին. այն, ինչ Excel-ը 14 օրում (վճարումները՝ 60) ցույց չի տալիս, այլևս չի հաշվվում, և Excel-ի հնացման ազդանշանները վերադառնում են։",
+    xst_restart_btn: "Excel-ը գործում է",
     exs_intro: "Միացված՝ Excel-ը թարմացնում է այս տվյալը ամեն համաժամացման ժամանակ։ Անջատված՝ այն փոխվում է միայն հավելվածում, իսկ Excel-ի արժեքը պահվում է համեմատելու համար։",
     exs_group_products: "Ապրանքներ",
     exs_group_customers: "Հաճախորդներ",

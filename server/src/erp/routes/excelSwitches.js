@@ -6,6 +6,7 @@ import { canPauseErpSync } from "../../shared/roles.js";
 import { isExcelSwitchKey, listExcelSwitches, needsRiskConfirm, setExcelSwitch } from "../excelSwitches.js";
 import { MAX_PAGE, canTakeExcelValues, handBackToExcel, isComparableKey, listExcelDifferences, takeExcelValues } from "../excelDifferences.js";
 import { mirrorProductsToPlatform } from "../platformMirror.js";
+import { excelStopped } from "../excelStopped.js";
 
 export const excelSwitchesRouter = Router();
 excelSwitchesRouter.use(requireAuth);
@@ -21,6 +22,11 @@ excelSwitchesRouter.put("/:key", async (req, res) => {
   const on = req.body?.on;
   if (typeof on !== "boolean") return res.status(400).json({ error: "on must be true or false" });
   if (!on && needsRiskConfirm(key) && req.body?.confirm_risk !== true) return res.status(400).json({ error: "confirm_risk_required" });
+  // Excel stopped (plan Phase X): turning a switch ON applies Excel's stored values, which stopped on the stop day -- the stock would go
+  // back to that old figure and become a new baseline (appStock.js afterStockBaselineSql). Undo "Excel stopped" first if Excel is back.
+  if (on && (await excelStopped())) {
+    return res.status(409).json({ error: "Excel is marked stopped: its values are old. Undo \"Excel stopped\" in Settings first if Excel is back.", code: "excel_stopped" });
+  }
   const result = await setExcelSwitch(key, on, { userId: req.user.id });
   // products changed by Excel's values: the website mirrors the catalogue (one push at a time, ../platformMirror.js)
   if (result.changed > 0 && result.keys.some((k) => k.startsWith("product_"))) mirrorProductsToPlatform();
@@ -40,9 +46,13 @@ excelSwitchesRouter.get("/:key/differences", async (req, res) => {
 
 // { ids: [record id, ...] } (1 to 200 whole numbers): Excel's stored value for these records only. Works with the switch on or off and
 // never changes it. The stock is refused: it follows Excel only as a whole (its switch).
+// Excel stopped (plan X1, second review L4): Excel's stored values are old -- neither taken per record nor handed back to (same 409 as the switch)
+const EXCEL_OLD = { error: "Excel is marked stopped: its values are old. Undo \"Excel stopped\" in Settings first if Excel is back.", code: "excel_stopped" };
+
 excelSwitchesRouter.post("/:key/take-excel", async (req, res) => {
   const { key } = req.params;
   if (!isComparableKey(key)) return res.status(404).json({ error: "Nothing to compare for this Excel sync switch", code: "not_comparable" });
+  if (await excelStopped()) return res.status(409).json(EXCEL_OLD);
   if (!canTakeExcelValues(key)) {
     return res.status(409).json({ error: "The stock follows Excel only as a whole: turn its Excel sync switch on (Settings > Excel sync).", code: "stock_take_not_allowed" });
   }
@@ -58,6 +68,7 @@ excelSwitchesRouter.post("/:key/take-excel", async (req, res) => {
 // { ids: [product id, ...] } (1 to 200): products whose prices are set in the app (an approved price proposal, plan step B6) follow Excel's
 // price sync again; where the company switch is on, Excel's stored prices are taken now (../excelDifferences.js handBackToExcel).
 excelSwitchesRouter.post("/product_prices/hand-back", async (req, res) => {
+  if (await excelStopped()) return res.status(409).json(EXCEL_OLD);
   const ids = req.body?.ids;
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_PAGE || !ids.every((id) => Number.isInteger(id) && id > 0 && id <= 2147483647)) {
     return res.status(400).json({ error: `ids must be 1 to ${MAX_PAGE} product ids (whole numbers)`, code: "bad_ids" });

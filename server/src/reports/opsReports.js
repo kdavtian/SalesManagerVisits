@@ -8,6 +8,7 @@ import { getVaghinakSettings } from "../team/vaghinak/settings.js";
 import { createOpsTask, closeOpsTasks, usersWithRole } from "../team/opsTasks.js";
 import { getAppOrderSettings } from "../orders/appOrders.js";
 import { NAME_KEY_SQL } from "../products/nameKeySql.js";
+import { excelStopped, presentExcelStopped } from "../erp/excelStopped.js";
 
 // "Merch", "MERCH" or "merch " are all the Merch line (owner, 2026-12-11: names are not case sensitive)
 const NOT_MERCH_SQL = `${NAME_KEY_SQL("COALESCE(family, '')")} <> 'merch'`;
@@ -349,16 +350,27 @@ export async function dataScorecard(db = pool) {
     check("products_test_active", "fix", "SELECT count(*)::int AS n FROM products WHERE active AND (name ILIKE 'test%' OR brand ILIKE 'test%')", "SELECT name AS label FROM products WHERE active AND (name ILIKE 'test%' OR brand ILIKE 'test%') LIMIT 5"),
   ]);
   const excel = await excelStatus(db);
-  if (excel.stale) checks.push({ key: "excel_stale", severity: "fix", count: 1, samples: [excel.synced_at ? String(excel.synced_at).slice(0, 16) : "never"] });
+  // Excel stopped for good (plan X1): information, not a fault -- "Excel stopped on <day> (app is the source)"
+  if (excel.excel_stopped) checks.push({ key: "excel_stopped", severity: "info", count: 1, samples: [dmy(excel.excel_stopped.day)] });
+  else if (excel.stale) checks.push({ key: "excel_stale", severity: "fix", count: 1, samples: [excel.synced_at ? String(excel.synced_at).slice(0, 16) : "never"] });
   return { checks, fix_count: checks.filter((c) => c.severity === "fix" && c.count > 0).length, excel };
 }
 
 // ---------- the daily Excel upload ----------
+const dmy = (day) => (day ? `${day.slice(8, 10)}.${day.slice(5, 7)}.${day.slice(0, 4)}` : "");
 export async function excelStatus(db = pool, now = new Date()) {
   // (a sync "from the future" cannot exist; ignoring it also keeps tests with a fake clock honest)
   const { rows } = await db.query("SELECT MAX(synced_at) AS synced_at FROM erp_customer_data WHERE synced_at <= $1", [now]);
   const syncedAt = rows[0]?.synced_at ?? null;
   const dayStartUtc = new Date(`${yerevanToday(now)}T00:00:00Z`).getTime() - YEREVAN_OFFSET_MS;
   const hoursAgo = syncedAt ? (now.getTime() - new Date(syncedAt).getTime()) / 3.6e6 : null;
-  return { synced_at: syncedAt, hours_ago: hoursAgo == null ? null : Math.round(hoursAgo * 10) / 10, today_synced: Boolean(syncedAt) && new Date(syncedAt).getTime() >= dayStartUtc, stale: hoursAgo == null || hoursAgo > 36 };
+  // Excel stopped (plan X1, erp/excelStopped.js): no upload is expected -- never stale, and the accountant gets no "send the file" task
+  const stopped = await excelStopped(db);
+  return {
+    synced_at: syncedAt,
+    hours_ago: hoursAgo == null ? null : Math.round(hoursAgo * 10) / 10,
+    today_synced: Boolean(syncedAt) && new Date(syncedAt).getTime() >= dayStartUtc,
+    stale: !stopped && (hoursAgo == null || hoursAgo > 36),
+    excel_stopped: presentExcelStopped(stopped),
+  };
 }

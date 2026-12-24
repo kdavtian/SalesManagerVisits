@@ -4,6 +4,7 @@
 // An invoice is matched app <-> Excel by its number (case and spaces ignored) and date; it "matches" when the packs and the USD total agree.
 import { pool } from "../db/pool.js";
 import { APP_STOCK_SQL } from "../orders/appStock.js";
+import { excelStopped } from "../erp/excelStopped.js";
 import { checkInvoicePriceChanges, checkExcelPriceChanges, openAlertCounts } from "./purchasePriceAlerts.js";
 import { productLiters } from "../../../client/public/js/costModel.js";
 import { lockLedger, postPurchase } from "./costLayers.js";
@@ -684,7 +685,8 @@ export async function excelStatus(db = pool) {
             to_char(max(invoice_date), 'YYYY-MM-DD') AS to_date, max(synced_at) AS synced_at FROM erp_purchase_lines`
   );
   const { rows: [a] } = await db.query("SELECT count(*)::int AS invoices FROM purchase_invoices");
-  return { excel_lines: r.lines, excel_invoices: r.invoices, from: r.from_date, to: r.to_date, synced_at: r.synced_at, app_invoices: a.invoices };
+  // excel_stopped (plan X1): no Excel file to import any more -- the screen hides its import button (the server answers 423)
+  return { excel_lines: r.lines, excel_invoices: r.invoices, from: r.from_date, to: r.to_date, synced_at: r.synced_at, app_invoices: a.invoices, excel_stopped: Boolean(await excelStopped(db)) };
 }
 
 /**

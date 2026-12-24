@@ -114,11 +114,14 @@ export const DEBT_HOLD_DAYS = 90;
 // { ...summarizeDebt, debt_amd, hold_days, on_hold } for a customer with debt; null when none. On the LIVE debt (owner, 2026-11-03: the
 // order form's warning shows the customer card's number): the Excel debt + delivered app orders - app payments the Excel lacks, oldest paid
 // first. liveDebt.js is loaded on use: it imports this module's neighbour debtAging.js, which imports this file.
+// Excel stopped (plan X1, erp/excelStopped.js): a customer with no Excel row too (Excel debt 0, liveDebtMap).
 export async function debtHoldInfo(db, customerId, today) {
+  const { excelStopped } = await import("../erp/excelStopped.js");
+  const stopped = await excelStopped(db);
   const { rows } = await db.query(
     `SELECT c.id, c.erp_customer_id, COALESCE(c.credit_term_days, 45) AS credit_term_days, erp.debt_amd
-     FROM customers c JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
-     WHERE c.id = $1 AND erp.debt_amd IS NOT NULL`,
+     FROM customers c ${stopped ? "LEFT JOIN" : "JOIN"} erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
+     WHERE c.id = $1${stopped ? "" : " AND erp.debt_amd IS NOT NULL"}`,
     [customerId]
   );
   const row = rows[0];

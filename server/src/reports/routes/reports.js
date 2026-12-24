@@ -8,11 +8,12 @@ import { ROLES } from "../../shared/roles.js";
 import { REPORTS, findReport, canAccessReport } from "../reports.js";
 import { erpSyncFreshness } from "../../erp/erpSyncFreshness.js";
 import { AGING_BUCKETS, allocateFifo, loadOrdersNewestFirst } from "../../money/debtAging.js";
-import { liveDebtMap } from "../../money/liveDebt.js";
+import { NO_ROW_DEBT_CANDIDATE_SQL, liveDebtMap } from "../../money/liveDebt.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { periodTimestampCondition, periodDateCondition, PERIOD_KEYS } from "../../utils/periodWindows.js";
 import { CASH_IN_HAND_SQL } from "../../money/cashCustody.js";
 import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
+import { excelStopped } from "../../erp/excelStopped.js";
 
 export const reportsRouter = Router();
 
@@ -743,6 +744,31 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
      ORDER BY estimated_debt_amd DESC NULLS LAST`,
     params
   );
+  // Excel stopped (plan X1): customers with no Excel row owe on the live debt too (Excel debt 0): the ones with an app delivery the Excel
+  // never had, under the same rep / channel scope; kept below only when they owe or are in advance
+  if (!asOfDate && (await excelStopped(pool))) {
+    const extraParams = [];
+    // an app delivery or an app payment (one paid in advance, no order yet: Codex on #826), the same candidates as Debt balances
+    const extraWhere = ["erp.erp_customer_id IS NULL", NO_ROW_DEBT_CANDIDATE_SQL];
+    if (channels.length) {
+      extraParams.push(channels);
+      extraWhere.push(`c.sales_channel = ANY($${extraParams.length})`);
+    }
+    if (req.user.role === "sales_manager") {
+      extraParams.push(req.user.id);
+      extraWhere.push(`c.assigned_manager_id = $${extraParams.length}`);
+    }
+    const { rows: extra } = await pool.query(
+      `SELECT c.erp_customer_id, c.name AS customer_name, c.sales_channel AS assigned_sales_rep, NULL::numeric AS debt_amd,
+              (SELECT max((p.payment_date AT TIME ZONE 'Asia/Yerevan')::date) FROM payments p WHERE p.customer_id = c.id AND p.status = 'approved') AS last_payment_date,
+              NULL::int AS days_since_payment, NULL::text AS aging_bucket, c.credit_term_days, c.id AS internal_customer_id, 0 AS collected_since_sync_amd, 0 AS estimated_debt_amd,
+              true AS no_excel_row
+         FROM customers c LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
+        WHERE ${extraWhere.join(" AND ")}`,
+      extraParams
+    );
+    baseRows.push(...extra);
+  }
 
   // Invoice-based aging (FIFO, credit term deducted -- see debtAging.js), as of the chosen date or today. The debt allocated is the
   // figure the list shows: as of the date, or the live debt (whose app orders the Excel lacks are aged too).
@@ -768,6 +794,7 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
         };
       })
       .filter(({ r }) => debt_only !== "1" || Number(r.estimated_debt_amd) > 0)
+      .filter(({ r }) => !r.no_excel_row || Number(r.estimated_debt_amd) > 0 || Number(r.advance_amd) > 0)
       .sort((x, y) => Number(y.r.estimated_debt_amd) - Number(x.r.estimated_debt_amd));
   }
   const withAging = aged.map(({ r, a }) => {
@@ -777,7 +804,7 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
         bucketTotals[b].customers += 1;
       }
     }
-    const { internal_customer_id, ...rest } = r;
+    const { internal_customer_id, no_excel_row: _noRow, ...rest } = r;
     return { ...rest, customer_id: internal_customer_id, oldest_due_days: a.oldest_due_days, overdue_amd: a.overdue_amd, opening_amd: Math.round(a.buckets.opening), _buckets: a.buckets };
   });
   const customerRows = (agingList.length ? withAging.filter((r) => agingList.some((b) => r._buckets[b] > 0)) : withAging).map(({ _buckets, ...r }) => r);

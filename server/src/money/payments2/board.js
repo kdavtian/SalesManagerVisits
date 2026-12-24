@@ -8,6 +8,7 @@
 import { pool } from "../../db/pool.js";
 import { CASH_IN_HAND_SQL } from "../cashCustody.js";
 import { getCutover } from "./service.js";
+import { afterExcelStopSql } from "../../erp/excelStopped.js";
 
 // "on that Yerevan day" as a time range, so the indexes on the time columns are used (not a date computed per row)
 const onDay = (col) => `${col} >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan') AND ${col} < (($1::date + 1)::timestamp AT TIME ZONE 'Asia/Yerevan')`;
@@ -48,7 +49,7 @@ export async function moneyBoard(db = pool, day) {
     db.query("SELECT count(*)::int AS n FROM bank_statement_lines WHERE pay_state = 'unspecified'"),
     db.query(
       `SELECT COALESCE(SUM(amount_amd), 0)::float8 AS amd, count(*)::int AS n FROM customer_payments
-       WHERE voided_at IS NULL AND books_state = 'open' AND pay_day >= $1::date`,
+       WHERE voided_at IS NULL AND books_state = 'open' AND pay_day >= $1::date AND NOT ${afterExcelStopSql("paid_at")}`,
       [cutover]
     ),
   ]);

@@ -46,6 +46,9 @@ const ORDERS_SQL = `
        AND o.updated_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan') -- a delivery is never later than the order's last change
        AND COALESCE(btrim(c.erp_customer_id), '') <> '${INTERNAL_STOCK_ACCOUNT}'
        AND (o.erp_matched_order_id IS NULL OR NOT EXISTS (SELECT 1 FROM erp_order_lines l WHERE l.order_id = o.erp_matched_order_id AND l.erp_customer_id = c.erp_customer_id))
+       -- answered "Already in Excel" on the Excel-stopped review card (plan X1, orders/excelStopReview.js): a person saw the Excel holds it
+       -- under another number or total -- the Excel's line is the sale, the order adds nothing
+       AND COALESCE(o.erp_matched_order_id, '') NOT LIKE 'excel-stop-%'
   ) x WHERE date::date >= $1::date ORDER BY date, id`;
 
 // the pieces kept: ordered less returned
