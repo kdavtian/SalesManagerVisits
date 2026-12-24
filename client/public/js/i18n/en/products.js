@@ -774,7 +774,7 @@ export const enProducts = {
     xl_qty: "Qty",
     sales_source_hint: "Sales = the Excel's orders + the app's delivered orders the Excel does not have yet (less returns), on the delivery day. An order that is in both counts once.",
     sales_not_in_excel: "App · not in Excel",
-    sales_check_btn: "Check {n} orders: not linked to their Excel order",
+    sales_check_btn: "Check {n} orders ({amount}): not linked to their Excel order",
     sales_check_title: "Not linked to Excel",
     sales_check_hint: "These delivered app orders look like the Excel order next to them. The total counts the Excel amount only. Open an order and link it to its Excel order, or correct the one that is wrong.",
     sales_check_app: "App",

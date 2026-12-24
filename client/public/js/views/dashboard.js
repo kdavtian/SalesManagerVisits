@@ -94,15 +94,17 @@ function companyDashboardPreviewHtml(planPreview) {
       sales: sum.sales + (Number(r.sales_amd) || 0),
       plan: sum.plan + (Number(r.plan_amd) || 0),
       collected: sum.collected + (Number(r.collected_amd) || 0),
+      app: sum.app + (Number(r.app_only_amd) || 0),
     }),
-    { sales: 0, plan: 0, collected: 0 }
+    { sales: 0, plan: 0, collected: 0, app: 0 }
   );
   const pct = totals.plan > 0 ? Math.min(100, Math.round((totals.sales / totals.plan) * 100)) : 0;
   // What fraction of actual sales has actually been collected in cash --
   // distinct from pct above (sales/plan), which says nothing about how
   // much of that sales figure was ever paid for. Omitted when there's no
-  // sales to divide by.
-  const collectedPct = totals.sales > 0 ? Math.round((totals.collected / totals.sales) * 100) : null;
+  // sales to divide by. Collected is the Excel's, so it is compared with the Excel's sales: without the app's part.
+  const excelSales = totals.sales - totals.app;
+  const collectedPct = excelSales > 0 ? Math.round((totals.collected / excelSales) * 100) : null;
   return `
     <button type="button" class="card report-drill-card" id="company-dashboard-preview-card">
       <div class="section-heading-row">
@@ -114,6 +116,7 @@ function companyDashboardPreviewHtml(planPreview) {
         <span class="muted"> / ${formatAmd(Math.round(totals.plan))}${totals.plan ? ` (${pct}%)` : ""}</span>
       </div>
       <div class="progress-bar"><div class="progress-bar-fill" style="width:${pct}%"></div></div>
+      ${totals.app > 0 ? `<p class="muted" style="margin:8px 0 0;">${escapeHtml(t("sales_incl_app").replace("{amount}", formatAmd(Math.round(totals.app))).replace(" ({n})", ""))}</p>` : ""}
       <p class="muted" style="margin:8px 0 0;">${t("company_dashboard_collected_label")}${labelColon()}${formatAmd(Math.round(totals.collected))}${collectedPct !== null ? ` (${collectedPct}%)` : ""}</p>
     </button>
   `;

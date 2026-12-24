@@ -776,7 +776,7 @@ export const hyProducts = {
     sales_src_excel: "Excel",
     sales_source_hint: "Վաճառք = Excel-ի պատվերները + հավելվածի առաքված պատվերները, որոնք Excel-ում դեռ չկան (հանած վերադարձները), առաքման օրով։ Երկուսում էլ եղած պատվերը հաշվվում է մեկ անգամ։",
     sales_not_in_excel: "App · Excel-ում չկա",
-    sales_check_btn: "Ստուգել {n} պատվեր․ կապված չեն Excel-ի պատվերին",
+    sales_check_btn: "Ստուգել {n} պատվեր ({amount})․ կապված չեն Excel-ի պատվերին",
     sales_check_title: "Կապված չեն Excel-ին",
     sales_check_hint: "Հավելվածի այս առաքված պատվերները նման են կողքին նշված Excel-ի պատվերին։ Ընդհանուր գումարում հաշված է միայն Excel-ինը։ Բացիր պատվերը և կապիր Excel-ի պատվերին կամ ուղղիր սխալը։",
     sales_check_app: "App",

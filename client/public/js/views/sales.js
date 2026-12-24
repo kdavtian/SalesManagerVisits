@@ -315,9 +315,9 @@ async function renderSalesTab(root, navigate) {
     const own = rows.filter((o) => o.app_order_id);
     inclAppEl.hidden = !own.length;
     inclAppEl.textContent = own.length ? t("sales_incl_app").replace("{amount}", formatAmd(own.reduce((n, o) => n + Number(o.total_amd || 0), 0))).replace("{n}", own.length) : "";
-    const n = toCheck.filter((o) => !channel || o.channel === channel).length;
-    checkBtn.hidden = !n;
-    checkBtn.textContent = n ? t("sales_check_btn").replace("{n}", n) : "";
+    const check = toCheck.filter((o) => !channel || o.channel === channel);
+    checkBtn.hidden = !check.length;
+    checkBtn.textContent = check.length ? t("sales_check_btn").replace("{n}", check.length).replace("{amount}", formatAmd(check.reduce((n, o) => n + o.amount, 0))) : "";
   }
   function render(rows) {
     renderAppNotes(rows);

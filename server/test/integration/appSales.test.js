@@ -110,6 +110,47 @@ test("another customer's sale, or one of other products and amount, is not mista
   assert.equal((await own()).amount, 300000);
 });
 
+test("typed late, split or merged in the Excel: still one sale; other products at a near amount: another sale", async () => {
+  await appOrder({ total: 300000, day: "2026-12-02" });
+  await excelOrder(`X${KEY}l`, "2026-12-23", 300000);
+  assert.deepEqual([(await own()).amount, (await own()).to_check.length], [0, 1]);
+  await appOrder({ total: 500000, day: "2026-12-10" });
+  await excelOrder(`X${KEY}m1`, "2026-12-10", 280000);
+  await excelOrder(`X${KEY}m2`, "2026-12-11", 220000);
+  let r = await own();
+  assert.equal(r.amount, 0);
+  assert.equal(r.to_check.find((o) => o.amount === 500000).excel.total, 500000);
+  await appOrder({ total: 110000, day: "2026-12-12" });
+  await appOrder({ total: 640000, day: "2026-12-12" });
+  await excelOrder(`X${KEY}n`, "2026-12-12", 750000);
+  r = await own();
+  assert.deepEqual([r.amount, r.to_check.length], [0, 4]);
+  await excelOrder(`X${KEY}o`, "2026-12-14", 60000, 6, "OTHER");
+  await appOrder({ total: 61000, day: "2026-12-15" });
+  assert.equal((await own()).amount, 61000);
+});
+
+test("a replacement adds nothing while the original stands in the Excel in full, and counts once the return is booked", async () => {
+  await excelOrder(`X${KEY}r`, "2026-12-10", 500000);
+  const first = await appOrder({ total: 500000, day: "2026-12-10", matched: `X${KEY}r` });
+  const { rows: [ret] } = await pool.query("INSERT INTO order_returns (order_id, customer_id, kind, status, credit_amd, reason, order_status_at_request) VALUES ($1, $2, 'return', 'done', 50000, 'other', 'delivered') RETURNING id", [first.id, shop.id]);
+  const second = await appOrder({ total: 50000, day: "2026-12-14" });
+  await pool.query("UPDATE orders SET replacement_for_return_id = $2, updated_at = '2026-12-14T10:00:00+04:00' WHERE id = $1", [second.id, ret.id]);
+  assert.equal((await own()).amount, 0);
+  await pool.query("UPDATE order_returns SET recorded_at = now() WHERE id = $1", [ret.id]);
+  assert.equal((await own()).amount, 50000);
+  // the original not in the Excel: 450,000 of it + the 50,000 sent instead
+  await pool.query("UPDATE order_returns SET recorded_at = NULL WHERE id = $1", [ret.id]);
+  await pool.query("DELETE FROM erp_order_lines WHERE erp_customer_id = $1", [erp]);
+  assert.equal((await own()).amount, 500000);
+});
+
+test("a delivered order without a delivery in its history counts on the day it was created, not of its last correction", async () => {
+  const o = await appOrder({ total: 80000, status: "confirmed", created: "2026-10-05" });
+  await pool.query("UPDATE orders SET status = 'delivered', updated_at = '2026-12-15T10:00:00+04:00' WHERE id = $1", [o.id]);
+  assert.equal((await own()).amount, 0);
+});
+
 test("returns are taken off, in money and in pieces; a fully returned order is no sale", async () => {
   const o = await appOrder({ total: 100000 });
   const { rows: [item] } = await pool.query("SELECT id FROM order_items WHERE order_id = $1", [o.id]);
