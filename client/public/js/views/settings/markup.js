@@ -356,6 +356,7 @@ export function paintSettingsMarkup(ctx) {
           ctx.canManageExcelSync
             ? `<div class="card settings-list">
           ${settingsRow({ icon: ICON.refresh, label: t("exs_title"), id: "row-excel-sync", color: "green" })}
+          ${ctx.canSetExcelStopped ? settingsRow({ icon: ICON.calendar, label: t("xst_row"), value: "…", id: "row-excel-stopped", color: "orange" }) : ""}
         </div>`
             : ""
         }

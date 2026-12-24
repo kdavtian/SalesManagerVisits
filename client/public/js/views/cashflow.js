@@ -862,8 +862,10 @@ export async function renderCashflow(root, navigate) {
   $("#cf-settings").addEventListener("click", async () => {
     const options = [
       ...(meta?.can_manage_categories ? [{ value: "categories", label: t("ccm_title") }] : []),
-      ...(meta?.can_edit ? [{ value: "import", label: t("cf_import") }] : []),
+      // Excel stopped (plan X1): no Excel workbook to import -- the server refuses it (423); the menu says why instead
+      ...(meta?.can_edit && !meta?.excel_stopped ? [{ value: "import", label: t("cf_import") }] : []),
     ];
+    if (meta?.can_edit && meta?.excel_stopped) showToast(t("xst_sync_refused"));
     const v = await pickOne(t("cf_settings"), options, null);
     if (v === "categories") (await import("./cashflowCategories.js")).openCashCategoryManager({ onChanged: () => reload() });
     if (v === "import") $("#cf-file").click();

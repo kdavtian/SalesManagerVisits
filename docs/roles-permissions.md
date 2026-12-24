@@ -58,6 +58,7 @@ for what that implies.
 | Approve / reject a price proposal | `canApprovePriceProposals` | `admin`, `ceo` (`APPROVALS.priceProposals`; admin can do whatever the CEO can). `POST /api/price-proposals/:id/approve` (`confirm_below_net_cost: true` required when a changed price is below its net cost), `.../reject` (reason required). An approver's own proposal applies at once on send ("approvers don't ask", 2026-11-19: same approval and logs, the proposer as decider; below net cost the sheet asks for the tick first); a proposer who is not an approver cannot decide. Approval writes the app's price and turns the Excel price sync off for that product (`prices_from_excel`, and `retail_price_from_excel` if retail was proposed). |
 | Hand a product's prices back to Excel | admin / CEO (the Excel switches router) | `POST /api/settings/excel-sync/product_prices/hand-back` from Settings > Excel sync > prices, "set in the app" list. Logged in `product_price_source_log`. |
 | Pause / resume the Excel sync | `canPauseErpSync` | `admin`, `ceo` (System health > Excel sync, 1.526.0). While paused the bot's syncs are refused (423) and change nothing. |
+| Mark the Excel as stopped for good (or live again) | `canSetExcelStopped` | `admin`, `ceo` (Settings > Integrations > Excel stopped, plan X1, 1.691.0). From the stop the app is the only source of stock, sales and debt. The one-off review of the last deliveries before the stop (Recorded screen) follows `canRecordOrders`: `accountant`, `ceo`, `admin`. |
 
 ## Orders
 

@@ -7,6 +7,7 @@ import { notifyApproversOf, notifyDecisionOf } from "../../system/requests/notif
 import { cleanReason } from "../../system/requests/rules.js";
 import multer from "multer";
 import { pool, runLongWork } from "../../db/pool.js";
+import { excelStopped, refuseWhileExcelStopped } from "../../erp/excelStopped.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { canSeeCashflow, canEditCashflow, isCashflowManagement, canManageCashCategories, CASH_EDIT_WINDOW_DAYS } from "../../shared/roles.js";
 import { readCashWorkbook, applyCashLedger, cleanEntry } from "../cashflow.js";
@@ -63,7 +64,7 @@ cashflowRouter.get("/meta", async (req, res) => {
   res.json({
     as_of: asOf, accounts, categories, last_sync: sync ?? null, range, usd_rate: rate?.rate ?? null,
     excel_twins: twins,
-    no_rate: { n: noRate[0]?.total ?? 0, excel_rows: noRate.map((r) => r.excel_row).filter((x) => x != null) }, can_edit: canEditCashflow(req.user.role),
+    no_rate: { n: noRate[0]?.total ?? 0, excel_rows: noRate.map((r) => r.excel_row).filter((x) => x != null) }, can_edit: canEditCashflow(req.user.role), excel_stopped: Boolean(await excelStopped(pool)),
     is_management: management, edit_window_days: CASH_EDIT_WINDOW_DAYS, pending_requests: pending.n, can_manage_categories: canManageCashCategories(req.user.role),
     purchase_link: purchaseLink,
   });
@@ -185,7 +186,7 @@ cashflowRouter.post("/import", (req, res, next) => {
   if (!canEditCashflow(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   next();
   // the Excel sync switch "cash_ledger" (erp/excelSwitches.js): while it is off the Excel rows of the ledger are not replaced, by the bot or by hand
-}, refuseWhenSwitchedOff("cash_ledger"), (req, res, next) => {
+}, refuseWhileExcelStopped, refuseWhenSwitchedOff("cash_ledger"), (req, res, next) => { // Excel stopped (plan X1): 423, nothing replaced
   upload.single("file")(req, res, (err) => (err ? res.status(400).json({ error: err.message }) : next()));
 }, async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "Choose the Excel workbook (.xlsx)" });

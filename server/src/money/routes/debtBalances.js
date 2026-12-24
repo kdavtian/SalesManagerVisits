@@ -7,6 +7,7 @@ import { loadOrdersNewestFirst } from "../debtAging.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { repVisitSql } from "../../field/visitCount.js";
 import { liveAdjustments, liveDebtOf } from "../liveDebt.js";
+import { excelStopped } from "../../erp/excelStopped.js";
 
 export const debtBalancesRouter = Router();
 
@@ -204,6 +205,7 @@ debtBalancesRouter.get("/", async (req, res) => {
   const asOfDate = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null;
 
   const params = [];
+  const stopped = asOfDate ? null : await excelStopped(pool);
   // Live mode drives from erp_customer_data (today's synced snapshot) same
   // as always. As-of mode must NOT: that table is TRUNCATE-and-replaced on
   // every sync and silently drops a customer once their debt is fully
@@ -228,6 +230,16 @@ debtBalancesRouter.get("/", async (req, res) => {
     fromClause = `
      FROM customers c
      LEFT JOIN erp_customer_data ecd ON ecd.erp_customer_id = c.erp_customer_id`;
+  } else if (stopped) {
+    // Excel stopped (plan X1): every customer who may owe on the live debt, an Excel row or not (no row = Excel debt 0), the same
+    // candidates as liveDebtors (LIVE_DEBT_CANDIDATE_SQL); the list below keeps only who owes or is in advance
+    fromClause = `
+     FROM customers c
+     LEFT JOIN erp_customer_data ecd ON ecd.erp_customer_id = c.erp_customer_id`;
+    // (+ a customer with app payments only: in advance with no Excel row, second review L5)
+    where = `WHERE (COALESCE(ecd.debt_amd, 0) <> 0 OR EXISTS (SELECT 1 FROM orders lo WHERE lo.customer_id = c.id AND lo.status IN ('delivered', 'recorded') AND lo.erp_matched_order_id IS NULL)
+                    OR EXISTS (SELECT 1 FROM payments lp WHERE lp.customer_id = c.id AND lp.status IN ('pending', 'approved') AND NOT COALESCE(lp.approved_from_erp, false))
+                    OR EXISTS (SELECT 1 FROM customer_payments lcp WHERE lcp.customer_id = c.id AND lcp.voided_at IS NULL AND lcp.legacy_payment_id IS NULL AND lcp.method IN ('bank', 'card')))`;
   }
 
   if (req.user.role === "sales_manager") {
@@ -317,6 +329,7 @@ debtBalancesRouter.get("/", async (req, res) => {
       oldest_due_days: a.oldest_due_days,
       overdue_amd: a.overdue_amd,
       unrecorded_amd: live.payments_not_in_excel_amd,
+      returns_not_in_excel_amd: live.returns_not_in_excel_amd, // Excel stopped (plan X1): returns it can no longer book
       unrecorded_count: adj?.payments_count ?? 0,
       last_payment_amount: lastPaymentAmount(r, h, history.appPayments.get(r.internal_customer_id)),
       last_order_date: h.last_order_date ?? null,
@@ -329,5 +342,7 @@ debtBalancesRouter.get("/", async (req, res) => {
   });
   // sorted by the live debt now (the list used to follow the Excel number)
   withAging.sort((x, y) => y.remaining_balance - x.remaining_balance);
-  res.json({ rows: withAging, as_of_date: asOfDate, sync });
+  // Excel stopped (plan X1): every app delivery stays "not in Excel", so the candidates grow with every sale: only who owes or is in advance
+  const shown = stopped ? withAging.filter((r) => r.remaining_balance > 0 || r.advance_amd > 0) : withAging;
+  res.json({ rows: shown, as_of_date: asOfDate, sync });
 });

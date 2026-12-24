@@ -7,6 +7,8 @@
 //   returns         goods returned to the warehouse that the Excel does not have yet (order_returns.recorded_at empty: appStock.js)
 //   field_expenses  field cash expenses with no Excel expense row after 5 days (expenseWatch.js)
 //   erp_sync        last successful sync and workbook age (erpSyncStatus.js), failed attempts since then (last 24 h)
+// Excel stopped (plan X1, erp/excelStopped.js): nothing dated after the stop is a difference (Excel will never hold it), and the sync ages
+// are information, not a fault.
 // PRIVACY (owner, 2026-11-07): customers appear only as their ERP customer ID; no names, phones, TINs, addresses, notes, staff or error text.
 import { pool } from "../../db/pool.js";
 import { IN_EXCEL_SQL, DAYS_OLD_SQL } from "../../money/paymentExcelMatch.js";
@@ -15,6 +17,7 @@ import { getFraudSettings, NOT_IN_EXCEL_LOOKBACK_DAYS } from "../../money/antiFr
 import { getCutover } from "../../money/payments2/service.js";
 import { UNRECORDED_DAYS } from "../../money/liveDebt.js";
 import { getSyncStatus } from "../../erp/erpSyncStatus.js";
+import { PAYMENT_AFTER_EXCEL_STOP_SQL, afterExcelLastOrderDaySql, afterExcelStopSql } from "../../erp/excelStopped.js";
 
 export const RECONCILE_GRACE_DAYS = 3; // an app row younger than this is not called missing yet (the accountant's normal lag)
 export const MAX_ITEMS = 50;
@@ -48,6 +51,7 @@ export async function reconcile(db = pool) {
          FROM payments p
         WHERE p.status IN ('pending', 'approved') AND p.erp_customer_id_snapshot IS NOT NULL
           AND ${DAYS_OLD_SQL} >= $1 AND p.payment_date > now() - make_interval(days => ${NOT_IN_EXCEL_LOOKBACK_DAYS}) AND NOT ${IN_EXCEL_SQL}
+          AND NOT ${PAYMENT_AFTER_EXCEL_STOP_SQL}
         ORDER BY age_days DESC, p.id`,
       [graceDays]
     ),
@@ -56,6 +60,7 @@ export async function reconcile(db = pool) {
          FROM customer_payments cp JOIN customers c ON c.id = cp.customer_id
         WHERE cp.legacy_payment_id IS NULL AND cp.voided_at IS NULL AND cp.method IN ('bank', 'card') AND cp.books_state = 'open'
           AND cp.pay_day >= GREATEST($1::date, ${TODAY} - ${LIVE_WINDOW_DAYS}) AND cp.pay_day <= ${TODAY} - $2::int
+          AND NOT ${afterExcelStopSql("cp.paid_at")}
         ORDER BY age_days DESC, cp.id`,
       [cutover, graceDays]
     ),
@@ -69,6 +74,7 @@ export async function reconcile(db = pool) {
        SELECT c.erp_customer_id AS customer_erp_id, d.total_amd AS amount_amd, (${TODAY} - d.delivered_day)::int AS age_days
          FROM d JOIN customers c ON c.id = d.customer_id
         WHERE d.delivered_day <= ${TODAY} - $1::int AND d.delivered_day > ${TODAY} - ${LIVE_WINDOW_DAYS}
+          AND NOT ${afterExcelLastOrderDaySql("d.delivered_day")}
         ORDER BY age_days DESC, d.id`,
       [graceDays]
     ),
@@ -78,6 +84,7 @@ export async function reconcile(db = pool) {
         WHERE r.kind = 'return' AND r.status = 'done' AND r.recorded_at IS NULL
           AND COALESCE(r.received_at, r.decided_at, r.requested_at) <= now() - make_interval(days => $1::int)
           AND COALESCE(r.received_at, r.decided_at, r.requested_at) > now() - make_interval(days => ${LIVE_WINDOW_DAYS})
+          AND NOT ${afterExcelStopSql("COALESCE(r.received_at, r.decided_at, r.requested_at)")}
         ORDER BY age_days DESC, r.id`,
       [graceDays]
     ),
@@ -85,6 +92,7 @@ export async function reconcile(db = pool) {
       `SELECT NULL AS customer_erp_id, ce.amount_amd, ${APP_EXPENSE_DAYS_OLD_SQL}::int AS age_days
          FROM cash_expenses ce
         WHERE ${APP_EXPENSE_DAYS_OLD_SQL} >= ${EXPENSE_MATCH_DAYS} AND ce.created_at > now() - make_interval(days => ${EXPENSE_LOOKBACK_DAYS}) AND NOT ${APP_EXPENSE_IN_EXCEL_SQL}
+          AND NOT ${afterExcelStopSql("ce.created_at")}
         ORDER BY age_days DESC, ce.id`
     ),
     getSyncStatus(),
@@ -114,6 +122,8 @@ export async function reconcile(db = pool) {
     stale_after_hours: sync.stale_after_hours,
     failed_attempts_24h: failed.rows[0].n,
     failed_endpoints_24h: failed.rows[0].endpoints,
+    // Excel stopped (plan X1): the app is the source; the ages above are not a fault (stale / workbook_stale false)
+    excel_stopped: sync.excel_stopped ?? null,
   };
   const ok = Object.values(modules).every((m) => m.count === 0) && erpSync.failed_attempts_24h === 0 && !erpSync.stale && !erpSync.workbook_stale;
   return { ok, generated_at: new Date().toISOString(), grace_days: graceDays, modules, erp_sync: erpSync };

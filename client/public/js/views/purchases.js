@@ -188,6 +188,16 @@ export function renderPurchases(root, navigate) {
       el.innerHTML = "";
       return;
     }
+    // Excel stopped (plan X1): no Excel file is taken any more -- the import button is off and the reason is said once (the server: 423)
+    const importBtn = root.querySelector("#pu-import");
+    if (importBtn) {
+      importBtn.disabled = Boolean(excel.excel_stopped);
+      importBtn.title = excel.excel_stopped ? t("xst_sync_refused") : t("pu_import");
+    }
+    if (!excel.excel_lines && excel.excel_stopped) {
+      el.innerHTML = `<p class="muted pu-excel-stopped" role="status">${escapeHtml(t("xst_sync_refused"))}</p>`;
+      return;
+    }
     if (!excel.excel_lines) {
       el.innerHTML = `<div class="card pu-excel-empty" role="status">
           <strong>${t("pu_excel_none_title")}</strong>

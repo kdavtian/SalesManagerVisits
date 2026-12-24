@@ -15,7 +15,8 @@ import { pool } from "../db/pool.js";
 import { notifyApproversOf, notifyDecisionOf } from "../system/requests/notify.js";
 import { notifyUser } from "../shared/notifications.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
-import { LIVE_APP_ORDERS_SQL } from "../money/liveDebt.js";
+import { RETURNS_AFTER_STOP_SQL, isLiveAppOrderSql } from "../money/liveDebt.js";
+import { excelStopped, returnNotBookedSql } from "../erp/excelStopped.js";
 import { takeBackOrderPointsIfNoLongerEarned } from "../bonus/bonusSourceIngest.js";
 import { createReplacementOrder, lineCredit, notifyReplacementOrder, replacementBlockedReason, resolutionOf, unitCredit } from "./returnReplacement.js";
 
@@ -383,7 +384,8 @@ export async function receiveReturn(user, id, body = {}) {
     takeBackOrderPointsIfNoLongerEarned(order.id, { reason: `Order ${ret.kind} #${id}`, actorId: user.id }); // not awaited (connection held); never throws
     if (ret.kind === "cancel") syncOrderPostSoon(order.id, { byId: user.id, reason: ret.note ?? null });
     if (ret.requested_by) notifyUser(ret.requested_by, "order_status_changed", { title: ret.kind === "return" ? "Վերադարձը ստացվել է պահեստում" : "Պատվերը չեղարկվեց", body: "", url: "/#/returns" }).catch(() => {});
-    if (ret.kind === "return") notifyRoles(["accountant"], user.id, { title: "Վերադարձ՝ մուտքագրել Excel-ում", body: "", url: "/#/returns" });
+    // (not once Excel is stopped: there is no Excel to enter it in, plan X1)
+    if (ret.kind === "return") excelStopped().then((stopped) => stopped || notifyRoles(["accountant"], user.id, { title: "Վերադարձ՝ մուտքագրել Excel-ում", body: "", url: "/#/returns" })).catch(() => {});
     else closePutBackTask(ret.customer_id).catch((err) => console.error("Closing the put-back task failed:", err.message)); // not awaited (connection held)
     return { status: "done" };
   } catch (err) {
@@ -395,6 +397,8 @@ export async function receiveReturn(user, id, body = {}) {
 }
 
 export async function markRecorded(user, id) {
+  // Excel stopped (plan X1, third review H1): "Recorded in Excel" would erase the credit the live debt takes off -- there is no Excel to book it
+  if (await excelStopped()) throw new ReturnError("Excel is marked stopped: a return is no longer recorded in Excel (the live debt takes its credit off)", 409, "excel_stopped");
   const { rowCount, rows } = await pool.query(
     "UPDATE order_returns SET recorded_at = now(), recorded_by = $2, recorded_via = 'manual', updated_at = now() WHERE id = $1 AND kind = 'return' AND status IN ('approved', 'done') AND recorded_at IS NULL RETURNING id",
     [id, user.id]
@@ -460,13 +464,19 @@ export async function listReturns(user, { status, orderId, customerId, limit = 1
 // The credit shown on a customer until Excel has the negative lines: approved / done returns not yet recorded. A return of an app order the
 // Excel does not hold yet is left out when the customer has a live debt (an Excel debt figure): it already counts that order less its
 // returns (liveDebt.js LIVE_APP_ORDERS_SQL).
+// Excel stopped (plan X1): every customer has a live debt (no Excel row = 0), and the returns the live debt takes off after the stop
+// (liveDebt.js RETURNS_AFTER_STOP_SQL) are not shown again.
 export async function pendingCreditFor(customerId, db = pool) {
+  const stopped = Boolean(await excelStopped(db));
   const { rows: [r] } = await db.query(
     `SELECT COALESCE(SUM(credit_amd), 0)::float8 AS amd, COUNT(*)::int AS n FROM order_returns
-     WHERE customer_id = $2 AND kind = 'return' AND status IN ('approved', 'done') AND recorded_at IS NULL
-       AND NOT (order_id IN (SELECT id FROM (${LIVE_APP_ORDERS_SQL}) live) AND EXISTS (
-         SELECT 1 FROM customers c JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id WHERE c.id = $2 AND erp.debt_amd IS NOT NULL))`,
-    [[Number(customerId)], Number(customerId)]
+     WHERE customer_id = $2 AND kind = 'return' AND status IN ('approved', 'done') AND ${returnNotBookedSql("order_returns")}
+       AND NOT (${isLiveAppOrderSql("order_returns.order_id")} AND ($3::boolean OR EXISTS (
+         SELECT 1 FROM customers c JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id WHERE c.id = $2 AND erp.debt_amd IS NOT NULL)))
+       AND NOT ($3::boolean AND id IN (SELECT x.id FROM (${RETURNS_AFTER_STOP_SQL}) x))
+       -- answered by the one-off Excel-stop review: "Already in Excel" (in the Excel's last debt) or "Not in Excel" (taken off above)
+       AND NOT ($3::boolean AND EXISTS (SELECT 1 FROM excel_stop_reviews xr WHERE xr.return_id = order_returns.id))`,
+    [[Number(customerId)], Number(customerId), stopped]
   );
   return { amd: r.amd, count: r.n };
 }
@@ -479,7 +489,10 @@ export async function returnCounts(user) {
               COUNT(*) FILTER (WHERE kind = 'return' AND status = 'done' AND recorded_at IS NULL)::int AS to_record
        FROM order_returns`
     );
-    return { to_decide: r.to_decide, to_record: user.role === "accountant" || user.role === "admin" ? r.to_record : 0, to_receive: 0 };
+    // nothing to record in Excel once it is stopped (plan X1)
+    const stopped = Boolean(await excelStopped());
+    const recording = (user.role === "accountant" || user.role === "admin") && !stopped;
+    return { to_decide: r.to_decide, to_record: recording ? r.to_record : 0, to_receive: 0, excel_stopped: stopped };
   }
   if (user.role === "warehouse_manager") {
     const { rows: [r] } = await pool.query("SELECT COUNT(*) FILTER (WHERE status = 'approved')::int AS to_receive FROM order_returns");

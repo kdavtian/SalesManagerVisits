@@ -10,6 +10,7 @@ import { t } from "../i18n.js";
 import { notInExcelBadgeHtml, vaghinakCheckedBadgeHtml } from "../orderFlags.js";
 import { canRecordOrders } from "../shared/roles.js";
 import { state } from "../state.js";
+import { renderExcelStopReview } from "./excelStopReview.js";
 
 
 function formatDate(value) {
@@ -41,6 +42,7 @@ export async function renderRecorded(root, navigate) {
         </button>
         <div class="detail-header-title"><h1>${t("qa_recorded")}</h1></div>
       </div>
+      <div id="excel-stop-review"></div>
       <div class="segmented" id="recorded-tabs">
         <button type="button" class="chip chip-active" data-tab="unrecorded">${t("recorded_tab_unrecorded")}</button>
         <button type="button" class="chip" data-tab="recorded">${t("recorded_tab_recorded")}</button>
@@ -58,6 +60,8 @@ export async function renderRecorded(root, navigate) {
   const detailPane = container.querySelector("#recorded-detail-pane");
   const errorEl = container.querySelector("#recorded-error");
   const tabsEl = container.querySelector("#recorded-tabs");
+  // Excel stopped for good (plan X1): the one-off review of the last deliveries before the stop, its own module and slot
+  renderExcelStopReview(container.querySelector("#excel-stop-review"));
 
   tabsEl.querySelectorAll("[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {

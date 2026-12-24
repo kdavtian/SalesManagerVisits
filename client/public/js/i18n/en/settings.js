@@ -492,6 +492,17 @@ export const enSettings = {
     pla_add: "Add",
     // Settings > Excel sync (views/settings/excelSync.js)
     exs_title: "Excel sync",
+    // Settings > Excel sync > Excel stopped (plan X1, views/settings/excelStopped.js)
+    xst_row: "Excel stopped",
+    xst_live: "Excel is live",
+    xst_on: "Since {d}",
+    xst_by: "Marked by {who}",
+    xst_stop_title: "Mark Excel as stopped for good?",
+    xst_stop_text: "The last Excel the app holds is from {d}. From then on the app is the only source of stock, sales and debt: deliveries, purchases and payments recorded after it count with no time limit, and the Excel age alarms go quiet.",
+    xst_stop_btn: "Mark stopped",
+    xst_restart_title: "Is Excel live again?",
+    xst_restart_text: "The app goes back to waiting for Excel: what Excel has not shown after 14 days (60 for payments) stops counting, and the Excel age alarms come back.",
+    xst_restart_btn: "Excel is live",
     exs_intro: "On: Excel updates this data on every sync. Off: only the app changes it, and Excel's value is kept for comparison.",
     exs_group_products: "Products",
     exs_group_customers: "Customers",

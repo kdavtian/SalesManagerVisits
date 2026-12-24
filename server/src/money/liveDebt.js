@@ -16,12 +16,15 @@ import { netDebt, frozenApplied } from "../shared/netDebt.js";
 import { BOOKS_BOOKED_SQL, BOOKS_LINKS_SQL, settleWithCashflow } from "./paymentExcelMatch.js";
 import { planMatches } from "./payments2/matching.js";
 import { BOOK_ROWS_SQL, withRowKeys } from "./payments2/books.js";
+import { EXCEL_CLOCK_DAY_SQL, EXCEL_CLOCK_SQL, EXCEL_LAST_ORDER_DAY_SQL, afterExcelStopSql, excelStopped, returnNotBookedSql } from "../erp/excelStopped.js";
 
 const EXCEL_GRACE_DAYS = 14;
 // The accountant's ledger rows count from the payments v2 cutover (the same date the books track starts; older rows were also typed in Excel).
 const LEDGER_FROM_SQL = "COALESCE((SELECT s.payments_cutover FROM app_settings s WHERE s.id = 1), DATE '2026-11-01')";
 const day = (col) => `((${col} AT TIME ZONE 'Asia/Yerevan')::date)`;
-const LIMITS_SQL = `lim AS (SELECT COALESCE((SELECT MAX(order_date) FROM erp_order_lines), (SELECT ${day("MAX(synced_at)")} FROM erp_customer_data)) - ${EXCEL_GRACE_DAYS} AS orders_from)`;
+// Excel stopped (plan X1, erp/excelStopped.js): the Excel's newest order day of the stop, so a stray late upload cannot move it.
+const ORDERS_FROM_SQL = `(COALESCE(${EXCEL_LAST_ORDER_DAY_SQL}, (SELECT MAX(order_date) FROM erp_order_lines), (SELECT ${day("MAX(synced_at)")} FROM erp_customer_data)) - ${EXCEL_GRACE_DAYS})`;
+const LIMITS_SQL = `lim AS (SELECT ${ORDERS_FROM_SQL} AS orders_from)`;
 
 // The app's delivered orders the Excel does not hold yet, for the customers $1 (int[]): delivered / recorded, not matched to an Excel order,
 // delivered no earlier than two weeks before the Excel's latest order. `returned` is the credit of the order's decided returns (approved /
@@ -40,6 +43,25 @@ export const LIVE_APP_ORDERS_SQL = `WITH ${LIMITS_SQL},
   SELECT o.customer_id, o.id, o.order_code, o.total_amd::float8 AS total, o.returned_amd::float8 AS returned, to_char(o.delivered_day, 'YYYY-MM-DD') AS date
   FROM o, lim WHERE o.delivered_day >= COALESCE(lim.orders_from, DATE '1900-01-01')`;
 
+// Excel stopped (plan X1, second review H1): a return decided AFTER the stop (approved / done, not marked booked) on an order the Excel held
+// (matched by the sync, or marked "Already in Excel" by the one-off review) -- not on the list above, so not taken off there -- would never
+// lower the debt: the Excel that would have booked its negative lines is gone. While stopped its credit is taken off the live debt here,
+// and orderReturns.js pendingCreditFor no longer shows it as a separate credit. Before the stop: shown as a pending credit, as always.
+// true when the order `orderIdCol` is on its customer's LIVE_APP_ORDERS_SQL list -- the same rule for one order, without building the whole
+// list (third review M3: the returns queries ran the whole list a second time). `lo`, `h` are taken.
+export const isLiveAppOrderSql = (orderIdCol) => `EXISTS (SELECT 1 FROM orders lo WHERE lo.id = ${orderIdCol} AND lo.status IN ('delivered', 'recorded') AND lo.erp_matched_order_id IS NULL
+    AND ${day("COALESCE((SELECT MAX(h.changed_at) FROM order_status_history h WHERE h.order_id = lo.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'), lo.updated_at)")}
+        >= COALESCE(${ORDERS_FROM_SQL}, DATE '1900-01-01'))`;
+
+// The same for a return decided BEFORE the stop that the one-off review (orders/excelStopReview.js) answered "Not in Excel": the Excel never
+// got it, so from the answer on the live debt takes it off too ("Already in Excel": in the Excel's last debt, nothing to take off).
+// Columns customer_id, id, credit for the customers $1 (int[]). Run only while Excel is stopped.
+export const RETURN_REVIEW_DECISION_SQL = (alias) => `(SELECT x.decision FROM excel_stop_reviews x WHERE x.return_id = ${alias}.id ORDER BY x.id DESC LIMIT 1)`;
+export const RETURNS_AFTER_STOP_SQL = `SELECT r.customer_id, r.id, r.credit_amd::float8 AS credit FROM order_returns r
+  WHERE r.customer_id = ANY($1) AND r.kind = 'return' AND r.status IN ('approved', 'done') AND ${returnNotBookedSql("r")} AND r.credit_amd > 0
+    AND (${afterExcelStopSql("COALESCE(r.decided_at, r.requested_at)")} OR ${RETURN_REVIEW_DECISION_SQL("r")} = 'not_in_excel')
+    AND NOT ${isLiveAppOrderSql("r.order_id")}`;
+
 /**
  * The app rows the Excel does not hold yet, per customer (internal id):
  *   Map(customerId -> { orders: [{ order_id: 'app-<id>', app_order_id, code, date, total }] newest first, orders_amd, payments_amd, payments_count,
@@ -54,10 +76,17 @@ export async function liveAdjustments(db, customerIds) {
     if (!result.has(id)) result.set(id, { orders: [], orders_amd: 0, payments_amd: 0, payments_count: 0 });
     return result.get(id);
   };
-  const [{ rows: orders }, { rows: customers }] = await Promise.all([
+  const stopped = await excelStopped(db);
+  const [{ rows: orders }, { rows: customers }, { rows: returnsAfterStop }] = await Promise.all([
     db.query(`${LIVE_APP_ORDERS_SQL} ORDER BY o.customer_id, o.delivered_day DESC, o.id DESC`, [ids]),
     db.query("SELECT id AS internal_customer_id, erp_customer_id AS customer_id FROM customers WHERE id = ANY($1)", [ids]),
+    stopped ? db.query(RETURNS_AFTER_STOP_SQL, [ids]) : { rows: [] },
   ]);
+  // Excel stopped: returns decided after the stop on orders the Excel held (RETURNS_AFTER_STOP_SQL)
+  for (const r of returnsAfterStop) {
+    const e = entry(r.customer_id);
+    e.returns_amd = (e.returns_amd ?? 0) + Math.round(r.credit);
+  }
   // 1. the accountant's Cashflow rows paired with the app payments they record (ledgerPairs): such a payment is decided with its row below
   const ledger = await ledgerPairs(db, customers);
   // 2. the payments: matched against the Excel cashflow one by one (loadUnrecordedPayments below), every rep's (the debt is the customer's)
@@ -78,11 +107,12 @@ export async function liveAdjustments(db, customerIds) {
   }
   // Release 4 (owner, 2026-11-02): bank / card payments (Bank & cash desks: typed by the accountant or read from a statement) lower the
   // live debt too, until the Excel's books have them (books_state open). They live only in customer_payments (no old-module row), so they
-  // are never counted twice with the cash payments above.
+  // are never counted twice with the cash payments above. Excel stopped (plan X1): a payment made after the stop counts for good; one made
+  // before keeps the 60 days, counted back from when the stop was set (EXCEL_CLOCK_DAY_SQL is today while Excel is live).
   const { rows: bank } = await db.query(
     `SELECT customer_id, COALESCE(SUM(amount_amd), 0)::float8 AS amd, count(*)::int AS n FROM customer_payments
      WHERE customer_id = ANY($1) AND legacy_payment_id IS NULL AND voided_at IS NULL AND method IN ('bank', 'card') AND books_state = 'open'
-       AND pay_day >= (now() AT TIME ZONE 'Asia/Yerevan')::date - 60 AND NOT (id = ANY($2::int[]))
+       AND (${afterExcelStopSql("paid_at")} OR pay_day >= ${EXCEL_CLOCK_DAY_SQL} - 60) AND NOT (id = ANY($2::int[]))
      GROUP BY customer_id`,
     [ids, [...ledger.pairedBank]]
   );
@@ -254,7 +284,10 @@ async function settleLedger(db, customers, ledger, excelLines = new Map()) {
       if (line) line.free = 0;
     }
   }
-  const held = new Set(planMatches(pieces.map((x) => ({ id: x.key, erp: x.erp, day: x.day, amount: x.amount })), entries.filter((e) => e.free > 0)).map((m) => m.paymentId));
+  // Excel stopped (second review H2): a piece dated after the stop's day is never in the Excel: it is not matched with an old Excel line
+  const stopDay = (await excelStopped(db))?.day ?? null;
+  const matchable = pieces.filter((x) => !(stopDay && x.day > stopDay));
+  const held = new Set(planMatches(matchable.map((x) => ({ id: x.key, erp: x.erp, day: x.day, amount: x.amount })), entries.filter((e) => e.free > 0)).map((m) => m.paymentId));
   for (const x of pieces) {
     if (held.has(x.key) || x.fromErp) continue;
     const customerId = ledger.internalOf.get(x.erp);
@@ -289,13 +322,15 @@ export async function liveBalance(db, customerId, options = {}) {
 export async function liveBalances(db, requests) {
   const ids = [...new Set(requests.map((r) => Number(r.customerId)))];
   if (!ids.length) return [];
+  const stopped = await excelStopped(db);
   const [{ rows }, adjAll] = await Promise.all([
     db.query("SELECT c.id, erp.debt_amd::float8 AS debt FROM customers c LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id WHERE c.id = ANY($1)", [ids]),
     liveAdjustments(db, ids),
   ]);
   const excel = new Map(rows.map((r) => [r.id, r.debt]));
   return requests.map(({ customerId, excludeOrderIds = [], excludePaymentIds = [], checkinId = null }) => {
-    const debt = excel.get(Number(customerId));
+    // Excel stopped (plan X1): no Excel figure = an Excel debt of 0, the app's own orders and payments make the debt
+    const debt = excel.get(Number(customerId)) ?? (stopped ? 0 : null);
     if (debt == null) return null;
     const adj = adjAll.get(Number(customerId));
     const skipOrders = new Set(excludeOrderIds.map(Number));
@@ -305,7 +340,7 @@ export async function liveBalances(db, requests) {
     const cash = (adj?.payment_items ?? []).filter((p) => !skipPayments.has(p.id) && !(ref && p.client_ref === ref)).reduce((sum, p) => sum + p.amount, 0);
     // the accountant's rows and the payments they record (settleLedger): the visit's own payment is printed as this visit's amount
     const ledger = (adj?.ledger_items ?? []).filter((x) => !(x.kind === "cash" && (skipPayments.has(x.id) || (ref && x.client_ref === ref)))).reduce((sum, x) => sum + x.amount, 0);
-    return Math.round(debt + orders - cash - (adj?.bank_payments_amd ?? 0) - ledger);
+    return Math.round(debt + orders - cash - (adj?.bank_payments_amd ?? 0) - ledger - (adj?.returns_amd ?? 0));
   });
 }
 
@@ -320,10 +355,13 @@ export async function frozenOf(db, customerIds) {
 export async function liveDebtMap(db, rows, today, { gross = false } = {}) {
   // rows: [{ id, erp_customer_id, debt_amd (Excel), credit_term_days }]
   // debt_amd of the answer is the NET debt (live - frozen credit, owner 2026-11-03) unless gross is asked for (a paper the customer signs).
-  const withErp = rows.filter((r) => r.erp_customer_id && r.debt_amd != null);
+  // Excel stopped (plan X1): a customer with no Excel figure (no Excel row, or no ERP id at all) has an Excel debt of 0, so the app's own
+  // orders and payments make their debt. While Excel is live "no figure" may mean "not loaded yet": nothing to compute.
+  const stopped = await excelStopped(db);
+  const withErp = stopped ? rows.map((r) => (r.debt_amd == null ? { ...r, debt_amd: 0 } : r)) : rows.filter((r) => r.erp_customer_id && r.debt_amd != null);
   const [adj, frozen] = await Promise.all([liveAdjustments(db, withErp.map((r) => r.id)), gross ? new Map() : frozenOf(db, withErp.map((r) => r.id))]);
   // the Excel orders only for the customers who owe something live (a customer at zero or in advance has no unpaid order to age)
-  const liveOf = (r) => Math.round(Number(r.debt_amd) || 0) + (adj.get(r.id)?.orders_amd ?? 0) - (adj.get(r.id)?.payments_amd ?? 0);
+  const liveOf = (r) => Math.round(Number(r.debt_amd) || 0) + (adj.get(r.id)?.orders_amd ?? 0) - (adj.get(r.id)?.payments_amd ?? 0) - (adj.get(r.id)?.returns_amd ?? 0);
   const owing = withErp.filter((r) => liveOf(r) > 0);
   const orders = await loadOrdersNewestFirst(db, owing.map((r) => r.erp_customer_id));
   const out = new Map();
@@ -331,6 +369,14 @@ export async function liveDebtMap(db, rows, today, { gross = false } = {}) {
     out.set(r.id, liveDebtOf({ excelDebt: r.debt_amd, excelOrders: orders.get(r.erp_customer_id) ?? [], adj: adj.get(r.id), today, termDays: r.credit_term_days ?? 45, frozenAmd: frozen.get(r.id) ?? 0 }));
   }
   return out;
+}
+
+// The debt statement the customer gets (customers.js /debt-statement): the whole live debt, nothing frozen. null when there is nothing to
+// compute: no Excel figure while Excel is live. Excel stopped (plan X1, second review M3): no Excel row = an Excel debt of 0.
+export async function liveDebtForStatement(db, { customerId, erpCustomerId, excelDebt, termDays, today }) {
+  if (!(await excelStopped(db)) && !(erpCustomerId && excelDebt != null)) return null;
+  const rows = [{ id: customerId, erp_customer_id: erpCustomerId, debt_amd: excelDebt, credit_term_days: termDays }];
+  return (await liveDebtMap(db, rows, today, { gross: true })).get(customerId) ?? null;
 }
 
 // A customer who may owe money on the live debt: the Excel says so, or a delivered app order the Excel does not have yet
@@ -346,9 +392,11 @@ export const LIVE_DEBT_CANDIDATE_SQL = `(COALESCE(erp.debt_amd, 0) > 0 OR EXISTS
  * advance_amd, aging). A customer only in advance or at zero is left out.
  */
 export async function liveDebtors(db, { select = "", join = "", where = "", params = [], today }) {
+  // Excel stopped (plan X1): customers with no Excel row too (their Excel debt is 0, liveDebtMap)
+  const erpJoin = (await excelStopped(db)) ? "LEFT JOIN" : "JOIN";
   const { rows } = await db.query(
     `SELECT c.id, c.erp_customer_id, COALESCE(c.credit_term_days, 45) AS credit_term_days, COALESCE(erp.debt_amd, 0)::float8 AS debt_amd${select ? `, ${select}` : ""}
-     FROM customers c JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id ${join}
+     FROM customers c ${erpJoin} erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id ${join}
      WHERE ${LIVE_DEBT_CANDIDATE_SQL} ${where ? `AND ${where}` : ""}`,
     params
   );
@@ -370,7 +418,8 @@ export function liveDebtOf({ excelDebt, excelOrders = [], adj, today, termDays =
   const excel = Math.round(Number(excelDebt) || 0);
   const ordersAmd = adj?.orders_amd ?? 0;
   const paymentsAmd = adj?.payments_amd ?? 0;
-  const live = excel + ordersAmd - paymentsAmd;
+  const returnsAmd = adj?.returns_amd ?? 0; // Excel stopped: returns the Excel can no longer book (RETURNS_AFTER_STOP_SQL)
+  const live = excel + ordersAmd - paymentsAmd - returnsAmd;
   // newest first across both lists (the app orders are the newest: the Excel has not caught up with them)
   const all = [...(adj?.orders ?? []), ...excelOrders].sort((a, b) => String(b.date).localeCompare(String(a.date)));
   // NET of the frozen credit: the frozen part is not chased, not overdue and not counted by the credit check (netDebt.js)
@@ -383,6 +432,7 @@ export function liveDebtOf({ excelDebt, excelOrders = [], adj, today, termDays =
     excel_amd: excel,
     orders_not_in_excel_amd: ordersAmd,
     payments_not_in_excel_amd: paymentsAmd,
+    returns_not_in_excel_amd: returnsAmd,
     advance_amd: live < 0 ? -live : 0,
     aging,
   };
@@ -405,6 +455,8 @@ export function liveSummary(live) {
 // payments v2 cutover: 30,000 + 20,000 booked as one 50,000 row = both recorded) OR matched by the old rule (same amount, within 5 days,
 // one ERP line per payment) -- what either copy of the Excel holds is never subtracted from the Excel debt a second time. A payment the ERP sync already settled ("From ERP") is recorded.
 // A sales manager only counts their own collections.
+// Excel stopped (plan X1, erp/excelStopped.js): a payment made after the stop lowers the debt for good; one made before keeps the 60 days,
+// counted back from when the stop was set; the Excel lines they are matched with are read from the oldest of them.
 export const UNRECORDED_DAYS = 60;
 const MATCH_DAYS = 5;
 export async function loadUnrecordedPayments(rows, user, db = pool, { skip = new Set() } = {}) {
@@ -420,10 +472,10 @@ export async function loadUnrecordedPayments(rows, user, db = pool, { skip = new
   }
   const { rows: appRows } = await db.query(
     `SELECT p.id, p.customer_id, p.amount_amd, p.client_ref, ${BOOKS_BOOKED_SQL} AS books_booked, ${BOOKS_LINKS_SQL} AS books_links,
-            to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date
+            to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date, ${afterExcelStopSql("p.payment_date")} AS after_stop
        FROM payments p
       WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND NOT COALESCE(p.approved_from_erp, false)
-        AND p.payment_date >= now() - ($2 || ' days')::interval ${scope}
+        AND (${afterExcelStopSql("p.payment_date")} OR p.payment_date >= ${EXCEL_CLOCK_SQL} - ($2 || ' days')::interval) ${scope}
       ORDER BY p.payment_date, p.id`,
     params
   );
@@ -432,15 +484,17 @@ export async function loadUnrecordedPayments(rows, user, db = pool, { skip = new
   if (!appRows.length) return result;
   // the Excel payments of the same weeks: from the server's copy of the cashflow lines (cashflowCopy.js), else from the table
   const copy = await cashflowByCustomer(db);
-  const since = new Date(Date.parse(`${yerevanToday()}T00:00:00Z`) - (UNRECORDED_DAYS + MATCH_DAYS) * 86400000).toISOString().slice(0, 10);
+  const stop = await excelStopped(db);
+  let since = shiftDay(stop?.clockDay ?? yerevanToday(), -(UNRECORDED_DAYS + MATCH_DAYS));
+  if (stop && shiftDay(stop.day, -MATCH_DAYS) < since) since = shiftDay(stop.day, -MATCH_DAYS);
   const erpRows = copy
     ? erpIds.flatMap((id) => (copy.get(id) ?? []).filter((l) => l.amount > 0 && l.date >= since).map((l) => ({ erp_customer_id: id, amount_amd: l.amount, date: l.date })))
     : (
         await db.query(
           `SELECT erp_customer_id, amount_amd, to_char(cashflow_date, 'YYYY-MM-DD') AS date
              FROM erp_cashflow_lines
-            WHERE erp_customer_id = ANY($1) AND amount_amd > 0 AND cashflow_date >= (now() AT TIME ZONE 'Asia/Yerevan')::date - ($2::int + $3::int)`,
-          [erpIds, UNRECORDED_DAYS, MATCH_DAYS]
+            WHERE erp_customer_id = ANY($1) AND amount_amd > 0 AND cashflow_date >= $2::date`,
+          [erpIds, since]
         )
       ).rows;
   const erpByCustomer = new Map();
@@ -452,6 +506,9 @@ export async function loadUnrecordedPayments(rows, user, db = pool, { skip = new
   // per customer: which payments the Excel holds (paymentExcelMatch.js settleWithCashflow: each Excel line records one payment's money once)
   const byCustomer = new Map();
   for (const p of appRows) {
+    // Excel stopped (second review H2): a payment made after the stop is never in the Excel -- not matched with an old Excel line of the same
+    // amount a few days earlier (that line is another payment's money)
+    if (p.after_stop) continue;
     if (!byCustomer.has(p.customer_id)) byCustomer.set(p.customer_id, []);
     byCustomer.get(p.customer_id).push({ id: p.id, amount: Number(p.amount_amd), ts: new Date(p.date).getTime(), booksBooked: p.books_booked, links: p.books_links });
   }

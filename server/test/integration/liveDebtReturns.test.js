@@ -73,12 +73,12 @@ test("a fully returned app order adds nothing; a partly returned one adds the re
   await pool.query("UPDATE order_returns SET recorded_at = NULL, recorded_via = NULL WHERE order_id = ANY($1)", [[full, part]]);
 
   // once the Excel holds the order (matched), its return is a credit the Excel has not booked yet: shown on the card again
-  await pool.query("UPDATE orders SET erp_matched_order_id = 'X-1' WHERE id = $1", [part]);
+  await pool.query("UPDATE orders SET erp_matched_order_id = $2 WHERE id = $1", [part, `${erpId}-X1`]); // unique to this run (a fresh database starts its ids at 1)
   assert.equal((await pendingCreditFor(customer.id)).amd, 20000);
 });
 
 test("an Excel order holding the sale and its full return (total 0) is matched to the returned app order by its net total", async () => {
-  await pool.query("UPDATE orders SET erp_matched_order_id = 'X-' || id WHERE id = ANY($1)", [orderIds]); // the first test's orders: out of the way
+  await pool.query("UPDATE orders SET erp_matched_order_id = $2 || '-X-' || id WHERE id = ANY($1) AND erp_matched_order_id IS NULL", [orderIds, erpId]); // the first test's orders: out of the way
   const id = await deliveredOrder(3); // 30,000
   await returnAndApprove(id, 3);
   const today = (await pool.query("SELECT (now() AT TIME ZONE 'Asia/Yerevan')::date::text AS d")).rows[0].d;

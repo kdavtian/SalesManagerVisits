@@ -84,11 +84,17 @@ export function debtDueLine(summary) {
 }
 
 // "Excel 120,000 (+30,000 orders, −50,000 payments)": how far the Excel is behind the live debt (empty when it is not).
+// Excel stopped (plan X1): "−20,000 returns" too, so the line adds up (returns the Excel can no longer book come off the live debt).
 function liveGapText(live) {
   const orders = Number(live.orders_not_in_excel_amd) || 0;
   const payments = Number(live.payments_not_in_excel_amd) || 0;
-  if (!orders && !payments) return "";
-  const parts = [orders ? `+${formatAmd(orders)} ${t("debt_gap_orders")}` : "", payments ? `−${formatAmd(payments)} ${t("debt_gap_payments")}` : ""].filter(Boolean).join(", ");
+  const returns = Number(live.returns_not_in_excel_amd) || 0;
+  if (!orders && !payments && !returns) return "";
+  const parts = [
+    orders ? `+${formatAmd(orders)} ${t("debt_gap_orders")}` : "",
+    payments ? `−${formatAmd(payments)} ${t("debt_gap_payments")}` : "",
+    returns ? `−${formatAmd(returns)} ${t("debt_gap_returns")}` : "",
+  ].filter(Boolean).join(", ");
   return `${t("debt_gap_excel")} ${formatAmd(Number(live.excel_amd))} (${parts})`;
 }
 

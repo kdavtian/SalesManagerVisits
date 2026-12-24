@@ -78,6 +78,7 @@ export async function renderSystemHealthSection(container) {
 
     <div class="card health-card">
       <h3 class="health-title">${t("health_excel_data")}</h3>
+      ${h.erp.excel_stopped ? `<p class="es-stopped">${escapeHtml(t("xst_stopped_on").replace("{d}", formatDateDMY(h.erp.excel_stopped.day)))}</p>` : ""}
       ${row(t("health_latest_order"), h.erp.latest_order_date ? escapeHtml(formatDateDMY(h.erp.latest_order_date)) : "—")}
       ${row(t("health_latest_report"), h.erp.latest_report_date ? escapeHtml(formatDateDMY(h.erp.latest_report_date)) : "—")}
       ${row(t("health_erp_customers"), String(h.erp.erp_customers))}

@@ -2,6 +2,7 @@ import { exactErpId } from "../../shared/searchQuery.js";
 import { syncExcelBalance } from "../../money/excelBalanceHandoffs.js";
 import { claimGroupPosts, markGroupPost } from "../../orders/orderGroupPost.js";
 import { refuseWhilePaused, getSyncPause, setSyncPause } from "../erpSyncPause.js";
+import { EXCEL_STOPPED_REFUSAL, excelStopped, refuseWhileExcelStopped } from "../excelStopped.js";
 import { applyExcelPurchases } from "../../products/purchases.js";
 import { canPauseErpSync } from "../../shared/roles.js";
 import { markWishesBackInStock } from "../../orders/productWishes.js";
@@ -134,7 +135,7 @@ export async function optionalSyncStep(client, label, fn, warnings = []) {
   }
 }
 
-erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, async (req, res) => {
+erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, refuseWhileExcelStopped, async (req, res) => {
   const { customers, order_lines, cashflow_lines, sales_performance, products, brand_volume, customer_legal, meta } = req.body ?? {};
   if (!Array.isArray(customers)) {
     return res.status(400).json({ error: "customers must be an array" });
@@ -719,7 +720,7 @@ function isPlainArray(value) {
 // pipeline pushing it, just on its own schedule.
 // The whole Cashflow sheet (every money movement, not just the customer payments of the main sync): replaces the ledger rows that came from
 // Excel (owner, 2026-10-23). Body: { rows: [{ date, amount, currency, for, id, source, info, currency_rate, amount_amd, sales_rep, transaction_id }] }.
-erpSyncRouter.post("/cashflow-ledger", syncKeyLimiter, requireSyncKey, refuseWhilePaused, skipWhenSwitchedOff("cash_ledger"), async (req, res) => {
+erpSyncRouter.post("/cashflow-ledger", syncKeyLimiter, requireSyncKey, refuseWhilePaused, refuseWhileExcelStopped, skipWhenSwitchedOff("cash_ledger"), async (req, res) => {
   const rows = req.body?.rows;
   if (!Array.isArray(rows) || !rows.length) return res.status(400).json({ error: "rows must be a non-empty array" });
   try {
@@ -750,7 +751,7 @@ erpSyncRouter.post("/cashflow-ledger", syncKeyLimiter, requireSyncKey, refuseWhi
 // The Excel Purchase_IN sheet (owner, 2026-11-07: the Purchases module runs side by side with it): replaces the app's copy, which the
 // Purchases screen compares invoice by invoice with what was typed in the app. Body: { rows: [{ invoice_id, date, supplier, product_id,
 // brand, product_name, size_l, qty, cost_usd, amount_amd, info, excel_row }] }. Refused while the Excel sync is paused, like the others.
-erpSyncRouter.post("/purchases", syncKeyLimiter, requireSyncKey, refuseWhilePaused, skipWhenSwitchedOff("purchases"), async (req, res) => {
+erpSyncRouter.post("/purchases", syncKeyLimiter, requireSyncKey, refuseWhilePaused, refuseWhileExcelStopped, skipWhenSwitchedOff("purchases"), async (req, res) => {
   try {
     res.json(await applyExcelPurchases(req.body?.rows));
   } catch (err) {
@@ -820,7 +821,7 @@ erpSyncRouter.post("/money-board/posted", pollLimiter, requireSyncKey, async (re
 
 const REPORT_PERIODS = new Set(["daily", "weekly", "monthly", "quarterly", "annual"]);
 
-erpSyncRouter.post("/daily-report", syncKeyLimiter, requireSyncKey, skipWhenSwitchedOff("daily_report"), async (req, res) => {
+erpSyncRouter.post("/daily-report", syncKeyLimiter, requireSyncKey, refuseWhileExcelStopped, skipWhenSwitchedOff("daily_report"), async (req, res) => {
   const body = req.body ?? {};
   const { report_date, sales, payments, balance } = body;
   const period = body.period !== undefined ? String(body.period) : "daily";
@@ -968,7 +969,7 @@ const GENERATED_REPORT_TYPE_LABELS_HY = {
 // drift-prone duplicate effort to re-derive as native app screens.
 // multipart/form-data, not JSON: report_type/report_date as fields, the
 // workbook itself as `file`.
-erpSyncRouter.post("/reports", syncKeyLimiter, requireSyncKey, reportFileUpload.single("file"), async (req, res) => {
+erpSyncRouter.post("/reports", syncKeyLimiter, requireSyncKey, refuseWhileExcelStopped, reportFileUpload.single("file"), async (req, res) => {
   const { report_type, report_date } = req.body ?? {};
   if (!GENERATED_REPORT_TYPES.has(report_type)) {
     return res.status(400).json({ error: `report_type must be one of ${[...GENERATED_REPORT_TYPES].join(", ")}` });
@@ -1029,6 +1030,8 @@ erpSyncRouter.put("/pause", requireAuth, async (req, res) => {
 
 erpSyncRouter.post("/request", requireAuth, async (req, res) => {
   if (!SYNC_VIEW_ROLES.includes(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  // Excel stopped for good (plan X1): nothing to ask the bot for
+  if (await excelStopped()) return res.status(423).json({ error: EXCEL_STOPPED_REFUSAL, code: "excel_stopped" });
   res.status(202).json(await createSyncRequest(req.user.id));
 });
 

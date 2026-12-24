@@ -5,6 +5,7 @@
 // Customers whose current (live) debt already exceeds the suggestion are flagged (over_now): the limit would put every new
 // order of theirs into the director's approval queue straight away -- management decides, they start unticked.
 import { liveDebtMap } from "../money/liveDebt.js";
+import { excelStopped } from "../erp/excelStopped.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 
 export const LIMIT_FLOOR_AMD = 300_000;
@@ -18,6 +19,8 @@ export function suggestLimit({ monthlyAvg, termDays, cash }) {
 }
 
 export async function creditLimitSuggestions(db) {
+  // Excel stopped (plan X1, second review M3): customers without an ERP code too (their debt is the app's own, liveDebtMap)
+  const stopped = await excelStopped(db);
   const { rows } = await db.query(
     `SELECT c.id AS customer_id, c.erp_customer_id, c.name, c.sales_channel, c.payment_method, COALESCE(c.credit_term_days, 45) AS term_days,
             COALESCE(erp.debt_amd, 0)::float8 AS debt_amd, u.name AS rep_name,
@@ -26,7 +29,7 @@ export async function creditLimitSuggestions(db) {
      FROM customers c
      LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
      LEFT JOIN users u ON u.id = c.assigned_manager_id
-     WHERE c.credit_limit_amd IS NULL AND c.erp_customer_id IS NOT NULL AND c.erp_customer_id <> '10000'
+     WHERE c.credit_limit_amd IS NULL AND ${stopped ? "COALESCE(c.erp_customer_id, '') <> '10000'" : "c.erp_customer_id IS NOT NULL AND c.erp_customer_id <> '10000'"}
        AND NOT COALESCE(c.checkin_for_all, false) AND c.closed_at IS NULL -- a closed customer takes no orders: no limit to set
      ORDER BY COALESCE(erp.debt_amd, 0) DESC, c.name`
   );

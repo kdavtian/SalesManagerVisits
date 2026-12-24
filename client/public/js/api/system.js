@@ -44,6 +44,13 @@ export const systemApi = {
   // Settings > Excel sync (server/src/erp/excelSwitches.js): the switches, and turning one on or off ({ on, confirm_risk? })
   excelSyncSwitches: () => request("/settings/excel-sync", { fresh: true }),
   setExcelSyncSwitch: (key, data) => json(`/settings/excel-sync/${key}`, "PUT", data),
+  // Excel stopped for good (plan X1, server/src/erp/excelStopped.js): the setting ({ excel_stopped, last_sync_at }) and stop / restart
+  excelStopped: () => request("/excel-stopped", { fresh: true }),
+  setExcelStopped: (stopped) => json("/excel-stopped", "PUT", { stopped }),
+  // the one-off review of the last deliveries before the stop (server/src/orders/excelStopReview.js)
+  excelStopReview: () => request("/excel-stopped/review", { fresh: true }),
+  decideExcelStopReview: (orderId, decision) => json(`/excel-stopped/review/${orderId}`, "POST", { decision }),
+  decideExcelStopReturn: (returnId, decision) => json(`/excel-stopped/review/return/${returnId}`, "POST", { decision }),
   // the differences sheet of one switch (server/src/erp/excelDifferences.js): the records where the app and Excel differ, and Excel's
   // value taken for single records ({ ids })
   excelDifferences: (key, { limit, offset }) => request(`/settings/excel-sync/${key}/differences?limit=${limit}&offset=${offset}`, { fresh: true }),

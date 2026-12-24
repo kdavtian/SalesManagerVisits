@@ -5,7 +5,7 @@ import { api } from "../api.js";
 import { state } from "../state.js";
 import { decidesOpsControl } from "../shared/roles.js";
 import { t } from "../i18n.js";
-import { activateDialog, escapeHtml, formatAmd, groupDigits, bindAmdInput, showToast } from "../util.js";
+import { activateDialog, escapeHtml, formatAmd, groupDigits, bindAmdInput, showToast, formatDateDMY } from "../util.js";
 
 const DECISIONS = ["collect", "restructure", "dispute", "legal", "write_off"];
 const DECISION_BADGE = { collect: "badge-warning", restructure: "badge-info", dispute: "badge-neutral", legal: "badge-danger", write_off: "badge-neutral" };
@@ -373,7 +373,7 @@ export async function renderOpsControl(root, navigate, startTab) {
     body.innerHTML = `
       <section class="card ops-card">
         <div class="ops-card-head"><h2>${t("ops_excel_title")}</h2></div>
-        <p class="ops-sum"><span class="badge ${ex.today_synced ? "badge-success" : "badge-danger"}">${ex.today_synced ? t("ops_excel_today") : t("ops_excel_missing")}</span> <span class="muted">${ex.synced_at ? `${t("ops_excel_last")}: ${String(ex.synced_at).slice(0, 16).replace("T", " ")} (${ex.hours_ago} ${t("ops_h")})` : t("ops_excel_never")}</span></p>
+        <p class="ops-sum">${ex.excel_stopped ? `<span class="badge">${t("xst_badge")}</span> ${escapeHtml(t("xst_stopped_on").replace("{d}", formatDateDMY(ex.excel_stopped.day)))}<br>` : `<span class="badge ${ex.today_synced ? "badge-success" : "badge-danger"}">${ex.today_synced ? t("ops_excel_today") : t("ops_excel_missing")}</span>`} <span class="muted">${ex.synced_at ? `${t("ops_excel_last")}: ${String(ex.synced_at).slice(0, 16).replace("T", " ")} (${ex.hours_ago} ${t("ops_h")})` : t("ops_excel_never")}</span></p>
       </section>
       <section class="card ops-card">
         <div class="ops-card-head"><h2>${t("ops_data_title")}</h2><button type="button" class="settings-hint-icon" id="ops-data-info" aria-label="${t("more_info")}">!</button></div>

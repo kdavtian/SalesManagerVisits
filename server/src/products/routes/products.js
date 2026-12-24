@@ -602,6 +602,10 @@ productsRouter.patch("/:id", async (req, res) => {
   // The stale-price check is made again on the LOCKED row (product first, the same lock order as the price proposals): a price change
   // committed between the first read and this UPDATE (an approval, another edit) answers 409 instead of being overwritten.
   const sendsPrice = updates.some(([key]) => EDIT_PRICE_FIELDS.includes(key));
+  // the stock's "changed" moment only when the quantity really changes (third review L5): a save of the same number is no new baseline
+  // (orders/appStock.js afterStockBaselineSql). The parameter that SETs stock_qty, compared with the old value inside the same UPDATE.
+  const stockSet = setClauses.find((c) => /^stock_qty\s*=/.test(c));
+  const stockParam = stockSet ? stockSet.split("=")[1].trim() : null;
   let after;
   try {
     after = await inTransaction(async (client) => {
@@ -611,7 +615,7 @@ productsRouter.patch("/:id", async (req, res) => {
         throw Object.assign(new Error("Prices changed since you opened this; reopen it"), { status: 409, code: "prices_changed" });
       }
       const { rows } = await client.query(
-        `UPDATE products SET ${setClauses.join(", ")}, updated_at = now()${updates.some(([key]) => key === "stock_qty") ? ", stock_changed_at = now()" : ""}${updates.every(([key]) => DETAIL_FIELDS.has(key)) ? "" : ", manually_edited_at = now()"} WHERE id = $${values.length} RETURNING *`,
+        `UPDATE products SET ${setClauses.join(", ")}, updated_at = now()${stockParam ? `, stock_changed_at = CASE WHEN stock_qty IS DISTINCT FROM ${stockParam} THEN now() ELSE stock_changed_at END` : ""}${updates.every(([key]) => DETAIL_FIELDS.has(key)) ? "" : ", manually_edited_at = now()"} WHERE id = $${values.length} RETURNING *`,
         values
       );
       await logPriceChanges(locked, rows[0], req.user.id, null, client);

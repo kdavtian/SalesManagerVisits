@@ -17,6 +17,7 @@ import { IN_EXCEL_SQL, DAYS_OLD_SQL, PAYMENT_DAY } from "./paymentExcelMatch.js"
 import { bulletNames } from "../utils/bullets.js";
 import { rolesWhere, seesFraudAlerts, editsFraudSettings } from "../shared/roles.js";
 import { CASH_IN_HAND_SQL } from "./cashCustody.js";
+import { PAYMENT_AFTER_EXCEL_STOP_SQL } from "../erp/excelStopped.js";
 
 export const FRAUD_VIEW_ROLES = rolesWhere(seesFraudAlerts);
 export const FRAUD_SETTINGS_ROLES = rolesWhere(editsFraudSettings);
@@ -171,14 +172,15 @@ export const NOT_IN_EXCEL_LOOKBACK_DAYS = 120;
 
 const sevByAge = (days) => (days >= 14 ? 3 : days >= 7 ? 2 : 1);
 
-// 1) recorded in the app, still not in the Excel
+// 1) recorded in the app, still not in the Excel (a payment made after the Excel stopped is not: plan X1, erp/excelStopped.js)
 async function detectNotInExcel(db, s, created) {
   const { rows } = await db.query(
     `SELECT p.id, p.sales_manager_id AS rep_id, p.customer_id, p.amount_amd, ${DAYS_OLD_SQL}::int AS days,
             COALESCE(c.name, p.customer_name_snapshot) AS customer_name
        FROM payments p LEFT JOIN customers c ON c.id = p.customer_id
       WHERE p.status IN ('pending', 'approved') AND p.erp_customer_id_snapshot IS NOT NULL
-        AND ${DAYS_OLD_SQL} >= $1 AND NOT ${IN_EXCEL_SQL} AND p.payment_date > now() - interval '${NOT_IN_EXCEL_LOOKBACK_DAYS} days'`,
+        AND ${DAYS_OLD_SQL} >= $1 AND NOT ${IN_EXCEL_SQL} AND p.payment_date > now() - interval '${NOT_IN_EXCEL_LOOKBACK_DAYS} days'
+        AND NOT ${PAYMENT_AFTER_EXCEL_STOP_SQL}`,
     [s.unmatchedDays]
   );
   const keys = [];

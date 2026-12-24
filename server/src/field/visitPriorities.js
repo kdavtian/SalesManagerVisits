@@ -16,6 +16,7 @@ import { NOT_NO_VISIT_CHANNEL_SQL } from "../customers/routes/customers.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { DEBT_AGE_LATERAL, overdueDebtSql, debtAgeDaysSql } from "../money/debtAge.js";
 import { liveDebtMap } from "../money/liveDebt.js";
+import { excelStopped } from "../erp/excelStopped.js";
 import { repVisitSql } from "./visitCount.js";
 
 export async function visitPriorities(userId, limit = 8, now = new Date()) {
@@ -34,7 +35,22 @@ export async function visitPriorities(userId, limit = 8, now = new Date()) {
   const erpIds = rows.map((r) => r.erp_customer_id).filter(Boolean);
   const rhythm = new Map();
   const monthly = new Map(); // erp id -> average purchases per month over the last 6 months (AMD)
-  const overdueAmounts = new Map(); // erp id -> overdue part of the debt (AMD)
+  const overdueAmounts = new Map(); // customer id -> overdue part of the debt (AMD)
+  // Excel stopped (plan X1, second review M3): the live debt and its own aging decide, an Excel row or not (no row = Excel debt 0)
+  const stopped = await excelStopped(pool);
+  if (stopped && rows.length) {
+    const live = await liveDebtMap(pool, rows.map((r) => ({ id: r.id, erp_customer_id: r.erp_customer_id, debt_amd: r.debt_amd, credit_term_days: r.credit_term_days })), today);
+    for (const r of rows) {
+      const l = live.get(r.id);
+      if (!l) continue;
+      r.debt_amd = l.debt_amd;
+      r.debt_overdue = l.aging.overdue_amd > 0;
+      if (r.debt_overdue) {
+        overdueAmounts.set(r.id, l.aging.overdue_amd);
+        if (l.aging.oldest_due_days != null) r.debt_days = l.aging.oldest_due_days + Number(r.credit_term_days);
+      }
+    }
+  }
   if (erpIds.length) {
     const { rows: sales } = await pool.query(
       `SELECT erp_customer_id, SUM(COALESCE(revenue_amd, 0)) / 6 AS per_month FROM erp_order_lines
@@ -43,10 +59,10 @@ export async function visitPriorities(userId, limit = 8, now = new Date()) {
     );
     for (const s of sales) monthly.set(s.erp_customer_id, Number(s.per_month));
     // the overdue part of the LIVE debt (release 4): payments the Excel does not have yet already paid the oldest orders
-    const owing = rows.filter((r) => r.erp_customer_id && Number(r.debt_amd) > 0 && r.debt_overdue);
+    const owing = stopped ? [] : rows.filter((r) => r.erp_customer_id && Number(r.debt_amd) > 0 && r.debt_overdue);
     if (owing.length) {
       const live = await liveDebtMap(pool, owing, today);
-      for (const r of owing) overdueAmounts.set(r.erp_customer_id, live.get(r.id)?.aging.overdue_amd ?? 0);
+      for (const r of owing) overdueAmounts.set(r.id, live.get(r.id)?.aging.overdue_amd ?? 0);
     }
     const { rows: stats } = await pool.query(
       `WITH days AS (
@@ -72,7 +88,7 @@ export async function visitPriorities(userId, limit = 8, now = new Date()) {
     let moneyKind = "debt"; // "debt" = overdue amount to collect, "monthly" = a usual month of orders
     const debt = Number(r.debt_amd) || 0;
     if (debt > 0 && r.debt_overdue) {
-      const overdue = overdueAmounts.get(r.erp_customer_id) || Math.round(debt);
+      const overdue = overdueAmounts.get(r.id) || Math.round(debt);
       score += 30 + Math.min(20, Math.round(overdue / 50000));
       money += overdue;
       reasons.push({ type: "debt", amount: overdue, days: r.debt_days });

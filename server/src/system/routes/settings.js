@@ -34,6 +34,7 @@ import { ROLES, canPauseErpSync } from "../../shared/roles.js";
 import { inTransaction, pool } from "../../db/pool.js";
 import { buildAdminCounts } from "../adminCounts.js";
 import { getPlanSkipRecentVisitDays, setPlanSkipRecentVisitDays } from "../../utils/planSkipRecent.js";
+import { excelStopped } from "../../erp/excelStopped.js";
 import {
   getDemandSettings, setDemandSettings, DEMAND_LEAD_TIME_RANGE, DEMAND_SERVICE_LEVEL_RANGE, DEMAND_COVER_DAYS_RANGE,
   getTruckSettings, setTruckSettings, TRUCK_CAPACITY_RANGE, TRUCK_PALLET_RANGE, TRUCK_HINT_RANGE,
@@ -162,6 +163,10 @@ settingsRouter.get("/retail-differences", requireExcelSyncManager, async (req, r
 settingsRouter.get("/tier-price-differences", requireExcelSyncManager, async (req, res) => res.json({ products: await tierPriceDifferences() }));
 
 settingsRouter.patch("/", requireAdmin, async (req, res) => {
+  // Excel stopped (plan Phase X): turning an Excel price switch on would apply Excel's old stored prices -- refused before anything is saved
+  if ((req.body?.retail_from_excel === true || req.body?.tier_prices_from_excel === true) && (await excelStopped())) {
+    return res.status(409).json({ error: "Excel is marked stopped: its values are old. Undo \"Excel stopped\" in Settings first if Excel is back.", code: "excel_stopped" });
+  }
   const result = {};
 
   if (req.body?.checkin_radius_meters !== undefined) {

@@ -26,7 +26,8 @@ import { notifyUser } from "../shared/notifications.js";
 import { queueSyncNotice } from "../erp/syncNotifier.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { DEBT_AGE_LATERAL, overdueDebtSql, debtAgeDaysSql } from "./debtAge.js";
-import { liveDebtMap } from "./liveDebt.js";
+import { LIVE_DEBT_CANDIDATE_SQL, liveDebtMap } from "./liveDebt.js";
+import { excelStopped } from "../erp/excelStopped.js";
 import { MIN_TASK_PAYMENT_AMD } from "../team/taskPaymentRule.js";
 
 // Release 5 (owner 2026-11-03: Vaghinak's debt tasks on the LIVE debt): the Excel picks the overdue debtors, then the live debt
@@ -53,11 +54,12 @@ async function stillOverdueLive(rows, today) {
 // frozen amount is saved); returns the closed ids.
 export const FROZEN_TASK_NOTE = "Սառեցված վարկ՝ ժամկետանց պարտք չկա";
 export async function closeFrozenDebtTasks(today = yerevanToday(), customerId = null) {
+  // Excel stopped (plan X1): a customer with no Excel row too (Excel debt 0, liveDebtMap)
   const { rows } = await pool.query(
     `SELECT t.id AS task_id, c.id AS customer_id, c.erp_customer_id, erp.debt_amd, COALESCE(c.credit_term_days, 45) AS credit_term_days
      FROM tasks t
      JOIN customers c ON c.id = t.customer_id
-     JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
+     ${(await excelStopped(pool)) ? "LEFT JOIN" : "JOIN"} erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
      WHERE t.auto_kind = 'debt_collection' AND t.status = 'open' AND c.frozen_credit_amd > 0 AND ($1::int IS NULL OR c.id = $1)`,
     [customerId]
   );
@@ -70,6 +72,44 @@ export async function closeFrozenDebtTasks(today = yerevanToday(), customerId = 
     [ids, FROZEN_TASK_NOTE]
   );
   return closed;
+}
+
+// Excel stopped (plan X1): an open automatic debt task closes when the LIVE debt has no overdue part left. As the Excel rule did:
+//   money came in since the task was made (any amount: a payment under 20,000 that cleared the overdue part counts) -> done, paid;
+//   no money since the task, nothing owed: the one-off Excel review ("Already in Excel") or a return settled it -> cancelled, not "paid";
+//   no money since the task, the rest still inside its term -> cancelled, not due yet.
+export const SETTLED_BY_REVIEW_NOTE = "Պարտքը մաքրվել է Excel-ի ստուգմամբ (վճարում չի եղել)";
+export const SETTLED_NO_MONEY_NOTE = "Պարտքը մաքրվել է առանց վճարման (վերադարձ կամ ճշգրտում)";
+async function closeOnLiveDebt(today) {
+  const { rows } = await pool.query(
+    `SELECT t.id AS task_id, c.id AS customer_id, c.erp_customer_id, erp.debt_amd, COALESCE(c.credit_term_days, 45) AS credit_term_days,
+            (EXISTS (SELECT 1 FROM payments p WHERE p.customer_id = c.id AND p.status IN ('pending', 'approved') AND p.created_at >= t.created_at)
+             OR EXISTS (SELECT 1 FROM customer_payments cp WHERE cp.customer_id = c.id AND cp.voided_at IS NULL AND cp.legacy_payment_id IS NULL
+                          AND cp.created_at >= t.created_at)) AS money_since,
+            EXISTS (SELECT 1 FROM excel_stop_reviews x JOIN orders o ON o.id = x.order_id
+                     WHERE o.customer_id = c.id AND x.decision = 'in_excel' AND x.decided_at >= t.created_at) AS reviewed_since
+       FROM tasks t JOIN customers c ON c.id = t.customer_id LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
+      WHERE t.auto_kind = 'debt_collection' AND t.status = 'open'`
+  );
+  if (!rows.length) return [];
+  const live = await liveDebtMap(pool, rows.map((r) => ({ id: r.customer_id, erp_customer_id: r.erp_customer_id, debt_amd: r.debt_amd, credit_term_days: r.credit_term_days })), today);
+  const groups = { paid: [], review: [], noMoney: [], notDue: [] };
+  for (const r of rows) {
+    const l = live.get(r.customer_id);
+    if (!l || l.aging.overdue_amd > 0) continue;
+    if (r.money_since) groups.paid.push(r.task_id);
+    else if (l.debt_amd > 0) groups.notDue.push(r.task_id);
+    else groups[r.reviewed_since ? "review" : "noMoney"].push(r.task_id);
+  }
+  const close = async (ids, sql, note) => (ids.length ? (await pool.query(sql, [ids, note])).rows : []);
+  const DONE = "UPDATE tasks SET status = 'done', completed_at = now(), completion_note = $2, outcome = 'paid', updated_at = now() WHERE id = ANY($1) AND status = 'open' RETURNING id";
+  const CANCEL = "UPDATE tasks SET status = 'cancelled', completion_note = $2, updated_at = now() WHERE id = ANY($1) AND status = 'open' RETURNING id";
+  return [
+    ...(await close(groups.paid, DONE, "Ժամկետանց պարտքը մարվել է")),
+    ...(await close(groups.review, CANCEL, SETTLED_BY_REVIEW_NOTE)),
+    ...(await close(groups.noMoney, CANCEL, SETTLED_NO_MONEY_NOTE)),
+    ...(await close(groups.notDue, CANCEL, "Վճարման ժամկետը դեռ չի լրացել")),
+  ];
 }
 
 export const DEBT_TASK_TITLE = "Հավաքագրիր պարտքը";
@@ -213,7 +253,9 @@ export async function createDebtCollectionTasks(now = new Date(), { notify = tru
   //    the customer paid since the task was created (a bank transfer clearing the overdue invoices while newer
   //    in-term ones remain); CANCELLED only when the debt is still there and nobody paid anything (older tasks
   //    created by the previous, cruder rule).
-  const { rows: closed } = await pool.query(
+  // Excel stopped (plan X1): the Excel debt no longer moves, so the live debt decides instead (closeOnLiveDebt below)
+  const stoppedExcel = await excelStopped(pool);
+  const { rows: closed } = stoppedExcel ? { rows: await closeOnLiveDebt(today) } : await pool.query(
     `UPDATE tasks t SET
        status = CASE WHEN COALESCE(erp.debt_amd, 0) > 0 AND NOT ${PAID_SINCE_TASK_SQL} THEN 'cancelled' ELSE 'done' END,
        completed_at = CASE WHEN COALESCE(erp.debt_amd, 0) > 0 AND NOT ${PAID_SINCE_TASK_SQL} THEN NULL ELSE now() END,
@@ -270,7 +312,8 @@ export async function createDebtCollectionTasks(now = new Date(), { notify = tru
   // The workbook extract REPLACES the whole customer table on every sync: a customer whose debt is fully paid and who
   // has no recent orders simply drops out of it. Such a customer has no row to compare with, so the rule above never
   // saw them and their task stayed open for ever (customer 10167, 2026-10-15). Absent from a real extract = paid up.
-  const { rows: droppedOut } = await pool.query(
+  // (not while Excel is stopped: no extract comes any more, and a customer with no row owes on the live debt -- plan X1)
+  const { rows: droppedOut } = stoppedExcel ? { rows: [] } : await pool.query(
     `UPDATE tasks t SET status = 'done', completed_at = now(), completion_note = 'Պարտքը մարվել է (Excel-ի ցանկում հաճախորդն այլևս չկա)', outcome = 'paid', updated_at = now()
      FROM customers c
      WHERE t.customer_id = c.id AND t.auto_kind = 'debt_collection' AND t.status = 'open'
@@ -308,7 +351,10 @@ export async function createDebtCollectionTasks(now = new Date(), { notify = tru
   if (!creatorId) return { created: 0, closed: closed.length, perRep };
 
   // 2) New tasks: overdue debtors, no open task, no recent task, no promise still running.
+  // Excel stopped (plan X1): every customer who may owe on the live debt (no Excel row = Excel debt 0); the live aging below decides
+  // who is overdue (stillOverdueLive), the Excel's own aging cannot.
   const director = await martinId(pool);
+  const stopped = await excelStopped(pool);
   const { rows: found } = await pool.query(
     `SELECT c.id AS customer_id, c.name AS customer_name, c.sales_channel, c.erp_customer_id,
             CASE WHEN u.role IN ('sales_manager', 'sales_director') AND u.status = 'active' THEN u.id END AS rep_id,
@@ -316,11 +362,11 @@ export async function createDebtCollectionTasks(now = new Date(), { notify = tru
             (SELECT to_char(t.promise_date, 'YYYY-MM-DD') FROM tasks t WHERE t.customer_id = c.id AND t.auto_kind = 'debt_collection' AND t.outcome = 'promised'
              ORDER BY t.created_at DESC LIMIT 1) AS last_promise_date
      FROM customers c
-     JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
+     ${stopped ? "LEFT JOIN" : "JOIN"} erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
      ${DEBT_AGE_LATERAL}
      LEFT JOIN users u ON u.id = c.assigned_manager_id
      CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM debt_decisions d WHERE d.customer_id = c.id AND d.decision = 'collect') AS force_collect) fc
-     WHERE ${overdueDebtSql("$2::date")}
+     WHERE ${stopped ? LIVE_DEBT_CANDIDATE_SQL : overdueDebtSql("$2::date")}
        AND (${SKIPPED_CHANNELS_SQL} OR fc.force_collect)
        AND NOT EXISTS (SELECT 1 FROM debt_decisions dd WHERE dd.customer_id = c.id AND dd.decision IN ('dispute', 'legal', 'write_off'))
        AND NOT EXISTS (
@@ -330,7 +376,7 @@ export async function createDebtCollectionTasks(now = new Date(), { notify = tru
                 -- the 14-day pause after a task is for a task nobody acted on; a task CLOSED BY A PAYMENT (paid / partial) does not hold the
                 -- next one back: if overdue money is still left, Vaghinak makes a new task with a new deadline (owner, 2026-11-08)
                 OR (t.promise_date IS NULL AND t.created_at > now() - ($1 || ' days')::interval AND NOT (t.status = 'done' AND COALESCE(t.outcome, '') IN ('paid', 'partial')))))
-     ORDER BY erp.debt_amd DESC`,
+     ORDER BY erp.debt_amd DESC NULLS LAST`,
     [COOLDOWN_DAYS, today]
   );
   // Customers without a sales manager only get a task if they are in a call channel (SM B2B / CVO / PCO / OEM) or are
@@ -485,6 +531,7 @@ export async function runAutoTasks(now = new Date(), { viaSync = false } = {}) {
 // Every customer with an overdue debt is put in exactly ONE bucket, in the order the creator checks them, so the numbers add up.
 export async function autoTaskDiagnostics(now = new Date()) {
   const today = yerevanToday(now);
+  const stopped = await excelStopped(pool); // plan X1: the same customers the creator looks at
   const { rows } = await pool.query(
     `SELECT c.id AS customer_id, c.erp_customer_id, erp.debt_amd, COALESCE(c.credit_term_days, 45) AS term_days, c.sales_channel,
             CASE WHEN u.role IN ('sales_manager', 'sales_director') AND u.status = 'active' THEN u.id END AS rep_id,
@@ -495,11 +542,11 @@ export async function autoTaskDiagnostics(now = new Date()) {
             EXISTS (SELECT 1 FROM tasks t WHERE t.customer_id = c.id AND (t.auto_kind = 'debt_collection' OR t.task_kind = 'collect_debt')
                       AND t.promise_date IS NULL AND t.created_at > now() - ($1 || ' days')::interval AND NOT (t.status = 'done' AND COALESCE(t.outcome, '') IN ('paid', 'partial'))) AS cooling
      FROM customers c
-     JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
+     ${stopped ? "LEFT JOIN" : "JOIN"} erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
      ${DEBT_AGE_LATERAL}
      LEFT JOIN users u ON u.id = c.assigned_manager_id
      CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM debt_decisions d WHERE d.customer_id = c.id AND d.decision = 'collect') AS force_collect) fc
-     WHERE ${overdueDebtSql("$2::date")}`,
+     WHERE ${stopped ? LIVE_DEBT_CANDIDATE_SQL : overdueDebtSql("$2::date")}`,
     [COOLDOWN_DAYS, today]
   );
   const buckets = { paid_in_app: 0, channel_skipped: 0, on_hold: 0, has_open: 0, promise_running: 0, cooling: 0, no_rep: 0, ready: 0 };

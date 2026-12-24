@@ -15,6 +15,7 @@ import { notifyUser } from "../shared/notifications.js";
 import { erpSyncFreshness, ERP_STALE_AFTER_HOURS } from "./erpSyncFreshness.js";
 import { getSyncStatus } from "./erpSyncStatus.js";
 import { getExcelSwitches } from "./excelSwitches.js";
+import { excelStopped } from "./excelStopped.js";
 
 
 const ALERT_ROLES = ["admin", "ceo", "operations_director"];
@@ -36,10 +37,11 @@ export const SOURCES = [
 // period the bot is expected to push every single run (see
 // sync_field_visits.sync_all_period_reports).
 export async function dailyReportFreshness() {
-  const { rows } = await pool.query(`SELECT MAX(synced_at) AS synced_at FROM erp_daily_report WHERE period = 'daily'`);
+  const [{ rows }, stopped] = await Promise.all([pool.query(`SELECT MAX(synced_at) AS synced_at FROM erp_daily_report WHERE period = 'daily'`), excelStopped()]);
   const syncedAt = rows[0]?.synced_at ?? null;
   const hoursSinceSync = syncedAt ? (Date.now() - new Date(syncedAt).getTime()) / 3.6e6 : null;
-  return { synced_at: syncedAt, stale: hoursSinceSync == null || hoursSinceSync > ERP_STALE_AFTER_HOURS };
+  // Excel stopped (plan X1): never stale, like erpSyncFreshness
+  return { synced_at: syncedAt, stale: !stopped && (hoursSinceSync == null || hoursSinceSync > ERP_STALE_AFTER_HOURS) };
 }
 
 // Tracks which sources are currently in an alerted state, so a stalled
@@ -54,6 +56,11 @@ function formatSyncedAt(syncedAt) {
 
 export async function checkErpSyncFreshness() {
   if (!pushEnabled) return;
+  // Excel stopped for good (plan X1, excelStopped.js): no sync is expected, nothing is "stalled"
+  if (await excelStopped()) {
+    alreadyAlerted.clear();
+    return;
+  }
 
   // A table whose Excel sync switch is off (excelSwitches.js) is not written on purpose: it is not "stalled", so it is not checked.
   const switches = await getExcelSwitches();
@@ -98,7 +105,9 @@ export async function checkErpSyncFreshness() {
 // The Excel FILE itself getting old (owner, 2026-10-24): the bot can sync every day while the accountant posts no new workbook, so the
 // sync-age alarm above stays quiet although the numbers are days behind. Alerts admin / CEO / operations director once per file date when the
 // newest workbook the bot synced is older than WORKBOOK_STALE_AFTER_HOURS (Saturdays and Sundays not counted), in the daytime only (Yerevan, UTC+4). "Once per file" is
-// remembered in the notifications table itself (same body), so a deploy/restart does not repeat it.
+// remembered in the notifications table itself, so a deploy/restart does not repeat it: by the start of the text, which names the file's
+// date and nothing else (plan X1: the whole text also says "N days ago", which changes every day, so it was sent again every day).
+// Silent once Excel is stopped for good (plan X1, excelStopped.js).
 export const WORKBOOK_STALE_AFTER_HOURS = 48;
 const DAYTIME_HOURS = [8, 21]; // Yerevan: from 08:00 until 21:00
 
@@ -123,6 +132,7 @@ export function hoursWithoutWeekends(fromMs, toMs) {
 
 // `only` (tests): notify just these user ids -- the tests run against the production database and must never message real admins.
 export async function checkWorkbookAge({ now = new Date(), anyHour = false, only = null } = {}) {
+  if (await excelStopped()) return { alerted: false, reason: "excel stopped" };
   const status = await getSyncStatus();
   const fileDate = status.last_success?.workbook_modified_at;
   if (!fileDate) return { alerted: false, reason: "no file date" };
@@ -131,10 +141,11 @@ export async function checkWorkbookAge({ now = new Date(), anyHour = false, only
   const hour = yerevanHour(now);
   if (!anyHour && (hour < DAYTIME_HOURS[0] || hour >= DAYTIME_HOURS[1])) return { alerted: false, reason: "night" };
 
-  const fileLabel = new Date(fileDate).toLocaleDateString("hy-AM", { day: "numeric", month: "long", timeZone: "Asia/Yerevan" });
+  const fileLabel = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "Asia/Yerevan" }).format(new Date(fileDate)).replaceAll("/", "."); // 05.12.2026
   const days = Math.floor(ageHours / 24);
-  const body = `Castrol Excel ֆայլի վերջին տարբերակը ${fileLabel}-ինն է (${days} օր առաջ)։ Տվյալները հետ են մնում․ խնդրեք հաշվապահին ուղարկել նոր ֆայլը Telegram խումբ։`;
-  const seen = await pool.query("SELECT 1 FROM notifications WHERE type = 'erp_sync_stale' AND body = $1 LIMIT 1", [body]);
+  const key = `Castrol Excel ֆայլի վերջին տարբերակը ${fileLabel}-ինն է`; // the stable part: the file's date, with its year (a file of 5 December 2027 is not the one of 2026)
+  const body = `${key} (${days} օր առաջ)։ Տվյալները հետ են մնում․ խնդրեք հաշվապահին ուղարկել նոր ֆայլը Telegram խումբ։`;
+  const seen = await pool.query("SELECT 1 FROM notifications WHERE type = 'erp_sync_stale' AND left(body, length($1)) = $1 LIMIT 1", [key]);
   if (seen.rowCount > 0) return { alerted: false, reason: "already told" };
   const recipients = only
     ? { rows: only.map((id) => ({ id })), rowCount: only.length }

@@ -17,6 +17,8 @@
 // while the Cash push is late, it can still say "open" for money the debt already holds: subtracting it then would subtract it twice
 // (owner: "nothing double-subtracts"). The grouped case still counts once: 30,000 + 20,000 booked as one 50,000 row is booked.
 // A payment younger than 3 days is not called missing yet.
+import { PAYMENT_AFTER_EXCEL_STOP_SQL } from "../erp/excelStopped.js";
+
 export const EXCEL_GRACE_DAYS = 3;
 export const EXCEL_MATCH_DAYS = 5;
 export const PAYMENT_DAY = "((p.payment_date AT TIME ZONE 'Asia/Yerevan')::date)";
@@ -32,8 +34,9 @@ export const BOOKS_BOOKED_SQL = `(SELECT bk.books_state <> 'open' FROM customer_
 export const IN_EXCEL_SQL = `(COALESCE(p.approved_from_erp, false) OR COALESCE(${BOOKS_BOOKED_SQL}, ${OLD_RULE_IN_EXCEL_SQL}))`;
 export const DAYS_OLD_SQL = `((now() AT TIME ZONE 'Asia/Yerevan')::date - ${PAYMENT_DAY})`;
 // "Not in Excel": recorded in the app, older than the grace days, and the workbook still shows nothing like it. ONE condition for the
-// Payments list's filter and the Cash screen's number, so the number and the list a tap opens are the same payments.
-export const EXCEL_MISSING_SQL = `(p.status <> 'rejected' AND p.erp_customer_id_snapshot IS NOT NULL AND ${DAYS_OLD_SQL} >= ${EXCEL_GRACE_DAYS} AND NOT ${IN_EXCEL_SQL})`;
+// Payments list's filter and the Cash screen's number, so the number and the list a tap opens are the same payments. A payment made after
+// the Excel stopped (plan X1, erp/excelStopped.js) is not missing: Excel will never hold it, the app is the source.
+export const EXCEL_MISSING_SQL = `(p.status <> 'rejected' AND p.erp_customer_id_snapshot IS NOT NULL AND ${DAYS_OLD_SQL} >= ${EXCEL_GRACE_DAYS} AND NOT ${IN_EXCEL_SQL} AND NOT ${PAYMENT_AFTER_EXCEL_STOP_SQL})`;
 
 /**
  * The same decision in JS, for code that already holds the facts:

@@ -11,6 +11,7 @@ import { requireAuth, requireAdmin } from "../../middleware/auth.js";
 import { erpSyncFreshness, ERP_STALE_AFTER_HOURS } from "../../erp/erpSyncFreshness.js";
 import { SOURCES, dailyReportFreshness } from "../../erp/erpSyncMonitor.js";
 import { getExcelSwitches } from "../../erp/excelSwitches.js";
+import { excelStopped, presentExcelStopped } from "../../erp/excelStopped.js";
 import { backgroundJobStatus } from "../../jobs/index.js";
 import { backupStatus } from "../backupStatus.js";
 import { CLIENT_PUBLIC_DIR, MIGRATIONS_DIR } from "../../shared/paths.js";
@@ -54,6 +55,9 @@ systemHealthRouter.get("/", async (req, res) => {
     ...SOURCES.map(async (s) => ({ key: s.key, label: s.label, ...offOnPurpose(s.excelSwitch, await erpSyncFreshness(s.table)) })),
     dailyReportFreshness().then((f) => ({ key: "erp_daily_report", label: "Օրական հաշվետվություն", ...offOnPurpose("daily_report", f) })),
   ]);
+  // Excel stopped for good (plan X1, erp/excelStopped.js): the card says "Excel stopped on <day> (app is the source)" as information; the
+  // feeds above are never stale then (erpSyncFreshness)
+  const stopped = presentExcelStopped(await excelStopped());
   const [{ rows: dates }, migrations, { rows: digest }, jobs, backup] = await Promise.all([
     pool.query(
       `SELECT (SELECT MAX(order_date) FROM erp_order_lines) AS latest_order_date,
@@ -73,7 +77,7 @@ systemHealthRouter.get("/", async (req, res) => {
     uptime_seconds: Math.round(process.uptime()),
     database: { ok: true, latency_ms: dbMs },
     migrations,
-    erp: { stale_after_hours: ERP_STALE_AFTER_HOURS, sources, ...dates[0] },
+    erp: { stale_after_hours: ERP_STALE_AFTER_HOURS, sources, ...dates[0], excel_stopped: stopped },
     integrations: {
       push: Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY),
       telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_NOTIFY_CHAT_IDS),

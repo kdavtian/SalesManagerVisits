@@ -6,6 +6,7 @@ import { pool } from "../db/pool.js";
 import { liveDebtors } from "../money/liveDebt.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { IN_EXCEL_SQL, DAYS_OLD_SQL, EXCEL_GRACE_DAYS } from "../money/paymentExcelMatch.js";
+import { PAYMENT_AFTER_EXCEL_STOP_SQL } from "../erp/excelStopped.js";
 import { rolesWhere, seesHomeKpis } from "../shared/roles.js";
 
 export const KPI_ROLES = rolesWhere(seesHomeKpis);
@@ -57,7 +58,8 @@ export async function computeKpis(now = new Date()) {
       `SELECT count(*)::int AS n, COALESCE(sum(p.amount_amd), 0) AS amd
          FROM payments p
         WHERE p.status IN ('pending', 'approved') AND p.erp_customer_id_snapshot IS NOT NULL
-          AND ${DAYS_OLD_SQL} >= ${EXCEL_GRACE_DAYS} AND NOT ${IN_EXCEL_SQL} AND p.payment_date > now() - interval '120 days'`
+          AND ${DAYS_OLD_SQL} >= ${EXCEL_GRACE_DAYS} AND NOT ${IN_EXCEL_SQL} AND p.payment_date > now() - interval '120 days'
+          AND NOT ${PAYMENT_AFTER_EXCEL_STOP_SQL}`
     ),
     pool.query("SELECT count(*)::int AS n FROM payments WHERE status = 'pending'"),
     pool.query(

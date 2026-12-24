@@ -301,8 +301,13 @@ export function renderDebtBalances(root, navigate) {
     const excel = r.excel_balance;
     const orders = Number(r.not_in_excel_orders_amd) || 0;
     const payments = Number(r.unrecorded_amd) || 0;
-    if (excel == null || (!orders && !payments)) return "";
-    const parts = [orders ? `+${formatAmd(orders)} ${t("debt_gap_orders")}` : "", payments ? `−${formatAmd(payments)} ${t("debt_gap_payments")}` : ""].filter(Boolean).join(", ");
+    const returns = Number(r.returns_not_in_excel_amd) || 0; // Excel stopped (plan X1): returns the Excel can no longer book
+    if (excel == null || (!orders && !payments && !returns)) return "";
+    const parts = [
+      orders ? `+${formatAmd(orders)} ${t("debt_gap_orders")}` : "",
+      payments ? `−${formatAmd(payments)} ${t("debt_gap_payments")}` : "",
+      returns ? `−${formatAmd(returns)} ${t("debt_gap_returns")}` : "",
+    ].filter(Boolean).join(", ");
     return `${t("debt_gap_excel")} ${formatAmd(Number(excel))} (${parts})`;
   }
   function deskRowHtml(r) {

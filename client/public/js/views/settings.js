@@ -13,7 +13,7 @@ import { renderBonusChallengesSection, renderBonusRewardClaimsSection } from "./
 import { renderKadOsPerksSection, renderKadOsCampaignsSection } from "./kadOsAdmin.js";
 import { renderDeliveryArrivalSection } from "./deliveryArrivalAdmin.js";
 import { renderPotentialLinesSection } from "./potentialLinesAdmin.js";
-import { canEditCostModel, canManagePotentialAll, canPauseErpSync, canArrangeChannels } from "../shared/roles.js";
+import { canEditCostModel, canManagePotentialAll, canPauseErpSync, canArrangeChannels, canSetExcelStopped } from "../shared/roles.js";
 import { openInfoPopup, escapeHtml, compressImage, activateDialog, formatPhoneDisplay, normalizePhone, downloadFromUrl, formatDateTime } from "../util.js";
 import { getQueue, onQueueChange, flushQueue, getLastSyncedAt } from "../offlineQueue.js";
 import { getPushSubscriptionState, enablePushNotifications, disablePushNotifications } from "../pushNotifications.js";
@@ -94,6 +94,7 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
     get canArrangeChannels() { return canArrange; },
     get canManageCampaigns() { return canManageCampaigns; },
     get canManageExcelSync() { return canManageExcelSync; },
+    get canSetExcelStopped() { return canMarkExcelStopped; },
     get canEditCostModel() { return canEditCompanyCostModel; },
     get canManageChallenges() { return canManageChallenges; },
     get canReviewBonusRewards() { return canReviewBonusRewards; },
@@ -144,6 +145,8 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
   const canManageCampaigns = canManageChallenges || state.user?.role === "sales_director";
   // Settings > Excel sync (views/settings/excelSync.js): the roles that may pause the sync, admin and CEO (the server checks the same rule).
   const canManageExcelSync = canPauseErpSync(state.user?.role);
+  // Settings > Excel sync > Excel stopped (plan X1, views/settings/excelStopped.js): admin and CEO (the server checks the same rule)
+  const canMarkExcelStopped = canManageExcelSync && canSetExcelStopped(state.user?.role);
   // Settings > Finance > Cost model (costCalculator.js openCostModelEditor): admin, CEO, accountant (the server checks the same rule).
   const canEditCompanyCostModel = canEditCostModel(state.user?.role);
   const hasAdminWorkspace = admin || canApprovePlans || canReviewEdits || canExportFinancials || canManageChallenges || canReviewBonusRewards || canManageCampaigns;
@@ -714,6 +717,13 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
     root.querySelector("#row-excel-sync").addEventListener("click", (e) => {
       openAdminSection(root, e.currentTarget, t("exs_title"), async (c) => (await import("./settings/excelSync.js")).renderExcelSyncSection(c));
     });
+  }
+  if (canMarkExcelStopped) {
+    const row = root.querySelector("#row-excel-stopped");
+    if (row) {
+      import("./settings/excelStopped.js").then((m) => m.paintExcelStoppedValue(row)).catch(() => {});
+      row.addEventListener("click", async () => (await import("./settings/excelStopped.js")).openExcelStoppedSheet(row));
+    }
   }
   if (canManageCampaigns) {
     root.querySelector("#row-kos-campaigns").addEventListener("click", (e) => {

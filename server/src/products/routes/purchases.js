@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { Router } from "express";
+import { refuseWhileExcelStopped } from "../../erp/excelStopped.js";
 import multer from "multer";
 import ExcelJS from "exceljs";
 import { uploadDirPath } from "../../shared/upload.js";
@@ -312,7 +313,7 @@ purchasesRouter.get("/product-history", async (req, res) => {
 
 // The Purchase_IN sheet from the Castrol workbook, uploaded by hand: replaces the Excel copy exactly as the bot's push does (owner, 2026-11-07).
 // Refused (409) while the Excel sync switch "purchases" is off (erp/excelSwitches.js), like the bot's push is skipped.
-purchasesRouter.post("/import-excel", refuseWhenSwitchedOff("purchases"), (req, res, next) => {
+purchasesRouter.post("/import-excel", refuseWhileExcelStopped, refuseWhenSwitchedOff("purchases"), (req, res, next) => { // Excel stopped (plan X1): 423
   workbookUpload.single("file")(req, res, (err) => {
     if (err) return res.status(400).json({ error: err.code === "LIMIT_FILE_SIZE" ? "The file is larger than 25 MB" : "The file could not be uploaded" });
     next();
