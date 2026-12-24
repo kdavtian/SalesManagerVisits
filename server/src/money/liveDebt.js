@@ -111,7 +111,9 @@ export async function liveAdjustments(db, customerIds) {
   // before keeps the 60 days, counted back from when the stop was set (EXCEL_CLOCK_DAY_SQL is today while Excel is live).
   const { rows: bank } = await db.query(
     `SELECT customer_id, COALESCE(SUM(amount_amd), 0)::float8 AS amd, count(*)::int AS n FROM customer_payments
-     WHERE customer_id = ANY($1) AND legacy_payment_id IS NULL AND voided_at IS NULL AND method IN ('bank', 'card') AND books_state = 'open'
+     WHERE customer_id = ANY($1) AND legacy_payment_id IS NULL AND voided_at IS NULL AND method IN ('bank', 'card')
+       AND (books_state = 'open' OR ${afterExcelStopSql("paid_at")}) -- after the stop: no Excel row can hold it (Codex on #826); a booking
+       -- with an app Cashflow row is the ledger's (pairedBank below), never counted twice
        AND (${afterExcelStopSql("paid_at")} OR pay_day >= ${EXCEL_CLOCK_DAY_SQL} - 60) AND NOT (id = ANY($2::int[]))
      GROUP BY customer_id`,
     [ids, [...ledger.pairedBank]]
@@ -170,11 +172,11 @@ async function ledgerPairs(db, customers) {
   const since = shiftDay(out.rows[0].day, -MATCH_DAYS);
   const { rows: apps } = await db.query(
     `SELECT 'cash' AS kind, p.id, c.erp_customer_id AS erp, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS day,
-            round(p.amount_amd)::int AS amount, COALESCE(p.approved_from_erp, false) AS from_erp, p.client_ref
+            round(p.amount_amd)::int AS amount, COALESCE(p.approved_from_erp, false) AS from_erp, p.client_ref, ${afterExcelStopSql("p.payment_date")} AS after_stop
        FROM payments p JOIN customers c ON c.id = p.customer_id
       WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date >= $2::date
      UNION ALL
-     SELECT 'bank', cp.id, c.erp_customer_id, to_char(cp.pay_day, 'YYYY-MM-DD'), round(cp.amount_amd)::int, false, NULL
+     SELECT 'bank', cp.id, c.erp_customer_id, to_char(cp.pay_day, 'YYYY-MM-DD'), round(cp.amount_amd)::int, false, NULL, ${afterExcelStopSql("cp.paid_at")}
        FROM customer_payments cp JOIN customers c ON c.id = cp.customer_id
       WHERE cp.customer_id = ANY($1) AND cp.legacy_payment_id IS NULL AND cp.voided_at IS NULL AND cp.method IN ('bank', 'card') AND cp.pay_day >= $2::date`,
     [internal, since]
@@ -237,7 +239,8 @@ async function settleLedger(db, customers, ledger, excelLines = new Map()) {
   for (const pr of ledger.pairs) {
     // a payment the Excel sync approved is in the Excel debt already: never taken off, but it still uses up its Excel line (fromErp)
     const p = pr.payment;
-    const base = { kind: p.kind, id: p.id, erp: p.erp, day: p.day, client_ref: p.client_ref };
+    // afterStop: the payment's exact moment is after the Excel stop (Codex on #826: a payment later on the stop's own day)
+    const base = { kind: p.kind, id: p.id, erp: p.erp, day: p.day, client_ref: p.client_ref, afterStop: p.after_stop === true };
     // booked partly with an Excel row: that part is in the Excel (it uses up its line, never taken off), the rest is the row's money
     const appPart = p.amount - (pr.excelPart ?? 0);
     if (pr.excelPart > 0) pieces.push({ ...base, key: `${p.kind}-${p.id}-excel`, amount: pr.excelPart, fromErp: true });
@@ -286,7 +289,8 @@ async function settleLedger(db, customers, ledger, excelLines = new Map()) {
   }
   // Excel stopped (second review H2): a piece dated after the stop's day is never in the Excel: it is not matched with an old Excel line
   const stopDay = (await excelStopped(db))?.day ?? null;
-  const matchable = pieces.filter((x) => !(stopDay && x.day > stopDay));
+  // a paired payment by its exact moment (later on the stop's own day too); the accountant's own rows have a day only
+  const matchable = pieces.filter((x) => !(x.afterStop || (stopDay && x.day > stopDay)));
   const held = new Set(planMatches(matchable.map((x) => ({ id: x.key, erp: x.erp, day: x.day, amount: x.amount })), entries.filter((e) => e.free > 0)).map((m) => m.paymentId));
   for (const x of pieces) {
     if (held.has(x.key) || x.fromErp) continue;
@@ -378,6 +382,12 @@ export async function liveDebtForStatement(db, { customerId, erpCustomerId, exce
   const rows = [{ id: customerId, erp_customer_id: erpCustomerId, debt_amd: excelDebt, credit_term_days: termDays }];
   return (await liveDebtMap(db, rows, today, { gross: true })).get(customerId) ?? null;
 }
+
+// Excel stopped: a customer with no Excel row who may owe or be in advance -- an app delivery the Excel never had, or an app payment
+// (cash, bank / card). Debt balances and the customer-debt report use it (alias c).
+export const NO_ROW_DEBT_CANDIDATE_SQL = `(EXISTS (SELECT 1 FROM orders lo WHERE lo.customer_id = c.id AND lo.status IN ('delivered', 'recorded') AND lo.erp_matched_order_id IS NULL)
+    OR EXISTS (SELECT 1 FROM payments lp WHERE lp.customer_id = c.id AND lp.status IN ('pending', 'approved') AND NOT COALESCE(lp.approved_from_erp, false))
+    OR EXISTS (SELECT 1 FROM customer_payments lcp WHERE lcp.customer_id = c.id AND lcp.voided_at IS NULL AND lcp.legacy_payment_id IS NULL AND lcp.method IN ('bank', 'card')))`;
 
 // A customer who may owe money on the live debt: the Excel says so, or a delivered app order the Excel does not have yet
 // (the exact window is applied by liveAdjustments; this only narrows the list cheaply). Aliases: c = customers, erp = erp_customer_data.

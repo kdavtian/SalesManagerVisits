@@ -19,6 +19,7 @@ import { debtHoldInfo } from "../../src/money/debtAge.js";
 import { runAntiFraud } from "../../src/money/antiFraud.js";
 import { checkWorkbookAge } from "../../src/erp/erpSyncMonitor.js";
 import { forgetExcelStopped } from "../../src/erp/excelStopped.js";
+import { runBooks } from "../../src/money/payments2/books.js";
 import { reconcile } from "../../src/reports/opsFeed/reconcile.js";
 import { dataScorecard } from "../../src/reports/opsReports.js";
 import { yerevanToday } from "../../src/utils/yerevanDate.js";
@@ -740,6 +741,88 @@ test("a product saved with the same stock keeps its stock-changed moment; a real
   assert.equal(await changedAt(), old, "the same number: no new baseline");
   assert.equal((await apiRequest(`/api/products/${p.id}`, { method: "PATCH", cookie: cookies.admin, body: { stock_qty: 101 } })).status, 200);
   assert.ok((await changedAt()) > old, "a real change: a new baseline");
+});
+
+// ---- Codex review of #826 (stopped) ------------------------------------------------------------------------------------------------
+async function withEarlyCutover(fn) {
+  const before = (await pool.query("SELECT payments_cutover FROM app_settings WHERE id = 1")).rows[0].payments_cutover;
+  await pool.query("UPDATE app_settings SET payments_cutover = (now() - interval '200 days')::date WHERE id = 1");
+  try {
+    return await fn();
+  } finally {
+    await pool.query("UPDATE app_settings SET payments_cutover = $1 WHERE id = 1", [before]);
+  }
+}
+const incomeCategory = async () => (await pool.query("SELECT id FROM cash_categories WHERE kind = 'income' ORDER BY (name = 'Oil order') DESC, id LIMIT 1")).rows[0].id;
+async function cashRow(erp, amount, daySql, origin, account) {
+  await pool.query(
+    `INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, account_id, erp_customer_id, origin)
+     VALUES (${daySql}, $1, 'AMD', $1, $2, $3, $4, $5)`,
+    [amount, await incomeCategory(), account, erp, origin]
+  );
+}
+const STOP_DAY = `((${STOP}) AT TIME ZONE 'Asia/Yerevan')::date`;
+
+test("stopped: a cash payment later on the stop's own day, paired with an app Cashflow row, is not matched with an older Excel line", async () => {
+  await withEarlyCutover(async () => {
+    const acc = (await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'cash') RETURNING id", [`X1 cash ${stamp}`])).rows[0].id;
+    const custK = await createCustomer({ created_by: users.rep.id, erp_customer_id: `X1K${stamp}` });
+    await excelRow(custK, 100000);
+    await cashPayment(custK, `${STOP} + interval '1 second'`, 60000); // after the stop moment, on the stop's day
+    await cashRow(custK.erp_customer_id, 60000, STOP_DAY, "manual", acc); // the accountant typed the same money on Cashflow
+    await pool.query(`INSERT INTO erp_cashflow_lines (erp_customer_id, cashflow_date, amount_amd) VALUES ($1, ${STOP_DAY} - 3, 60000)`, [custK.erp_customer_id]);
+    const l = await liveDebtOfRow(custK, 100000);
+    assert.equal(l.debt_amd, 40000, "the payment lowers the debt once");
+    await pool.query("DELETE FROM cash_entries WHERE erp_customer_id = $1", [custK.erp_customer_id]);
+    await pool.query("DELETE FROM erp_cashflow_lines WHERE erp_customer_id = $1", [custK.erp_customer_id]);
+    await dropExcelRows(custK);
+  });
+});
+
+test("stopped: the customer-debt report lists a no-row customer who only paid in advance", async () => {
+  const custAd = await createCustomer({ created_by: users.rep.id });
+  await cashPayment(custAd, "now() - interval '4 days'", 40000);
+  const r = await apiRequest("/api/reports/customer-debt?debt_only=0", { cookie: cookies.admin });
+  assert.equal(r.status, 200);
+  const row = r.data.customers.find((x) => x.customer_id === custAd.id);
+  assert.ok(row, "listed");
+  assert.equal(Number(row.advance_amd), 40000);
+});
+
+test("stopped: the books track never matches a bank payment made after the stop with an old Excel row; an app Cashflow row still dedupes it", async () => {
+  await withEarlyCutover(async () => {
+    const acc = (await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'bank') RETURNING id", [`X1 bank ${stamp}`])).rows[0].id;
+    const custBk = await createCustomer({ created_by: users.rep.id, erp_customer_id: `X1BK${stamp}` });
+    await excelRow(custBk, 100000);
+    const bank = async (amount, whenSql) =>
+      (await pool.query(
+        `INSERT INTO customer_payments (customer_id, customer_name_snapshot, erp_customer_id_snapshot, amount_amd, paid_at, pay_day, method, collected_by, source, created_by)
+         VALUES ($1, 'x', $2, $3, ${whenSql}, ((${whenSql}) AT TIME ZONE 'Asia/Yerevan')::date, 'bank', $4, 'app', $4) RETURNING id`,
+        [custBk.id, custBk.erp_customer_id, amount, users.admin.id]
+      )).rows[0].id;
+    await cashRow(custBk.erp_customer_id, 50000, `${STOP_DAY} - 2`, "excel", acc); // the Excel's income row, two days before the stop
+    const after = await bank(50000, `${STOP} + interval '1 day'`);
+    await runBooks();
+    const state = (await pool.query("SELECT books_state FROM customer_payments WHERE id = $1", [after])).rows[0].books_state;
+    assert.equal(state, "open", "not matched with the Excel row");
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM payment_book_links WHERE payment_id = $1", [after])).rows[0].n, 0);
+    assert.equal((await liveDebtOfRow(custBk, 100000)).debt_amd, 50000);
+    // a payment matched before this fix (books_state 'matched' with the Excel row only) still counts
+    await pool.query("UPDATE customer_payments SET books_state = 'matched' WHERE id = $1", [after]);
+    assert.equal((await liveDebtOfRow(custBk, 100000)).debt_amd, 50000);
+    await pool.query("UPDATE customer_payments SET books_state = 'open' WHERE id = $1", [after]);
+    // the same money typed on Cashflow by the accountant: booked with that app row, counted once
+    const deduped = await bank(30000, `${STOP} + interval '2 days'`);
+    await cashRow(custBk.erp_customer_id, 30000, `${STOP_DAY} + 2`, "manual", acc);
+    await runBooks();
+    assert.equal((await pool.query("SELECT books_state FROM customer_payments WHERE id = $1", [deduped])).rows[0].books_state, "matched", "booked with the app row");
+    assert.equal((await pool.query("SELECT books_state FROM customer_payments WHERE id = $1", [after])).rows[0].books_state, "open");
+    assert.equal((await liveDebtOfRow(custBk, 100000)).debt_amd, 20000, "100,000 - 50,000 - 30,000 (once)");
+    await pool.query("DELETE FROM payment_book_links WHERE payment_id IN (SELECT id FROM customer_payments WHERE customer_id = $1)", [custBk.id]);
+    await pool.query("DELETE FROM customer_payments WHERE customer_id = $1", [custBk.id]);
+    await pool.query("DELETE FROM cash_entries WHERE erp_customer_id = $1", [custBk.erp_customer_id]);
+    await dropExcelRows(custBk);
+  });
 });
 
 test("Excel live again: every number goes back to the old rule", async () => {

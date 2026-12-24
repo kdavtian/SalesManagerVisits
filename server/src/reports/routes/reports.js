@@ -8,7 +8,7 @@ import { ROLES } from "../../shared/roles.js";
 import { REPORTS, findReport, canAccessReport } from "../reports.js";
 import { erpSyncFreshness } from "../../erp/erpSyncFreshness.js";
 import { AGING_BUCKETS, allocateFifo, loadOrdersNewestFirst } from "../../money/debtAging.js";
-import { liveDebtMap } from "../../money/liveDebt.js";
+import { NO_ROW_DEBT_CANDIDATE_SQL, liveDebtMap } from "../../money/liveDebt.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { periodTimestampCondition, periodDateCondition, PERIOD_KEYS } from "../../utils/periodWindows.js";
 import { CASH_IN_HAND_SQL } from "../../money/cashCustody.js";
@@ -748,7 +748,8 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
   // never had, under the same rep / channel scope; kept below only when they owe or are in advance
   if (!asOfDate && (await excelStopped(pool))) {
     const extraParams = [];
-    const extraWhere = ["erp.erp_customer_id IS NULL", "EXISTS (SELECT 1 FROM orders lo WHERE lo.customer_id = c.id AND lo.status IN ('delivered', 'recorded') AND lo.erp_matched_order_id IS NULL)"];
+    // an app delivery or an app payment (one paid in advance, no order yet: Codex on #826), the same candidates as Debt balances
+    const extraWhere = ["erp.erp_customer_id IS NULL", NO_ROW_DEBT_CANDIDATE_SQL];
     if (channels.length) {
       extraParams.push(channels);
       extraWhere.push(`c.sales_channel = ANY($${extraParams.length})`);
