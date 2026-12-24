@@ -1586,6 +1586,7 @@ export const hyCommon = {
     cf_d_category: "Կատեգորիա",
     cf_src_manual: "Ավելացված հավելվածում",
     cf_src_bank: "Բանկային քաղվածք",
+    cf_src_app: "Գործակալի վճարումից",
     cf_log_create: "Ավելացվել է",
     cf_log_update: "Խմբագրվել է",
     cf_log_delete: "Ջնջվել է",

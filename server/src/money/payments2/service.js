@@ -39,6 +39,7 @@ export function addEvent(db, paymentId, actorId, kind, detail = {}) {
  * it may fix their own mistake while the cash is still with them.
  * Returns { payment } or { status, error }.
  */
+export const VOID_IN_PAYMENTS = "This payment is recorded in Cashflow: void it in Payments (return it to pending or delete it there)";
 export async function voidPayment(db, user, paymentId, reasonRaw) {
   const reason = String(reasonRaw ?? "").trim().slice(0, 300);
   if (reason.length < 3) return { status: 400, error: "Write why the payment is voided" };
@@ -61,6 +62,18 @@ export async function voidPayment(db, user, paymentId, reasonRaw) {
     if (p.source === "bridge" && !canVoidCountedPayment(user.role)) {
       await client.query("ROLLBACK");
       return { status: 403, error: "This payment comes from the Payments module: reject it there (only admin or CEO can void it here)" };
+    }
+    // plan X2: the old-module payment is recorded in Cashflow (or waits on "Check with Cashflow"): voiding only this copy would leave the
+    // payment approved and its row standing. It is taken back in Payments (return to pending / delete), which takes the row with it.
+    if (p.legacy_payment_id) {
+      const { rows: inCash } = await client.query(
+        "SELECT 1 FROM payment_cash_links WHERE payment_id = $1 UNION ALL SELECT 1 FROM payment_cash_checks WHERE payment_id = $1 AND decision IS NULL LIMIT 1",
+        [p.legacy_payment_id]
+      );
+      if (inCash.length) {
+        await client.query("ROLLBACK");
+        return { status: 409, error: VOID_IN_PAYMENTS, code: "void_in_payments" };
+      }
     }
     const ownStillHeld = p.method === "cash" && p.cash_state === "collected" && p.collected_by === user.id && p.holder_id === user.id;
     if (!canVoidCountedPayment(user.role) && !ownStillHeld) {

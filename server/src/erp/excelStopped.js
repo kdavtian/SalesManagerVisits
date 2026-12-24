@@ -81,21 +81,45 @@ export function forgetExcelStopped() {
  * and the newest order day Excel held (the day before the stop when it held none). Stopping again keeps the first stop.
  */
 export async function setExcelStopped(db, { stopped, userId = null }) {
-  if (stopped) {
-    await db.query(
-      `UPDATE app_settings s
-          SET excel_stopped_at = x.at,
-              excel_last_order_day = COALESCE((SELECT max(order_date) FROM erp_order_lines WHERE order_date <= (x.at AT TIME ZONE 'Asia/Yerevan')::date),
-                                              (x.at AT TIME ZONE 'Asia/Yerevan')::date - 1),
-              excel_stopped_by = $1, excel_stopped_set_at = now()
-         FROM (SELECT COALESCE(${STOP_MOMENT_SQL}, now()) AS at) x
-        WHERE s.id = 1 AND s.excel_stopped_at IS NULL`,
-      [userId]
-    );
-  } else {
-    await db.query("UPDATE app_settings SET excel_stopped_at = NULL, excel_last_order_day = NULL, excel_stopped_set_at = NULL, excel_stopped_by = $1 WHERE id = 1", [userId]);
+  // a pool: one transaction of its own (the stop and the Cashflow rows it implies commit together); a client: the caller's transaction
+  if (stopped && typeof db.release !== "function" && typeof db.connect === "function") {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      await setExcelStopped(client, { stopped, userId });
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+      cached = null;
+    }
+    // once more after the commit (third review 4): an approval that committed while the stop's transaction ran was not seen by it
+    await db.query("SELECT payment_cash_backfill()");
+    return excelStopped(db);
   }
-  cached = null;
+  try {
+    if (stopped) {
+      await db.query(
+        `UPDATE app_settings s
+            SET excel_stopped_at = x.at,
+                excel_last_order_day = COALESCE((SELECT max(order_date) FROM erp_order_lines WHERE order_date <= (x.at AT TIME ZONE 'Asia/Yerevan')::date),
+                                                (x.at AT TIME ZONE 'Asia/Yerevan')::date - 1),
+                excel_stopped_by = $1, excel_stopped_set_at = now()
+           FROM (SELECT COALESCE(${STOP_MOMENT_SQL}, now()) AS at) x
+          WHERE s.id = 1 AND s.excel_stopped_at IS NULL`,
+        [userId]
+      );
+      // plan X2: the approved payments the Excel never got get their Cashflow row now (migration 267 payment_cash_backfill; a stop set later
+      // than its moment, or set again, fills the gap; nothing twice)
+      await db.query("SELECT payment_cash_backfill()");
+    } else {
+      await db.query("UPDATE app_settings SET excel_stopped_at = NULL, excel_last_order_day = NULL, excel_stopped_set_at = NULL, excel_stopped_by = $1 WHERE id = 1", [userId]);
+    }
+  } finally {
+    cached = null; // also when it failed (third review 7)
+  }
   return excelStopped(db);
 }
 

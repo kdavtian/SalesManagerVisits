@@ -20,7 +20,7 @@ import { buildReorderProfile, recentOrdersFor } from "../customerReorder.js";
 import { REORDER_COLUMNS, REORDER_JOIN, withReorderState } from "../../orders/orderRhythm.js";
 import { loadOrdersNewestFirst } from "../../money/debtAging.js";
 import { LIVE_DEBT_CANDIDATE_SQL, liveAdjustments, liveDebtForStatement, liveDebtMap, liveDebtOf, liveSummary } from "../../money/liveDebt.js";
-import { BOOKS_BOOKED_SQL, BOOKS_LINKS_SQL, settleWithCashflow } from "../../money/paymentExcelMatch.js";
+import { BOOKS_BOOKED_SQL, BOOKS_LINKS_SQL, FROM_EXCEL_SQL, settleWithCashflow } from "../../money/paymentExcelMatch.js";
 import { buildDebtStatementPdf } from "../../money/debtStatementPdf.js";
 import { cashflowByCustomer, lastPayment } from "../../money/cashflowCopy.js";
 import { getDefaultVisitFrequencyDays, getCheckinRadiusMeters } from "../../shared/settings.js";
@@ -1374,7 +1374,7 @@ customersRouter.get("/:id/payments-received", async (req, res) => {
   const app = (
     await pool.query(
       `SELECT to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date, p.amount_amd, p.status, p.sales_manager_name_snapshot AS manager_name,
-              p.approved_by, p.approved_from_erp, p.pending_handoff_id, ${BOOKS_BOOKED_SQL} AS books_booked, ${BOOKS_LINKS_SQL} AS books_links, ${CASH_PLACE_SELECT}
+              p.approved_by, p.approved_from_erp, ${FROM_EXCEL_SQL} AS from_excel, p.pending_handoff_id, ${BOOKS_BOOKED_SQL} AS books_booked, ${BOOKS_LINKS_SQL} AS books_links, ${CASH_PLACE_SELECT}
        FROM payments p ${CASH_PLACE_JOINS}
        WHERE p.customer_id = $1 AND p.status IN ('pending', 'approved') ${appScope}
        ORDER BY p.payment_date DESC, p.id DESC`,
@@ -1386,7 +1386,7 @@ customersRouter.get("/:id/payments-received", async (req, res) => {
   // the books track only hides a payment when the Excel rows are on this list (a viewer who does not see them keeps the app row)
   const shown = excel.length > 0;
   const recorded = settleWithCashflow(
-    app.map((p, i) => ({ id: i, amount: Number(p.amount_amd), ts: new Date(p.date).getTime(), fromErp: shown && Boolean(p.approved_from_erp), booksBooked: shown ? p.books_booked : null, links: shown ? p.books_links : null })),
+    app.map((p, i) => ({ id: i, amount: Number(p.amount_amd), ts: new Date(p.date).getTime(), fromErp: shown && Boolean(p.from_excel), booksBooked: shown ? p.books_booked : null, links: shown ? p.books_links : null })),
     unmatched
   );
   const appRows = [];

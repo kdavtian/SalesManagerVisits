@@ -390,7 +390,8 @@ export async function addCashWithCost(value, purchase, user, { twin = false } = 
  * purchase: link an unlinked row to a purchase on this update ("For purchase" on an edit). partner: "delete" removes the cost with a
  * deleted row; anything else unlinks it. Returns false when the row is gone, else true.
  */
-export async function changeCashIn(client, entryId, action, value, user, { partner = null, note = null, logAction = action, purchase = null } = {}) {
+export async function changeCashIn(client, entryId, action, value, user, { partner = null, note = null, logAction = action, purchase = null, guardTwin = false } = {}) {
+  const guard = { guardTwin }; // the row lock and its payment-link check are changeIn's (cashEntryStore.js)
   const link = await linkOfEntry(client, entryId);
   if (!link) {
     if (!(action === "update" && purchase?.invoice_id)) {
@@ -398,7 +399,7 @@ export async function changeCashIn(client, entryId, action, value, user, { partn
       // changing it here would leave the two sides different. The purchase cannot be locked now (it comes before the row), so: run again.
       if (!(await rowOf(client, entryId, { lock: true }))) return false;
       if (await linkOfEntry(client, entryId)) throw linkChanged();
-      return changeIn(client, entryId, action, value, user.id, logAction, note);
+      return changeIn(client, entryId, action, value, user.id, logAction, note, guard);
     }
     // an unlinked row edited with "For purchase": the cost is made on that purchase, linked
     needBoth(user);
@@ -409,7 +410,7 @@ export async function changeCashIn(client, entryId, action, value, user, { partn
     if (await linkOfEntry(client, entryId)) throw linkChanged();
     if (!isLinkableOrigin(row.origin)) throw fail("This Cashflow row comes from Excel: only rows made in the app can be linked", 409, "excel_row");
     const head = await invoiceHead(client, invoiceId);
-    await changeIn(client, entryId, "update", value, user.id, logAction, [note, linkNote({ what: "pays", invoiceNo: head.invoice_no, invoiceId, kind })].filter(Boolean).join(" · "));
+    await changeIn(client, entryId, "update", value, user.id, logAction, [note, linkNote({ what: "pays", invoiceNo: head.invoice_no, invoiceId, kind })].filter(Boolean).join(" · "), guard);
     await insertCostIn(client, invoiceId, costOfEntry(value, purchase, kind), costRef(purchase), user, { cashEntryId: entryId, link: { cash_entry_id: entryId, how: "from_cashflow" } })
       .catch(uniqueLink);
     return true;
@@ -425,7 +426,7 @@ export async function changeCashIn(client, entryId, action, value, user, { partn
     if (!(await isGoodsCategory(client, value.category_id))) {
       throw fail("This row pays a purchase cost: its category stays under Goods & import (unlink it on the purchase first)", 409, "not_goods");
     }
-    if (!(await changeIn(client, entryId, "update", value, user.id, logAction, tag("cost follows")))) return false;
+    if (!(await changeIn(client, entryId, "update", value, user.id, logAction, tag("cost follows"), guard))) return false;
     const money = costMoneyFromCash(value, old);
     if (money) {
       await writeCostIn(client, link.invoice_id, old, cleanCost(money, loggedCost(old)), user, { link: { cash_entry_id: entryId, how: "cash_changed" } });

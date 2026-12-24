@@ -47,3 +47,23 @@ export async function markTwinChecked(db, id, userId) {
   );
   return rowCount > 0;
 }
+
+// Plan X2: an "Oil order" row about to be added or changed while an app payment of the same customer and amount, within 5 days, is
+// already recorded in Cashflow (its own row, or her row linked to it: payment_cash_links). The same money typed again out of habit would
+// count twice; she can still save it when it really is a second payment. `v` = the cleaned entry, `exceptId` = the row being edited.
+// -> the payment's id, or null.
+export async function paymentTwinOf(v, exceptId = null, db = pool) {
+  if (!(Number(v.amount_amd) > 0) || !v.category_id) return null;
+  const { rows } = await db.query(
+    `SELECT p.id FROM payments p JOIN customers cu ON cu.id = p.customer_id
+      WHERE EXISTS (SELECT 1 FROM cash_categories k WHERE k.id = $1 AND lower(k.name) = 'oil order')
+        AND NULLIF(btrim($2::text), '') IS NOT NULL AND btrim(cu.erp_customer_id) = btrim($2::text)
+        AND round(p.amount_amd) = round($3::numeric)
+        AND (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date BETWEEN $4::date - 5 AND $4::date + 5
+        AND EXISTS (SELECT 1 FROM payment_cash_links l WHERE l.payment_id = p.id AND l.cash_entry_id IS DISTINCT FROM $5::int)
+      ORDER BY p.id LIMIT 1`,
+    [v.category_id, v.erp_customer_id ?? null, v.amount_amd, v.entry_date, exceptId]
+  );
+  return rows[0]?.id ?? null;
+}
+export const paymentTwinRefusal = (paymentId) => ({ error: `This payment is already in Cashflow (from payment ${paymentId})`, code: "twin_of_payment", payment_id: paymentId });

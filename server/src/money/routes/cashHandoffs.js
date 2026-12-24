@@ -31,6 +31,7 @@ import {
 import { excelBalanceOverview, setExcelBalanceMode } from "../excelBalanceHandoffs.js";
 import { notifyUser } from "../../shared/notifications.js";
 import { confirmHandoffInTx } from "../handoffConfirm.js";
+import { afterLedgerChange } from "../ledgerIncome.js";
 import { reportDiscrepancy } from "../cashSheets.js";
 import { CASH_IN_HAND_SQL } from "../cashCustody.js";
 import { shortfallCloseBlock, mayCloseShortfall } from "../cashRoute.js";
@@ -424,6 +425,7 @@ cashHandoffsRouter.post("/:id/confirm", async (req, res) => {
     const { recipient, sender, shortBy } = await confirmHandoffInTx(client, handoff, { confirmerId: req.user.id, counted, discrepancyNote });
 
     await client.query("COMMIT");
+    afterLedgerChange(); // plan X2: the books track sees the payments' Cashflow rows at once
 
     if (shortBy > 0) {
       notifyHandoff(handoff.from_user_id, "cash_handoff_reviewed", {

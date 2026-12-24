@@ -21,6 +21,8 @@ export const moneyApi = {
   getCashPurchasesToLink: (q = "") => request(`/cashflow/purchase-link/purchases?q=${encodeURIComponent(q)}`, { fresh: true }),
   getCashEntry: (id) => request(`/cashflow/entries/${id}`, { fresh: true }),
   markCashTwinOk: (id) => json(`/cashflow/entries/${id}/twin-ok`, "POST", {}),
+  getPaymentChecks: () => request("/cashflow/payment-checks", { fresh: true }),
+  decidePaymentCheck: (paymentId, body) => json(`/cashflow/payment-checks/${paymentId}`, "POST", body),
   requestCashChange: (id, body) => json(`/cashflow/entries/${id}/requests`, "POST", body),
   getCashRequests: () => request("/cashflow/requests", { fresh: true }),
   decideCashRequest: (id, decision, reason) => json(`/cashflow/requests/${id}/${decision}`, "POST", { reason }),

@@ -20,7 +20,7 @@ import { DONE_SQL } from "../orders/orderRecord.js";
 import { compareErpOrder } from "../orders/erpTwinCompare.js";
 
 export const APP_SALES_FROM = "2026-12-01";
-const INTERNAL_STOCK_ACCOUNT = "10000"; // never a sale (dashboardKpis.js)
+export const INTERNAL_STOCK_ACCOUNT = "10000"; // never a sale (dashboardKpis.js)
 const DAYS_BEFORE = 7; // the order typed into the app up to a week after the Excel's date of the sale
 const DAYS_AFTER = 14; // the Excel entered up to two weeks after the delivery (erpAutoMatch.js)
 const DAYS_AFTER_SAME = 60; // the same sale to the dram or the piece: also when a backlog is typed in late under the day of typing
@@ -28,7 +28,13 @@ const DAY_MS = 86400000;
 const shift = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 
 // The day the order became delivered. Without a history row: the day it was created, never the last change (a correction would move the sale).
-const DELIVERED_ON = "COALESCE((SELECT max(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'), o.created_at)";
+export const DELIVERED_ON = "COALESCE((SELECT max(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'), o.created_at)";
+
+// An app order (alias o, its customer c) the Excel does not hold: no link to an Excel order still in the workbook, and not answered
+// "Already in Excel" on the Excel-stopped review card (plan X1, orders/excelStopReview.js: a person saw the Excel holds it under another
+// number or total -- the Excel's line is the sale, the order adds nothing). Also the pay "sales" basis (money/paySales.js).
+export const NOT_IN_EXCEL_SQL = `(o.erp_matched_order_id IS NULL OR NOT EXISTS (SELECT 1 FROM erp_order_lines l WHERE l.order_id = o.erp_matched_order_id AND l.erp_customer_id = c.erp_customer_id))
+       AND COALESCE(o.erp_matched_order_id, '') NOT LIKE 'excel-stop-%'`;
 
 const ORDERS_SQL = `
   SELECT * FROM (
@@ -45,10 +51,7 @@ const ORDERS_SQL = `
      WHERE o.status IN ${DONE_SQL} AND o.cancelled_at IS NULL
        AND o.updated_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan') -- a delivery is never later than the order's last change
        AND COALESCE(btrim(c.erp_customer_id), '') <> '${INTERNAL_STOCK_ACCOUNT}'
-       AND (o.erp_matched_order_id IS NULL OR NOT EXISTS (SELECT 1 FROM erp_order_lines l WHERE l.order_id = o.erp_matched_order_id AND l.erp_customer_id = c.erp_customer_id))
-       -- answered "Already in Excel" on the Excel-stopped review card (plan X1, orders/excelStopReview.js): a person saw the Excel holds it
-       -- under another number or total -- the Excel's line is the sale, the order adds nothing
-       AND COALESCE(o.erp_matched_order_id, '') NOT LIKE 'excel-stop-%'
+       AND ${NOT_IN_EXCEL_SQL}
   ) x WHERE date::date >= $1::date ORDER BY date, id`;
 
 // the pieces kept: ordered less returned

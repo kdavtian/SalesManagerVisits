@@ -368,11 +368,21 @@ Owner decisions (2026-12-24):
       the hand link of an app order to an Excel order (delivered after the stop) and the manual Cashflow / Purchase_IN uploads are
       refused; a stray manual "recorded" after the stop is ignored; the customer list never leaks an office customer's debt to a rep;
       the card, Debt balances and the statement explain the returns part; the review card reloads after every answer.
-- [ ] **X2** Pay / commission from the app: sales = RECORDED app orders from 2026-12-10 (Excel lines up to 2026-12-09 unchanged);
-      collected = the accountant's Cashflow, with a Cashflow row made automatically when she confirms a rep's payment, paired with that
-      payment (one money, counted once: never the payment and its row both). Known items for X2: the accountant's Cashflow rows of a
-      customer without an ERP code do not lower the live debt yet (`liveDebt.js` ledgerPairs pairs by ERP code); the data card's
-      "customers_no_erp_id" will grow, since new customers made in the app have no Excel code.
+- [x] **X2** Pay / commission from the app (owner decisions 2026-12-24; nothing changes while the Excel is live): sales = the Excel's
+      lines up to its last order day + RECORDED app orders counted on their DELIVERY day (Yerevan) for the rep holding the customer's
+      channel that day (a late recording may add to a past month: accepted), not held by the Excel, not 10000, also orders answered "Not
+      in Excel" on the review card; returns come off in the RETURN's month, also a return decided after the stop on a sale the Excel holds;
+      a replacement counts only when its return comes off (appSales.js rule); only the orders the asked days need are read
+      (`money/paySales.js`). Collected = the Cashflow "Oil order" rows only, cash and bank / card; a row without a Sales Rep (after the
+      stop day) counts for the customer's channel that day; a bank statement row added for a customer gets that channel. The automatic
+      Cashflow row (migration 267: one SQL rule `payment_cash_row_ensure`, used by `money/paymentCashRow.js` and the backfill;
+      `payment_cash_links`, `payment_cash_checks`, `cash_entries.customer_id`, origin `app`): on ANY approval of money the Excel never got
+      (made after the stop, or approved after it or in the 14 days before it and not in the Excel; the backfill runs again whenever the stop is set), dated on the payment day, on the channel's cash desk. Never a guess:
+      her ONE identical hand-typed row (never a bank row) typed after the payment (same customer and amount, day..day+5) is adopted; any other row around the day with a part still free puts the payment on "Check with Cashflow" (Cashflow screen card: "Already in Cashflow" links her rows, several rows for one
+      payment or one row for several, or "Add a row"); typing an Oil-order row an app payment already holds asks "a second payment?"
+      (409 `twin_of_payment`). Return to pending / reject / delete / a purged user removes the app row (her rows only unlinked); voiding
+      only the new module's copy of a recorded payment is refused. Linked rows are read-only ("from payment"). Live debt pairs through the
+      links first and reads rows by `customer_id` too. Still open: the data card's "customers_no_erp_id" will grow.
 - [ ] **X3** Debt tasks, visit priorities, KAD OS payments and the returns credit from the live debt (no Excel figure = 0 everywhere).
 - [ ] **X4** Stock count sets the stock: the January full count is the opening stock (logged, per product), the app's movements count
       from it; demand from app deliveries. The count must WRITE `products.stock_qty` (with `stock_changed_at`), which re-baselines the
@@ -426,3 +436,4 @@ Owner decisions (2026-12-24):
 - 2026-12-22 D1a follow-up: the accountant may also end a blocking channel period on Staff (owner), and the channel history records who made a customer-card or approved edit-request change (migration 264, Codex review of #820), PR #821, 1.689.0
 - 2026-12-23 D1b Channels & reps screen (#/channels): cards with the rep now and customers, give to a rep from a day, move customers, rename (code too, Excel warning), merge, close / reopen, remove only when never used, To sort out list; `sales_channel_changes` log (migration 265); also a deleted manager's tasks never go to another manager deleted at the same moment (taskHandover lock), PR #822, 1.690.0
 - 2026-12-24 X1 Excel stopped: the stop's clock for stock and debt (after the stop counts for good), no Excel row = debt 0, no false "not in Excel" / Excel-age alarms, workbook push once per file, one-off review of 25.11..09.12 deliveries (migration 266), PR #826, 1.691.0
+- 2026-12-24 X2 pay and commission without Excel (recorded app orders on the delivery day, returns in their month, collected = Cashflow only) and the automatic Cashflow row of an approved payment (migration 267), PR #827, 1.694.0
