@@ -521,6 +521,11 @@
   white-space: nowrap;
   min-width: 0;
 }
+.sales-incl-app { margin: 0 0 8px; font-size: 0.85rem; }
+.sales-check-btn { width: 100%; min-height: 44px; margin: 0 0 10px; white-space: normal; }
+.sales-check-row { display: flex; flex-direction: column; gap: 4px; width: 100%; text-align: left; }
+.sales-check-line { font-size: 0.85rem; display: flex; justify-content: space-between; gap: 10px; }
+.sales-check-line > :last-child { flex: none; font-variant-numeric: tabular-nums; }
 .sales-source-hint {
   margin: 6px 0 0;
 }

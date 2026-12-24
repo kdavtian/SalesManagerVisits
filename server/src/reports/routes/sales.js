@@ -5,15 +5,15 @@ import { requireAuth } from "../../middleware/auth.js";
 import { seesFinancialExports } from "../../shared/roles.js";
 import { yerevanToday, yerevanMonthStart } from "../../utils/yerevanDate.js";
 import { erpSyncFreshness } from "../../erp/erpSyncFreshness.js";
+import { appSales } from "../appSales.js";
 import { loadUnpaidOrders, dueDays } from "../../money/debtAge.js";
 
 export const salesRouter = Router();
 
 salesRouter.use(requireAuth);
 
-// Read-only viewer over the ERP-synced order history (erp_order_lines) --
-// same "no write-back, ERP/Excel stays the source of truth" contract as
-// Debt Balances. Company-wide, not per-customer like the existing
+// Read-only viewer over the sales: the ERP-synced order history (erp_order_lines) plus the app's delivered orders the Excel does not
+// hold (../appSales.js, owner 2026-12-24). No write-back. Company-wide, not per-customer like the existing
 // GET /customers/:id/erp-orders (which this deliberately mirrors the shape
 // of) -- same visibility line as the financial exports/Company Dashboard,
 // since this is the same class of raw commercial data.
@@ -63,6 +63,20 @@ export function parseSalesSearch(q) {
     else textTerms.push(raw);
   }
   return { amountFilters, textTerms };
+}
+
+// The same search for an app order (the Excel orders are searched in SQL above).
+const COMPARE = { ">": (a, b) => a > b, ">=": (a, b) => a >= b, "<": (a, b) => a < b, "<=": (a, b) => a <= b, "=": (a, b) => a === b };
+const squash = (s) => String(s ?? "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+function matchesSearch(o, { erpId, textTerms, amountFilters }) {
+  if (erpId && o.erp_customer_id !== erpId) return false;
+  if (!amountFilters.every((f) => COMPARE[f.op](o.amount, f.value))) return false;
+  const texts = [o.order_code, o.erp_customer_id, o.customer_name, ...o.labels].map((s) => String(s ?? "").toLowerCase());
+  const squashed = o.labels.map(squash);
+  return Boolean(erpId) || textTerms.every((term) => {
+    const s = squash(term);
+    return texts.some((x) => x.includes(term.toLowerCase())) || (s !== "" && squashed.some((x) => x.includes(s)));
+  });
 }
 
 salesRouter.get("/", async (req, res) => {
@@ -149,7 +163,21 @@ salesRouter.get("/", async (req, res) => {
     const u = unpaid.orders.get(`${r.erp_customer_id}|${r.order_id}|${date}`);
     return u ? { ...row, unpaid_amd: u.unpaid_amd, due_days: dueDays(date, today, term ?? 45) } : { ...row, unpaid_amd: 0, due_days: null };
   });
-  res.json({ from, to, searching, rows: annotated, sync: await erpSyncFreshness("erp_customer_data") });
+  // the app's delivered orders the Excel does not hold, under the same search and channel
+  const app = await appSales({ from, to });
+  const shown = (o) => (!channel || o.channel === channel) && matchesSearch(o, { erpId, textTerms, amountFilters });
+  const appRows = app.counted.filter(shown).map((o) => ({
+    order_id: o.order_code || `#${o.id}`, order_date: o.date, erp_customer_id: o.erp_customer_id || "", internal_customer_id: o.customer_id,
+    customer_name: o.customer_name, channel: o.channel, total_amd: o.amount, total_qty: o.qty, total_liters: o.liters,
+    from_app: true, app_order_id: o.id, unpaid_amd: 0, due_days: null,
+  }));
+  const day = new Map([...annotated.map((r, i) => [r, rows[i].date_key]), ...appRows.map((r) => [r, r.order_date])]);
+  const all = appRows.length ? [...day.keys()].sort((a, b) => day.get(b).localeCompare(day.get(a)) || String(b.order_id).localeCompare(String(a.order_id))) : annotated;
+  // app orders that look like an Excel order with another amount: not in the total, for a person to link or correct
+  const toCheck = app.to_check.filter(shown).map((o) => ({
+    app_order_id: o.id, order_code: o.order_code || `#${o.id}`, date: o.date, customer_name: o.customer_name, channel: o.channel, amount: o.amount, excel: o.excel,
+  }));
+  res.json({ from, to, searching, rows: all, to_check: toCheck, sync: await erpSyncFreshness("erp_customer_data") });
 });
 
 // Line-item detail for one order -- erp_customer_id + order_id together,

@@ -53,6 +53,7 @@ export const enCommon = {
     kpi_sales: "Sales this month",
     kpi_vs_last: "{pct}% vs the same days of last month",
     kpi_last_month: "Whole of last month: {amount}",
+    sales_incl_app: "Incl. {amount} from the app, not in the Excel yet ({n})",
     kpi_debt: "Customers owe",
     kpi_debt_sub: "{overdue} late \u00b7 {n} customers",
     kpi_unrec: "Payments not in the Excel",

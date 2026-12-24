@@ -28,6 +28,7 @@ function html(k) {
   const delta = s.prev_mtd_amd > 0 ? Math.round(((s.mtd_amd - s.prev_mtd_amd) / s.prev_mtd_amd) * 100) : null;
   const trend = delta == null ? "" : `<span class="${delta >= 0 ? "trend-up" : "trend-down"}">${delta >= 0 ? "&#8593;" : "&#8595;"} ${fill(t("kpi_vs_last"), { pct: `${delta >= 0 ? "+" : ""}${delta}` })}</span>`;
   const lastMonth = fill(t("kpi_last_month"), { amount: formatAmd(s.prev_month_amd) });
+  const inclApp = s.app_only_amd > 0 ? `<span class="muted">${escapeHtml(fill(t("sales_incl_app"), { amount: formatAmd(s.app_only_amd), n: fmt(s.app_only_count) }))}</span>` : "";
   const bar = s.prev_month_amd > 0 ? Math.min(100, Math.round((s.mtd_amd / s.prev_month_amd) * 100)) : 0;
   const o = k.orders;
   const waiting = o.to_confirm + o.to_pack + o.to_deliver;
@@ -38,7 +39,7 @@ function html(k) {
         href: "#/sales",
         label: t("kpi_sales"),
         value: escapeHtml(formatAmd(s.mtd_amd)),
-        sub: `${trend}<span class="muted">${escapeHtml(lastMonth)}</span>`,
+        sub: `${trend}<span class="muted">${escapeHtml(lastMonth)}</span>${inclApp}`,
         extra: `<span class="home-kpi-bar" aria-hidden="true"><span style="width:${bar}%"></span></span>`,
       })}
       ${tile({
