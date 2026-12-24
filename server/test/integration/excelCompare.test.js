@@ -170,7 +170,7 @@ test("no way to be told to enter a sale the app already has", async () => {
   const own = await add(58000, "2026-12-08", "delivered", "R");
   assert.deepEqual((await run([x("R", "2026-12-08", 58000, `${E}X`)])).lists, { ...none, perhaps: [["R", "58000"]] });
   await pool.query("UPDATE orders SET erp_matched_order_id = NULL WHERE id = $1", [own]);
-  assert.deepEqual((await run([x("R", "2026-12-08", 58000, `${E}X`)])).lists, { ...none, different: [["R", "58000"]] });
+  assert.deepEqual((await run([x("R", "2026-12-08", 58000, `${E}X`)])).lists, { ...none, different: [["R", "58000,58000"]] });
   await clear();
   // renumbered beside a linked twin; one app order typed as two Excel orders of which the copy holds one
   await put("S", "2026-12-08", 59000);
@@ -213,9 +213,44 @@ test("no way to be told to enter a sale the app already has", async () => {
   await clear();
 });
 
+test("a really missing sale is never counted as the same; no app order disappears", async () => {
+  const E = `EZ${KEY}`;
+  const shop3 = await createCustomer({ created_by: rep.id, erp_customer_id: E });
+  const x = (id, d, total, c = E) => ({ order_id: `${id}${KEY}`, erp_customer_id: c, customer_name: "Shop", channel: null, date: d, total, items: [] });
+  const add = async (total, day) => pool.query("UPDATE orders SET customer_id = $2, updated_at = $3 WHERE id = $1", [await appOrder(total, day), shop3.id, `${day}T10:00:00+04:00`]);
+  const put = (id, d, total) => pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, qty, revenue_amd) VALUES ($1, $2, $3, 1, $4)", [E, `${id}${KEY}`, d, total]);
+  const run = async (file) => {
+    const r = await compareWithExcel(file, PERIOD);
+    const show = (k) => r[k].filter((y) => y.erp_customer_id.startsWith(E)).map((y) => [y.excel.map((o) => o.order_id.replace(KEY, "")).join(), y.app.map((o) => o.amount).join()]);
+    return { same: r.same.count, missing: show("missing_in_app"), excel: show("missing_in_excel"), different: show("different"), perhaps: show("perhaps").sort() };
+  };
+  const none = { same: 0, missing: [], excel: [], different: [], perhaps: [] };
+  const clear = async () => {
+    await pool.query("DELETE FROM orders WHERE customer_id = $1", [shop3.id]);
+    await pool.query("DELETE FROM erp_order_lines WHERE erp_customer_id = $1", [E]);
+  };
+  await add(50000, "2026-12-01"); // three weeks before an Excel order of the same amount
+  assert.deepEqual(await run([x("A", "2026-12-22", 50000)]), { ...none, perhaps: [["A", "50000"]] });
+  assert.deepEqual(await run([x("A", "2026-12-03", 50000)]), { ...none, same: 1 });
+  // typed as two Excel orders that do not add up: both are a check
+  assert.deepEqual(await run([x("B1", "2026-12-01", 20000), x("B2", "2026-12-01", 25000)]), { ...none, perhaps: [["B1", "50000"], ["B2", "50000"]] });
+  await clear();
+  // the customer and the amount corrected under the same number
+  await put("C", "2026-12-08", 50000);
+  assert.deepEqual(await run([x("C", "2026-12-08", 52000, `${E}X`)]), { ...none, perhaps: [["C", "50000"]] });
+  await clear();
+  // renumbered to a day before the period: the app order's pair is that order of 30 Nov (one sale, dated on both sides of the edge)
+  await put("D", "2026-11-29", 50000);
+  await add(50000, "2026-12-03");
+  const d = await run([x("D2", "2026-11-30", 50000)]);
+  assert.deepEqual(d, none);
+  assert.deepEqual((await run([])).excel, [["", "50000"]]); // nothing in the file explains it: listed
+  await clear();
+});
+
 test("one app order typed as two Excel orders is one line, compared by its sum", async () => {
   await appOrder(500000, "2026-12-15");
   const { orders } = await parseOrdersWorkbook(await workbook([row(26121501, "2026-12-15", 280000), row(26121502, "2026-12-16", 220000)]));
   const r = await compareWithExcel(orders, PERIOD);
-  assert.deepEqual([r.same, r.missing_in_app.length], [{ count: 2, amount: 500000 }, 0]);
+  assert.deepEqual([r.same.count, r.missing_in_app.length, r.perhaps.map((y) => [y.excel.length, y.app.length])], [0, 0, [[2, 1]]]); // adds up: shown for a check
 });
