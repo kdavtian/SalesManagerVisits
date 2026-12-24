@@ -33,6 +33,8 @@ export async function renderCashflow(root, navigate) {
   let seq = 0;
   let entries = [];
   let hasMore = false;
+  let payChecks = []; // "Check with Cashflow" (plan X2): refreshPayChecks below
+  let payChecksLoad = Promise.resolve();
 
   root.innerHTML = `
     <div class="cf-view">
@@ -53,6 +55,7 @@ export async function renderCashflow(root, navigate) {
       </div>
       <div id="cf-summary"></div>
       <div id="cf-twins" role="status" hidden></div>
+      <div id="cf-paychecks" role="status" hidden></div>
       <div class="cf-body">
       <div class="cf-side">
       <h2 class="section-title">${t("cf_accounts")}</h2>
@@ -181,7 +184,7 @@ export async function renderCashflow(root, navigate) {
     // the purchase cost this row paid (C6)
     const paidFor = e.purchase_id ? `<span class="cf-row-purchase">${escapeHtml(purchaseLineText({ invoice_no: e.purchase_no, invoice_id: e.purchase_id, kind: e.purchase_kind }))}</span>` : "";
     return `<button type="button" data-entry="${e.id}" class="cf-row">
-      <div class="cf-row-main"><strong>${escapeHtml(e.category || "—")}</strong>${e.category_kind === "internal" ? `<span class="badge badge-neutral">${t("cf_kind_internal_short")}</span>` : ""}${e.origin !== "excel" ? `<span class="badge badge-info">${t("cf_manual")}</span>` : ""}${e.bank_ok ? `<span class="badge badge-success" title="${escapeHtml(t("bk_matched"))}">✓ ${t("bk_bank_ok")}</span>` : ""}<span class="muted cf-row-sub">${escapeHtml(sub)}</span>${paidFor}</div>
+      <div class="cf-row-main"><strong>${escapeHtml(e.category || "—")}</strong>${e.category_kind === "internal" ? `<span class="badge badge-neutral">${t("cf_kind_internal_short")}</span>` : ""}${e.payment_id ? `<span class="badge badge-success">${t("cf_from_payment")}</span>` : e.origin !== "excel" ? `<span class="badge badge-info">${t("cf_manual")}</span>` : ""}${e.bank_ok ? `<span class="badge badge-success" title="${escapeHtml(t("bk_matched"))}">✓ ${t("bk_bank_ok")}</span>` : ""}<span class="muted cf-row-sub">${escapeHtml(sub)}</span>${paidFor}</div>
       <div class="cf-row-amt ${neg ? "cf-out" : "cf-in"}">${neg ? "−" : "+"}${money(Math.abs(e.amount), e.currency)}${e.currency === "USD" ? `<small class="muted">${nf(Math.abs(e.amount_amd))}</small>` : ""}</div>
     </button>`;
   }
@@ -258,6 +261,7 @@ export async function renderCashflow(root, navigate) {
       $("#cf-requests").hidden = !meta.pending_requests;
       $("#cf-requests-badge").textContent = String(meta.pending_requests || "");
       refreshBankBadge();
+      payChecksLoad = refreshPayChecks();
     } catch (err) {
       errorEl.textContent = err.message;
       errorEl.hidden = false;
@@ -277,6 +281,75 @@ export async function renderCashflow(root, navigate) {
     }
   }
   $("#cf-bank").addEventListener("click", () => openBankSheet(meta, () => reload()));
+
+  // ---- "Check with Cashflow" (plan X2): approved rep payments the app did not record, because the customer has rows she typed herself
+  // near the day. She answers each: these rows of mine hold it ("Already in Cashflow"), or it is other money ("Add a row").
+  async function refreshPayChecks() {
+    const box = $("#cf-paychecks");
+    if (!meta?.can_edit) {
+      box.hidden = true;
+      return;
+    }
+    try {
+      payChecks = (await api.getPaymentChecks()).checks ?? [];
+    } catch {
+      payChecks = []; // the card is a hint only
+    }
+    box.hidden = !payChecks.length;
+    box.innerHTML = payChecks.length
+      ? `<button type="button" class="cf-twins-btn" id="cf-paychecks-open"><span>! ${escapeHtml(fill("cf_pc_count", { n: payChecks.length }))}</span><strong>${escapeHtml(t("cf_twins_check"))} ›</strong></button>`
+      : "";
+  }
+  function openPayChecks() {
+    const overlay = openSheet(`<h2>${t("cf_pc_title")}</h2><p class="muted cf-twins-hint">${escapeHtml(t("cf_pc_hint"))}</p><div id="cf-pc-list"></div>`, "cf-twins-sheet cf-pc-sheet");
+    const listEl = overlay.querySelector("#cf-pc-list");
+    const paint = () => {
+      if (!payChecks.length) return overlay.remove();
+      listEl.innerHTML = payChecks
+        .map(
+          (c) => `<div class="cf-twin cf-pc" data-pc="${c.id}">
+            <div class="cf-twin-main"><span><strong>${escapeHtml(c.customer_name || "—")}</strong><span class="muted cf-row-sub">${escapeHtml([formatDateDMY(c.date), c.rep_name, `app ${c.id}`].filter(Boolean).join(" · "))}</span></span><span class="cf-row-amt cf-in">+${money(c.amount, "AMD")}</span></div>
+            ${c.reason === "before_stop" ? `<p class="cf-pc-note">${escapeHtml(t("cf_pc_before_stop"))}</p>${c.excel?.length ? `<p class="muted cf-pc-pick">${escapeHtml(t("cf_pc_excel"))}: ${escapeHtml(c.excel.map((x) => `${formatDateDMY(x.date)} · ${nf(x.amount)}`).join("; "))}</p>` : ""}` : ""}
+            ${c.rows.length ? `<p class="muted cf-pc-pick">${escapeHtml(t("cf_pc_pick"))}</p>` : ""}
+            ${c.rows
+              .map(
+                (r) => `<label class="cf-pc-row"><input type="checkbox" value="${r.id}" /><span>${escapeHtml(formatDateDMY(r.date))} · +${money(r.amount, "AMD")}${r.free < r.amount ? ` <small class="muted">${escapeHtml(fill("cf_pc_free", { a: nf(r.free) }))}</small>` : ""}${r.info ? `<br /><small class="muted">${escapeHtml(r.info)}</small>` : ""}</span></label>`
+              )
+              .join("")}
+            <p class="form-error" hidden></p>
+            <div class="cf-twin-actions">${c.reason === "before_stop" ? `<button type="button" class="btn" data-pc-excel="${c.id}">${t("cf_pc_in_excel")}</button>` : ""}${c.rows.length ? `<button type="button" class="btn" data-pc-in="${c.id}">${t("cf_pc_in")}</button>` : ""}<button type="button" class="btn btn-primary" data-pc-add="${c.id}">${t("cf_pc_add")}</button></div>
+          </div>`
+        )
+        .join("");
+    };
+    listEl.addEventListener("click", async (ev) => {
+      const btn = ev.target.closest("[data-pc-in], [data-pc-add], [data-pc-excel]");
+      if (!btn) return;
+      const card = btn.closest("[data-pc]");
+      const err = card.querySelector(".form-error");
+      const rowIds = [...card.querySelectorAll("input[type=checkbox]:checked")].map((x) => Number(x.value));
+      if (btn.dataset.pcIn && !rowIds.length) {
+        err.textContent = t("cf_pc_pick");
+        err.hidden = false;
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const body = btn.dataset.pcIn ? { decision: "in_cashflow", row_ids: rowIds } : btn.dataset.pcExcel ? { decision: "in_excel" } : { decision: "add_row" };
+        await api.decidePaymentCheck(card.dataset.pc, body);
+        showToast(t("cf_saved"));
+        await reload();
+        await payChecksLoad; // the list as it is now: a decided payment leaves the sheet
+        paint();
+      } catch (er) {
+        err.textContent = er.message;
+        err.hidden = false;
+        btn.disabled = false;
+      }
+    });
+    paint();
+  }
+  $("#cf-paychecks").addEventListener("click", (e) => e.target.closest("#cf-paychecks-open") && openPayChecks());
 
   function paintFoot() {
     const s = meta.last_sync;
@@ -324,6 +397,7 @@ export async function renderCashflow(root, navigate) {
           ${line(t("cf_d_rate"), e.currency === "USD" && e.fx_rate ? escapeHtml(String(e.fx_rate)) : "")}
           ${line(t("cf_d_source"), escapeHtml(t(`cf_src_${e.origin}`)))}
         </div>
+        ${e.payment_id ? `<p class="muted cf-d-hint">${escapeHtml(t("cf_from_payment_hint"))}</p><button type="button" class="btn btn-block" id="cf-d-payment">${t("cf_open_payment")}</button>` : ""}
         ${e.customer_id ? `<button type="button" class="btn btn-block" id="cf-d-customer">${t("cf_open_customer")}</button>` : ""}
         ${d.purchase_link ? `<button type="button" class="btn btn-block cf-d-purchase" id="cf-d-purchase" aria-label="${escapeHtml(`${t("pcl_open_purchase")}: ${purchaseLineText(d.purchase_link)}`)}">${escapeHtml(purchaseLineText(d.purchase_link))}</button>` : ""}
         ${d.pending_request ? `<p class="cf-d-pending">${escapeHtml(fill("cf_request_waiting", { a: t(`cf_req_${d.pending_request.action}`) }))}${d.pending_request.reason ? ` · ${escapeHtml(d.pending_request.reason)}` : ""}</p>` : ""}
@@ -346,6 +420,10 @@ export async function renderCashflow(root, navigate) {
       el.hidden = false;
     };
     overlay.querySelector("[data-close]")?.addEventListener("click", () => overlay.remove());
+    overlay.querySelector("#cf-d-payment")?.addEventListener("click", () => {
+      overlay.remove();
+      navigate(`#/payments/${e.payment_id}`);
+    });
     overlay.querySelector("#cf-d-customer")?.addEventListener("click", () => {
       overlay.remove();
       navigate(`#/customers/${e.customer_id}`);
@@ -840,14 +918,18 @@ export async function renderCashflow(root, navigate) {
           await api.requestCashChange(e.id, { action: "update", data, reason: el.reason.value });
           showToast(t("cf_request_sent"));
         } else {
-          if (e) await api.updateCashEntry(e.id, data);
+          if (e) await api.updateCashEntry(e.id, confirmTwin ? { ...data, confirm_twin: true } : data);
           else await api.addCashEntry(confirmTwin ? { ...data, confirm_twin: true } : data);
           showToast(t("cf_saved"));
         }
         overlay.remove();
         await reload();
       } catch (er) {
-        if (er.body?.code === "excel_twin") twinAsk.hidden = false;
+        if (er.body?.code === "excel_twin" || er.body?.code === "twin_of_payment") {
+          // Excel, or an app payment already in Cashflow (plan X2), holds the same money: she confirms it is a second one
+          twinAsk.querySelector("p").textContent = er.body.code === "twin_of_payment" ? fill("cf_twin_pay_q", { id: er.body.payment_id }) : t("cf_twin_save_q");
+          twinAsk.hidden = false;
+        }
         else fail(linkErrorText(er) ?? er.message);
         btn.disabled = false;
       } finally {

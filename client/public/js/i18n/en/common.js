@@ -1585,6 +1585,7 @@ export const enCommon = {
     cf_d_category: "Category",
     cf_src_manual: "Added in the app",
     cf_src_bank: "Bank statement",
+    cf_src_app: "From a rep's payment",
     cf_log_create: "Added",
     cf_log_update: "Edited",
     cf_log_delete: "Deleted",

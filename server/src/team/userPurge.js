@@ -7,6 +7,7 @@
 // with all the orders/payments/visits on them. KEPT (handed over): customers with an ERP id the user created (they
 // move to the admin doing this), plans the user wrote for other reps, customers merely assigned to the user (unassigned).
 import { handOverTasks } from "./taskHandover.js";
+import { dropPaymentCashRow } from "../money/paymentCashRow.js";
 
 const TEST_NAME = /test|թեստ|тест/i;
 
@@ -86,6 +87,8 @@ export async function purgeUser(client, userId, adminId) {
   await run("UPDATE cash_handoffs SET rejected_by = NULL WHERE rejected_by = $1", [userId]);
   // the redesigned payments (customer_payments, RESTRICT-linked too): the same person's records go with the old ones
   await run("DELETE FROM customer_payments WHERE collected_by = $1 OR created_by = $1 OR customer_id = ANY($2) OR legacy_payment_id = ANY($3)", [userId, customers, payments]);
+  // plan X2: the Cashflow rows the app made for these payments go with them, the accountant's own rows are only unlinked (paymentCashRow.js)
+  for (const id of payments) await dropPaymentCashRow(client, id, adminId, "user purged");
   await run("DELETE FROM payments WHERE id = ANY($1)", [payments]);
 
   // deliveries and orders

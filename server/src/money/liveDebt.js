@@ -137,6 +137,12 @@ export async function liveAdjustments(db, customerIds) {
   return result;
 }
 
+// The customer key of the ledger rule below: the ERP id, or "#<internal id>" for a customer without one (plan X2).
+const CUSTOMER_KEY_SQL = "COALESCE(NULLIF(btrim(c.erp_customer_id), ''), '#' || c.id)";
+// A row naming its customer (customer_id) is keyed by that customer's ERP id NOW: one that got an ERP id later, or was relinked to another
+// one, keeps its rows (second review d, third review 8). A row without a customer: by its own ERP id.
+const ROW_KEY_SQL = "COALESCE(NULLIF(btrim(rc.erp_customer_id), ''), CASE WHEN e.customer_id IS NOT NULL THEN '#' || e.customer_id END, NULLIF(btrim(e.erp_customer_id), ''))";
+
 const DAY_MS = 86400000;
 const shiftDay = (day, days) => new Date(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 
@@ -154,29 +160,36 @@ const shiftDay = (day, days) => new Date(Date.parse(`${day}T00:00:00Z`) + days *
 // A payment the Excel sync itself approved (approved_from_erp) is in the Excel by definition.
 async function ledgerPairs(db, customers) {
   const out = { rows: [], payments: [], pairs: [], pairedCash: new Set(), pairedBank: new Set(), internalOf: new Map() };
-  for (const c of customers) if (c.customer_id) out.internalOf.set(String(c.customer_id).trim(), c.internal_customer_id);
-  const erpIds = [...out.internalOf.keys()];
-  if (!erpIds.length) return out;
+  // a customer without an ERP id is named "#<internal id>" (plan X2: the app's own rows name it by cash_entries.customer_id)
+  for (const c of customers) {
+    const erp = String(c.customer_id ?? "").trim();
+    out.internalOf.set(erp || `#${c.internal_customer_id}`, c.internal_customer_id);
+  }
+  const erpIds = [...out.internalOf.keys()].filter((k) => !k.startsWith("#"));
+  const allIds = customers.map((c) => c.internal_customer_id);
+  if (!out.internalOf.size) return out;
   const { rows } = await db.query(
-    `SELECT e.id, btrim(e.erp_customer_id) AS erp, to_char(e.entry_date, 'YYYY-MM-DD') AS day, round(e.amount_amd)::int AS amount,
+    `SELECT e.id, ${ROW_KEY_SQL} AS erp, to_char(e.entry_date, 'YYYY-MM-DD') AS day, round(e.amount_amd)::int AS amount,
             CASE WHEN e.twin_checked_at IS NOT NULL THEN COALESCE(e.twin_checked_n, 0) ELSE 0 END AS twins
        FROM cash_entries e JOIN cash_categories k ON k.id = e.category_id AND k.kind = 'income'
-      WHERE e.origin <> 'excel' AND e.amount_amd > 0 AND btrim(e.erp_customer_id) = ANY($1) AND e.entry_date >= ${LEDGER_FROM_SQL}
+       LEFT JOIN customers rc ON rc.id = e.customer_id
+      WHERE e.origin <> 'excel' AND e.amount_amd > 0 AND e.entry_date >= ${LEDGER_FROM_SQL}
+        AND (e.customer_id = ANY($2::int[]) OR (e.customer_id IS NULL AND btrim(e.erp_customer_id) = ANY($1)))
       ORDER BY e.entry_date, e.id`,
-    [erpIds]
+    [erpIds, allIds]
   );
-  out.rows = rows.filter((r) => r.amount > 0);
+  out.rows = rows.filter((r) => r.amount > 0 && out.internalOf.has(r.erp));
   if (!out.rows.length) return out;
   const withRows = [...new Set(out.rows.map((r) => r.erp))];
   const internal = withRows.map((e) => out.internalOf.get(e));
   const since = shiftDay(out.rows[0].day, -MATCH_DAYS);
   const { rows: apps } = await db.query(
-    `SELECT 'cash' AS kind, p.id, c.erp_customer_id AS erp, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS day,
+    `SELECT 'cash' AS kind, p.id, ${CUSTOMER_KEY_SQL} AS erp, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS day,
             round(p.amount_amd)::int AS amount, COALESCE(p.approved_from_erp, false) AS from_erp, p.client_ref, ${afterExcelStopSql("p.payment_date")} AS after_stop
        FROM payments p JOIN customers c ON c.id = p.customer_id
       WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date >= $2::date
      UNION ALL
-     SELECT 'bank', cp.id, c.erp_customer_id, to_char(cp.pay_day, 'YYYY-MM-DD'), round(cp.amount_amd)::int, false, NULL, ${afterExcelStopSql("cp.paid_at")}
+     SELECT 'bank', cp.id, ${CUSTOMER_KEY_SQL}, to_char(cp.pay_day, 'YYYY-MM-DD'), round(cp.amount_amd)::int, false, NULL, ${afterExcelStopSql("cp.paid_at")}
        FROM customer_payments cp JOIN customers c ON c.id = cp.customer_id
       WHERE cp.customer_id = ANY($1) AND cp.legacy_payment_id IS NULL AND cp.voided_at IS NULL AND cp.method IN ('bank', 'card') AND cp.pay_day >= $2::date`,
     [internal, since]
@@ -189,6 +202,19 @@ async function ledgerPairs(db, customers) {
     for (const l of links) free.set(l.key, free.get(l.key) - l.amount);
     (p.kind === "cash" ? out.pairedCash : out.pairedBank).add(p.id);
   };
+  // 0. the rows that record an app payment (plan X2, paymentCashRow.js: payment_cash_links -- its own row, her adopted row, or her answer
+  //    "already in Cashflow", also several rows for one payment or one row for several) are that payment's money, exactly: paired first
+  const { rows: links } = await db.query(
+    "SELECT payment_id, cash_entry_id, round(amount_amd)::int AS amount FROM payment_cash_links WHERE cash_entry_id = ANY($1::int[]) ORDER BY payment_id, cash_entry_id",
+    [out.rows.map((r) => r.id)]
+  );
+  const linksOf = new Map();
+  for (const l of links) linksOf.set(l.payment_id, [...(linksOf.get(l.payment_id) ?? []), l]);
+  for (const [paymentId, list] of linksOf) {
+    const p = byKey.get(`cash-${paymentId}`);
+    if (!p || out.pairedCash.has(p.id) || !list.every((l) => (free.get(l.cash_entry_id) ?? 0) >= l.amount)) continue;
+    pair(p, list.map((l) => ({ key: l.cash_entry_id, amount: l.amount })));
+  }
   // a. what the books track already booked with one of these rows claims first (its choice stands: a payment it booked with a row is that
   //    row's money, whatever payment of the same amount came later). Its links name the row by the Cash table key (books.js withRowKeys).
   const { rows: [{ cutover }] } = await db.query(`SELECT to_char(${LEDGER_FROM_SQL}, 'YYYY-MM-DD') AS cutover`);
@@ -214,6 +240,7 @@ async function ledgerPairs(db, customers) {
       else b.excel += l.amount;
     }
     for (const [key, b] of byPayment) {
+      if (out.pairs.some((pr) => pr.payment === byKey.get(key))) continue; // paired through its own row above
       if (!b.app.length || !b.app.every((l) => free.get(l.key) >= l.amount)) continue;
       pair(byKey.get(key), b.app, { excelPart: Math.min(b.excel, byKey.get(key).amount) });
     }

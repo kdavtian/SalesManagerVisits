@@ -24,6 +24,8 @@ import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
 import { warmUploadCopies } from "../../utils/imageThumbs.js";
 import { createPaymentSlip, saveOwnSignature } from "../../orders/signedActs.js";
 import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
+import { ensurePaymentCashRow, dropPaymentCashRow } from "../paymentCashRow.js";
+import { afterLedgerChange } from "../ledgerIncome.js";
 
 export const paymentsRouter = Router();
 paymentsRouter.use(requireAuth);
@@ -571,6 +573,8 @@ async function approveOnePayment(id, user, { loadRow = true } = {}) {
        VALUES ($1, 'pending', 'approved', 'Approved', $2)`,
       [id, user.id]
     );
+    // plan X2: the accountant's Cashflow row of the payment, in the same transaction, whoever approves (after the Excel stop only)
+    await ensurePaymentCashRow(client, id, user.id);
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");
@@ -579,6 +583,7 @@ async function approveOnePayment(id, user, { loadRow = true } = {}) {
     client.release();
   }
   notifyDecisionOf("payment", Number(id), { deciderId: user.id, approved: true });
+  afterLedgerChange(); // the books track sees the payment's Cashflow row at once (plan X2)
   return { row: loadRow ? await loadPaymentRow(id) : null };
 }
 
@@ -690,6 +695,8 @@ paymentsRouter.post("/:id/reject", async (req, res) => {
        VALUES ($1, 'pending', 'rejected', $2, $3)`,
       [req.params.id, String(reason).trim(), req.user.id]
     );
+    // a pending payment has no Cashflow row; one left from an earlier approval goes with it (plan X2)
+    await dropPaymentCashRow(client, payment.id, req.user.id, String(reason).trim());
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");
@@ -750,6 +757,8 @@ paymentsRouter.post("/:id/return-to-pending", async (req, res) => {
        VALUES ($1, $2, 'pending', $3, $4)`,
       [req.params.id, oldStatus, String(reason).trim(), req.user.id]
     );
+    // plan X2: the Cashflow row the approval made goes (a row the accountant typed herself is only unlinked); re-approving makes it again
+    await dropPaymentCashRow(client, payment.id, req.user.id, String(reason).trim());
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");
@@ -759,6 +768,7 @@ paymentsRouter.post("/:id/return-to-pending", async (req, res) => {
   }
   // an approved payment reopened: its bonus point is taken back (plan 1.7); re-approving earns it again (never fails this request)
   await takeBackSourcePoints("payment", req.params.id, { reason: `Payment returned to pending: ${reason.trim()}`.slice(0, 300), actorId: req.user.id });
+  afterLedgerChange();
   res.json(await loadPaymentRow(req.params.id));
   if (payment.cash_counted) notifyCountedDecision(payment, req.user, { reopened: true, reason: String(reason).trim() });
 });
@@ -790,6 +800,8 @@ paymentsRouter.delete("/:id", async (req, res) => {
       `INSERT INTO deleted_payments (payment_id, payment, history, reason, deleted_by, deleted_by_name) VALUES ($1, $2, $3, $4, $5, $6)`,
       [payment.id, JSON.stringify(payment), JSON.stringify(history), reason || null, req.user.id, req.user.name ?? null]
     );
+    // plan X2: the Cashflow row the app made for it goes with it (a row the accountant typed herself is only unlinked)
+    await dropPaymentCashRow(client, payment.id, req.user.id, reason);
     await client.query("DELETE FROM payments WHERE id = $1", [payment.id]);
     await client.query("COMMIT");
     deletedId = payment.id;
@@ -802,6 +814,7 @@ paymentsRouter.delete("/:id", async (req, res) => {
   if (deletedId === null) return;
   // a deleted payment keeps no bonus point (plan 1.7; after the connection is released; never fails this request)
   await takeBackSourcePoints("payment", deletedId, { reason: `Payment deleted: ${reason}`.slice(0, 300), actorId: req.user.id });
+  afterLedgerChange();
   res.json({ ok: true });
 });
 

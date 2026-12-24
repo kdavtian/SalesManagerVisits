@@ -221,6 +221,6 @@ payments2Router.post("/:id/void", async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid id" });
   const r = await voidPayment(pool, req.user, id, req.body?.reason);
-  if (r.error) return res.status(r.status).json({ error: r.error });
+  if (r.error) return res.status(r.status).json({ error: r.error, ...(r.code ? { code: r.code } : {}) });
   res.json(r.payment);
 });

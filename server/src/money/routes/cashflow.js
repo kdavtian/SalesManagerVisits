@@ -16,11 +16,12 @@ import { afterLedgerIncome, afterLedgerChange } from "../ledgerIncome.js";
 import { refuseWhenSwitchedOff } from "../../erp/excelSwitches.js";
 import { bankRouter } from "./bankStatements.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
-import { excelTwins, excelHasSame, markTwinChecked } from "../cashTwins.js";
-import { changeRight, insertEntry, logEntry, rowOf } from "../cashEntryStore.js";
+import { excelTwins, excelHasSame, markTwinChecked, paymentTwinOf, paymentTwinRefusal } from "../cashTwins.js";
+import { changeRight, insertEntry, logEntry, rowOf, isPaymentRow, FROM_PAYMENT_REFUSAL } from "../cashEntryStore.js";
 // plan step C6: a Goods & import expense linked to the purchase cost it paid (rules: purchaseCashLinkRules.js, SQL: purchaseCashLink.js)
 import { addCashWithCost, categoryChangeRefusal, changeCash, changeCashIn, linkMeta, linkOfEntry, purchasesToLink, runLinkTx } from "../purchaseCashLink.js";
 import { mayLink } from "../purchaseCashLinkRules.js";
+import { paymentChecks, decidePaymentCheck, PaymentCheckError } from "../paymentCashRow.js";
 import { PurchaseCostError } from "../../products/purchaseCosts.js";
 
 export const cashflowRouter = Router();
@@ -98,7 +99,7 @@ function filters(q, params) {
   if (idOrAmount) where.push(idOrAmount);
   else if (text) {
     const p = params.push(`%${text.replace(/[%_]/g, "\\$&")}%`);
-    where.push(`(e.info ILIKE $${p} OR e.ref ILIKE $${p} OR e.erp_customer_id ILIKE $${p} OR cu.name ILIKE $${p} OR e.sales_rep ILIKE $${p})`);
+    where.push(`(e.info ILIKE $${p} OR e.ref ILIKE $${p} OR e.erp_customer_id ILIKE $${p} OR cu.name ILIKE $${p} OR cx.name ILIKE $${p} OR e.sales_rep ILIKE $${p})`);
   }
   return where.length ? `WHERE ${where.join(" AND ") || "TRUE"}` : "";
 }
@@ -106,7 +107,8 @@ function filters(q, params) {
 const FROM = `FROM cash_entries e
   LEFT JOIN cash_categories c ON c.id = e.category_id
   LEFT JOIN cash_accounts a ON a.id = e.account_id
-  LEFT JOIN customers cu ON cu.erp_customer_id = e.erp_customer_id`;
+  LEFT JOIN customers cu ON cu.erp_customer_id = e.erp_customer_id
+  LEFT JOIN customers cx ON cx.id = e.customer_id AND e.erp_customer_id IS NULL`; // cx: a customer without an ERP id (plan X2: payment rows)
 
 cashflowRouter.get("/entries", async (req, res) => {
   const params = [];
@@ -119,8 +121,8 @@ cashflowRouter.get("/entries", async (req, res) => {
   const [{ rows }, { rows: [tot] }, { rows: [sums] }] = await Promise.all([
     pool.query(
       `SELECT e.id, e.entry_date::text AS date, e.amount::float8 AS amount, e.currency, e.fx_rate::float8 AS fx_rate, e.amount_amd::float8 AS amount_amd,
-              e.account_id, e.category_id, c.name AS category, c.kind AS category_kind, a.name AS account, e.erp_customer_id, cu.name AS customer_name, e.ref, e.info, e.sales_rep, e.origin,
-              e.created_at, e.updated_at,
+              e.account_id, e.category_id, c.name AS category, c.kind AS category_kind, a.name AS account, e.erp_customer_id, COALESCE(cu.name, cx.name) AS customer_name, e.ref, e.info, e.sales_rep, e.origin,
+              (SELECT min(pl.payment_id) FROM payment_cash_links pl WHERE pl.cash_entry_id = e.id) AS payment_id, e.created_at, e.updated_at,
               EXISTS (SELECT 1 FROM bank_statement_lines b WHERE b.account_id = e.account_id AND b.amount = e.amount AND b.currency = e.currency AND b.line_date BETWEEN e.entry_date - 3 AND e.entry_date + 3) AS bank_ok,
               pc.invoice_id AS purchase_id, pc.kind AS purchase_kind, pi.invoice_no AS purchase_no
        ${FROM} LEFT JOIN purchase_costs pc ON pc.cash_entry_id = e.id LEFT JOIN purchase_invoices pi ON pi.id = pc.invoice_id
@@ -211,6 +213,8 @@ cashflowRouter.post("/import", (req, res, next) => {
 // ---- add / edit / delete an entry in the app (phase 2) ---------------------------------------------------------------------------------
 // Rows that came from Excel are read-only while Excel is the source (the next refresh would replace them); rows made here (origin manual / bank) are
 // never touched by a refresh. The form sends a direction (in / out) and a positive amount; the ledger stores the signed amount.
+// a row an app payment made or adopted (plan X2, paymentCashRow.js): it changes through the payment only
+const fromPayment = (res) => res.status(409).json({ error: FROM_PAYMENT_REFUSAL, code: "from_payment" });
 const tooOld = (res) =>
   res.status(409).json({ error: `Rows older than ${CASH_EDIT_WINDOW_DAYS} days change only through a request to management`, needs_request: true });
 
@@ -231,6 +235,9 @@ cashflowRouter.post("/entries", async (req, res) => {
   // Excel already holds this movement: saved only when the person says it is a second, real one (then it is not listed as a possible duplicate)
   const twin = await excelHasSame(c.value);
   if (twin && req.body?.confirm_twin !== true) return res.status(409).json({ error: "Excel already has this movement (same day, amount and customer)", code: "excel_twin" });
+  // plan X2: an app payment already holds this money in Cashflow -- saved only when she says it is a second, real payment
+  const paidTwin = req.body?.confirm_twin === true ? null : await paymentTwinOf(c.value);
+  if (paidTwin) return res.status(409).json(paymentTwinRefusal(paidTwin));
   if (purchase) {
     // the row and the purchase's cost, linked, in one transaction; a retry with the same client_ref returns the pair it made (C6)
     try {
@@ -282,8 +289,8 @@ cashflowRouter.get("/entries/:id", async (req, res) => {
   const id = Number(req.params.id);
   const { rows: [row] } = await pool.query(
     `SELECT e.id, e.entry_date::text AS date, e.amount::float8 AS amount, e.currency, e.fx_rate::float8 AS fx_rate, e.amount_amd::float8 AS amount_amd,
-            e.account_id, e.category_id, c.name AS category, c.kind AS category_kind, a.name AS account, e.erp_customer_id, cu.id AS customer_id, cu.name AS customer_name,
-            e.ref, e.info, e.sales_rep, e.origin, e.transaction_id, e.created_at, e.updated_at, u.name AS created_by_name
+            e.account_id, e.category_id, c.name AS category, c.kind AS category_kind, a.name AS account, e.erp_customer_id, COALESCE(cu.id, cx.id) AS customer_id, COALESCE(cu.name, cx.name) AS customer_name,
+            e.ref, e.info, e.sales_rep, e.origin, e.transaction_id, (SELECT min(pl.payment_id) FROM payment_cash_links pl WHERE pl.cash_entry_id = e.id) AS payment_id, e.created_at, e.updated_at, u.name AS created_by_name
      ${FROM} LEFT JOIN users u ON u.id = e.created_by WHERE e.id = $1`,
     [id]
   );
@@ -310,9 +317,16 @@ cashflowRouter.put("/entries/:id", async (req, res) => {
   const row = await rowOf(pool, id);
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
+  if (isPaymentRow(row)) return fromPayment(res);
   if (changeRight(req.user, row) !== "now") return tooOld(res);
   const c = await cleanEntry(req.body ?? {});
   if (c.error) return res.status(400).json({ error: c.error });
+  // asked only when the money itself changes (customer, amount, day or category), not on an edit of the note or the account
+  const moneyChanged = String(c.value.erp_customer_id ?? "").trim() !== String(row.erp_customer_id ?? "").trim()
+    || Math.round(Number(c.value.amount_amd)) !== Math.round(Number(row.amount_amd)) || String(c.value.entry_date) !== String(row.date)
+    || Number(c.value.category_id) !== Number(row.category_id); // "Office" made "Oil order" is new customer money too
+  const paidTwin = req.body?.confirm_twin === true || !moneyChanged ? null : await paymentTwinOf(c.value, id);
+  if (paidTwin) return res.status(409).json(paymentTwinRefusal(paidTwin));
   try {
     // a row that paid a purchase cost changes the cost with it; "For purchase" on an unlinked row links it (C6)
     await changeCash(id, "update", c.value, req.user, { purchase: purchaseOf(req.body) });
@@ -329,6 +343,7 @@ cashflowRouter.delete("/entries/:id", async (req, res) => {
   const row = await rowOf(pool, id);
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
+  if (isPaymentRow(row)) return fromPayment(res);
   if (changeRight(req.user, row) !== "now") return tooOld(res);
   try {
     // ?partner=delete removes the purchase cost it paid too; anything else (an older app sends nothing) leaves the cost, unpaid (C6)
@@ -360,6 +375,7 @@ cashflowRouter.post("/entries/:id/requests", async (req, res) => {
   const row = await rowOf(pool, id);
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
+  if (isPaymentRow(row)) return fromPayment(res);
   const action = req.body?.action === "delete" ? "delete" : "update";
   // a row that paid a purchase cost: only who may change the cost asks (C6); a delete keeps the screen's choice for its cost
   const linked = await linkOfEntry(pool, id);
@@ -424,6 +440,8 @@ cashflowRouter.post("/requests/:id/:decision", async (req, res) => {
     // The row was changed after the request was made: approving would silently undo that newer change.
     const { rows: [cur] } = await client.query("SELECT updated_at > $2 AS newer FROM cash_entries WHERE id = $1", [r.entry_id, r.requested_at]);
     if (!cur) return { status: 404, error: "The row no longer exists", rollback: true };
+    // asked for before the row was linked to an app payment (plan X2): it now changes through the payment only
+    if (isPaymentRow(await rowOf(client, r.entry_id))) return { status: 409, error: FROM_PAYMENT_REFUSAL, code: "from_payment", rollback: true };
     if (cur.newer && r.action === "update") return { status: 409, error: "The row was changed after this request was made; reject it and ask again", rollback: true };
     // a row that paid a purchase cost changes the cost only now, on approval, through the same path as a direct change (C6)
     await changeCashIn(client, r.entry_id, r.action, r.action === "delete" ? null : r.payload, req.user, { partner: r.payload?.partner ?? null, note: `approved request #${r.id}` });
@@ -446,6 +464,26 @@ cashflowRouter.get("/purchase-link/purchases", async (req, res) => {
 });
 
 // Customers for the "Customer ID" field of the Add sheet: ERP id, name and the channel of the rep the customer is assigned to.
+// "Check with Cashflow" (plan X2, paymentCashRow.js): approved payments the app could not record without guessing, with her candidate rows.
+cashflowRouter.get("/payment-checks", async (req, res) => {
+  if (!canEditCashflow(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  res.json({ checks: await paymentChecks(pool) });
+});
+// her answer: { decision: 'in_cashflow', row_ids: [...] } (these rows hold it) or { decision: 'add_row' } (the app makes its row)
+cashflowRouter.post("/payment-checks/:paymentId", async (req, res) => {
+  if (!canEditCashflow(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const paymentId = Number(req.params.paymentId);
+  if (!Number.isInteger(paymentId) || paymentId <= 0 || paymentId > 2147483647) return res.status(400).json({ error: "Bad payment id" });
+  try {
+    const out = await inTransaction((client) => decidePaymentCheck(client, paymentId, req.user.id, { decision: req.body?.decision, rowIds: req.body?.row_ids }));
+    res.json(out);
+  } catch (err) {
+    if (!(err instanceof PaymentCheckError)) throw err;
+    return res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
+  }
+  afterLedgerChange();
+});
+
 cashflowRouter.get("/customers", async (req, res) => {
   const { rows } = await pool.query(
     `SELECT d.erp_customer_id, COALESCE(c.name, d.customer_name) AS name, COALESCE(d.assigned_sales_rep, c.sales_channel) AS channel

@@ -4,6 +4,7 @@
 // `handoff` is the row read FOR UPDATE and still pending; the caller notifies after its COMMIT.
 import { isTerminalHandoffRole } from "../shared/roles.js";
 import { createCashSheet } from "./cashSheets.js";
+import { ensurePaymentCashRow } from "./paymentCashRow.js";
 
 const getUser = async (id, db) => (await db.query("SELECT id, name, role, position FROM users WHERE id = $1", [id])).rows[0] ?? null;
 
@@ -45,7 +46,10 @@ export async function confirmHandoffInTx(client, handoff, { confirmerId, counted
        RETURNING id`,
       [confirmerId, handoff.id]
     );
+    terminal.sort((a, b) => a.id - b.id); // payment id order: the lock order of every Cashflow-row decision (third review 6)
     for (const row of terminal) {
+      // plan X2: the accountant's Cashflow "Oil order" row of the payment, made here so she never types it twice (after the Excel stop)
+      await ensurePaymentCashRow(client, row.id, confirmerId);
       await client.query(
         `INSERT INTO payment_status_history (payment_id, old_status, new_status, reason, changed_by)
          VALUES ($1, 'pending', 'approved', $2, $3)`,

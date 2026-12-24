@@ -13,6 +13,8 @@ import { readStatement, hashLines, FIELDS } from "../bankStatement.js";
 import { reconcile, learnFromMatches, checkAgainstLedger } from "../bankReconcile.js";
 import { learn } from "../bankCategories.js";
 import { recordBankLines } from "../payments2/bankPayments.js";
+import { customerOnDay } from "../cashEntryStore.js";
+import { excelStopped } from "../../erp/excelStopped.js";
 
 export const bankRouter = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } });
@@ -217,7 +219,12 @@ bankRouter.post("/lines/:id/add", edit, async (req, res) => {
     ref: line.reference,
   });
   if (c.error) return res.status(400).json({ error: c.error });
-  const cols = ["entry_date", "amount", "currency", "fx_rate", "amount_amd", "category_id", "account_id", "erp_customer_id", "ref", "info", "sales_rep"];
+  // the customer the row names; once the Excel stopped (plan X2) an empty Sales Rep is the customer's channel that day, so the money counts
+  // for the rep holding it (pay "collected" reads Sales Rep)
+  const customer = await customerOnDay(pool, c.value.erp_customer_id, c.value.entry_date);
+  if (customer?.channel && !String(c.value.sales_rep ?? "").trim() && (await excelStopped())) c.value.sales_rep = customer.channel;
+  c.value.customer_id = customer?.id ?? null;
+  const cols = ["entry_date", "amount", "currency", "fx_rate", "amount_amd", "category_id", "account_id", "erp_customer_id", "ref", "info", "sales_rep", "customer_id"];
   let added = null;
   const client = await pool.connect();
   try {

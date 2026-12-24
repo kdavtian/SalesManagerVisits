@@ -23,6 +23,8 @@ import { yerevanToday } from "../utils/yerevanDate.js";
 import { assignmentsOf, coveringRows } from "../team/staffAssignments.js";
 import { plannedDaysOf, weeklyPlanPayFrom } from "../field/plannedCustomers.js";
 import { rulesOf, ruleOn, ruleSpans, ruleFieldsOf, basisOnSql } from "./payRules.js";
+import { paySourceSql } from "./paySales.js";
+import { excelStopped } from "../erp/excelStopped.js";
 
 export const STAFF_DEFAULTS = Object.freeze({ min_visit_pct: 75 });
 export const MONTHS_EN = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
@@ -441,13 +443,13 @@ export function commissionSpans(staff, month, rules = null) {
 }
 
 // The money one basis counts for the person between two days: money collected ("Oil order" cash in the ledger) or sales (order lines), by
-// channel. byChannel: split by the Sales Rep of each row, biggest first.
+// channel. byChannel: split by the Sales Rep of each row, biggest first. Once the Excel stopped (plan X2) the rows come from the app as well
+// (paySales.js: recorded orders on their delivery day, returns in their own month; a row without a Sales Rep by the customer's channel).
 async function baseBetween(staff, basis, from, to, db, byChannel = false) {
   const params = [from, to, staff.id ?? null, excludedOf(staff)];
-  const [amount, rep, dayCol, cust, src] = basis === "collected"
-    ? ["e.amount_amd", "e.sales_rep", "e.entry_date", "e.erp_customer_id", "cash_entries e JOIN cash_categories c ON c.id = e.category_id WHERE lower(c.name) = 'oil order' AND"]
-    : ["l.revenue_amd", "l.sales_rep", "l.order_date", "l.erp_customer_id", "erp_order_lines l WHERE l.erp_customer_id <> '10000' AND"];
-  const where = `${src} ${dayCol} BETWEEN $1 AND $2 AND ${mineSql(staff, rep, dayCol, cust)}`;
+  const stopped = !!(await excelStopped(db));
+  const [amount, rep] = ["s.amount", "s.rep"];
+  const where = `${paySourceSql(basis, stopped)} s WHERE ${mineSql(staff, "s.rep", "s.day", "s.cust")}`;
   if (!byChannel) {
     const { rows } = await db.query(`SELECT COALESCE(SUM(${amount}), 0)::float8 AS base FROM ${where}`, params);
     return rows[0].base;

@@ -1272,6 +1272,19 @@
 .cf-twin-ask[hidden] { display: none; }
 .cf-twin-ask p { margin: 0 0 8px; }
 .cf-twin-ask .btn { min-height: 44px; }
+/* "Check with Cashflow" (plan X2): her candidate rows of one payment, ticked */
+.cf-pc .cf-twin-main { cursor: default; }
+.cf-pc .cf-twin-actions { flex-wrap: wrap; }
+.cf-pc .cf-twin-actions .btn { flex: 1 1 40%; }
+/* the X stays at the top (not sticky): scrolled cards keep their amount and note uncovered */
+.sheet.cf-pc-sheet { position: relative; }
+.sheet.cf-pc-sheet > .sheet-close-x { position: absolute; top: 16px; right: 16px; float: none; margin: 0; }
+/* a phone of 320-359 px: one answer per line, so long Armenian labels stay on one line */
+@media (max-width: 359px) { .cf-pc .cf-twin-actions .btn { flex-basis: 100%; } }
+.cf-pc-pick { margin: 8px 0 4px; font-size: 0.85rem; }
+.cf-pc-note { margin: 8px 0 0; padding: 6px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warning, #b7791f) 10%, var(--bg-card)); font-size: 0.85rem; }
+.cf-pc-row { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 6px 0; font-size: 0.9rem; overflow-wrap: anywhere; }
+.cf-pc-row input { flex: none; width: 22px; height: 22px; margin: 2px 0 0; }
 .cf-cat-subs { display: flex; flex-direction: column; margin: 0 0 4px 14px; border-inline-start: 2px solid var(--border); }
 .cf-cat-sub { font-size: 0.9rem; }
 /* Cashflow phase 2: tappable rows (every row opens its details), add button in the header */
