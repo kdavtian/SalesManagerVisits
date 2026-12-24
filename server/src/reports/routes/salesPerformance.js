@@ -2,6 +2,7 @@ import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { seesAllPerformance } from "../../shared/roles.js";
+import { appSales } from "../appSales.js";
 import { periodWindow } from "../../utils/periodWindows.js";
 
 // The dashboard's period codes -> the standard period they mean.
@@ -110,28 +111,35 @@ salesPerformanceRouter.get("/", async (req, res) => {
   const w = periodWindow(key);
   const firstOfMonth = (d) => `${d.slice(0, 7)}-01`;
   const monthParams = [firstOfMonth(w.from), firstOfMonth(w.to)];
-  const spMonthCondition = "sp.month >= $2::date AND sp.month <= $3::date";
-  const planMonthCondition = "pp.month >= $2::date AND pp.month <= $3::date";
+  // Sales = the Excel's figure per rep + the app's delivered orders the Excel does not hold, by the customer's channel (appSales.js; owner,
+  // 2026-12-24). A channel whose only sales are the app's gets its own row. app_only_amd = the added part (inside sales_amd).
+  const lastDay = new Date(Date.UTC(Number(w.to.slice(0, 4)), Number(w.to.slice(5, 7)), 0)).toISOString().slice(0, 10);
+  const app = await appSales({ from: monthParams[0], to: lastDay });
+  const byChannel = new Map();
+  for (const o of app.counted) byChannel.set(o.channel || "—", (byChannel.get(o.channel || "—") ?? 0) + o.amount);
   const { rows } = await pool.query(
-    `SELECT sp.rep_name,
-       sum(sp.sales_amd)::numeric AS sales_amd,
-       sum(sp.collected_amd)::numeric AS collected_amd,
-       COALESCE(plans.plan_amd, 0)::numeric AS plan_amd
-     FROM sales_performance sp
-     LEFT JOIN (
+    `WITH sales AS (
+       SELECT sp.rep_name, sum(sp.sales_amd) AS excel_amd, sum(sp.collected_amd) AS collected_amd
+       FROM sales_performance sp WHERE sp.month >= $2::date AND sp.month <= $3::date AND sp.rep_name != $1
+       GROUP BY sp.rep_name
+     ), app AS (
+       SELECT * FROM unnest($4::text[], $5::numeric[]) AS a(rep_name, amd)
+     ), plans AS (
        SELECT sc.code, sum(pt.sales_target_amd) AS plan_amd
        FROM perf_plan_targets pt
        -- a closed month keeps counting its plan (improvement plan 0.19); newest approved/closed version only
        JOIN perf_plans pp ON pp.id = pt.plan_id AND pp.status IN ('approved', 'closed')
          AND pp.version = (SELECT max(x.version) FROM perf_plans x WHERE x.month = pp.month AND x.status IN ('approved', 'closed'))
        JOIN sales_channels sc ON sc.id = pt.channel_id
-       WHERE ${planMonthCondition}
+       WHERE pp.month >= $2::date AND pp.month <= $3::date
        GROUP BY sc.code
-     ) plans ON plans.code = sp.rep_name
-     WHERE ${spMonthCondition} AND sp.rep_name != $1
-     GROUP BY sp.rep_name, plans.plan_amd
-     ORDER BY sum(sp.sales_amd) DESC`,
-    [SALES_DIRECTOR_REP_NAME, ...monthParams]
+     )
+     SELECT rep_name, (COALESCE(sales.excel_amd, 0) + COALESCE(app.amd, 0))::numeric AS sales_amd,
+       COALESCE(sales.collected_amd, 0)::numeric AS collected_amd, COALESCE(plans.plan_amd, 0)::numeric AS plan_amd,
+       COALESCE(app.amd, 0)::numeric AS app_only_amd
+     FROM sales FULL JOIN app USING (rep_name) LEFT JOIN plans ON plans.code = rep_name
+     ORDER BY 2 DESC, rep_name`,
+    [SALES_DIRECTOR_REP_NAME, ...monthParams, [...byChannel.keys()], [...byChannel.values()]]
   );
   res.json(rows);
 });

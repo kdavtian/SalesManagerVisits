@@ -41,6 +41,7 @@ function safeAmd(value) {
 // much of that sales figure was ever paid for. Omitted (not "(0%)")
 // when there's no sales to divide by, same as the sales-vs-plan
 // percentage already does.
+// Collected is the Excel's, so callers pass the Excel's sales (without the app-only part).
 function collectedPctSuffix(collected, sales) {
   if (!(sales > 0)) return "";
   return ` (${Math.round((collected / sales) * 100)}%)`;
@@ -211,16 +212,18 @@ function renderPlanSalesSection(leaderboard) {
       sales_amd: sum.sales_amd + safeAmd(r.sales_amd),
       collected_amd: sum.collected_amd + safeAmd(r.collected_amd),
       plan_amd: sum.plan_amd + safeAmd(r.plan_amd),
+      app_only_amd: sum.app_only_amd + safeAmd(r.app_only_amd),
     }),
-    { sales_amd: 0, collected_amd: 0, plan_amd: 0 }
+    { sales_amd: 0, collected_amd: 0, plan_amd: 0, app_only_amd: 0 }
   );
 
   return `
     <h2 class="section-title">${t("company_dashboard_sales")}</h2>
     ${comparisonBarHtml(t("company_dashboard_sales_label"), totals.sales_amd, totals.plan_amd, totals.collected_amd)}
+    ${totals.app_only_amd > 0 ? `<p class="muted company-dashboard-app-only">${escapeHtml(t("sales_incl_app").replace("{amount}", formatAmd(Math.round(totals.app_only_amd))).replace(" ({n})", ""))}</p>` : ""}
     <div class="stat-grid">
       <div class="stat-card">
-        <span class="stat-value">${formatAmd(Math.round(totals.collected_amd))}${collectedPctSuffix(totals.collected_amd, totals.sales_amd)}</span>
+        <span class="stat-value">${formatAmd(Math.round(totals.collected_amd))}${collectedPctSuffix(totals.collected_amd, totals.sales_amd - totals.app_only_amd)}</span>
         <span class="stat-label">${t("company_dashboard_collected_label")}</span>
       </div>
       <div class="stat-card">
@@ -236,7 +239,7 @@ function renderPlanSalesSection(leaderboard) {
         <div class="card">
           <strong>${escapeHtml(r.rep_name)}</strong>
           ${comparisonBarHtml(t("company_dashboard_sales_label"), safeAmd(r.sales_amd), safeAmd(r.plan_amd), safeAmd(r.collected_amd))}
-          <div class="muted">${t("company_dashboard_collected_label")}${labelColon()}${formatAmd(Math.round(safeAmd(r.collected_amd)))}${collectedPctSuffix(safeAmd(r.collected_amd), safeAmd(r.sales_amd))}</div>
+          <div class="muted">${t("company_dashboard_collected_label")}${labelColon()}${formatAmd(Math.round(safeAmd(r.collected_amd)))}${collectedPctSuffix(safeAmd(r.collected_amd), safeAmd(r.sales_amd) - safeAmd(r.app_only_amd))}</div>
         </div>
       `
         )

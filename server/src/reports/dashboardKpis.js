@@ -7,6 +7,7 @@ import { liveDebtors } from "../money/liveDebt.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { IN_EXCEL_SQL, DAYS_OLD_SQL, EXCEL_GRACE_DAYS } from "../money/paymentExcelMatch.js";
 import { PAYMENT_AFTER_EXCEL_STOP_SQL } from "../erp/excelStopped.js";
+import { appSales } from "./appSales.js";
 import { rolesWhere, seesHomeKpis } from "../shared/roles.js";
 
 export const KPI_ROLES = rolesWhere(seesHomeKpis);
@@ -29,7 +30,19 @@ async function salesFigures(today) {
        FROM erp_order_lines WHERE erp_customer_id <> '10000' AND order_date >= $3`,
     [monthStart, today, prevStart, prevEnd]
   );
-  return { mtd_amd: Math.round(num(rows[0].mtd)), prev_mtd_amd: Math.round(num(rows[0].prev_mtd)), prev_month_amd: Math.round(num(rows[0].prev_month)), day: d, days_in_month: new Date(Date.UTC(y, m, 0)).getUTCDate() };
+  // + the app's delivered orders the Excel does not hold (appSales.js); the same rule for last month, so the two stay comparable
+  const prevMonthEnd = new Date(Date.UTC(y, m - 1, 0)).toISOString().slice(0, 10);
+  const [now, prevAll] = await Promise.all([appSales({ from: monthStart, to: today }), appSales({ from: prevStart, to: prevMonthEnd })]);
+  const prevSameDays = prevAll.counted.reduce((n, o) => n + (o.date <= prevEnd ? o.amount : 0), 0);
+  return {
+    mtd_amd: Math.round(num(rows[0].mtd)) + now.amount,
+    prev_mtd_amd: Math.round(num(rows[0].prev_mtd)) + prevSameDays,
+    prev_month_amd: Math.round(num(rows[0].prev_month)) + prevAll.amount,
+    app_only_amd: now.amount,
+    app_only_count: now.counted.length,
+    day: d,
+    days_in_month: new Date(Date.UTC(y, m, 0)).getUTCDate(),
+  };
 }
 
 // What customers owe on the LIVE debt (release 5, owner 2026-11-03): the Excel debt + app orders the Excel does not have yet - app
