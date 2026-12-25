@@ -15,7 +15,7 @@ import { pool } from "../db/pool.js";
 import { NOT_NO_VISIT_CHANNEL_SQL } from "../customers/routes/customers.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { DEBT_AGE_LATERAL, overdueDebtSql, debtAgeDaysSql } from "../money/debtAge.js";
-import { liveDebtMap } from "../money/liveDebt.js";
+import { inLiveOrderWindowSql, liveDebtMap, oldestDue } from "../money/liveDebt.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { repVisitSql } from "./visitCount.js";
 
@@ -47,7 +47,8 @@ export async function visitPriorities(userId, limit = 8, now = new Date()) {
       r.debt_overdue = l.aging.overdue_amd > 0;
       if (r.debt_overdue) {
         overdueAmounts.set(r.id, l.aging.overdue_amd);
-        if (l.aging.oldest_due_days != null) r.debt_days = l.aging.oldest_due_days + Number(r.credit_term_days);
+        const worst = oldestDue(l.aging, Number(r.credit_term_days)); // by its own term (plan X3)
+        if (worst) r.debt_days = worst.days_open;
       }
     }
   }
@@ -76,8 +77,61 @@ export async function visitPriorities(userId, limit = 8, now = new Date()) {
        FROM gaps WHERE gap IS NOT NULL GROUP BY erp_customer_id`,
       [erpIds, today]
     );
-    for (const s of stats) rhythm.set(s.erp_customer_id, s);
+    if (!stopped) for (const s of stats) rhythm.set(s.erp_customer_id, s);
+    else {
+      // keyed by the customer from here on (the app's orders below are per customer, an ERP id or not)
+      const idsOf = new Map();
+      for (const r of rows) if (r.erp_customer_id) idsOf.set(r.erp_customer_id, [...(idsOf.get(r.erp_customer_id) ?? []), r.id]);
+      for (const [erpId, perMonth] of [...monthly]) {
+        monthly.delete(erpId);
+        for (const id of idsOf.get(erpId) ?? []) monthly.set(id, perMonth);
+      }
+    }
   }
+  // Excel stopped (plan X3): the app's orders are the only new orders. The order days (rhythm) and the value per month add the app's
+  // delivered / recorded orders no Excel order holds, inside the live debt's window (an older unmatched one is in the Excel already); the last order is the newer of the Excel's and the newest app order (not a draft,
+  // not cancelled), as orderRhythm.js REORDER_DAYS_SINCE_SQL -- a customer who ordered in the app yesterday is not "dormant".
+  if (stopped && rows.length) {
+    const ids = rows.map((r) => r.id);
+    const [{ rows: stats }, { rows: appValue }, { rows: newest }] = await Promise.all([
+      pool.query(
+        `WITH cs AS (SELECT id, erp_customer_id FROM customers WHERE id = ANY($1)),
+         days AS (
+           SELECT cs.id AS cid, l.order_date FROM erp_order_lines l JOIN cs ON cs.erp_customer_id = l.erp_customer_id
+           WHERE l.order_date >= $2::date - 400 GROUP BY cs.id, l.order_date
+           UNION
+           SELECT o.customer_id, (o.created_at AT TIME ZONE 'Asia/Yerevan')::date FROM orders o
+           WHERE o.customer_id = ANY($1) AND o.status IN ('delivered', 'recorded') AND o.erp_matched_order_id IS NULL AND o.cancelled_at IS NULL
+             AND (o.created_at AT TIME ZONE 'Asia/Yerevan')::date >= $2::date - 400 AND ${inLiveOrderWindowSql("o")}
+         ), gaps AS (
+           SELECT cid, order_date, order_date - LAG(order_date) OVER (PARTITION BY cid ORDER BY order_date) AS gap FROM days
+         )
+         SELECT cid, to_char(MAX(order_date), 'YYYY-MM-DD') AS last_order, COUNT(gap)::int AS n_gaps,
+                percentile_cont(0.5) WITHIN GROUP (ORDER BY gap) AS median_gap
+         FROM gaps WHERE gap IS NOT NULL GROUP BY cid`,
+        [ids, today]
+      ),
+      pool.query(
+        `SELECT o.customer_id, SUM(o.total_amd)::float8 / 6 AS per_month FROM orders o
+         WHERE o.customer_id = ANY($1) AND o.status IN ('delivered', 'recorded') AND o.erp_matched_order_id IS NULL AND o.cancelled_at IS NULL
+           AND (o.created_at AT TIME ZONE 'Asia/Yerevan')::date >= $2::date - 183 AND ${inLiveOrderWindowSql("o")}
+         GROUP BY o.customer_id`,
+        [ids, today]
+      ),
+      pool.query(
+        `SELECT o.customer_id, to_char(max((o.created_at AT TIME ZONE 'Asia/Yerevan')::date), 'YYYY-MM-DD') AS d FROM orders o
+         WHERE o.customer_id = ANY($1) AND o.status <> 'draft' AND o.cancelled_at IS NULL GROUP BY o.customer_id`,
+        [ids]
+      ),
+    ]);
+    const newestOf = new Map(newest.map((n) => [n.customer_id, n.d]));
+    for (const st of stats) {
+      const app = newestOf.get(st.cid);
+      rhythm.set(st.cid, { ...st, last_order: app && app > st.last_order ? app : st.last_order });
+    }
+    for (const v of appValue) monthly.set(v.customer_id, (monthly.get(v.customer_id) || 0) + Number(v.per_month));
+  }
+  const keyOf = (r) => (stopped ? r.id : r.erp_customer_id);
   const todayMs = new Date(`${today}T00:00:00Z`).getTime();
   const out = [];
   for (const r of rows) {
@@ -114,7 +168,7 @@ export async function visitPriorities(userId, limit = 8, now = new Date()) {
         if (r.potential_level >= 3 || r.potential_level === null) reasons.push({ type: "potential", level: r.potential_level });
       }
     }
-    const st = rhythm.get(r.erp_customer_id);
+    const st = rhythm.get(keyOf(r));
     if (st && st.n_gaps >= 3 && st.median_gap >= 7 && st.median_gap <= 90) {
       const sinceOrder = Math.round((todayMs - new Date(`${String(st.last_order.toISOString?.().slice(0, 10) ?? st.last_order)}T00:00:00Z`).getTime()) / 86400000);
       if (sinceOrder > Math.max(st.median_gap * 1.5, st.median_gap + 7) && sinceOrder <= 365) {
@@ -126,7 +180,7 @@ export async function visitPriorities(userId, limit = 8, now = new Date()) {
       }
     }
     if (score > 0) {
-      const perMonth = monthly.get(r.erp_customer_id) || 0;
+      const perMonth = monthly.get(keyOf(r)) || 0;
       score += Math.min(10, Math.round(perMonth / 200000));
       if (!money && perMonth > 0) {
         money = Math.round(perMonth); // a usual month of orders is what a visit can win back

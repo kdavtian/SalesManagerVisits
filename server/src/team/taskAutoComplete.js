@@ -11,6 +11,7 @@ import { liveDebtMap } from "../money/liveDebt.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { paymentCountsForTask } from "./taskPaymentRule.js";
 import { excelStopped } from "../erp/excelStopped.js";
+import { moneySince, paymentHistory, shiftDay } from "../money/customerPayments.js";
 
 const amd = (n) => `${Math.round(Number(n)).toLocaleString("en-US")} դր`;
 
@@ -62,15 +63,27 @@ export async function autoCompleteCollectionTasks({ customerId, actorId, amountA
   // a tiny payment does not close the task (taskPaymentRule.js): at least MIN(20,000, what was owed before this payment). The live debt
   // already contains the payment just recorded, so what was owed before is that plus the payment.
   // Together, not one by one: the customer's app payments since the oldest open collection task was made (two 15,000 payments are 30,000).
-  const { rows: sumRows } = await pool.query(
-    `SELECT COALESCE(sum(p.amount_amd), 0)::float8 AS paid
+  const sinceTask = `COALESCE((SELECT min(t.created_at) FROM tasks t
+                                       WHERE t.customer_id = $1 AND t.status = 'open' AND (t.auto_kind = 'debt_collection' OR t.task_kind = 'collect_debt')), now())`;
+  let paidSince;
+  if (stopped) {
+    // Excel stopped (plan X3): the customer's money since the task from the live debt's own list (customerPayments.js): a bank payment and
+    // her row for the same line, a rep payment and the row that records it are ONE piece of money, never two
+    const { rows: [{ since }] } = await pool.query(`SELECT ${sinceTask} AS since`, [customerId]);
+    const history = (await paymentHistory(pool, [customerId])).get(Number(customerId)) ?? [];
+    const sinceDay = yerevanToday(new Date(since));
+    paidSince = moneySince(history, { since, excelFromDay: shiftDay(sinceDay, 1) }); // an Excel line of the task's own day may be older than it
+  } else {
+    const { rows: sumRows } = await pool.query(
+      `SELECT COALESCE(sum(p.amount_amd), 0)::float8 AS paid
      FROM payments p
      WHERE p.customer_id = $1 AND p.status IN ('pending', 'approved') AND NOT COALESCE(p.approved_from_erp, false)
-       AND p.created_at >= COALESCE((SELECT min(t.created_at) FROM tasks t
-                                       WHERE t.customer_id = $1 AND t.status = 'open' AND (t.auto_kind = 'debt_collection' OR t.task_kind = 'collect_debt')), now())`,
-    [customerId]
-  );
-  const together = Math.max(amount, Number(sumRows[0]?.paid ?? 0));
+       AND p.created_at >= ${sinceTask}`,
+      [customerId]
+    );
+    paidSince = Number(sumRows[0]?.paid ?? 0);
+  }
+  const together = Math.max(amount, paidSince);
   const owedBefore = live ? live.debt_amd + together : debt;
   if (!paymentCountsForTask(together, owedBefore)) return 0;
   const outcome = live ? (live.debt_amd > 1 ? "partial" : "paid") : debt > 0 && amount < debt - 1 ? "partial" : "paid";

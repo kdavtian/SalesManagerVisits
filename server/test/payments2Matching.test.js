@@ -46,3 +46,19 @@ test("exact pairs are taken before groups", () => {
   const plan = planMatches([pay(1, "2026-11-03", 20000), pay(2, "2026-11-03", 30000), pay(3, "2026-11-03", 50000)], [row("A", "2026-11-03", 50000)]);
   assert.deepEqual(summary(plan), { 3: "A:50000" });
 });
+
+test("planMatchesByCustomer: the same matches as planMatches over many customers (a match never crosses customers)", async () => {
+  const { planMatches: plan, planMatchesByCustomer } = await import("../src/money/payments2/matching.js");
+  let seed = 7;
+  const rnd = (n) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
+  const day = (i) => `2026-12-${String(1 + (i % 28)).padStart(2, "0")}`;
+  const amounts = [10000, 20000, 30000, 50000, 15000, 5000];
+  const payments = [];
+  const entries = [];
+  for (let i = 0; i < 400; i++) payments.push({ id: `cash-${i}`, erp: `E${rnd(25)}`, day: day(rnd(28)), amount: amounts[rnd(6)] });
+  for (let i = 0; i < 300; i++) entries.push({ key: i, erp: `E${rnd(25)}`, day: day(rnd(28)), free: amounts[rnd(6)] });
+  const norm = (out) => out.map((m) => `${m.paymentId}>${m.links.map((l) => `${l.key}:${l.amount}`).join("+")}`).sort();
+  const whole = norm(plan(payments, entries));
+  assert.ok(whole.length > 50, "a real mix of matches");
+  assert.deepEqual(norm(planMatchesByCustomer(payments, entries)), whole);
+});

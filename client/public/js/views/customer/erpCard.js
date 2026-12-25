@@ -5,7 +5,8 @@ import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
 
 export function renderErpCard(customer, erpOrders) {
-  if (!customer.erp_synced_at) {
+  // Excel stopped (plan X3): a customer with no Excel row still has a live debt (their app orders and payments): the full card shows it
+  if (!customer.erp_synced_at && !customer.live_debt) {
     return (customer.erp_customer_id && customer.erp_last_order_date) || appOrdersOf(customer).length ? renderErpOrdersOnlyCard(customer, erpOrders) : "";
   }
 
@@ -95,6 +96,11 @@ function liveGapText(live) {
     payments ? `−${formatAmd(payments)} ${t("debt_gap_payments")}` : "",
     returns ? `−${formatAmd(returns)} ${t("debt_gap_returns")}` : "",
   ].filter(Boolean).join(", ");
+  // Excel stopped (plan X3): the app's rows are not "waiting for Excel" any more: "Excel 120,000 · since Excel stopped: +30,000 orders, ..."
+  if (live.excel_stopped_day) {
+    const excel = Number(live.excel_amd) ? `${t("debt_gap_excel")} ${formatAmd(Number(live.excel_amd))} · ` : "";
+    return `${excel}${t("debt_gap_since_stop")}${labelColon()}${parts}`;
+  }
   return `${t("debt_gap_excel")} ${formatAmd(Number(live.excel_amd))} (${parts})`;
 }
 

@@ -26,7 +26,7 @@ import { companyFrequentIds } from "../../products/routes/productShortcuts.js";
 import { tierListPrice } from "../../products/tierPricing.js";
 import { customerPrices } from "../../products/customerPrice.js";
 import { compareProducts } from "../../../../client/public/js/productSort.js";
-import { liveDebtMap } from "../../money/liveDebt.js";
+import { liveAdjustments, liveDebtMap } from "../../money/liveDebt.js";
 import { creditSnapshot } from "../creditLimit.js";
 import { loadUnrecordedPayments } from "../../money/routes/debtBalances.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
@@ -44,6 +44,7 @@ import { normalizePhoneForStorage } from "../../shared/phoneFormat.js";
 import { OFFICE_PHONE } from "../../products/pricelistPdf.js";
 import { partnerDocumentsRouter } from "./partnerDocuments.js";
 import { excelStopped } from "../../erp/excelStopped.js";
+import { deliveredNotRecordedAmd, paymentHistory, pendingRepPayments, shiftDay } from "../../money/customerPayments.js";
 
 export const partnerRouter = Router();
 partnerRouter.use(requireAuth);
@@ -102,6 +103,24 @@ async function balanceFor(customer) {
   }
   // paid in the app, not in the Excel yet: the same figure the debt above takes off (cash, bank / card and the accountant's Cashflow rows)
   out.unrecorded_amd = live ? live.payments_not_in_excel_amd : ((await loadUnrecordedPayments([{ internal_customer_id: customer.id, customer_id: erpId }], null)).get(customer.id)?.amount ?? 0);
+  if (stopped) {
+    // Excel stopped (plan X3): there is no Excel to wait for. "Not confirmed yet" = the app deliveries the accountant has not marked
+    // RECORDED + the rep payments still waiting for approval; the numbers are as of now; the payments are the one history (customerPayments.js)
+    const adj = await liveAdjustments(pool, [customer.id]);
+    const [ordersAmd, pending, history] = await Promise.all([
+      deliveredNotRecordedAmd(pool, customer.id, adj.get(customer.id)),
+      pendingRepPayments(adj.get(customer.id)),
+      paymentHistory(pool, [customer.id], { adj }),
+    ]);
+    out.unconfirmed_orders_amd = ordersAmd;
+    out.unconfirmed_payments_amd = pending.amount;
+    out.unconfirmed_amd = Math.abs(out.unconfirmed_orders_amd - out.unconfirmed_payments_amd);
+    out.unrecorded_amd = pending.amount;
+    out.as_of = new Date().toISOString();
+    const yearAgo = shiftDay(yerevanToday(), -365);
+    out.payments = (history.get(customer.id) ?? []).filter((p) => p.date >= yearAgo).slice(0, 30).map(presentPayment);
+    return out;
+  }
   const { rows: pay } = await pool.query(
     `SELECT to_char(cashflow_date, 'YYYY-MM-DD') AS date, amount_amd::float AS amount
        FROM erp_cashflow_lines WHERE erp_customer_id = $1 AND amount_amd > 0 AND cashflow_date >= (now() AT TIME ZONE 'Asia/Yerevan')::date - 365
@@ -111,6 +130,9 @@ async function balanceFor(customer) {
   out.payments = pay;
   return out;
 }
+
+// One item of the payment history for KAD OS: { date, amount } as always, + confirmed: false for a rep payment still waiting for approval.
+const presentPayment = (p) => ({ date: p.date, amount: p.amount, ...(p.confirmed ? {} : { confirmed: false }) });
 
 function perks(settings) {
   return {
@@ -277,6 +299,13 @@ partnerRouter.get("/payments", async (req, res) => {
   const customer = await loadCustomer(req.partner.customerId);
   const erpId = customer.erp_customer_id;
   const { limit, offset } = pageOf(req.query, 50, 500);
+  if (await excelStopped(pool)) {
+    // Excel stopped (plan X3): the one history (Excel lines up to the stop, then her Cashflow rows, bank payments, pending rep payments),
+    // also for a customer without an ERP id
+    const all = (await paymentHistory(pool, [customer.id])).get(customer.id) ?? [];
+    const payments = all.slice(offset, offset + limit).map(presentPayment);
+    return res.json({ payments, total: all.length, total_amount: all.reduce((s, p) => s + p.amount, 0), has_more: offset + payments.length < all.length, office_phone: officePhone() });
+  }
   if (!erpId) return res.json({ payments: [], total: 0, total_amount: 0, has_more: false, office_phone: officePhone() });
   const [{ rows: payments }, { rows: sum }] = await Promise.all([
     pool.query(

@@ -40,7 +40,8 @@ import { getDocumentTexts, signStatement } from "../../shared/documentTexts.js";
 import { closeFrozenDebtTasks } from "../../money/debtCollectionTasks.js";
 import { canonicalSpelling, displayNames, nameKey } from "../../shared/nameKey.js";
 import { excelLockedBody, excelLockedChanges, excelLockedFields, getExcelSwitches } from "../../erp/excelSwitches.js";
-import { excelStopped } from "../../erp/excelStopped.js";
+import { EXCEL_STOPPED_AT_SQL, excelStopped } from "../../erp/excelStopped.js";
+import { lastPayments, paymentHistory } from "../../money/customerPayments.js";
 
 export const customersRouter = Router();
 
@@ -243,18 +244,27 @@ customersRouter.get("/", async (req, res) => {
       if (!seesCustomerErpData(req.user.role, row.assigned_manager_id, req.user.id)) row.debt_amd = null;
     }
   }
+  // Excel stopped (plan X3): the debt column and the last payment both come from the live debt's own rows: computed ONCE for the rows this
+  // user may see (the slow part of a long list), then read by both
+  const listStopped = (include_debt || include_payment) && (await excelStopped(pool));
+  const moneyRows = rows.filter((r) => seesCustomerErpData(req.user.role, r.assigned_manager_id, req.user.id));
+  const listAdj = listStopped ? await liveAdjustments(pool, moneyRows.map((r) => r.id)) : null;
   // the list shows the same live debt as the card (not the Excel figure alone)
   if (include_debt) {
     // only the rows this user may see the debt of (third review M1: with Excel stopped every row is computed, a null Excel figure included)
-    const live = await liveDebtById(rows.filter((r) => seesCustomerErpData(req.user.role, r.assigned_manager_id, req.user.id)));
+    const live = await liveDebtById(moneyRows, { adj: listAdj });
     for (const row of rows) if (live.has(row.id)) row.debt_amd = live.get(row.id);
   }
   // The last payment (date and amount) is opt-in too, for the desktop table's columns: read from the server's copy of the Excel cashflow,
   // so a thousand customers cost one map lookup each; a rep only gets it for their own customers (like the debt).
   if (include_payment) {
-    const lines = await cashflowByCustomer(pool);
+    // Excel stopped (plan X3): the newest payment of the one history (money/customerPayments.js), customers without an ERP id too
+    const stoppedLast = listStopped ? await lastPayments(pool, moneyRows.map((r) => r.id), { adj: listAdj }) : null;
+    const lines = stoppedLast ? null : await cashflowByCustomer(pool);
     for (const row of rows) {
-      const last = seesCustomerErpData(req.user.role, row.assigned_manager_id, req.user.id) && lines ? lastPayment(lines.get(row.erp_customer_id)) : null;
+      const last = stoppedLast
+        ? (stoppedLast.get(row.id) ?? null)
+        : seesCustomerErpData(req.user.role, row.assigned_manager_id, req.user.id) && lines ? lastPayment(lines.get(row.erp_customer_id)) : null;
       row.last_payment_date = last?.date ?? null;
       row.last_payment_amd = last?.amount ?? null;
     }
@@ -593,8 +603,8 @@ customersRouter.get("/brand-summary", async (req, res) => {
 // 211,400): the Excel debt + the app's delivered orders - the app's payments the Excel does not have yet - the frozen credit. Every screen that
 // shows a customer's debt reads it through here, so the map, the list and the card can never disagree. rows: { id, erp_customer_id, debt_amd (Excel),
 // credit_term_days }; returns Map(id -> live debt as a whole number).
-async function liveDebtById(rows) {
-  const live = await liveDebtMap(pool, (await excelStopped(pool)) ? rows : rows.filter((r) => r.debt_amd != null), yerevanToday());
+async function liveDebtById(rows, { adj = null } = {}) {
+  const live = await liveDebtMap(pool, (await excelStopped(pool)) ? rows : rows.filter((r) => r.debt_amd != null), yerevanToday(), { adj });
   return new Map([...live].map(([id, l]) => [id, l.debt_amd]));
 }
 
@@ -613,6 +623,12 @@ customersRouter.get("/debt-flags", async (req, res) => {
   res.json(visible.filter((r) => live.get(r.id) > 0).map((r) => ({ customer_id: r.id, debt_amd: live.get(r.id) })));
 });
 
+// The map popup's "last order": the Excel's newest order day -- and once the Excel has stopped (plan X3) the newest app order (not a draft,
+// not cancelled) when that is newer, so an order made in the app shows. Alias c = customers.
+const LAST_ORDER_DATE_SQL = `(GREATEST((SELECT max(eol.order_date) FROM erp_order_lines eol WHERE eol.erp_customer_id = c.erp_customer_id),
+    CASE WHEN ${EXCEL_STOPPED_AT_SQL} IS NOT NULL THEN (SELECT max((o.created_at AT TIME ZONE 'Asia/Yerevan')::date) FROM orders o
+                                                       WHERE o.customer_id = c.id AND o.status <> 'draft' AND o.cancelled_at IS NULL) END)::text)`;
+
 // Map pins: the popup facts (last visit, debt, planned date) for many
 // customers in ONE request so the Map can warm the popups of the pins on
 // screen. Same shape per customer as GET /:id/map-facts; unknown ids are
@@ -626,7 +642,7 @@ customersRouter.get("/map-facts", async (req, res) => {
     pool.query(
       `SELECT c.id, c.region, c.subregion, c.sales_channel, c.checkin_for_all, c.visit_frequency_days, c.closed_at, c.assigned_manager_id, c.erp_customer_id, c.credit_term_days, erp.debt_amd, ${REORDER_COLUMNS},
               (SELECT max(ch.timestamp) FROM checkins ch WHERE ch.customer_id = c.id AND ${repVisitSql("ch")}) AS last_visit_at,
-              (SELECT max(eol.order_date)::text FROM erp_order_lines eol WHERE eol.erp_customer_id = c.erp_customer_id) AS last_order_date
+              ${LAST_ORDER_DATE_SQL} AS last_order_date
        FROM customers c LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id ${REORDER_JOIN}
        WHERE c.id = ANY($1) ${seesAllActivity(req.user.role) ? "" : "AND (c.assigned_manager_id = $2 OR c.checkin_for_all)"}`, // a rep: his own customers and the offices only
       seesAllActivity(req.user.role) ? [ids] : [ids, req.user.id]
@@ -901,6 +917,15 @@ customersRouter.get("/:id", async (req, res) => {
     customer.debt_summary = liveSummary(live);
     const { aging, ...rest } = live;
     customer.live_debt = rest;
+    // Excel stopped (plan X3): the card labels the gap "since Excel stopped", and the Excel's last aging bucket (a "Data error - review"
+    // of the last workbook) no longer says anything about the debt: the live debt above is the number
+    if (excelStop) {
+      customer.live_debt.excel_stopped_day = excelStop.day;
+      customer.erp_aging_bucket = null;
+      // the newest payment from the one history (money/customerPayments.js): the top row of the "Payments received" sheet
+      const last = (await lastPayments(pool, [customer.id], { adj })).get(customer.id); // confirmed only
+      customer.last_payment = last ? { date: last.date, amount_amd: last.amount } : null;
+    }
   }
 
   // ERP commercial data (debt, payment/order history) is withheld from a
@@ -934,8 +959,9 @@ customersRouter.get("/:id", async (req, res) => {
           `SELECT id, order_code, status, total_amd::float8 AS total_amd, to_char(created_at AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS order_date
            FROM orders
            WHERE customer_id = $1 AND erp_matched_order_id IS NULL AND cancelled_at IS NULL AND NOT COALESCE(delivered_from_erp, false)
-             AND status IN ('submitted', 'confirmed', 'packed_stock_out', 'delivered')
+             AND status IN ('submitted', 'confirmed', 'packed_stock_out', 'delivered', ${excelStop ? "'recorded'" : "'delivered'"})
            ORDER BY created_at DESC`, // no cap: the tiles sum these (a capped list under-counted a busy month)
+          // Excel stopped (plan X3): "recorded" no longer means "in the Excel": a recorded order is the newest order the card shows
           [customer.id]
         )
       ).rows
@@ -1355,6 +1381,44 @@ customersRouter.get("/:id/payments-received", async (req, res) => {
   const customer = customerRows[0];
   if (!customer) return res.status(404).json({ error: "Customer not found" });
 
+  // Excel stopped (plan X3, money/customerPayments.js): the one history -- the live debt's own payments (a pair once, as her Cashflow row)
+  // + the Excel lines up to the stop. Who sees what as before: everything with the customer's money data; a person who does not see every
+  // payment (a rep ...) sees the customer's other money only on their own customer, and always their own collections (also once approved:
+  // as the Cashflow row that holds them).
+  if (await excelStopped(pool)) {
+    const seesMoney = seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id);
+    const ownOnly = !seesAllPayments(req.user.role);
+    const all = (await paymentHistory(pool, [customer.id])).get(customer.id) ?? [];
+    const own = (e) => e.rep_ids.includes(req.user.id);
+    // without the customer's money data (review: rep privacy): only this person's own part of an entry -- one row may hold another rep's
+    // collection too, so neither its total nor the other payments are shown; their own money is shown as confirmed once a row holds it
+    const shownEntries = seesMoney
+      ? all.filter((e) => (e.source === "rep" ? !ownOnly || own(e) : true))
+      : all.flatMap((e) => {
+          const mine = (e.parts ?? []).filter((x) => x.rep_id === req.user.id);
+          if (!mine.length) return [];
+          return [{ source: "rep", date: e.date, amount: mine.reduce((n, x) => n + x.amount, 0), confirmed: e.source === "cashflow" ? true : e.confirmed, rep_ids: [req.user.id], payment_ids: mine.map((x) => x.payment_id) }];
+        });
+    // a viewer who does not see the Excel lines: their own collections the Excel holds (not in the live list) as app rows, as before
+    if (!seesMoney) {
+      const listed = new Set(all.flatMap((e) => e.payment_ids));
+      const { rows: mine } = await pool.query(
+        `SELECT p.id, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date, round(p.amount_amd)::float8 AS amount, p.status
+           FROM payments p WHERE p.customer_id = $1 AND p.status IN ('pending', 'approved') AND p.sales_manager_id = $2`,
+        [customer.id, req.user.id]
+      );
+      for (const p of mine) if (!listed.has(p.id)) shownEntries.push({ source: "rep", date: p.date, amount: p.amount, confirmed: p.status === "approved", rep_ids: [req.user.id], payment_ids: [p.id] });
+      shownEntries.sort((a, b) => b.date.localeCompare(a.date));
+    }
+    const rows = shownEntries.map((e) =>
+      e.source === "rep"
+        ? { date: e.date, amount_amd: e.amount, source: "app", status: e.confirmed ? "approved" : "pending" }
+        : // status "approved": an older phone draws a non-Excel row as an approved app payment
+          { date: e.date, amount_amd: e.amount, source: e.source, ...(e.source === "excel" ? {} : { status: "approved" }) }
+    );
+    return res.json({ rows, total_amd: rows.reduce((sum, r) => sum + r.amount_amd, 0) });
+  }
+
   const excel =
     customer.erp_customer_id && seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id)
       ? (
@@ -1732,7 +1796,7 @@ customersRouter.get("/:id/map-facts", async (req, res) => {
     buildVisitSchedule(req, customerId),
     pool.query(
       `SELECT c.id, c.erp_customer_id, c.credit_term_days, c.assigned_manager_id, erp.debt_amd,
-              (SELECT max(eol.order_date)::text FROM erp_order_lines eol WHERE eol.erp_customer_id = c.erp_customer_id) AS last_order_date
+              ${LAST_ORDER_DATE_SQL} AS last_order_date
        FROM customers c LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
        WHERE c.id = $1`,
       [customerId]
@@ -1856,9 +1920,12 @@ customersRouter.get("/:id/debt-statement", async (req, res) => {
     debt_amd: debt,
     synced_at: c.synced_on,
     app_part: live.orders_not_in_excel_amd > 0 || live.payments_not_in_excel_amd > 0 || (live.returns_not_in_excel_amd ?? 0) > 0, // (returns: Excel stopped, plan X1)
+    excel_stopped: Boolean(await excelStopped(pool)), // plan X3: "data as of today", the app's wording
   });
   res.setHeader("Content-Type", "application/pdf");
-  res.setHeader("Content-Disposition", `attachment; filename="Debt-statement-${String(c.erp_customer_id).replace(/[^A-Za-z0-9_-]/g, "")}-${today}.pdf"`);
+  // a customer without an ERP id (Excel stopped, plan X3): named by the app's own id
+  const fileId = String(c.erp_customer_id ?? "").replace(/[^A-Za-z0-9_-]/g, "") || `C${customerId}`;
+  res.setHeader("Content-Disposition", `attachment; filename="Debt-statement-${fileId}-${today}.pdf"`);
   res.send(pdf);
 });
 

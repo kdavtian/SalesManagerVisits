@@ -7,6 +7,9 @@ import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { runAutoTasks } from "../money/debtCollectionTasks.js";
+import { excelStopped } from "../erp/excelStopped.js";
+import { refreshOrderRhythm } from "../orders/orderRhythm.js";
+import { mirrorCustomersToPlatform } from "../erp/platformMirror.js";
 
 const REMINDER_MINUTES = 9 * 60 + 30; // 09:30
 const YEREVAN_OFFSET_MS = 4 * 60 * 60 * 1000;
@@ -46,5 +49,12 @@ export async function runAutoTasksOnceADay(now = new Date()) {
   const today = yerevanToday(now);
   if (yerevanMinutesOfDay(now) < AUTO_TASKS_MINUTES || autoTasksDay === today) return;
   autoTasksDay = today;
+  // Excel stopped (plan X3): no Excel sync rebuilds the order rhythm any more; rebuild it from the Excel's days + the app's order days
+  // first, so the reorder follow-ups and the reorder chips follow the app's orders
+  if (await excelStopped()) {
+    await refreshOrderRhythm(pool, { withAppOrders: true }).catch((err) => console.error("Order rhythm rebuild failed:", err.message));
+    // and the website's copy of the wholesale customers (their live debt) once a day: no Excel sync pushes it any more
+    mirrorCustomersToPlatform();
+  }
   await runAutoTasks(now);
 }

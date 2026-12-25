@@ -55,7 +55,10 @@ export async function openPaymentsReceivedSheet(customer) {
   const sourceBadge = (r) =>
     r.source === "excel"
       ? `<span class="badge badge-neutral">${t("payments_source_excel")}</span>`
-      : r.cash_place
+      : // Excel stopped (plan X3): the accountant's Cashflow row, a bank / card payment
+        ["cashflow", "bank", "card"].includes(r.source)
+        ? `<span class="badge badge-neutral">${t(`payments_source_${r.source}`)}</span>`
+        : r.cash_place
         ? `<span class="badge badge-neutral">${t("payments_source_app")}</span> ${cashPlaceChipHtml(r.cash_place)}` // recorded in the app + where this money is now (the mark of the Payments screen)
         : `<span class="badge ${r.status === "approved" ? "badge-success" : "badge-warning"}">${t("payments_source_app")} · ${t(r.status === "approved" ? "payment_status_approved" : "payment_status_pending")}</span>`;
   let shown = FIRST_ROWS;

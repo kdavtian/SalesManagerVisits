@@ -319,6 +319,7 @@ export const enCommon = {
     debt_gap_orders: "orders",
     debt_gap_payments: "payments",
     debt_gap_returns: "returns",
+    debt_gap_since_stop: "Since Excel stopped",
     debt_advance: "Advance",
     debt_frozen: "Frozen",
     app_order_paid: "Paid",

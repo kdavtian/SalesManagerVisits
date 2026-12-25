@@ -319,6 +319,7 @@ export const hyCommon = {
     debt_gap_orders: "պատվեր",
     debt_gap_payments: "վճարում",
     debt_gap_returns: "վերադարձ",
+    debt_gap_since_stop: "Excel-ի դադարից հետո",
     debt_advance: "Կանխավճար",
     debt_frozen: "Սառեցված",
     app_order_paid: "Վճարված է",

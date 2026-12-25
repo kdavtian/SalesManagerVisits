@@ -2,6 +2,7 @@
 // Rebuilt inside every ERP sync (erpSync.js) right after the order lines are replaced; read by the customer
 // list / map facts (reorder chip) and by customerReorder.js (reorder profile).
 import { pool } from "../db/pool.js";
+import { inLiveOrderWindowSql } from "../money/liveDebt.js";
 
 // The customer counts as due for a reorder once the days since the last order reach the usual gap, and as
 // late once they pass 1.5x the gap and a week more (the same limit that creates the automatic follow-up task).
@@ -12,13 +13,45 @@ export function reorderState(daysSince, gapDays) {
   return null;
 }
 
-export async function refreshOrderRhythm(db = pool) {
+// Excel stopped (plan X3): the app's own order days count too -- an app order not a draft, not cancelled, not matched to an Excel order (that
+// one is an Excel line already) and inside the live debt's window (an older one is in the Excel already: liveDebt.js inLiveOrderWindowSql),
+// on the day it was made (Yerevan), as REORDER_DAYS_SINCE_SQL below. Columns customer_id, order_date;
+// `since` is a SQL date expression.
+export const appOrderDaysSql = (since) => `SELECT o.customer_id, (o.created_at AT TIME ZONE 'Asia/Yerevan')::date AS order_date FROM orders o
+   WHERE o.status <> 'draft' AND o.cancelled_at IS NULL AND o.erp_matched_order_id IS NULL AND o.created_at >= (${since})::timestamp AT TIME ZONE 'Asia/Yerevan'
+     AND ${inLiveOrderWindowSql("o")}
+   GROUP BY 1, 2`;
+
+export async function refreshOrderRhythm(db = pool, { withAppOrders = false } = {}) {
+  // a pool (the daily rebuild while the Excel is stopped): its own transaction, so a reader never sees the table empty; a client (the
+  // Excel sync): the caller's transaction
+  if (typeof db.release !== "function" && typeof db.connect === "function") {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      await refreshOrderRhythm(client, { withAppOrders });
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+    return;
+  }
+  // Excel stopped (plan X3, withAppOrders): the Excel's days + the app's order days of customers with an ERP id (the table is keyed by it)
+  const appDays = withAppOrders
+    ? `UNION
+       SELECT c.erp_customer_id, a.order_date FROM (${appOrderDaysSql("(now() AT TIME ZONE 'Asia/Yerevan')::date - 400")}) a
+         JOIN customers c ON c.id = a.customer_id WHERE NULLIF(btrim(c.erp_customer_id), '') IS NOT NULL AND c.erp_customer_id <> '10000'`
+    : "";
   await db.query("DELETE FROM customer_order_rhythm");
   await db.query(
     `WITH days AS (
        SELECT erp_customer_id, order_date FROM erp_order_lines
        WHERE order_date >= (now() AT TIME ZONE 'Asia/Yerevan')::date - 400 AND erp_customer_id <> '10000' AND COALESCE(revenue_amd, 0) > 0
        GROUP BY erp_customer_id, order_date
+       ${appDays}
      ), gaps AS (
        SELECT erp_customer_id, order_date, order_date - LAG(order_date) OVER (PARTITION BY erp_customer_id ORDER BY order_date) AS gap FROM days
      )
