@@ -11,7 +11,7 @@ import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer
 import { pool } from "../../src/db/pool.js";
 import { forgetExcelStopped } from "../../src/erp/excelStopped.js";
 import { liveDebtMap, liveAdjustments } from "../../src/money/liveDebt.js";
-import { paymentHistory, lastPayments } from "../../src/money/customerPayments.js";
+import { paymentHistory, lastPayments, moneySince } from "../../src/money/customerPayments.js";
 import { visitPriorities } from "../../src/field/visitPriorities.js";
 import { createDebtCollectionTasks, createReorderFollowupTasks, autoTaskDiagnostics } from "../../src/money/debtCollectionTasks.js";
 import { autoCompleteCollectionTasks } from "../../src/team/taskAutoComplete.js";
@@ -57,11 +57,11 @@ async function order(customer, day, total, { status = "delivered", term = null, 
   await pool.query("INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) VALUES ($1, 'packed_stock_out', 'delivered', $2)", [o.id, noon(day)]);
   return o.id;
 }
-async function repPayment(customer, day, amount, status = "pending", rep = null) {
+async function repPayment(customer, day, amount, status = "pending", rep = null, { createdAt = null } = {}) {
   const { rows: [p] } = await pool.query(
-    `INSERT INTO payments (customer_id, customer_name_snapshot, amount_amd, payment_date, sales_manager_id, sales_manager_name_snapshot, status, created_by, current_holder_id)
-     VALUES ($1, $2, $3, $4, $5, 'X3 Rep', $6, $5, $5) RETURNING id`,
-    [customer.id, customer.name, amount, noon(day), (rep ?? users.rep).id, status]
+    `INSERT INTO payments (customer_id, customer_name_snapshot, amount_amd, payment_date, sales_manager_id, sales_manager_name_snapshot, status, created_by, current_holder_id, created_at)
+     VALUES ($1, $2, $3, $4, $5, 'X3 Rep', $6, $5, $5, COALESCE($7::timestamptz, now())) RETURNING id`,
+    [customer.id, customer.name, amount, noon(day), (rep ?? users.rep).id, status, createdAt]
   );
   trackPayment(p.id);
   return p.id;
@@ -538,4 +538,42 @@ test("rounding: fractional payments add up the same in the history and the live 
   const h = await historyOf(c);
   assert.equal(appTotal(h), await debtPaymentsOf(c));
   assert.equal(appTotal(h), 30002, "each payment in whole AMD (10,001 + 20,001)");
+});
+
+// ---- Codex on #829: one row, money recorded before and after a moment --------------------------------------------------------------------
+test("money since a moment counts each piece of a row by its own moment: 10,000 before the order, 20,000 after -> 20,000, the downpayment is paid", async () => {
+  const c = await newCustomer("parts", { assigned_manager_id: users.rep.id });
+  await order(c, shift(today, -1), 100000, { down: 20000, created: noon(shift(today, -2)) });
+  const { rows: [t] } = await pool.query(
+    "INSERT INTO tasks (title, creator_id, assignee_id, customer_id, due_date, auto_kind) VALUES ('X3 down parts', $1, $2, $3, current_date, 'downpayment') RETURNING id",
+    [users.admin.id, users.rep.id, c.id]
+  );
+  taskIds.push(t.id);
+  const before = await repPayment(c, shift(today, -5), 10000, "approved", null, { createdAt: noon(shift(today, -5)) });
+  const after = await repPayment(c, today, 20000, "approved");
+  const row = await cashRow(c, today, 30000, { byId: true });
+  await pool.query("INSERT INTO payment_cash_links (payment_id, cash_entry_id, amount_amd, how) VALUES ($1, $3, 10000, 'confirmed'), ($2, $3, 20000, 'confirmed')", [before, after, row]);
+  await setStopped(true);
+  const h = await historyOf(c);
+  assert.deepEqual(h.map((e) => [e.source, e.amount]), [["cashflow", 30000]], "shown as her one row");
+  const cutoff = new Date(Date.parse(noon(shift(today, -2))) - 86400000);
+  assert.equal(moneySince(h, { since: cutoff, excelFromDay: shift(today, -3) }), 20000);
+  await downpaymentChase({ db: pool, day: today, settings: { mode: "shadow", dailyCap: 5 }, pick: () => 0, now: new Date() });
+  assert.equal((await taskOf(t.id)).status, "done", "20,000 paid since the order: the downpayment is in");
+});
+
+test("a row's own remainder typed after the task counts toward closing it", async () => {
+  await setStopped(true);
+  const c = await newCustomer("remainder", { assigned_manager_id: users.rep.id });
+  await order(c, shift(today, -10), 100000, { term: 0 });
+  const p = await repPayment(c, shift(today, -2), 10000, "approved", null, { createdAt: noon(shift(today, -2)) });
+  const t = await debtTask(c);
+  const row = await cashRow(c, today, 30000, { byId: true }); // typed now: 10,000 of the rep's (before the task) + 20,000 of her own
+  await pool.query("INSERT INTO payment_cash_links (payment_id, cash_entry_id, amount_amd, how) VALUES ($1, $2, 10000, 'confirmed')", [p, row]);
+  const h = await historyOf(c);
+  assert.deepEqual(h.map((e) => [e.source, e.amount]), [["cashflow", 30000]]);
+  const { rows: [{ created_at: since }] } = await pool.query("SELECT created_at FROM tasks WHERE id = $1", [t]);
+  assert.equal(moneySince(h, { since, excelFromDay: shift(today, 1) }), 20000, "only the part typed after the task");
+  assert.equal(await autoCompleteCollectionTasks({ customerId: c.id, actorId: users.accountant.id, amountAmd: 1000 }), 1);
+  assert.deepEqual(await taskOf(t), { status: "done", outcome: "partial" });
 });

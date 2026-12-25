@@ -12,7 +12,8 @@
 // A rep payment still waiting for approval is listed with confirmed: false.
 // Entry: { source: 'excel' | 'cashflow' | 'bank' | 'card' | 'rep', date ('YYYY-MM-DD'), amount (AMD), confirmed, at (the moment the money
 // was recorded, null for an Excel line), rep_ids (the reps whose collections it holds), payment_ids (rep payment ids), row_ids (her rows),
-// parts ([{ payment_id, rep_id, amount }]: each rep payment's own part of it, for a viewer who may see only their own) }.
+// parts ([{ payment_id, rep_id, amount, at }]: every piece of money in it with its own moment -- a rep payment (with its rep, for a viewer
+// who may see only their own), a bank payment, a row's own remainder; they add up to `amount`) }.
 import { pool } from "../db/pool.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { liveAdjustments } from "./liveDebt.js";
@@ -27,26 +28,28 @@ export function liveEntries(adj) {
   const out = [];
   for (const p of adj.payment_items ?? []) {
     const amount = Math.round(p.amount);
-    out.push({ source: "rep", date: p.date, amount, confirmed: p.status !== "pending", at: p.at ?? null, rep_ids: p.rep_id ? [p.rep_id] : [], payment_ids: [p.id], row_ids: [], parts: [{ payment_id: p.id, rep_id: p.rep_id ?? null, amount }] });
+    out.push({ source: "rep", date: p.date, amount, confirmed: p.status !== "pending", at: p.at ?? null, rep_ids: p.rep_id ? [p.rep_id] : [], payment_ids: [p.id], row_ids: [], parts: [{ payment_id: p.id, rep_id: p.rep_id ?? null, amount, at: p.at ?? null }] });
   }
   for (const b of adj.bank_items ?? []) {
-    out.push({ source: b.method === "card" ? "card" : "bank", date: b.date, amount: b.amount, confirmed: true, at: b.at ?? null, rep_ids: [], payment_ids: [], row_ids: [] });
+    out.push({ source: b.method === "card" ? "card" : "bank", date: b.date, amount: b.amount, confirmed: true, at: b.at ?? null, rep_ids: [], payment_ids: [], row_ids: [], parts: [{ payment_id: null, rep_id: null, amount: b.amount, at: b.at ?? null }] });
   }
   // her rows and what they record: one entry per row (or per group of rows one payment spans)
   const byRows = new Map();
   for (const x of adj.ledger_items ?? []) {
     if (!x.row_ids?.length) {
       // (no row: cannot happen, a ledger piece always names its row; kept as the payment itself)
-      out.push({ source: x.kind === "cash" ? "rep" : x.method === "card" ? "card" : "bank", date: x.date, amount: x.amount, confirmed: x.status !== "pending", at: x.at, rep_ids: x.rep_id && x.kind === "cash" ? [x.rep_id] : [], payment_ids: x.kind === "cash" ? [x.id] : [], row_ids: [], parts: x.kind === "cash" ? [{ payment_id: x.id, rep_id: x.rep_id ?? null, amount: x.amount }] : [] });
+      out.push({ source: x.kind === "cash" ? "rep" : x.method === "card" ? "card" : "bank", date: x.date, amount: x.amount, confirmed: x.status !== "pending", at: x.at, rep_ids: x.rep_id && x.kind === "cash" ? [x.rep_id] : [], payment_ids: x.kind === "cash" ? [x.id] : [], row_ids: [], parts: [{ payment_id: x.kind === "cash" ? x.id : null, rep_id: x.kind === "cash" ? (x.rep_id ?? null) : null, amount: x.amount, at: x.at ?? null }] });
       continue;
     }
     const key = [...x.row_ids].sort((a, b) => a - b).join(",");
     const cur = byRows.get(key) ?? { source: "cashflow", date: x.row_day ?? x.date, amount: 0, confirmed: true, at: null, rep_ids: [], payment_ids: [], row_ids: [...x.row_ids], parts: [] };
     cur.amount += x.amount;
-    cur.at = earliest(cur.at, x.at); // the money came when the earliest of them was recorded
+    cur.at = earliest(cur.at, x.at); // (for the order of the list only: money since a moment reads the parts below)
+    // every piece of the row keeps its own amount and moment (Codex on #829): a rep payment, a bank payment, or the row's own remainder
+    // (typed by her: the row's moment). Only a rep payment names its rep.
+    cur.parts.push({ payment_id: x.kind === "cash" ? x.id : null, rep_id: x.kind === "cash" ? (x.rep_id ?? null) : null, amount: x.amount, at: x.at ?? null });
     if (x.kind === "cash") {
       cur.payment_ids.push(x.id);
-      cur.parts.push({ payment_id: x.id, rep_id: x.rep_id ?? null, amount: x.amount }); // each rep payment's own part of the row
       if (x.rep_id && !cur.rep_ids.includes(x.rep_id)) cur.rep_ids.push(x.rep_id);
     }
     byRows.set(key, cur);
@@ -144,9 +147,12 @@ export async function lastPayments(db, customerIds, { adj = null } = {}) {
  */
 export function moneySince(entries, { since, excelFromDay }) {
   const at = new Date(since).getTime();
+  const after = (t) => t != null && new Date(t).getTime() >= at;
   return (entries ?? []).reduce((sum, e) => {
     if (e.source === "excel") return e.date >= excelFromDay ? sum + e.amount : sum;
-    return e.at != null && new Date(e.at).getTime() >= at ? sum + e.amount : sum;
+    // each piece by its own moment: one row may hold money recorded before the moment and money recorded after it
+    if (e.parts?.length) return sum + e.parts.reduce((n, x) => n + (after(x.at) ? x.amount : 0), 0);
+    return after(e.at) ? sum + e.amount : sum;
   }, 0);
 }
 
