@@ -153,7 +153,7 @@ export async function downpaymentChase({ db, day, settings, pick, now = new Date
     const history = await paymentHistory(db, rows.map((o) => o.customer_id));
     for (const o of rows) {
       const since = new Date(new Date(o.created_at).getTime() - 86400000);
-      o.paid = moneySince(history.get(o.customer_id), { since, excelFromDay: yerevanToday(since) });
+      o.paid = moneySince(history.get(o.customer_id), { since, excelFromDay: yerevanToday(since), by: "date" }); // paid on or after (order - 1 day), as before
     }
   }
   const missing = rows.filter((o) => o.paid < o.down);

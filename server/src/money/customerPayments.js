@@ -12,8 +12,9 @@
 // A rep payment still waiting for approval is listed with confirmed: false.
 // Entry: { source: 'excel' | 'cashflow' | 'bank' | 'card' | 'rep', date ('YYYY-MM-DD'), amount (AMD), confirmed, at (the moment the money
 // was recorded, null for an Excel line), rep_ids (the reps whose collections it holds), payment_ids (rep payment ids), row_ids (her rows),
-// parts ([{ payment_id, rep_id, amount, at }]: every piece of money in it with its own moment -- a rep payment (with its rep, for a viewer
-// who may see only their own), a bank payment, a row's own remainder; they add up to `amount`) }.
+// parts ([{ payment_id, rep_id, amount, at, paid_at, day }]: every piece of money in it with its own moments -- `at` entered in the app,
+// `paid_at` paid (a payment's own date; null for her row's remainder, which has its `day`) -- a rep payment (with its rep, for a viewer who
+// may see only their own), a bank payment, a row's own remainder; they add up to `amount`) }.
 import { pool } from "../db/pool.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { liveAdjustments } from "./liveDebt.js";
@@ -28,17 +29,17 @@ export function liveEntries(adj) {
   const out = [];
   for (const p of adj.payment_items ?? []) {
     const amount = Math.round(p.amount);
-    out.push({ source: "rep", date: p.date, amount, confirmed: p.status !== "pending", at: p.at ?? null, rep_ids: p.rep_id ? [p.rep_id] : [], payment_ids: [p.id], row_ids: [], parts: [{ payment_id: p.id, rep_id: p.rep_id ?? null, amount, at: p.at ?? null }] });
+    out.push({ source: "rep", date: p.date, amount, confirmed: p.status !== "pending", at: p.at ?? null, rep_ids: p.rep_id ? [p.rep_id] : [], payment_ids: [p.id], row_ids: [], parts: [{ payment_id: p.id, rep_id: p.rep_id ?? null, amount, at: p.at ?? null, paid_at: p.paid_at ?? null, day: p.date }] });
   }
   for (const b of adj.bank_items ?? []) {
-    out.push({ source: b.method === "card" ? "card" : "bank", date: b.date, amount: b.amount, confirmed: true, at: b.at ?? null, rep_ids: [], payment_ids: [], row_ids: [], parts: [{ payment_id: null, rep_id: null, amount: b.amount, at: b.at ?? null }] });
+    out.push({ source: b.method === "card" ? "card" : "bank", date: b.date, amount: b.amount, confirmed: true, at: b.at ?? null, rep_ids: [], payment_ids: [], row_ids: [], parts: [{ payment_id: null, rep_id: null, amount: b.amount, at: b.at ?? null, paid_at: b.paid_at ?? null, day: b.date }] });
   }
   // her rows and what they record: one entry per row (or per group of rows one payment spans)
   const byRows = new Map();
   for (const x of adj.ledger_items ?? []) {
     if (!x.row_ids?.length) {
       // (no row: cannot happen, a ledger piece always names its row; kept as the payment itself)
-      out.push({ source: x.kind === "cash" ? "rep" : x.method === "card" ? "card" : "bank", date: x.date, amount: x.amount, confirmed: x.status !== "pending", at: x.at, rep_ids: x.rep_id && x.kind === "cash" ? [x.rep_id] : [], payment_ids: x.kind === "cash" ? [x.id] : [], row_ids: [], parts: [{ payment_id: x.kind === "cash" ? x.id : null, rep_id: x.kind === "cash" ? (x.rep_id ?? null) : null, amount: x.amount, at: x.at ?? null }] });
+      out.push({ source: x.kind === "cash" ? "rep" : x.method === "card" ? "card" : "bank", date: x.date, amount: x.amount, confirmed: x.status !== "pending", at: x.at, rep_ids: x.rep_id && x.kind === "cash" ? [x.rep_id] : [], payment_ids: x.kind === "cash" ? [x.id] : [], row_ids: [], parts: [{ payment_id: x.kind === "cash" ? x.id : null, rep_id: x.kind === "cash" ? (x.rep_id ?? null) : null, amount: x.amount, at: x.at ?? null, paid_at: x.paid_at ?? null, day: x.date }] });
       continue;
     }
     const key = [...x.row_ids].sort((a, b) => a - b).join(",");
@@ -47,7 +48,8 @@ export function liveEntries(adj) {
     cur.at = earliest(cur.at, x.at); // (for the order of the list only: money since a moment reads the parts below)
     // every piece of the row keeps its own amount and moment (Codex on #829): a rep payment, a bank payment, or the row's own remainder
     // (typed by her: the row's moment). Only a rep payment names its rep.
-    cur.parts.push({ payment_id: x.kind === "cash" ? x.id : null, rep_id: x.kind === "cash" ? (x.rep_id ?? null) : null, amount: x.amount, at: x.at ?? null });
+    // (paid_at: when the money was paid -- a payment's own date; her remainder has its row's date only, `day`)
+    cur.parts.push({ payment_id: x.kind === "cash" ? x.id : null, rep_id: x.kind === "cash" ? (x.rep_id ?? null) : null, amount: x.amount, at: x.at ?? null, paid_at: x.paid_at ?? null, day: x.date });
     if (x.kind === "cash") {
       cur.payment_ids.push(x.id);
       if (x.rep_id && !cur.rep_ids.includes(x.rep_id)) cur.rep_ids.push(x.rep_id);
@@ -145,14 +147,18 @@ export async function lastPayments(db, customerIds, { adj = null } = {}) {
  * The money of one customer's history recorded since a moment (task closing, downpayment chaser): the live entries recorded at or after
  * `since`, + the Excel lines dated on or after `excelFromDay` (the Excel has days only). Pending rep payments count (money in hand).
  */
-export function moneySince(entries, { since, excelFromDay }) {
+export function moneySince(entries, { since, excelFromDay, by = "recorded" }) {
   const at = new Date(since).getTime();
   const after = (t) => t != null && new Date(t).getTime() >= at;
+  // by "recorded" (debt tasks): when the money was entered in the app. By "date" (downpayment chaser, Codex on #829): when it was PAID -- a
+  // payment entered on the 23rd for the 12th does not cover an order of the 20th -- the payment's own moment, or the row's day for her
+  // own remainder (on or after excelFromDay, like an Excel line)
+  const counts = (x) => (by === "date" ? (x.paid_at != null ? after(x.paid_at) : x.day != null && x.day >= excelFromDay) : after(x.at));
   return (entries ?? []).reduce((sum, e) => {
     if (e.source === "excel") return e.date >= excelFromDay ? sum + e.amount : sum;
     // each piece by its own moment: one row may hold money recorded before the moment and money recorded after it
-    if (e.parts?.length) return sum + e.parts.reduce((n, x) => n + (after(x.at) ? x.amount : 0), 0);
-    return after(e.at) ? sum + e.amount : sum;
+    if (e.parts?.length) return sum + e.parts.reduce((n, x) => n + (counts(x) ? x.amount : 0), 0);
+    return counts(e) ? sum + e.amount : sum;
   }, 0);
 }
 

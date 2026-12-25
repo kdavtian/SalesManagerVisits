@@ -121,7 +121,7 @@ export async function liveAdjustments(db, customerIds) {
   // are never counted twice with the cash payments above. Excel stopped (plan X1): a payment made after the stop counts for good; one made
   // before keeps the 60 days, counted back from when the stop was set (EXCEL_CLOCK_DAY_SQL is today while Excel is live).
   const { rows: bank } = await db.query(
-    `SELECT customer_id, id, method, round(amount_amd)::float8 AS amd, to_char(pay_day, 'YYYY-MM-DD') AS date, created_at, sales_manager_id FROM customer_payments
+    `SELECT customer_id, id, method, round(amount_amd)::float8 AS amd, to_char(pay_day, 'YYYY-MM-DD') AS date, created_at, paid_at, sales_manager_id FROM customer_payments
      WHERE customer_id = ANY($1) AND legacy_payment_id IS NULL AND voided_at IS NULL AND method IN ('bank', 'card')
        AND (books_state = 'open' OR ${afterExcelStopSql("paid_at")}) -- after the stop: no Excel row can hold it (Codex on #826); a booking
        -- with an app Cashflow row is the ledger's (pairedBank below), never counted twice
@@ -135,7 +135,7 @@ export async function liveAdjustments(db, customerIds) {
     e.payments_count += 1;
     e.bank_payments_amd = (e.bank_payments_amd ?? 0) + Math.round(b.amd);
     // each one, for the payment history (customerPayments.js, plan X3)
-    (e.bank_items ??= []).push({ id: b.id, method: b.method, date: b.date, amount: Math.round(b.amd), at: b.created_at, rep_id: b.sales_manager_id });
+    (e.bank_items ??= []).push({ id: b.id, method: b.method, date: b.date, amount: Math.round(b.amd), at: b.created_at, paid_at: b.paid_at, rep_id: b.sales_manager_id });
   }
   // 3. the accountant's own rows (owner, 2026-12-21: "accountant records debt collections through app, but the debt balance doesn't change
   // at all"; the accountant types them on the Cashflow screen only, not in the Excel): what the Excel does not show yet, see ledgerPairs.
@@ -203,12 +203,12 @@ async function ledgerPairs(db, customers) {
   const { rows: apps } = await db.query(
     `SELECT 'cash' AS kind, p.id, ${CUSTOMER_KEY_SQL} AS erp, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS day,
             round(p.amount_amd)::int AS amount, ${FROM_EXCEL_SQL} AS from_erp, p.client_ref, ${afterExcelStopSql("p.payment_date")} AS after_stop,
-            p.created_at, p.status, p.sales_manager_id, NULL AS method
+            p.created_at, p.status, p.sales_manager_id, NULL AS method, p.payment_date AS paid_at
        FROM payments p JOIN customers c ON c.id = p.customer_id
       WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date >= $2::date
      UNION ALL
      SELECT 'bank', cp.id, ${CUSTOMER_KEY_SQL}, to_char(cp.pay_day, 'YYYY-MM-DD'), round(cp.amount_amd)::int, false, NULL, ${afterExcelStopSql("cp.paid_at")},
-            cp.created_at, 'approved', cp.sales_manager_id, cp.method
+            cp.created_at, 'approved', cp.sales_manager_id, cp.method, cp.paid_at
        FROM customer_payments cp JOIN customers c ON c.id = cp.customer_id
       WHERE cp.customer_id = ANY($1) AND cp.legacy_payment_id IS NULL AND cp.voided_at IS NULL AND cp.method IN ('bank', 'card') AND cp.pay_day >= $2::date`,
     [internal, since]
@@ -290,7 +290,7 @@ async function settleLedger(db, customers, ledger, excelLines = new Map()) {
     // afterStop: the payment's exact moment is after the Excel stop (Codex on #826: a payment later on the stop's own day)
     // (+ for the payment history, plan X3: the rows it is paired with, its moment, status, rep and method)
     const base = { kind: p.kind, id: p.id, erp: p.erp, day: p.day, client_ref: p.client_ref, afterStop: p.after_stop === true,
-                   rowIds: pr.links.map((l) => l.key), at: p.created_at, status: p.status, repId: p.sales_manager_id, method: p.method };
+                   rowIds: pr.links.map((l) => l.key), at: p.created_at, paidAt: p.paid_at, status: p.status, repId: p.sales_manager_id, method: p.method };
     // booked partly with an Excel row: that part is in the Excel (it uses up its line, never taken off), the rest is the row's money
     const appPart = p.amount - (pr.excelPart ?? 0);
     if (pr.excelPart > 0) pieces.push({ ...base, key: `${p.kind}-${p.id}-excel`, amount: pr.excelPart, fromErp: true });
@@ -350,7 +350,7 @@ async function settleLedger(db, customers, ledger, excelLines = new Map()) {
     const cur = result.get(customerId) ?? { amount: 0, items: [] };
     cur.amount += x.amount;
     cur.items.push({ kind: x.kind, id: x.id, date: x.day, amount: x.amount, ...(x.client_ref ? { client_ref: x.client_ref } : {}),
-                     row_ids: x.rowIds ?? [], row_day: rowDay.get(x.rowIds?.[0]) ?? x.day, at: x.at ?? null, status: x.status ?? null, rep_id: x.repId ?? null, method: x.method ?? null });
+                     row_ids: x.rowIds ?? [], row_day: rowDay.get(x.rowIds?.[0]) ?? x.day, at: x.at ?? null, paid_at: x.paidAt ?? null, status: x.status ?? null, rep_id: x.repId ?? null, method: x.method ?? null });
     result.set(customerId, cur);
   }
   return result;
@@ -545,7 +545,7 @@ export async function loadUnrecordedPayments(rows, user, db = pool, { skip = new
     scope = `AND p.sales_manager_id = $${params.length}`;
   }
   const { rows: appRows } = await db.query(
-    `SELECT p.id, p.customer_id, p.amount_amd, p.client_ref, p.created_at, p.status, p.sales_manager_id, ${BOOKS_BOOKED_SQL} AS books_booked, ${BOOKS_LINKS_SQL} AS books_links,
+    `SELECT p.id, p.customer_id, p.amount_amd, p.client_ref, p.created_at, p.payment_date, p.status, p.sales_manager_id, ${BOOKS_BOOKED_SQL} AS books_booked, ${BOOKS_LINKS_SQL} AS books_links,
             to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date, ${afterExcelStopSql("p.payment_date")} AS after_stop
        FROM payments p
       WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND NOT ${FROM_EXCEL_SQL}
@@ -597,7 +597,7 @@ export async function loadUnrecordedPayments(rows, user, db = pool, { skip = new
     const amount = Math.round(Number(p.amount_amd));
     cur.amount += amount;
     cur.count += 1;
-    cur.items.push({ id: p.id, amount, client_ref: p.client_ref, date: p.date, at: p.created_at, status: p.status, rep_id: p.sales_manager_id });
+    cur.items.push({ id: p.id, amount, client_ref: p.client_ref, date: p.date, at: p.created_at, paid_at: p.payment_date, status: p.status, rep_id: p.sales_manager_id });
     result.set(p.customer_id, cur);
   }
   return result;

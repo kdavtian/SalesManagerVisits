@@ -577,3 +577,26 @@ test("a row's own remainder typed after the task counts toward closing it", asyn
   assert.equal(await autoCompleteCollectionTasks({ customerId: c.id, actorId: users.accountant.id, amountAmd: 1000 }), 1);
   assert.deepEqual(await taskOf(t), { status: "done", outcome: "partial" });
 });
+
+// ---- Codex on #829 (2): the downpayment chaser goes by the day the money was PAID, not the day it was entered ----------------------------
+test("downpayment: a collection dated before the order (entered after it) does not cover it; one paid within the day before it does", async () => {
+  const c = await newCustomer("backpay", { assigned_manager_id: users.rep.id });
+  const created = noon(shift(today, -5)); // the order of "the 20th"
+  await order(c, shift(today, -4), 100000, { down: 20000, created });
+  const { rows: [t] } = await pool.query(
+    "INSERT INTO tasks (title, creator_id, assignee_id, customer_id, due_date, auto_kind) VALUES ('X3 down backdated', $1, $2, $3, current_date, 'downpayment') RETURNING id",
+    [users.admin.id, users.rep.id, c.id]
+  );
+  taskIds.push(t.id);
+  const run = () => downpaymentChase({ db: pool, day: today, settings: { mode: "shadow", dailyCap: 5 }, pick: () => 0, now: new Date() });
+  await setStopped(true);
+  // collected "on the 12th", entered now ("the 23rd")
+  await repPayment(c, shift(today, -13), 20000, "pending");
+  await run();
+  assert.equal((await taskOf(t.id)).status, "open", "paid long before the order: not its downpayment");
+  // collected "on the 19th" (inside the one-day allowance before the order), entered now
+  const p19 = await repPayment(c, shift(today, -6), 20000, "pending");
+  await pool.query("UPDATE payments SET payment_date = $2::timestamptz - interval '20 hours' WHERE id = $1", [p19, created]);
+  await run();
+  assert.equal((await taskOf(t.id)).status, "done", "paid within a day before the order: covers it");
+});
