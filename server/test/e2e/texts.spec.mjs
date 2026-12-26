@@ -1,5 +1,11 @@
 import { test, expect, loginViaUi } from "./fixtures.mjs";
 
+// Raw text names ("customer_search_ph") and unfilled "{n}" in the page. The fixtures' own user names are taken out first: a user made with
+// fixtures.createUser(role) is named "E2E <role>" ("E2E sales_manager"), and a list that shows such a user (a customer's manager left in the
+// database by another spec) is data, not a raw text name (nightly, 2026-12: Customers listed "E2E sales_manager" three times).
+const rawTextNames = (page, selector = "body") =>
+  page.evaluate((sel) => document.querySelector(sel).innerText.replace(/\bE2E [a-z]+(?:_[a-z]+)+\b/g, "").match(/\b[a-z]+_[a-z0-9_]+\b|\{n\}/g) ?? [], selector);
+
 // The texts live in i18n/<lang>/<area>.js (docs/architecture-roadmap.md step 8b). Right after an update a screen can ask for a text the
 // page's language file does not have yet: i18n.js then fetches the language file and each area file again, fresh, and replaces the raw
 // name on screen in place (no reload). With the texts split into area files, a fresh joining file alone would bring back the old areas.
@@ -40,8 +46,7 @@ test("@smoke a direct link loads its text areas before the screen is drawn, the 
   const atFirstScreen = await loaded();
   for (const area of ["common", "customers", "settings"]) expect(atFirstScreen, area).toContain(area);
   await expect.poll(async () => (await loaded()).length, { timeout: 10000 }).toBe(9);
-  const raw = await page.evaluate(() => document.body.innerText.match(/\b[a-z]+_[a-z0-9_]+\b/g) ?? []);
-  expect(raw).toEqual([]);
+  expect(await rawTextNames(page)).toEqual([]);
   await page.goto("/#/dashboard");
   await page.reload();
   await expect(page.locator("#top-bar")).toBeVisible();
@@ -66,8 +71,7 @@ test("@smoke a screen opened while the other text areas are still loading waits 
   await expect(page.locator("#customer-search")).toBeVisible({ timeout: 10000 });
   // drawn only once every area was in
   expect(await page.evaluate(async () => (await import("/js/i18n.js")).loadedTextAreas().length)).toBe(9);
-  const raw = await page.evaluate(() => document.body.innerText.match(/\b[a-z]+_[a-z0-9_]+\b|\{n\}/g) ?? []);
-  expect(raw).toEqual([]);
+  expect(await rawTextNames(page)).toEqual([]);
 });
 
 // Owner, 2026-12-06 (a phone on a weak connection): the wait for the texts has a limit, so a customer card was drawn without them and
@@ -87,7 +91,7 @@ test("a screen drawn before its texts arrived (the wait ran out) is drawn again 
   await page.evaluate((id) => (location.hash = `#/customers/${id}`), customer.id);
   await expect(page.locator(".detail-fact").first()).toBeVisible({ timeout: 15000 });
   await expect.poll(() => page.evaluate(async () => (await import("/js/i18n.js")).allTextsLoaded()), { timeout: 15000 }).toBe(true);
-  await expect.poll(() => page.evaluate(() => document.querySelector("#app").innerText.match(/\b[a-z]+_[a-z0-9_]+\b|\{n\}/g) ?? []), { timeout: 10000 }).toEqual([]);
+  await expect.poll(() => rawTextNames(page, "#app"), { timeout: 10000 }).toEqual([]);
   await expect(page.locator("#app")).toContainText(/Visit every \d+/);
 });
 
