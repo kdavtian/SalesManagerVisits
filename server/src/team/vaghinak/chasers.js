@@ -197,7 +197,10 @@ export async function purchaseChase({ db, day, settings, pick }) {
   const { rows: [{ n }] } = await db.query("SELECT count(*)::int AS n FROM erp_purchase_lines");
   if (!n) return 0;
   const from = new Date(Date.parse(`${day}T00:00:00Z`) - 60 * 86400000).toISOString().slice(0, 10);
-  const open = (await listPurchases({ from, to: day }, db)).filter((r) => r.status === "excel_only" || r.status === "diff");
+  // Excel stopped (plan X4): an invoice dated after the stop can never be in the Excel, so it is never a gap; only the gaps from before
+  // the stop are chased, and only while they are inside the 60 days
+  const stopped = await excelStopped(db);
+  const open = (await listPurchases({ from, to: stopped && stopped.day < day ? stopped.day : day }, db)).filter((r) => r.status === "excel_only" || r.status === "diff");
   if (!open.length) return 0;
   const label = { excel_only: "միայն Excel-ում", diff: "տարբերվում է" };
   const list = bullets(open.slice(0, 6).map((r) => `№ ${r.invoice_no} · ${r.supplier || "—"} · ${label[r.status]}`));

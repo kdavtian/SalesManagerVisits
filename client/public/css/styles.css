@@ -11179,3 +11179,7 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
   flex: 1 1 180px;
   margin: 0;
 }
+/* Settings > Opening stock count (plan X4, views/settings/stockOpening.js) */
+.sco-field { display: flex; flex-direction: column; gap: 4px; margin: 10px 0 0; font-weight: 600; }
+.sco-field input { min-height: 44px; font-weight: 400; }
+.sco-applied-note { margin: 6px 0 0; color: var(--warning); font-weight: 600; }

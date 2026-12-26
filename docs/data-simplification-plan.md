@@ -405,13 +405,26 @@ Owner decisions (2026-12-24):
       missing-data chaser also takes customers without an ERP id who have an app order. ERP codes stay required (X3b next).
 - [x] **X3b** ERP code required: after an order is submitted for a customer without one, the app suggests the next free code (accept or
       type another); an order cannot be confirmed without it (owner 2026-12-25).
-- [ ] **X4** Stock count sets the stock: the January full count is the opening stock (logged, per product), the app's movements count
-      from it; demand from app deliveries. The count must WRITE `products.stock_qty` (with `stock_changed_at`), which re-baselines the
-      product (`appStock.js afterStockBaselineSql`): `stockCount.js` does not write the stock today; it needs a real "count sets the
-      stock" path (a product card PATCH now stamps `stock_changed_at` only when the number really changes, so it is no substitute). Performance (second X1 review): after
-      the stop the stock window start is fixed (`WINDOW_START_SQL`), so every delivery since then stays in the stock sums and they slow
-      down over time (a year after: the products list about 1.5 s); the re-baseline fixes most of it; consider an index on, or a stored,
-      delivered-at / left-the-shelf time.
+- [x] **X4** Stock count sets the stock (owner decisions 2026-12-26): only the OPENING month's count (`app_settings.opening_count_month`,
+      default 2027-01-01, admin / CEO in Settings next to "Excel stopped"), counted with the normal monthly spread, becomes the stock, and
+      only while the Excel is stopped; every later month stays report-only. Admin, CEO or the accountant (`canApplyStockCount`) see per
+      product the app's stock at the count, the counted number, the difference in pieces and AMD (x landing cost), "recount needed" and
+      "applied" (stock count > Month), and tap "Apply to stock" (chosen or all ready) after a confirm with the total difference. A product
+      is ready once counted after the Excel stop, its day closed, no recount needed and its stock not typed by hand after the count; applying sets
+      `products.stock_qty` = counted and `stock_changed_at` = the counted moment (the phone's own time for a count sent later, clamped to
+      that day), so what moved between counting and applying still counts (`orders/stockBaseline.js`, logged per product in
+      `stock_baseline_log`, migration 269). The count is compared with the app's stock AS OF the counted moment (`expectedAsOf`), so the
+      approver's difference is exactly what Apply changes. A difference above 10 pieces OR 50,000 AMD (Settings) must be counted again on a
+      later day first (only while Excel is stopped; the first count kept; a same-day correction is checked again, no recount). The opening
+      month cannot start before the stop's month and is fixed once a count is applied (the limits stay editable). A hand edit of a product's stock is logged too; "Excel live
+      again" is refused once a count is applied. Demand: while stopped the demand model weeks, sales by month, the warehouse 30 / 90 days,
+      purchase suggestions and the product card's sales a month also take the app's own deliveries (`products/appDemandLines.js`, the
+      sales totals' rule `reports/appSales.js`, net of returns) and count back from today; live mode unchanged. Speed: a pre-filter on the
+      order's last change skips the history lookups of orders inside a baseline (2,000 products, 300,000 lines over a year after the stop:
+      products list stock figures 2.1 s -> 0.9 s after a full apply, 4.3 s -> 4.8 s before any baseline; deliveries after the baseline still add up over time). Also: the
+      purchase chaser is silent for invoices dated after the stop; Vaghinak's "similar shops buy this" uses free stock (owner's wish; this one also changes live mode). A recount may
+      also be made in the first 7 days of the next month (saved on the opening month's row); after that it stays "recount needed",
+      report-only, never applied.
 - [ ] **X5** Reports and team KPIs from app data.
 
 ## Phase E. Remove what nothing uses
@@ -460,3 +473,4 @@ Owner decisions (2026-12-24):
 - 2026-12-24 X2 pay and commission without Excel (recorded app orders on the delivery day, returns in their month, collected = Cashflow only) and the automatic Cashflow row of an approved payment (migration 267), PR #827, 1.694.0
 - 2026-12-25 X3 debt chasing, payment history and the customer card from the app (overdue by the order's own term, one payment history, KAD OS not confirmed = unrecorded deliveries + pending payments), PR #829, 1.696.0
 - 2026-12-26 X3b ERP code required: no Submit or Confirm without a code (409 erp_id_required, the reason and "Give a code" next to the button); while the Excel is stopped the next free 5-digit code is offered after an order (give / type another / later), while it runs the Excel's code is typed; codes are 5 digits or known to the Excel (create, edit, give); giving a code submits the waiting drafts the giver could submit by hand (credit never self-approved; other placers told), the office is told once a day when a rep cannot give one; "No Excel code" on the card; every code given or changed logged (migration 268), PR #830, 1.697.0
+- 2026-12-26 X4 the opening stock count sets the stock (Apply by admin / CEO / accountant, recount above the limits, logged; migration 269) and demand from app deliveries while Excel is stopped, PR #NEW, 1.698.0

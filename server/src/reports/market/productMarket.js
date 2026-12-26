@@ -11,6 +11,8 @@ import { buildIndex, ourProducts, marketLines } from "./priceIndex.js";
 import { freeStockSql } from "../../orders/appStock.js";
 import { canAccessReport } from "../reports.js";
 import { liveLineIdForCode } from "../../customers/volumePotentialLines.js";
+import { appDemandLines } from "../../products/appDemandLines.js";
+import { yerevanToday } from "../../utils/yerevanDate.js";
 
 export const WISH_DAYS = 90;
 const SALES_MONTHS = 3;
@@ -110,6 +112,30 @@ export async function productMarket(productId, { role = "admin", scopeUserId = n
       potential_customers: seePotential ? (potential.rows[0]?.customers ?? 0) : null,
       competitors: (g?.brands ?? []).map((b) => ({ brand_key: b.brand_key, brand_name: b.brand_name, wholesale: b.wholesale, retail: b.retail, gap_wholesale_pct: b.gap_wholesale_pct, gap_retail_pct: b.gap_retail_pct, shops: b.meta.shops, latest_at: b.meta.latest_at })),
     };
+  }
+  // Excel stopped (plan X4, products/appDemandLines.js): the app's own sales of the same months count too (the sales totals' rule)
+  if (seeSales && p.erp_product_id) {
+    const app = await appDemandLines(db, yerevanToday(now));
+    const end = yerevanToday(salesEnd).slice(0, 7) + "-01";
+    const startD = new Date(`${end}T00:00:00Z`);
+    startD.setUTCMonth(startD.getUTCMonth() - SALES_MONTHS);
+    const start = startD.toISOString().slice(0, 10);
+    let appMine = app.lines.filter((l) => String(l.product_id).trim().toLowerCase() === String(p.erp_product_id).trim().toLowerCase() && l.order_date >= start && l.order_date < end);
+    if (appMine.length && scopeUserId != null) {
+      const { rows: own } = await db.query("SELECT id FROM customers WHERE id = ANY($1::int[]) AND assigned_manager_id = $2", [[...new Set(appMine.map((l) => l.customer_id))], scopeUserId]);
+      const ownIds = new Set(own.map((r) => r.id));
+      appMine = appMine.filter((l) => ownIds.has(l.customer_id));
+    }
+    if (appMine.length) {
+      const { rows: excelBuyers } = await db.query(
+        `SELECT DISTINCT erp_customer_id FROM erp_order_lines WHERE lower(trim(product_id)) = lower(trim($1)) AND erp_customer_id <> '10000'
+           AND erp_customer_id = ANY($2::text[]) AND order_date >= $3::date AND order_date < $4::date`,
+        [p.erp_product_id, [...new Set(appMine.map((l) => l.erp_customer_id).filter(Boolean))], start, end]
+      );
+      const known = new Set(excelBuyers.map((r) => r.erp_customer_id));
+      const extra = new Set(appMine.filter((l) => !l.erp_customer_id || !known.has(l.erp_customer_id)).map((l) => l.erp_customer_id ?? `app:${l.customer_id}`));
+      sales.rows[0] = { qty: Number(sales.rows[0].qty) + appMine.reduce((n, l) => n + l.qty, 0), customers: sales.rows[0].customers + extra.size };
+    }
   }
   const s = shelf.rows[0];
   const w = wishes.rows[0];

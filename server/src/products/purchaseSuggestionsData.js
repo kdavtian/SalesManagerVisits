@@ -15,6 +15,7 @@ import { incomingLotsByProduct, productHistory } from "./purchases.js";
 import { orderStep, purchaseLine, sizeLiters, pieceKg } from "./purchaseSuggestion.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { loadSalesByMonth } from "./salesByMonth.js";
+import { appDemandLines, demandArrays, demandLinesSql } from "./appDemandLines.js";
 import { getLandingSettings, displayRates } from "./landingCalc.js";
 
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -26,18 +27,19 @@ const addDays = (day, n) => {
 
 /** `what`: { leadDays, coverDays } to try other numbers than the settings (the screen's "what if"; owner, 2026-11-26); the settings stay. */
 export async function buildPurchaseSuggestions(db = pool, today = yerevanToday(), what = {}) {
+  const app = await appDemandLines(db, today); // Excel stopped (plan X4): the 90 days also count the app's own sales
   const { rows } = await db.query(
     `WITH sel AS (SELECT p.id FROM products p WHERE p.active),
      ${stockFigureCtes("sel")},
      demand AS (
        SELECT product_id, SUM(qty) FILTER (WHERE order_date >= $1::date - 90) AS qty_90d, MAX(order_date) AS last_sale_date
-       FROM erp_order_lines WHERE product_id IS NOT NULL GROUP BY product_id
+       FROM ${demandLinesSql("$2", "$3", "$4")} l WHERE product_id IS NOT NULL GROUP BY product_id
      )
      SELECT p.id, p.erp_product_id, p.sku, p.name, COALESCE(NULLIF(p.silver_price_amd, 0), NULLIF(p.unit_price_amd, 0)) AS price_amd, p.brand, p.family, p.unit, p.size_l, p.items_per_pack, p.pack_netto_kg, p.pack_cost_usd, p.stock_qty, p.created_at,
             d.qty_90d, d.last_sale_date, ${STOCK_FIGURE_COLUMNS}
      FROM products p ${STOCK_FIGURE_JOINS} LEFT JOIN demand d ON d.product_id = p.erp_product_id
      WHERE p.active AND (p.stock_qty IS NOT NULL OR p.erp_product_id IS NULL)`,
-    [today]
+    [today, ...demandArrays(app.lines)]
   );
   // customers' wishes of the last 180 days (owner 2026-11-26, plan step 10; orders/productWishes.js): a catalog product they still wait for
   // (not back in stock yet) is bought on top; a product we do not carry at all is a "new product" candidate on the screen

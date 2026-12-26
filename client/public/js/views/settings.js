@@ -724,6 +724,12 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
       import("./settings/excelStopped.js").then((m) => m.paintExcelStoppedValue(row)).catch(() => {});
       row.addEventListener("click", async () => (await import("./settings/excelStopped.js")).openExcelStoppedSheet(row));
     }
+    // the opening stock count's month and recount limits (plan X4, views/settings/stockOpening.js), next to "Excel stopped"
+    const openingRow = root.querySelector("#row-stock-opening");
+    if (openingRow) {
+      import("./settings/stockOpening.js").then((m) => m.paintStockOpeningValue(openingRow)).catch(() => {});
+      openingRow.addEventListener("click", async () => (await import("./settings/stockOpening.js")).openStockOpeningSheet(openingRow));
+    }
   }
   if (canManageCampaigns) {
     root.querySelector("#row-kos-campaigns").addEventListener("click", (e) => {

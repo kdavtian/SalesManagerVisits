@@ -38,6 +38,12 @@ export const WINDOW_START_SQL = `COALESCE((${EXCEL_LAST_ORDER_DAY_SQL} - ${MATCH
 // true = the movement at `timeSql` of the product `productIdCol` still counts. Always true while Excel is live.
 export const afterStockBaselineSql = (productIdCol, timeSql) => `(${EXCEL_STOPPED_AT_SQL} IS NULL
      OR NOT COALESCE((SELECT pb.stock_changed_at FROM products pb WHERE pb.id = ${productIdCol}) > GREATEST(${EXCEL_STOPPED_AT_SQL}, ${timeSql}), false))`;
+// The same baseline as a cheap pre-filter on the order's last change (plan X4, performance): the goods never left the shelf after the order's
+// last change (LEFT_SHELF_AT <= o.updated_at), so an order last changed before the product's baseline is inside the counted number and
+// the history lookups below are skipped for it. Exactly the rows afterStockBaselineSql drops (">=": the equal moment goes on to the full
+// check). Always true while Excel is live, or for a product with no baseline after the stop. `o` = the orders alias.
+export const baselinePrefilterSql = (productIdCol) => `(${EXCEL_STOPPED_AT_SQL} IS NULL
+     OR o.updated_at >= COALESCE((SELECT pb.stock_changed_at FROM products pb WHERE pb.id = ${productIdCol} AND pb.stock_changed_at > ${EXCEL_STOPPED_AT_SQL}), '-infinity'::timestamptz))`;
 export const PACKED_AT = `COALESCE((SELECT max(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'packed_stock_out'), o.updated_at)`;
 // Packed and taken out, inside the match window (updated_at first: a packing is never later than the order's last change). `o` = the orders alias.
 // `oi` = the order_items alias (the stock baseline is the line's product).
@@ -45,7 +51,8 @@ export const PACKED_AT = `COALESCE((SELECT max(h.changed_at) FROM order_status_h
 // the stop is compared with (second review M1: packed before a shelf count, delivered after it, was subtracted twice).
 export const LEFT_SHELF_AT = `COALESCE((SELECT min(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'packed_stock_out'),
      COALESCE((SELECT max(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'), o.updated_at))`;
-export const PACKED_OUT_COND = `(o.status = 'packed_stock_out' AND o.updated_at > ${WINDOW_START_SQL} AND ${PACKED_AT} > ${WINDOW_START_SQL}
+export const PACKED_OUT_COND = `(o.status = 'packed_stock_out' AND o.updated_at > ${WINDOW_START_SQL} AND ${baselinePrefilterSql("oi.product_id")}
+     AND ${PACKED_AT} > ${WINDOW_START_SQL}
      AND ${afterStockBaselineSql("oi.product_id", LEFT_SHELF_AT)})`;
 export const PACKED_OUT_SQL = `COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id = oi.order_id
               WHERE oi.product_id = p.id AND o.cancelled_at IS NULL AND ${PACKED_OUT_COND}), 0)`;
@@ -54,7 +61,7 @@ export const DELIVERED_AT = `COALESCE((SELECT max(h.changed_at) FROM order_statu
 // later than the order's last change), so the history lookup runs only for the few recent ones -- the products list stays fast.
 // `oi` = the order_items alias (the stock baseline is the line's product).
 export const DELIVERED_NOT_IN_EXCEL_COND = `(o.status IN ('delivered', 'recorded') AND o.erp_matched_order_id IS NULL AND NOT o.delivered_from_erp
-     AND o.updated_at > ${WINDOW_START_SQL}
+     AND o.updated_at > ${WINDOW_START_SQL} AND ${baselinePrefilterSql("oi.product_id")}
      AND ${DELIVERED_AT} > ${WINDOW_START_SQL}
      AND ${afterStockBaselineSql("oi.product_id", LEFT_SHELF_AT)})`;
 export const DELIVERED_NOT_IN_EXCEL_SQL = `COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id = oi.order_id
@@ -157,9 +164,11 @@ export async function appStockParts(db, productIds) {
   if (!productIds.length) return new Map();
   const { rows } = await db.query(
     `SELECT p.id, p.stock_qty AS excel, ${PACKED_OUT_SQL}::int AS packed_out, ${DELIVERED_NOT_IN_EXCEL_SQL}::int AS delivered_not_in_excel,
-            ${RETURNS_BACK_SQL}::int AS returns_back, ${ARRIVED_NOT_IN_EXCEL_SQL}::int AS arrived_not_in_excel, ${DELIVERED_OLDER_NOT_IN_EXCEL_SQL}::int AS older_not_in_excel, to_char(p.synced_at AT TIME ZONE 'Asia/Yerevan', 'DD.MM HH24:MI') AS synced_at
+            ${RETURNS_BACK_SQL}::int AS returns_back, ${ARRIVED_NOT_IN_EXCEL_SQL}::int AS arrived_not_in_excel, ${DELIVERED_OLDER_NOT_IN_EXCEL_SQL}::int AS older_not_in_excel, to_char(p.synced_at AT TIME ZONE 'Asia/Yerevan', 'DD.MM HH24:MI') AS synced_at,
+            EXISTS (SELECT 1 FROM stock_counts sc WHERE sc.product_id = p.id AND sc.applied_at IS NOT NULL AND sc.counted_at = p.stock_changed_at) AS opening
      FROM products p WHERE p.id = ANY($1)`,
     [productIds]
   );
-  return new Map(rows.map((r) => [r.id, { excel: r.excel, packed_out: r.packed_out, delivered_not_in_excel: r.delivered_not_in_excel, returns_back: r.returns_back, arrived_not_in_excel: r.arrived_not_in_excel, older_not_in_excel: r.older_not_in_excel, synced_at: r.synced_at }]));
+  // opening (plan X4): the stock number is the applied opening count (orders/stockBaseline.js), not the Excel's
+  return new Map(rows.map((r) => [r.id, { excel: r.excel, packed_out: r.packed_out, delivered_not_in_excel: r.delivered_not_in_excel, returns_back: r.returns_back, arrived_not_in_excel: r.arrived_not_in_excel, older_not_in_excel: r.older_not_in_excel, synced_at: r.synced_at, opening: r.opening }]));
 }

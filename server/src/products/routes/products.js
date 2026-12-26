@@ -1,6 +1,7 @@
 import { sendProductImage } from "../productImageSend.js";
 import fs from "node:fs";
 import { lockProductsInOrder } from "../productLocks.js";
+import { logManualStock } from "../../orders/stockBaseline.js";
 import path from "node:path";
 import { Router } from "express";
 import ExcelJS from "exceljs";
@@ -619,6 +620,8 @@ productsRouter.patch("/:id", async (req, res) => {
         values
       );
       await logPriceChanges(locked, rows[0], req.user.id, null, client);
+      // a hand edit of the stock is a new baseline (plan X4): logged per product, like an applied stock count (orders/stockBaseline.js)
+      if (stockParam) await logManualStock(client, locked, rows[0], req.user.id);
       // a changed purchase price or pack figure: the landing cost follows (exact, or an estimate when a pack figure is missing);
       // the changed cost inputs and the landing cost go to the product's cost history (productCostLog.js)
       if (!updates.some(([key]) => LANDING_INPUTS.has(key))) return rows[0];
