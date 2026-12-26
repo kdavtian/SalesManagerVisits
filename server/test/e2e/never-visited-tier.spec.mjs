@@ -10,8 +10,10 @@ test("map pin and plan list: '!' only on the never-visited customer; the tier co
   await page.setViewportSize({ width: 390, height: 844 });
   await page.context().route(/tile\.openstreetmap\.org|maps\.wikimedia\.org/, (route) => route.fulfill({ status: 200, contentType: "image/png", body: Buffer.concat([PNG, Buffer.alloc(tileNo++)]) }));
   const admin = await fixtures.createUser("admin");
-  const rep = await fixtures.createUser("sales_manager");
   const stamp = Date.now();
+  // a name of this run only: the Route Plans card below is found by the rep's name, and a rep left in the same database by another spec
+  // has the default "E2E sales_manager" (the nightly found four such cards)
+  const rep = await fixtures.createUser("sales_manager", { name: `E2E NV Rep ${stamp}` });
   const fresh = await fixtures.createCustomer({ created_by: rep.id, assigned_manager_id: rep.id, name: "E2E Never Visited Shop", sales_channel: "SM YVN", lat: 40.1851, lng: 44.5201, erp_customer_id: `E2E-NV-${stamp}-a` });
   const seen = await fixtures.createCustomer({ created_by: rep.id, assigned_manager_id: rep.id, name: "E2E Visited Shop", sales_channel: "SM YVN", lat: 40.1861, lng: 44.5211, erp_customer_id: `E2E-NV-${stamp}-b` });
   await pool.query("INSERT INTO checkins (customer_id, user_id, lat, lng, distance_meters, within_range) VALUES ($1, $2, 40.1861, 44.5211, 3, true)", [seen.id, rep.id]);
