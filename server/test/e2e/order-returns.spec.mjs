@@ -13,7 +13,9 @@ test.describe("Order returns", () => {
     const rep = await fixtures.createUser("sales_manager");
     const wm = await fixtures.createUser("warehouse_manager");
     const product = await fixtures.createProduct({ unit_price_amd: 10000 });
-    const customer = await fixtures.createCustomer({ name: "Return Shop", created_by: admin.id, assigned_manager_id: rep.id });
+    // a name of this run only: a return of an earlier run left in the same database must not be the card opened
+    const shop = `Return Shop ${Date.now() % 1000000}`;
+    const customer = await fixtures.createCustomer({ name: shop, created_by: admin.id, assigned_manager_id: rep.id });
     const order = await fixtures.createOrder({ customer_id: customer.id, user_id: rep.id, status: "delivered", total_amd: 30000, product, quantity: 3 });
 
     // 1. the rep: Orders -> the delivered order -> Return -> 2 of 3 -> reason -> send
@@ -21,7 +23,7 @@ test.describe("Order returns", () => {
     await loginViaUi(page, rep.email);
     await page.goto("/#/orders");
     await page.locator('#order-status-filters [data-status=""]').click();
-    await page.locator("#orders-list > .list-row", { hasText: "Return Shop" }).first().click({ timeout: 15000 });
+    await page.locator("#orders-list > .list-row", { hasText: shop }).first().click({ timeout: 15000 });
     await page.getByRole("button", { name: "Return", exact: true }).click();
     const line = page.locator(".rt-line").first();
     await line.locator("[data-inc]").click();
@@ -42,7 +44,7 @@ test.describe("Order returns", () => {
     await adminPage.setViewportSize({ width: 440, height: 956 });
     await loginViaUi(adminPage, admin.email);
     await adminPage.goto("/#/returns");
-    const card = adminPage.locator(".rt-card", { hasText: "Return Shop" });
+    const card = adminPage.locator(".rt-card", { hasText: shop });
     await expect(card).toContainText("2", { timeout: 15000 });
     await expect(card).toContainText("20,000");
     await adminPage.waitForTimeout(300);
@@ -50,12 +52,15 @@ test.describe("Order returns", () => {
     await card.getByRole("button", { name: "Approve" }).click();
     await expect.poll(async () => (await pool.query("SELECT status FROM order_returns WHERE id = $1", [made.id])).rows[0].status).toBe("approved");
 
-    // 3. the customer shows the provisional credit
+    // 3. the customer shows the provisional credit until the Excel books the return. The order is one the Excel already holds (matched to
+    // its Excel order): an app order the Excel does not hold is in the live debt less its returns, and its return is then not shown again
+    // as a separate credit (#747, owner 2026-12-08; test/integration/liveDebtReturns.test.js)
     erpId = `E2ERET${Date.now()}`;
     await pool.query("UPDATE customers SET erp_customer_id = $1 WHERE id = $2", [erpId, customer.id]);
-    await pool.query("INSERT INTO erp_customer_data (erp_customer_id, customer_name, debt_amd, balance0_amd, synced_at) VALUES ($1,'Return Shop',0,0,now())", [erpId]);
+    await pool.query("UPDATE orders SET erp_matched_order_id = $1 WHERE id = $2", [`${erpId}-O1`, order.id]);
+    await pool.query("INSERT INTO erp_customer_data (erp_customer_id, customer_name, debt_amd, balance0_amd, synced_at) VALUES ($1,$2,0,0,now())", [erpId, shop]);
     await adminPage.goto(`/#/customers/${customer.id}`);
-    await expect(adminPage.locator("body")).toContainText("Return credit", { timeout: 15000 });
+    await expect(adminPage.locator("body")).toContainText("Return credit: 20,000", { timeout: 15000 });
     await adminCtx.close();
 
     // 4. warehouse manager: To receive -> grade the goods -> received
@@ -63,7 +68,7 @@ test.describe("Order returns", () => {
     await whPage.setViewportSize({ width: 440, height: 956 });
     await loginViaUi(whPage, wm.email);
     await whPage.goto("/#/returns");
-    const whCard = whPage.locator(".rt-card", { hasText: "Return Shop" });
+    const whCard = whPage.locator(".rt-card", { hasText: shop });
     await whCard.getByRole("button", { name: "Goods received" }).click();
     await whCard.getByRole("button", { name: "Damaged" }).click();
     await whCard.getByRole("button", { name: "Goods received" }).click();
