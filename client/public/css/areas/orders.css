@@ -244,3 +244,31 @@ html[data-theme="dark"] .order-tile-excel { --tile: #5cc98a; }
 .order-excel-badge { background: color-mix(in srgb, #1d6f42 14%, var(--bg-card)); color: #1d6f42; border: 1px solid color-mix(in srgb, #1d6f42 30%, transparent); }
 html[data-theme="dark"] .order-excel-badge { color: #5cc98a; background: color-mix(in srgb, #5cc98a 16%, var(--bg-card)); }
 .order-excel-row-static { cursor: default; }
+/* the opening stock on the Month tab (plan X4, views/stockOpening.js): admin, CEO, accountant */
+.sc-opening { margin-bottom: 14px; }
+.sc-opening[hidden] { display: none; }
+.sco-hint { margin: 0 0 6px; font-size: 0.88rem; }
+.sco-totals { margin: 0 0 8px; font-size: 0.88rem; font-variant-numeric: tabular-nums; }
+.sco-row { padding-left: 4px; }
+.sco-pick { flex: none; width: 44px; min-height: 44px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.sco-pick input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+.sco-row.is-locked .sco-pick { cursor: default; opacity: 0.45; }
+.sco-nums { min-width: 96px; text-align: right; }
+.sco-nums .sc-excel { white-space: normal; }
+/* a phone: the numbers go under the name, the name keeps the width */
+@media (max-width: 480px) {
+  .sco-row { flex-wrap: wrap; row-gap: 2px; }
+  .sco-row .sc-name { flex: 1 1 0; }
+  .sco-nums { flex: 1 1 100%; min-width: 0; flex-direction: row; flex-wrap: wrap; align-items: baseline; justify-content: flex-start; gap: 2px 10px; padding-left: 54px; text-align: left; }
+}
+.sco-actions { position: sticky; bottom: calc(8px + var(--nav-reserve)); z-index: 5; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; padding: 10px; border-radius: var(--radius); background: var(--bg-elevated); border: 1px solid var(--border); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+.sco-actions .btn { flex: 1 1 120px; min-width: 0; min-height: 44px; white-space: normal; line-height: 1.2; }
+/* the sticky Apply bar must never hide the last row: room after the list for the bar (up to three text lines at 320 px) and the nav */
+.sco:has(.sco-actions) .sco-list { margin-bottom: calc(116px + var(--nav-reserve)); }
+.sco-confirm-total { display: flex; justify-content: space-between; gap: 12px; margin: 6px 0; }
+.sco-confirm-total strong { font-size: 1.1rem; }
+@media (min-width: 1024px) {
+  .sco-actions { bottom: 8px; justify-content: flex-end; }
+  .sco:has(.sco-actions) .sco-list { margin-bottom: 76px; }
+  .sco-actions .btn { flex: 0 0 auto; min-width: 220px; }
+}

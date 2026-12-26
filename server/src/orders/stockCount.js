@@ -20,6 +20,7 @@ import crypto from "node:crypto";
 import { stockCountDirPath } from "../shared/upload.js";
 import { buildStockCountPdf, readIfExists, PDF_LAYOUT } from "./stockCountPdf.js";
 import { APP_STOCK_SQL, appStockParts } from "./appStock.js";
+import { expectedAsOf } from "./stockBaseline.js";
 import { compareProducts } from "../../../client/public/js/productSort.js";
 
 export const AUTO_CLOSE_MIN = 20 * 60; // 20:00 Yerevan: an unclosed day is closed automatically
@@ -118,20 +119,49 @@ async function closedDay(db, day) {
   return rows[0] ?? null;
 }
 
-/** The numbers of `day`: due (its plan + carried over to it, minus what was counted earlier), counted that day, left, differences. */
+// The opening month's recount may also be made in the first 7 days of the next month (orchestrator decision 2026-12-26: a product counted
+// on the month's last working day has no later day in it). It is saved on the OPENING month's row; on the day of such a recount that
+// product's counts go to that row (the new month's row is counted on another day). After the window it stays "recount needed": report-only,
+// never applied. `s` = stock_counts, `$4` = the day of the count, `$1` = its month.
+const OPENING_RECOUNT_WINDOW_SQL = `(s.month = (SELECT opening_count_month FROM app_settings WHERE id = 1) AND s.month < $1
+     AND $4::date < (s.month + interval '1 month')::date + 7)`;
+
+/**
+ * The numbers of `day`: due (its plan + carried over to it, minus what was counted earlier), counted that day, left, differences.
+ * The same rows as the day's list (dayList, plan X4): a product of this month waiting for its recount (an earlier day's count was too far
+ * off) is due again, and in the next month's first 7 days an opening-month recount stands in for that product's row of this month.
+ * Counted on a day before today, a waiting recount is not due (the list shows it from today on). month_* = this month's rows.
+ */
 export async function dayNumbers(db, day) {
   const { rows: [n] } = await db.query(
-    `SELECT count(*) FILTER (WHERE s.planned_date <= $2 AND (s.counted_at IS NULL OR s.counted_day = $2))::int AS due,
-            count(*) FILTER (WHERE s.planned_date = $2)::int AS own,
-            count(*) FILTER (WHERE s.planned_date < $2 AND (s.counted_at IS NULL OR s.counted_day = $2))::int AS carried,
-            count(*) FILTER (WHERE s.counted_day = $2)::int AS counted,
-            count(*) FILTER (WHERE s.counted_day = $2 AND s.expected_qty IS NOT NULL AND s.counted_qty <> s.expected_qty)::int AS differences,
-            count(*) FILTER (WHERE s.planned_date <= $2 AND s.counted_at IS NULL)::int AS left_over,
-            count(*)::int AS month_total,
-            count(*) FILTER (WHERE s.counted_at IS NOT NULL)::int AS month_counted
-     FROM stock_counts s JOIN products p ON p.id = s.product_id
-     WHERE s.month = $1 AND (p.active OR s.counted_at IS NOT NULL)`,
-    [monthOf(day), day]
+    `WITH win AS (
+       SELECT s.product_id, s.planned_date, s.counted_day, s.counted_qty, s.expected_qty, s.counted_day < $2 AS waiting
+         FROM stock_counts s
+        WHERE ${OPENING_RECOUNT_WINDOW_SQL.replaceAll("$4", "$2")}
+          AND ((s.recount_required_at IS NOT NULL AND s.counted_day < $2 AND $3::boolean) OR (s.first_counted_at IS NOT NULL AND s.counted_day = $2))
+     ),
+     day_rows AS (
+       SELECT s.planned_date, s.counted_day, s.counted_qty, s.expected_qty,
+              s.counted_at IS NULL OR (s.recount_required_at IS NOT NULL AND s.applied_at IS NULL AND s.counted_day < $2 AND $3::boolean) AS waiting
+         FROM stock_counts s JOIN products p ON p.id = s.product_id
+        WHERE s.month = $1 AND (p.active OR s.counted_at IS NOT NULL) AND s.product_id NOT IN (SELECT product_id FROM win)
+       UNION ALL
+       SELECT planned_date, counted_day, counted_qty, expected_qty, waiting FROM win
+     ),
+     day_n AS (
+       SELECT count(*) FILTER (WHERE planned_date <= $2 AND (waiting OR counted_day = $2))::int AS due,
+              count(*) FILTER (WHERE planned_date = $2)::int AS own,
+              count(*) FILTER (WHERE planned_date < $2 AND (waiting OR counted_day = $2))::int AS carried,
+              count(*) FILTER (WHERE counted_day = $2 AND NOT waiting)::int AS counted,
+              count(*) FILTER (WHERE counted_day = $2 AND NOT waiting AND expected_qty IS NOT NULL AND counted_qty <> expected_qty)::int AS differences,
+              count(*) FILTER (WHERE planned_date <= $2 AND waiting)::int AS left_over
+         FROM day_rows
+     )
+     SELECT day_n.*, m.month_total, m.month_counted FROM day_n,
+            (SELECT count(*)::int AS month_total, count(*) FILTER (WHERE s.counted_at IS NOT NULL)::int AS month_counted
+               FROM stock_counts s JOIN products p ON p.id = s.product_id
+              WHERE s.month = $1 AND (p.active OR s.counted_at IS NOT NULL)) m`,
+    [monthOf(day), day, day >= yerevanToday()]
   );
   return n;
 }
@@ -186,19 +216,29 @@ export async function dayList(db, day, { showExpected }) {
 
   const closed = await closedDay(db, day);
   const reveal = showExpected || Boolean(closed);
+  // plan X4: a product of the opening month whose count differed too much is due again, on a later day (today or ahead only)
+  const recountSql = `(s.recount_required_at IS NOT NULL AND s.applied_at IS NULL AND s.counted_day < $2 AND $3::boolean)`;
   const { rows } = await db.query(
     `SELECT s.product_id, p.name, p.brand, p.unit AS size, p.family, to_char(s.planned_date, 'YYYY-MM-DD') AS planned_date,
-            s.counted_qty, s.expected_qty, s.counted_at, s.note, s.planned_date < $2 AS carried,
-            ${reveal ? `CASE WHEN s.counted_at IS NULL THEN ${APP_STOCK_SQL}::int END` : "NULL::int"} AS app_stock
+            s.counted_qty, s.expected_qty, s.counted_at, s.note, s.planned_date < $2 AS carried, ${recountSql} AS recount,
+            s.applied_at IS NOT NULL AS applied, s.month <> $1 AS opening_window,
+            ${reveal ? `CASE WHEN s.counted_at IS NULL OR ${recountSql} THEN ${APP_STOCK_SQL}::int END` : "NULL::int"} AS app_stock
      FROM stock_counts s JOIN products p ON p.id = s.product_id
-     WHERE s.month = $1 AND s.planned_date <= $2 AND (s.counted_day = $2 OR (s.counted_at IS NULL AND p.active))`,
-    [monthOf(day), day]
+     WHERE (s.month = $1 AND s.planned_date <= $2 AND (s.counted_day = $2 OR (s.counted_at IS NULL AND p.active) OR ${recountSql}))
+        OR (${OPENING_RECOUNT_WINDOW_SQL.replaceAll("$4", "$2")}
+            AND ((s.recount_required_at IS NOT NULL AND s.counted_day < $2 AND $3::boolean) OR (s.first_counted_at IS NOT NULL AND s.counted_day = $2)))`,
+    [monthOf(day), day, day >= yerevanToday()]
   );
+  // the opening month's recount in the next month's first days (saveCount): it stands for the product that day, its new-month row waits
+  const fromOpening = new Set(rows.filter((r) => r.opening_window).map((r) => r.product_id));
+  if (fromOpening.size) rows.splice(0, rows.length, ...rows.filter((r) => r.opening_window || !fromOpening.has(r.product_id)));
   // carried-over days first, then the Products order within a day (owner 2026-11-04)
   rows.sort((a, b) => a.planned_date.localeCompare(b.planned_date) || compareProducts({ ...a, unit: a.size }, { ...b, unit: b.size }) || a.product_id - b.product_id);
   const items = rows.map((r) => {
-    const counted = r.counted_at != null;
-    const item = { product_id: r.product_id, name: r.name, brand: r.brand, size: r.size, family: r.family, planned_date: r.planned_date, carried: r.carried, counted, counted_qty: r.counted_qty, note: r.note };
+    const counted = r.counted_at != null && !r.recount;
+    const item = { product_id: r.product_id, name: r.name, brand: r.brand, size: r.size, family: r.family, planned_date: r.planned_date, carried: r.carried || r.recount, counted, counted_qty: counted ? r.counted_qty : null, note: counted ? r.note : null };
+    if (r.recount) item.recount = true; // counted on an earlier day, the difference was too big: count it again
+    if (r.applied) item.applied = true; // the opening count: this number is the product's stock now
     if (reveal) {
       item.expected_qty = counted ? r.expected_qty : r.app_stock; // not counted yet: the app's stock of this moment
       // no stock figure for the product (unknown in Excel): there is nothing to compare with, so no difference
@@ -215,31 +255,96 @@ export async function dayList(db, day, { showExpected }) {
   return { day, items, numbers: await dayNumbers(db, day), finished: closed, shows_expected: reveal };
 }
 
-/** One product counted (or counted again the same day). The app's stock of that moment (appStock.js) is kept next to it. */
-export async function saveCount(db, user, { productId, qty, note }, today = yerevanToday()) {
+/**
+ * One product counted (or counted again the same day). Next to it the app's stock AS OF the counted moment (stockBaseline.js expectedAsOf:
+ * while the Excel is stopped, the stock now less what moved after the count, by the stock's own rules; live: the stock of now).
+ * countedAt (plan X4): the phone's own time of the count (a count typed without signal reaches the server later), clamped to that day
+ * (00:00 Yerevan .. the end of the day) and never later than now; without it, now (clamped the same way). It is the moment an applied
+ * opening count becomes the product's stock (stockBaseline.js).
+ * Recount (owner 2026-12-26, the opening month only, only while the Excel is stopped): a count that differs from the app's stock by more
+ * than the Settings limits (stock_recount_pcs pieces OR stock_recount_amd drams = the difference x landing cost) sets recount_required_at;
+ * the product must be counted again on a LATER day (it shows in the counter's list again) before it can be applied. Counting it again the
+ * same day corrects the first count and is checked against the limits again (no recount). The recount replaces the count; the first one is
+ * kept (first_counted_*); a recounted product is not asked again.
+ */
+export async function saveCount(db, user, { productId, qty, note, countedAt = null }, today = yerevanToday()) {
   if (!Number.isInteger(qty) || qty < 0 || qty > 1_000_000) return { status: 400, error: "Enter a whole number, 0 or more" };
   if (await closedDay(db, today)) return { status: 409, error: "Today's count is already finished" };
-  const { rows } = await db.query(
-    `UPDATE stock_counts s SET counted_qty = $3, expected_qty = ${APP_STOCK_SQL}::int, counted_at = now(), counted_day = $4, counted_by = $5,
-            note = NULLIF(btrim($6), '')
-     FROM products p
-     WHERE p.id = s.product_id AND s.month = $1 AND s.product_id = $2 AND (s.counted_at IS NULL OR s.counted_day = $4)
-     RETURNING s.product_id, s.counted_qty, s.expected_qty`,
-    [monthOf(today), productId, qty, today, user.id, String(note ?? "")]
-  );
-  if (!rows.length) return { status: 404, error: "This product is not in this month's count, or it was counted on an earlier day" };
-  return { item: rows[0] };
+  const device = countedAt == null || countedAt === "" ? null : new Date(countedAt);
+  const deviceAt = device && !Number.isNaN(device.getTime()) ? device.toISOString() : null;
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows: [row] } = await client.query(
+      `SELECT s.id, s.month = (SELECT opening_count_month FROM app_settings WHERE id = 1) AS opening, s.recount_required_at, s.first_counted_at,
+              s.recount_required_at IS NOT NULL AND s.counted_day < $4 AS is_recount, p.landing_cost_amd::float8 AS landing,
+              cfg.stock_recount_pcs AS pcs, cfg.stock_recount_amd AS amd, cfg.excel_stopped_at AS stopped_at,
+              LEAST(now(), ($4::date + 1)::timestamp AT TIME ZONE 'Asia/Yerevan' - interval '1 microsecond',
+                    GREATEST($4::date::timestamp AT TIME ZONE 'Asia/Yerevan', COALESCE($3::timestamptz, now()))) AS at
+         FROM stock_counts s JOIN products p ON p.id = s.product_id, (SELECT * FROM app_settings WHERE id = 1) cfg
+        WHERE s.product_id = $2 AND s.applied_at IS NULL
+          AND ((s.month = $1 AND (s.counted_at IS NULL OR s.counted_day = $4 OR (s.recount_required_at IS NOT NULL AND s.counted_day < $4)))
+               OR (${OPENING_RECOUNT_WINDOW_SQL} AND ((s.recount_required_at IS NOT NULL AND s.counted_day < $4)
+                                                     OR (s.first_counted_at IS NOT NULL AND s.counted_day = $4))))
+        ORDER BY (s.month = $1), s.id LIMIT 1
+        FOR UPDATE OF s`,
+      [monthOf(today), productId, deviceAt, today]
+    );
+    if (!row) {
+      await client.query("ROLLBACK");
+      const { rows: [applied] } = await db.query("SELECT 1 FROM stock_counts WHERE product_id = $1 AND applied_at IS NOT NULL AND (month = $2 OR counted_day = $3)", [productId, monthOf(today), today]);
+      if (applied) return { status: 409, error: "This count is already applied to the stock" };
+      return { status: 404, error: "This product is not in this month's count, or it was counted on an earlier day" };
+    }
+    // the app's stock AS OF the counted moment (review of X4): a count sent later must not be compared with movements made after it
+    const expected = await expectedAsOf(client, productId, row.at);
+    // a big difference needs a recount (the opening month, Excel stopped): a later day's count clears it; a same-day correction of a first
+    // count is checked again; a product already recounted is never asked again
+    const diff = Math.abs(qty - (expected ?? 0));
+    const exceeds = Boolean(row.stopped_at) && row.opening && (diff > row.pcs || diff * (row.landing ?? 0) > row.amd);
+    const flag = row.is_recount || row.first_counted_at ? null : exceeds ? (row.recount_required_at ?? row.at) : null;
+    const { rows: [item] } = await client.query(
+      `UPDATE stock_counts s SET counted_qty = $2, expected_qty = $3, counted_at = $4, counted_day = $5, counted_by = $6, note = NULLIF(btrim($7), ''),
+              first_counted_qty = CASE WHEN $8 THEN COALESCE(s.first_counted_qty, s.counted_qty) ELSE s.first_counted_qty END,
+              first_counted_at = CASE WHEN $8 THEN COALESCE(s.first_counted_at, s.counted_at) ELSE s.first_counted_at END,
+              first_expected_qty = CASE WHEN $8 THEN COALESCE(s.first_expected_qty, s.expected_qty) ELSE s.first_expected_qty END,
+              recount_required_at = $9
+        WHERE s.id = $1
+        RETURNING s.product_id, s.counted_qty, s.expected_qty, s.counted_at, s.recount_required_at IS NOT NULL AS recount_needed`,
+      [row.id, qty, expected, row.at, today, user.id, String(note ?? ""), row.is_recount, flag]
+    );
+    await client.query("COMMIT");
+    return { item };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
-/** Taking a count back (a wrong tap) while the day is open. */
+/**
+ * Taking a count back (a wrong tap) while the day is open: the row counted that day (also an opening-month recount made in the next
+ * month's first days). A recount taken back brings the first count back, "recount needed" again. An applied count cannot be taken back.
+ */
 export async function clearCount(db, productId, today = yerevanToday()) {
   if (await closedDay(db, today)) return { status: 409, error: "Today's count is already finished" };
-  const { rowCount } = await db.query(
-    `UPDATE stock_counts SET counted_qty = NULL, expected_qty = NULL, counted_at = NULL, counted_day = NULL, counted_by = NULL, note = NULL
-     WHERE month = $1 AND product_id = $2 AND counted_day = $3`,
-    [monthOf(today), productId, today]
+  const { rows: [row] } = await db.query(
+    "SELECT id, applied_at IS NOT NULL AS applied FROM stock_counts WHERE product_id = $1 AND counted_day = $2 ORDER BY counted_at DESC, id DESC LIMIT 1",
+    [productId, today]
   );
-  return rowCount ? { ok: true } : { status: 404, error: "Not counted today" };
+  if (!row) return { status: 404, error: "Not counted today" };
+  if (row.applied) return { status: 409, error: "This count is already applied to the stock" };
+  await db.query(
+    `UPDATE stock_counts SET
+            counted_qty = first_counted_qty, expected_qty = first_expected_qty, counted_at = first_counted_at,
+            counted_day = (first_counted_at AT TIME ZONE 'Asia/Yerevan')::date, counted_by = CASE WHEN first_counted_at IS NULL THEN NULL ELSE counted_by END,
+            note = NULL, recount_required_at = first_counted_at,
+            first_counted_qty = NULL, first_counted_at = NULL, first_expected_qty = NULL
+      WHERE id = $1 AND applied_at IS NULL`,
+    [row.id]
+  );
+  return { ok: true };
 }
 
 const signed = (n) => (n > 0 ? `+${n}` : String(n));
@@ -409,4 +514,12 @@ export async function monthReport(db, month = yerevanMonthStart(), today = yerev
     else list.push({ day, state: "open", planned: plannedBy.get(day) ?? 0, ...(day === today ? await dayNumbers(db, day) : {}) });
   }
   return { month, totals, days: list, differences: diffs };
+}
+
+/** The phone's time of a count as sent (plan X4): a time without a zone ("2026-12-20T10:00:00") is the phone's local time in Armenia
+ *  (Yerevan, +04:00), never the server's UTC (review of X4). Anything else is passed on as it came (saveCount clamps it). */
+export function deviceTime(value) {
+  if (typeof value !== "string") return null;
+  const v = value.slice(0, 40).trim();
+  return /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(v) ? `${v.replace(" ", "T")}+04:00` : v || null;
 }

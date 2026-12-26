@@ -3,13 +3,14 @@
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { canCountStock, canViewStockCount, seesStockCountExpected } from "../../shared/roles.js";
+import { canApplyStockCount, canCountStock, canSetExcelStopped, canViewStockCount, seesStockCountExpected } from "../../shared/roles.js";
 import { yerevanToday, yerevanMonthStart } from "../../utils/yerevanDate.js";
 import path from "node:path";
 import fs from "node:fs";
-import { dayList, saveCount, clearCount, closeDay, monthReport, savePdf } from "../stockCount.js";
+import { dayList, saveCount, clearCount, closeDay, monthReport, savePdf, deviceTime } from "../stockCount.js";
 import { stockCountUpload, stockCountDirPath } from "../../shared/upload.js";
 import { PDF_LAYOUT } from "../stockCountPdf.js";
+import { applyCount, openingList, openingSettings, saveOpeningSettings } from "../stockBaseline.js";
 
 export const stockCountRouter = Router();
 stockCountRouter.use(requireAuth);
@@ -32,7 +33,9 @@ stockCountRouter.put("/items/:productId", counter, async (req, res) => {
   const today = yerevanToday();
   const asked = String(req.body?.day ?? "");
   const day = DAY.test(asked) && asked <= today && asked >= addDays(today, -3) ? asked : today;
-  const r = await saveCount(pool, req.user, { productId: Number(req.params.productId), qty: typeof qty === "number" ? qty : Number.NaN, note: req.body?.note }, day);
+  // counted_at (plan X4): the phone's time of the count, clamped to that day and never later than now (stockCount.js saveCount)
+  const countedAt = deviceTime(req.body?.counted_at);
+  const r = await saveCount(pool, req.user, { productId: Number(req.params.productId), qty: typeof qty === "number" ? qty : Number.NaN, note: req.body?.note, countedAt }, day);
   if (r.error) return res.status(r.status).json({ error: r.error });
   // the counter is told the difference only once the day is closed
   res.json(seesStockCountExpected(req.user.role) ? { ...r.item, difference: r.item.expected_qty == null ? null : r.item.counted_qty - r.item.expected_qty } : { product_id: r.item.product_id, counted_qty: r.item.counted_qty });
@@ -107,4 +110,35 @@ stockCountRouter.get("/documents", async (req, res) => {
 stockCountRouter.get("/month", async (req, res) => {
   const m = /^\d{4}-\d{2}$/.test(String(req.query.month ?? "")) ? `${req.query.month}-01` : yerevanMonthStart();
   res.json(await monthReport(pool, m));
+});
+
+// The opening stock (plan X4, rules: ../stockBaseline.js). Admin, CEO, accountant (canApplyStockCount); the counter stays blind.
+//   GET  /api/stock-count/opening?month=YYYY-MM     per product: expected, counted, difference (pieces, AMD), recount needed, applied
+//   POST /api/stock-count/apply { month, product_ids? }   the eligible counts become the stock (all, or the products given)
+//   GET  /api/stock-count/opening-settings                 { month, recount_pcs, recount_amd, excel_stopped, applied }
+//   PUT  /api/stock-count/opening-settings { month, recount_pcs, recount_amd }   admin, CEO (canSetExcelStopped)
+const applier = (req, res, next) => (canApplyStockCount(req.user.role) ? next() : res.status(403).json({ error: "Not allowed" }));
+const monthParam = (v) => (/^\d{4}-\d{2}$/.test(String(v ?? "")) ? `${v}-01` : /^\d{4}-\d{2}-01$/.test(String(v ?? "")) ? String(v) : null);
+
+stockCountRouter.get("/opening", applier, async (req, res) => {
+  res.json(await openingList(pool, monthParam(req.query.month)));
+});
+
+stockCountRouter.post("/apply", applier, async (req, res) => {
+  const month = monthParam(req.body?.month);
+  if (!month) return res.status(400).json({ error: "month must be YYYY-MM" });
+  const ids = req.body?.product_ids;
+  const r = await applyCount(pool, { month, productIds: ids == null ? null : ids }, req.user);
+  if (r.error) return res.status(r.status).json({ error: r.error, ...(r.code ? { code: r.code } : {}) });
+  res.json({ ...r, list: await openingList(pool, month) });
+});
+
+stockCountRouter.get("/opening-settings", applier, async (_req, res) => res.json(await openingSettings(pool)));
+
+stockCountRouter.put("/opening-settings", async (req, res) => {
+  if (!canSetExcelStopped(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const b = req.body ?? {};
+  const r = await saveOpeningSettings(pool, { month: b.month ?? null, recountPcs: b.recount_pcs ?? null, recountAmd: b.recount_amd ?? null });
+  if (r.error) return res.status(r.status).json({ error: r.error, ...(r.code ? { code: r.code } : {}) });
+  res.json(r);
 });

@@ -562,6 +562,11 @@ export function canViewStockCount(role) {
 export function seesStockCountExpected(role) {
   return canViewStockCount(role) && role !== "warehouse_manager";
 }
+// "Apply to stock" (plan X4, owner 2026-12-26): only the opening month's finished count becomes the products' stock, applied by admin, CEO
+// or the accountant after seeing every difference (server/src/orders/stockBaseline.js). The counter stays blind.
+export function canApplyStockCount(role) {
+  return role === "admin" || role === "ceo" || role === "accountant";
+}
 
 // Who plans/edits a delivery route (distinct from canPlanForOthers, which
 // is about the SM "Plan day" visit-plan tool, not deliveries).

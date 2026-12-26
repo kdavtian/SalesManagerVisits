@@ -27,6 +27,7 @@ import { hyCommon } from "../../../../client/public/js/i18n/hy/common.js";
 import { minuteOfDay, isWorkingDay } from "./engine.js";
 import { priceIndex } from "../../reports/market/priceIndex.js";
 import { SHELF_FRESH_DAYS } from "../../field/shelfData.js";
+import { freeStockSql } from "../../orders/appStock.js";
 
 export const PICKS_PER_REP = 5;
 const REASSESS_DAYS = 60;
@@ -177,7 +178,7 @@ export async function computeNextSteps({ db = pool, now = new Date(), funnel = n
        FROM customers c JOIN erp_order_lines l ON l.erp_customer_id = c.erp_customer_id
        JOIN products p ON p.erp_product_id = l.product_id
        WHERE c.id = ANY($1::int[]) AND l.qty > 0 AND l.order_date > (now() AT TIME ZONE 'Asia/Yerevan')::date - $2::int
-         AND p.active AND COALESCE(p.stock_qty, 1) > 0
+         AND p.id IN (SELECT p.id FROM products p WHERE p.active AND COALESCE(${freeStockSql()}, 1) > 0) -- free stock (plan X4: appStock.js)
        GROUP BY 1, 2, 3, 4`,
       [ids, cfg.windowDays]
     ),

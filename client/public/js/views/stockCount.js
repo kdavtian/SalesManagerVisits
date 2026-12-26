@@ -10,6 +10,8 @@ import { openFileReadySheet } from "../fileReadySheet.js";
 import { prepareSearchText, matchKind } from "../shared/searchKey.js";
 import { installInlineClearButton } from "../searchBar.js";
 import { enqueueStockCount, discardEntry, flushQueue, getQueue, onQueueChange } from "../offlineQueue.js";
+import { state } from "../state.js";
+import { canApplyStockCount } from "../shared/roles.js";
 
 const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replaceAll(`{${k}}`, String(v)), t(key));
 const shortDate = (day) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
@@ -49,7 +51,7 @@ function whyHtml(item) {
   const p = item.parts;
   const line = (label, value) => `<li>${escapeHtml(label)}: <strong>${value}</strong></li>`;
   return `<h3>${escapeHtml(item.name)}</h3><ul class="sc-why-list">
-    ${line(`${t("stock_count_why_excel")}${p.synced_at ? ` (${p.synced_at})` : ""}`, p.excel ?? "–")}
+    ${p.opening ? line(t("stock_count_opening_counted"), p.excel ?? "–") : line(`${t("stock_count_why_excel")}${p.synced_at ? ` (${p.synced_at})` : ""}`, p.excel ?? "–")}
     ${p.packed_out ? line(t("stock_count_why_packed"), `−${p.packed_out}`) : ""}
     ${p.delivered_not_in_excel ? line(t("stock_count_why_delivered"), `−${p.delivered_not_in_excel}`) : ""}
     ${p.returns_back ? line(t("stock_count_why_returns"), `+${p.returns_back}`) : ""}
@@ -63,16 +65,21 @@ function whyHtml(item) {
 function rowHtml(item, canCount) {
   const sub = [item.brand, item.size].filter(Boolean).map(escapeHtml).join(" · ");
   const pendingChip = item.pending ? `<span class="sc-pending">${t("stock_count_waiting_item")}</span>` : "";
+  // plan X4: the opening count applied to the stock; a big difference to be counted again on a later day
+  const openingChip = item.applied ? `<span class="badge badge-success sc-applied">${t("stock_count_opening_counted")}</span>` : "";
+  const where = item.recount
+    ? ` · <span class="sc-carried">${t("stock_count_recount_due")}</span>`
+    : item.carried ? ` · <span class="sc-carried">${fill("stock_count_from_day", { d: shortDate(item.planned_date) })}</span>` : "";
   const value = item.counted ? String(item.counted_qty) : "";
   return `
     <li class="sc-row${item.counted ? " is-counted" : ""}" data-id="${item.product_id}">
       <div class="sc-name">
         <strong>${escapeHtml(item.name)}</strong>
-        <span class="muted">${sub}${item.carried ? ` · <span class="sc-carried">${fill("stock_count_from_day", { d: shortDate(item.planned_date) })}</span>` : ""}</span>
-        <span class="sc-chips">${pendingChip}${diffChip(item)}</span>
+        <span class="muted">${sub}${where}</span>
+        <span class="sc-chips">${pendingChip}${openingChip}${diffChip(item)}</span>
       </div>
       ${
-        canCount
+        canCount && !item.applied
           ? `<div class="sc-entry">
               <input class="sc-qty" type="text" inputmode="numeric" pattern="[0-9]*" enterkeyhint="next" autocomplete="off" aria-label="${escapeHtml(fill("stock_count_qty_for", { name: item.name }))}" value="${value}" data-saved="${value}">
               <button type="button" class="sc-undo" data-undo="${item.product_id}" aria-label="${t("stock_count_undo")}" ${item.counted ? "" : "hidden"}>×</button>
@@ -220,6 +227,7 @@ export async function renderStockCount(root, navigate, query) {
       <div class="sc-search" id="sc-search-row"><input type="search" enterkeyhint="search" id="sc-search" placeholder="${t("stock_count_search")}" autocomplete="off"></div>
       <p class="form-error" id="sc-error" role="alert" hidden></p>
       <p class="sc-offline" id="sc-offline" role="status" hidden></p>
+      <div id="sc-opening" class="sc-opening" hidden></div>
       <div id="sc-body"><p class="loading-state" role="status">${t("loading")}</p></div>
       <div class="sc-bar" id="sc-bar" hidden>
         <p class="sc-bar-hint" id="sc-bar-hint"></p>
@@ -282,6 +290,14 @@ export async function renderStockCount(root, navigate, query) {
     body.innerHTML = dayHtml(data, search.value);
     if (focused) body.querySelector(`.sc-row[data-id="${focused}"] .sc-qty`)?.focus({ preventScroll: true });
     paintBar();
+  }
+  // the opening stock (plan X4, views/stockOpening.js): admin, CEO, accountant, on the Month tab; painted when the tab opens
+  const openingEl = view.querySelector("#sc-opening");
+  const showOpening = canApplyStockCount(state.user?.role);
+  function paintOpening() {
+    openingEl.hidden = !(showOpening && tab === "month");
+    if (openingEl.hidden) return;
+    import("./stockOpening.js").then((m) => alive && m.renderStockOpening(openingEl)).catch((err) => showError(err.message));
   }
   function paint() {
     setTabs();
@@ -398,6 +414,7 @@ export async function renderStockCount(root, navigate, query) {
     if (tabBtn && tabBtn.dataset.tab !== tab) {
       tab = tabBtn.dataset.tab;
       paint();
+      paintOpening();
       if (tab === "month") loadMonth();
       return;
     }
@@ -408,6 +425,7 @@ export async function renderStockCount(root, navigate, query) {
       data = null;
       body.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
       setTabs();
+      paintOpening();
       await loadDay();
       return;
     }
@@ -431,6 +449,8 @@ export async function renderStockCount(root, navigate, query) {
         data.numbers.counted = data.items.filter((i) => i.counted).length;
         armed = false;
         paintDay();
+        // a recount taken back is due again as "Count again" (the server brought the first count back): show what the server now says
+        if (!queued) loadDay();
       } catch (err) {
         showError(err.message);
       }
@@ -510,6 +530,7 @@ export async function renderStockCount(root, navigate, query) {
     sent = now;
   });
   if (tab === "month") loadMonth();
+  paintOpening();
   await loadDay();
   return () => {
     alive = false;

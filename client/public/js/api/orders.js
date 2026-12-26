@@ -75,7 +75,8 @@ export const ordersApi = {
   getDeliveryHome: () => request("/delivery/home", { fresh: true }),
   // Stock count (Գույքագրում, server/src/orders/stockCount.js)
   getStockCountDay: (day) => request(`/stock-count/day${day ? `?day=${day}` : ""}`, { fresh: true }),
-  saveStockCount: (productId, qty, note, day, opts) => json(`/stock-count/items/${productId}`, "PUT", { qty, note, ...(day ? { day } : {}) }, opts),
+  // countedAt: the phone's time of a count typed without signal (plan X4; the server clamps it to that day)
+  saveStockCount: (productId, qty, note, day, opts, countedAt = null) => json(`/stock-count/items/${productId}`, "PUT", { qty, note, ...(day ? { day } : {}), ...(countedAt ? { counted_at: countedAt } : {}) }, opts),
   clearStockCount: (productId) => request(`/stock-count/items/${productId}`, { method: "DELETE" }),
   // the day is signed (the PNG drawn on the pad, mandatory) and may come with a photo / PDF of the paper count (owner, 2026-11-03)
   finishStockCountDay: (signature, attachment = null) => {
@@ -92,6 +93,11 @@ export const ordersApi = {
     return res.blob();
   },
   getStockCountMonth: (month) => request(`/stock-count/month${month ? `?month=${month}` : ""}`, { fresh: true }),
+  // the opening stock (plan X4, server/src/orders/stockBaseline.js): the month's list for the approver, "Apply to stock", the settings
+  getStockOpening: (month) => request(`/stock-count/opening${month ? `?month=${month}` : ""}`, { fresh: true }),
+  applyStockOpening: (month, productIds = null) => json("/stock-count/apply", "POST", { month, ...(productIds ? { product_ids: productIds } : {}) }),
+  getStockOpeningSettings: () => request("/stock-count/opening-settings", { fresh: true }),
+  saveStockOpeningSettings: (data) => json("/stock-count/opening-settings", "PUT", data),
   getWarehousePendingCount: () => request("/warehouse/pending-count"),
   getPickList: () => request("/warehouse/pick-list"),
   getStagingList: () => request("/warehouse/staging-list"),

@@ -5,6 +5,7 @@
 // live-inventory reference panel. See
 // migrations/051_warehouse_delivery_v3.sql for the 5-state status machine
 // this operates on.
+import { appDemandLines, demandArrays, demandLinesSql } from "../../products/appDemandLines.js";
 import { syncOrderPostSoon } from "../orderGroupPost.js";
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
@@ -210,6 +211,10 @@ warehouseRouter.get("/inventory", async (req, res) => {
   const today = yerevanToday();
   params.push(today);
   const todayParamIndex = params.length;
+  // Excel stopped (plan X4, products/appDemandLines.js): the 30 / 90 days also count the app's own sales; live: no app lines
+  const app = await appDemandLines(pool, today);
+  params.push(...demandArrays(app.lines));
+  const appParams = [params.length - 2, params.length - 1, params.length].map((i) => `$${i}`);
   // This is just a stable pre-sort -- the client applies the real
   // brand/family/viscosity/size order (client/public/js/productSort.js,
   // shared with Pricelist, Order creation, and the Product Catalog admin
@@ -225,7 +230,7 @@ warehouseRouter.get("/inventory", async (req, res) => {
               SUM(qty) FILTER (WHERE order_date >= $${todayParamIndex}::date - 30) AS qty_30d,
               SUM(qty) FILTER (WHERE order_date >= $${todayParamIndex}::date - 90) AS qty_90d,
               MAX(order_date) AS last_sale_date
-       FROM erp_order_lines
+       FROM ${demandLinesSql(...appParams)} l
        WHERE product_id IS NOT NULL
        GROUP BY product_id
      )
@@ -305,6 +310,7 @@ warehouseRouter.get("/inventory", async (req, res) => {
 // with how many pieces to buy to cover lead time + review days + safety stock again (stockForecast.js computeReorderSuggestion).
 warehouseRouter.get("/reorder-suggestions", async (req, res) => {
   const today = yerevanToday();
+  const app = await appDemandLines(pool, today); // Excel stopped: the app's own sales too (plan X4)
   const { rows } = await pool.query(
     `WITH sel AS (SELECT p.id FROM products p WHERE p.active),
      ${stockFigureCtes("sel")},
@@ -313,13 +319,13 @@ warehouseRouter.get("/reorder-suggestions", async (req, res) => {
               SUM(qty) FILTER (WHERE order_date >= $1::date - 30) AS qty_30d,
               SUM(qty) FILTER (WHERE order_date >= $1::date - 90) AS qty_90d,
               MAX(order_date) AS last_sale_date
-       FROM erp_order_lines WHERE product_id IS NOT NULL GROUP BY product_id
+       FROM ${demandLinesSql("$2", "$3", "$4")} l WHERE product_id IS NOT NULL GROUP BY product_id
      )
      SELECT p.id, p.erp_product_id, p.name, p.brand, p.family, p.unit, p.size_l, p.items_per_pack, p.stock_qty, p.created_at, d.qty_30d, d.qty_90d, d.last_sale_date,
             ${STOCK_FIGURE_COLUMNS}
      FROM products p ${STOCK_FIGURE_JOINS} LEFT JOIN demand d ON d.product_id = p.erp_product_id
      WHERE p.active`,
-    [today]
+    [today, ...demandArrays(app.lines)]
   );
   const out = [];
   const [demand, demandSettings, incoming] = await Promise.all([loadDemandInputs(pool, today), getDemandSettings(pool), incomingLotsByProduct()]);

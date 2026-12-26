@@ -316,7 +316,7 @@ function submitOrder(entry) {
 // are always checkins -- keeps an already-queued entry on an old client
 // submitting correctly after a deploy.
 function submitEntry(entry) {
-  if (entry.type === "stock_count") return api.saveStockCount(entry.productId, entry.qty, null, entry.day, SEND_OPTS);
+  if (entry.type === "stock_count") return api.saveStockCount(entry.productId, entry.qty, null, entry.day, SEND_OPTS, entry.createdAt ? new Date(entry.createdAt).toISOString() : null);
   if (entry.type === "volume_potential") return api.saveVolumePotential(entry.customerId, entry.body, SEND_OPTS);
   // confirmDuplicate: a payment queued for no signal was always sent "record anyway" (the rep cannot be asked again in the background);
   // one queued after a slow answer / 502 / update (item 0.8) keeps the rep's own choice, and a duplicate warning then shows in the sheet
