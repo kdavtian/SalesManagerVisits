@@ -138,7 +138,7 @@ test("payment collected: a photo of the paper slip confirms it; without anything
   const rep = await fixtures.createUser("sales_manager");
   const customer = await fixtures.createCustomer({ created_by: rep.id, assigned_manager_id: rep.id, lat: 40.18, lng: 44.51 });
   await loginViaUi(page, rep.email);
-  const checkIn = async (amount, withPhoto) => {
+  const checkIn = async (amount, withPhoto, afterVisit = false) => {
     // a fresh check-in screen each time (the same address would not redraw it)
     await page.goto(`/#/customers/${customer.id}`);
     await expect(page.locator(".customer-detail-view")).toBeVisible();
@@ -151,6 +151,13 @@ test("payment collected: a photo of the paper slip confirms it; without anything
       const jpg = await sharp({ create: { width: 400, height: 300, channels: 3, background: "#dddddd" } }).jpeg().toBuffer();
       await page.locator("#slip-photo-input").setInputFiles({ name: "slip.jpg", mimeType: "image/jpeg", buffer: jpg });
       await expect(page.locator("#slip-thumb-grid .photo-thumb")).toHaveCount(1);
+    }
+    if (afterVisit) {
+      // the shop now has a visit and still no shelf data, so the shelf is required (1.579.0, checkin-shelf.spec.mjs); this test is about
+      // the payment slip, so the rep takes the "could not check" way out with a reason
+      await expect(page.locator("#shelf-rule")).toHaveClass(/shelf-rule-required/);
+      await page.locator("#shelf-skip-btn").click();
+      await page.locator("#shelf-skip-reason").fill("Owner was away");
     }
     const responseP = page.waitForResponse((res) => res.url().endsWith("/api/checkins") && res.request().method() === "POST");
     await page.locator("#checkin-submit").click();
@@ -173,7 +180,7 @@ test("payment collected: a photo of the paper slip confirms it; without anything
     const withPhoto = await checkIn(31000, true);
     ids.push(withPhoto.id);
     expect(withPhoto.customer_confirmation).toBe("photo");
-    const bare = await checkIn(32000, false);
+    const bare = await checkIn(32000, false, true);
     ids.push(bare.id);
     expect(bare.customer_confirmation).toBe("none");
 
