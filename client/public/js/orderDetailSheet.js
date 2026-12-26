@@ -7,11 +7,12 @@
 import { api } from "./api.js";
 import { dockSheet } from "./dockSheet.js";
 import { reorderHash } from "./reorder.js";
-import { escapeHtml, formatAmd, formatPriceOrFree, activateDialog, formatDateTime, formatDateDMY, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, labelColon, tierBadgeHtml, noCostNoteHtml } from "./util.js";
+import { escapeHtml, formatAmd, formatPriceOrFree, activateDialog, formatDateTime, formatDateDMY, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, labelColon, tierBadgeHtml, noCostNoteHtml, showToast, openInfoPopup } from "./util.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { state } from "./state.js";
-import { canCorrectOrders, canConfirmOrders, canConfirmSubmittedOrders, canMarkDeliveredWithoutRoute, canSetAccountingStatus, canApproveReturns, canRecordOrders, canManageSignedDocuments, approvesOwnOrderChanges, seesOrderAmounts, seesAmountPapers } from "./shared/roles.js";
+import { canCorrectOrders, canConfirmOrders, canConfirmSubmittedOrders, canMarkDeliveredWithoutRoute, canSetAccountingStatus, canApproveReturns, canRecordOrders, canManageSignedDocuments, approvesOwnOrderChanges, seesOrderAmounts, seesAmountPapers, canAssignErpCustomerId } from "./shared/roles.js";
+import { openErpCodeSheet, draftsOutcome } from "./erpCodeSheet.js";
 import { getProductCatalog } from "./productCatalog.js";
 import { packQty, packStepUp, packStepDown, bindStepperButton } from "./stepper.js";
 import { searchProducts, debounce } from "./productSearch.js";
@@ -309,6 +310,9 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
     // it's waiting on that review.
     const canReviewSubmitted = canConfirmOrders(state.user.role) && order.status === "submitted";
     const canConfirmSubmitted = canConfirmSubmittedOrders(state.user.role) && order.status === "submitted";
+    // plan X3b: no Excel code = no Submit and no Confirm (the server refuses both); who may give the code (roles.js canAssignErpCustomerId)
+    const noErpCode = !String(order.erp_customer_id ?? "").trim();
+    const mayGiveCode = noErpCode && canAssignErpCustomerId(state.user.role, order.customer_created_by, state.user.id);
     // A draft is editable too (server/src/orders/routes/orders.js's PATCH /:id
     // already accepted this -- this button just never offered it), owner/
     // admin only since canReviewSubmitted is always false for a draft (a
@@ -531,11 +535,13 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
       // Closed by the customer in KAD OS: nothing to submit or fix; the red chip and the timeline say it, only the customer's reason is added.
       // (its reason is a line above the buttons, not a grey button: cancelReasonHtml)
     } else if (order.status === "draft" && (isOwnerOrAdmin || state.user.role === "accountant")) {
-      buttons.push({ label: t("submit_order"), action: "submit-order", cls: "btn btn-primary" });
+      // no Excel code: the draft cannot be submitted (server 400 erp_id_required) -- "Give a code" does both (plan X3b)
+      if (!noErpCode) buttons.push({ label: t("submit_order"), action: "submit-order", cls: "btn btn-primary" });
     }
     // The price change and the credit limit are decided in their own cards above the buttons (decisionCardsHtml). "Confirm order" is offered
     // only once both are settled: the server refuses it before (409), so the button must not be there (owner, 2026-12-07).
-    if (canConfirmSubmitted && !confirmBlock) {
+    // Nor without the customer's Excel code (server 409 erp_id_required, plan X3b): the reason and "Give a code" stand in its place.
+    if (canConfirmSubmitted && !confirmBlock && !noErpCode) {
       buttons.push({ label: t("confirm_order"), status: "confirmed", cls: "btn btn-primary" });
     }
     if (canReviewSubmitted) {
@@ -609,7 +615,14 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
     const RANK = { "reorder-order": 1, "accounting-signed": 2, "link-erp": 2, "edit-order": 3, "correct-order": 3, "unconfirm-edit": 3, "reject-order": 4, "order-return": 5, "delete-order": 6 };
     buttons.sort((a, b) => (RANK[a.action] ?? 0) - (RANK[b.action] ?? 0));
     const waitHint = canConfirmSubmitted && confirmBlock ? `<p class="od-confirm-wait" role="note">${escapeHtml(t(waitKey))}</p>` : "";
-    actionsEl.innerHTML = decisionCardsHtml() + waitHint + buttons
+    // plan X3b: an order whose customer has no Excel code says so next to where Submit / Confirm would be, with "Give a code" for those who may
+    const erpBlocked = noErpCode && !order.cancelled_at && ((order.status === "draft" && (isOwnerOrAdmin || state.user.role === "accountant")) || canConfirmSubmitted);
+    const erpBlockHtml = erpBlocked
+      ? `<div class="erp-code-blocked" role="note"><p class="od-confirm-wait">${escapeHtml(t(order.status === "draft" ? (mayGiveCode ? "erp_code_submit_blocked" : "erp_code_office_will_give") : "erp_code_confirm_blocked"))}</p>${
+          mayGiveCode ? `<button type="button" class="btn btn-primary" data-action="give-erp-code">${escapeHtml(t("erp_code_give_action"))}</button>` : ""
+        }</div>`
+      : "";
+    actionsEl.innerHTML = decisionCardsHtml() + waitHint + erpBlockHtml + buttons
       .map(
         (b) =>
           `<button type="button" class="${b.cls}" ${b.disabledDisplay ? "disabled" : ""} ${
@@ -757,6 +770,34 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
     });
     actionsEl.querySelectorAll("[data-action]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        if (btn.dataset.action === "give-erp-code") {
+          // a draft: the code and the submit in one call; a submitted order: the code only, then "Confirm order" is there
+          let drafts = [];
+          const code = await openErpCodeSheet({
+            save: async (value, opts) => {
+              if (order.status === "draft") {
+                const r = await api.submitOrder(orderId, value, opts);
+                drafts = r.other_drafts;
+                return r.erp_customer_id;
+              }
+              const c = await api.giveErpCode(order.customer_id, { code: value, ...opts, orderId, source: "order" });
+              drafts = c.submitted_drafts;
+              return c.erp_customer_id;
+            },
+          });
+          if (!code) return;
+          const outcome = draftsOutcome(drafts);
+          showToast([t("erp_code_saved").replace("{code}", code), outcome.text].filter(Boolean).join(" · "));
+          if (outcome.stayedHtml) openInfoPopup(outcome.stayedHtml);
+          notifyOrdersChanged();
+          onChanged?.();
+          try {
+            renderView(await api.getOrder(orderId));
+          } catch {
+            overlay.remove();
+          }
+          return;
+        }
         if (btn.dataset.action === "record-order") {
           btn.disabled = true;
           try {
@@ -855,22 +896,6 @@ export async function openOrderDetailSheet(orderId, { onChanged, navigate } = {}
           actionsEl.querySelectorAll("button").forEach((b) => (b.disabled = true));
           try {
             await api.rejectOrder(orderId, note.trim());
-            overlay.remove();
-            notifyOrdersChanged();
-            onChanged?.();
-          } catch (err) {
-            errorEl.textContent = err.message;
-            errorEl.hidden = false;
-            actionsEl.querySelectorAll("button").forEach((b) => (b.disabled = false));
-          }
-          return;
-        }
-        if (btn.dataset.action === "submit-order" && !order.erp_customer_id) {
-          const erpId = prompt(t("erp_customer_id_required"));
-          if (!erpId || !erpId.trim()) return;
-          actionsEl.querySelectorAll("button").forEach((b) => (b.disabled = true));
-          try {
-            await api.submitOrder(orderId, erpId.trim());
             overlay.remove();
             notifyOrdersChanged();
             onChanged?.();

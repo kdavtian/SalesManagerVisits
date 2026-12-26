@@ -11148,3 +11148,34 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
 .excel-lock-hint { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0; font-size: 0.82rem; line-height: 1.4; }
 .excel-lock-hint .ui-svg { margin-top: 3px; }
 .excel-lock-link { display: inline-block; padding: 13px 0; margin: -13px 0; font-weight: 600; }
+
+/* "No Excel code" sheet (js/erpCodeSheet.js, plan X3b): stacked full-width buttons, 44 px targets, the refusal right above them */
+.erp-code-sheet .erp-code-q {
+  font-size: 1.1rem;
+  margin: 4px 0 8px;
+}
+.erp-code-sheet input {
+  min-height: 44px;
+  width: 100%;
+}
+.erp-code-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+.erp-code-actions .btn,
+.erp-code-blocked .btn {
+  min-height: 44px;
+}
+.erp-code-blocked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.erp-code-blocked p {
+  flex: 1 1 180px;
+  margin: 0;
+}

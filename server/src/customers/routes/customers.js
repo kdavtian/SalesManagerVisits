@@ -11,7 +11,9 @@ import { CHECKIN_ORDER_LINKS_SQL, DELIVERY_DUE_SQL } from "../../field/checkinDe
 import { yerevanToday, yerevanDateOf } from "../../utils/yerevanDate.js";
 import { shelfRecordedSql } from "../../field/shelfData.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
-import { canManagePotentialAll, canResolveCounterfeit, canConfirmOrders, seesAllActivity, canReassignCustomers, canDeleteOrEditDirectly, canAssignErpCustomerId, canEditOwnSalesChannel, seesFinancialExports, seesCustomerErpData, canSetCreditTerms, canCloseCustomers, seesAmountPapers, seesOnlyRecentAccountingDocs, ACCOUNTING_DOCS_RECENT_DAYS, seesAllPayments } from "../../shared/roles.js";
+import { canManagePotentialAll, canResolveCounterfeit, canConfirmOrders, seesAllActivity, canReassignCustomers, canDeleteOrEditDirectly, canAssignErpCustomerId, canEditOwnSalesChannel, seesFinancialExports, seesCustomerErpData, canSetCreditTerms, canCloseCustomers, seesAmountPapers, seesOnlyRecentAccountingDocs, ACCOUNTING_DOCS_RECENT_DAYS, seesAllPayments, mayGiveErpCodes } from "../../shared/roles.js";
+import { suggestErpId, giveErpCode, logErpCodeChange, checkErpCode, otherChannelOf, otherChannelBody } from "../erpCode.js";
+import { submitWaitingDrafts } from "../../orders/draftSubmit.js";
 import { creditSnapshot } from "../../orders/creditLimit.js";
 import { saveSpecialPrices } from "../specialPrices.js";
 import { debtHoldInfo } from "../../money/debtAge.js";
@@ -413,8 +415,13 @@ customersRouter.post("/", async (req, res) => {
   if (credit_term_days !== undefined && !(Number.isInteger(Number(credit_term_days)) && Number(credit_term_days) > 0)) {
     return res.status(400).json({ error: "credit_term_days must be a positive whole number" });
   }
-  if (erp_customer_id) {
-    const conflict = await findErpCustomerIdConflict(erp_customer_id, undefined, req.user.id);
+  // the same check as every code the app saves (customers/erpCode.js: 5 digits or known to the Excel, never 10000; trimmed)
+  let erpCode = null;
+  if (erp_customer_id !== undefined && erp_customer_id !== null && String(erp_customer_id).trim()) {
+    const checked = await checkErpCode(pool, erp_customer_id);
+    if (!checked.ok) return res.status(checked.status).json(checked.body);
+    erpCode = checked.value;
+    const conflict = await findErpCustomerIdConflict(erpCode, undefined, req.user.id);
     if (conflict) return res.status(409).json(conflict);
   }
   if (!req.body?.confirm_duplicate) {
@@ -437,7 +444,7 @@ customersRouter.post("/", async (req, res) => {
   // already in hand starts at Bronze instead of Potential, unless whoever
   // is creating it explicitly picked a tier themselves (manual selection
   // always wins -- see canAssignErpCustomerId's PATCH counterpart).
-  const initialTier = customer_tier || (erp_customer_id ? "bronze" : "potential");
+  const initialTier = customer_tier || (erpCode ? "bronze" : "potential");
   // A new potential customer can be created with its level (the form asks for it); validated before anything is saved.
   const wantsPotential = initialTier === "potential" && req.body?.potential_level !== undefined;
   if (wantsPotential) {
@@ -476,7 +483,7 @@ customersRouter.post("/", async (req, res) => {
         lng,
         req.user.id,
         Number(visit_frequency_days) || (await getDefaultVisitFrequencyDays()),
-        erp_customer_id || null,
+        erpCode,
         tin || null,
         placeOutcome.values.region || null,
         placeOutcome.values.subregion || null,
@@ -493,12 +500,13 @@ customersRouter.post("/", async (req, res) => {
     // The pre-check above closes the common case; this catches the rare
     // race of two requests linking the same erp_customer_id at once (see
     // customers_erp_customer_id_unique_idx, migration 069).
-    if (err.code === "23505" && erp_customer_id) {
-      const conflict = await findErpCustomerIdConflict(erp_customer_id, undefined, req.user.id);
+    if (err.code === "23505" && erpCode) {
+      const conflict = await findErpCustomerIdConflict(erpCode, undefined, req.user.id);
       if (conflict) return res.status(409).json(conflict);
     }
     throw err;
   }
+  if (erpCode) await logErpCodeChange(pool, { customerId: rows[0].id, oldCode: null, newCode: erpCode, source: "create", userId: req.user.id });
   await recordPlaceReviews(pool, rows[0].id, req.user.id, placeOutcome);
   const place_notice = placeNotice(placeOutcome);
   let created = rows[0];
@@ -736,6 +744,15 @@ customersRouter.get("/tin-lookup", async (req, res) => {
   res.json(data);
 });
 
+// The next free ERP (Excel) code (plan X3b): the 5-digit number after the highest code in use in the app or ever in the Excel, never
+// 10000 -- only while the Excel is stopped (review M1: while it runs the Excel numbers its own customers; erp_customer_id is then null).
+// Only a suggestion: the code is taken when it is saved (POST /:id/erp-code), where the unique index decides a race. Before "/:id".
+customersRouter.get("/next-erp-id", async (req, res) => {
+  if (!mayGiveErpCodes(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const stopped = Boolean(await excelStopped(pool));
+  res.json({ erp_customer_id: stopped ? await suggestErpId(pool) : null, excel_stopped: stopped });
+});
+
 // Next free running number for a suggested new-customer name ("Ajapnyak / Yuxman ket" -> 3). Counts every customer, not
 // only the ones the rep can see, so two reps do not both get "1". Registered before "/:id".
 customersRouter.get("/name-suggestion", async (req, res) => {
@@ -967,6 +984,9 @@ customersRouter.get("/:id", async (req, res) => {
       ).rows
     : [];
 
+  // plan X3b: a customer without an ERP code that has an app order shows "No Excel code" on the card (with "Give a code" for those who may)
+  customer.needs_erp_code = !String(customer.erp_customer_id ?? "").trim()
+    && (await pool.query("SELECT 1 FROM orders WHERE customer_id = $1 AND cancelled_at IS NULL LIMIT 1", [customer.id])).rows.length > 0;
   customer.pending_return_credit = seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id) ? await pendingCreditFor(customer.id) : null;
 
   await applyPlannedOverdue([customer]);
@@ -1007,6 +1027,34 @@ const REASSIGNMENT_FIELDS = new Set(["region", "subregion", "assigned_manager_id
 // falls back to. Mirrors the pre-v3 FINANCE_FIELDS/seesPaymentAging gate
 // that migration 051 removed along with credit_term_days itself.
 const FINANCE_FIELDS = new Set(["credit_term_days", "payment_method"]);
+
+// Give an ERP code to a customer that has none (plan X3b): the sheet after an order (source "order", with order_id) and the card's
+// "Give a code" (source "card"). Who may: canAssignErpCustomerId, as for the customer edit. A taken code answers 409 erp_id_taken with a
+// fresh suggestion. Changing a code a customer already has stays the customer edit (PATCH below).
+customersRouter.post("/:id/erp-code", async (req, res) => {
+  const customerId = Number(req.params.id);
+  if (!Number.isInteger(customerId) || customerId <= 0) return res.status(400).json({ error: "Invalid customer" });
+  const source = req.body?.source === "order" ? "order" : "card";
+  const orderId = Number(req.body?.order_id) || null;
+  if (orderId) {
+    const { rows } = await pool.query("SELECT 1 FROM orders WHERE id = $1 AND customer_id = $2", [orderId, customerId]);
+    if (!rows.length) return res.status(400).json({ error: "order_id is not an order of this customer" });
+  }
+  const result = await giveErpCode(pool, {
+    customerId,
+    code: req.body?.erp_customer_id,
+    user: req.user,
+    source,
+    orderId,
+    suggested: req.body?.suggested ? String(req.body.suggested).slice(0, 32) : null,
+    confirmOtherChannel: req.body?.confirm_other_channel === true,
+  });
+  if (!result.ok) return res.status(result.status).json(result.body);
+  // the customer's drafts that waited only for this code are submitted now, by the person who gave it (review L3); one that still cannot
+  // go (out of stock, ...) stays a draft and says why
+  const submitted_drafts = await submitWaitingDrafts(customerId, req.user);
+  res.json({ ...result.customer, submitted_drafts });
+});
 
 customersRouter.patch("/:id", async (req, res) => {
   const fieldsPresent = EDITABLE_FIELDS.filter((f) => req.body?.[f] !== undefined);
@@ -1100,9 +1148,26 @@ customersRouter.patch("/:id", async (req, res) => {
   // re-trigger this (see task spec: "do not repeatedly modify level when
   // ERP ID changes later"). A caller setting customer_tier explicitly in
   // the same request always wins over this automatic bump.
+  // the code is trimmed, an emptied one is no code (null), and a new code passes the same check as every code the app saves
+  // (customers/erpCode.js: 5 digits or known to the Excel, never 10000). The right to change or remove a code is unchanged.
+  if (req.body?.erp_customer_id !== undefined) {
+    const trimmed = String(req.body.erp_customer_id ?? "").trim();
+    req.body.erp_customer_id = trimmed || null;
+    if (trimmed && trimmed !== String(current.erp_customer_id ?? "").trim()) {
+      const checked = await checkErpCode(pool, trimmed);
+      if (!checked.ok) return res.status(checked.status).json(checked.body);
+    }
+  }
   const newErpId = req.body?.erp_customer_id;
   const isNewErpLink = newErpId && !current.erp_customer_id;
   const autoUpgradeToBronze = isNewErpLink && req.body?.customer_tier === undefined && current.customer_tier === "potential";
+  // a first code goes the same way as "Give a code" (POST /:id/erp-code; review X3b-final 2): an Excel customer of another channel needs
+  // a confirmed "link anyway" (logged), and the customer's waiting drafts are submitted after the save
+  let otherChannel = null;
+  if (isNewErpLink) {
+    otherChannel = await otherChannelOf(pool, newErpId, req.body?.sales_channel !== undefined ? req.body.sales_channel : current.sales_channel);
+    if (otherChannel && req.body?.confirm_other_channel !== true) return res.status(409).json(otherChannelBody(otherChannel).body);
+  }
 
   if (newErpId && newErpId !== current.erp_customer_id) {
     const conflict = await findErpCustomerIdConflict(newErpId, req.params.id, req.user.id);
@@ -1155,16 +1220,33 @@ customersRouter.patch("/:id", async (req, res) => {
 
   params.push(req.params.id);
   let rows;
+  // the update, the Bronze step-up's audit line and the ERP code's log line are one transaction (X3b review L2)
+  const client = await pool.connect();
   try {
-    // the acting user for the channel history (migration 264): a transaction-local setting the customers trigger reads; the FROM
-    // subquery sets it in this same statement (pool.query has no transaction to put a separate set_config in)
+    await client.query("BEGIN");
+    // the acting user for the channel history (migration 264): a transaction-local setting the customers trigger reads
     params.push(String(req.user.id));
-    ({ rows } = await pool.query(
+    ({ rows } = await client.query(
       `UPDATE customers SET ${updates.join(", ")} FROM (SELECT set_config('app.actor_id', $${params.length}, true)) AS actor
         WHERE customers.id = $${params.length - 1} RETURNING customers.*`,
       params
     ));
+    if (rows[0]) {
+      if (autoUpgradeToBronze) {
+        await client.query(
+          `INSERT INTO customer_level_audit (customer_id, old_tier, new_tier, reason, changed_by)
+           VALUES ($1, 'potential', 'bronze', 'ERP ID assigned', $2)`,
+          [req.params.id, req.user.id]
+        );
+      }
+      // every ERP code given, changed or removed in the app is logged (plan X3b, migration 268)
+      if (fieldsToApply.erp_customer_id !== undefined && (fieldsToApply.erp_customer_id || null) !== (current.erp_customer_id || null)) {
+        await logErpCodeChange(client, { customerId: Number(req.params.id), oldCode: current.erp_customer_id, newCode: fieldsToApply.erp_customer_id || null, source: "customer_edit", userId: req.user.id, otherChannel });
+      }
+    }
+    await client.query("COMMIT");
   } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
     // The pre-check above closes the common case; this catches the rare
     // race of two requests linking the same erp_customer_id at once (see
     // customers_erp_customer_id_unique_idx, migration 069).
@@ -1173,17 +1255,11 @@ customersRouter.patch("/:id", async (req, res) => {
       if (conflict) return res.status(409).json(conflict);
     }
     throw err;
+  } finally {
+    client.release();
   }
   if (!rows[0]) return res.status(404).json({ error: "Customer not found" });
   await recordPlaceReviews(pool, req.params.id, req.user.id, placeOutcome);
-
-  if (autoUpgradeToBronze) {
-    await pool.query(
-      `INSERT INTO customer_level_audit (customer_id, old_tier, new_tier, reason, changed_by)
-       VALUES ($1, 'potential', 'bronze', 'ERP ID assigned', $2)`,
-      [req.params.id, req.user.id]
-    );
-  }
 
   // A pending edit request captures its proposed changes at submission
   // time -- if a field it proposes to change gets set directly here first
@@ -1226,7 +1302,9 @@ customersRouter.patch("/:id", async (req, res) => {
     }
   }
 
-  res.json({ ...rows[0], place_notice: placeNotice(placeOutcome) });
+  // a first code: the drafts that waited for it go now, under the normal submit rights of the person saving (draftSubmit.js)
+  const submitted_drafts = isNewErpLink ? await submitWaitingDrafts(Number(req.params.id), req.user) : undefined;
+  res.json({ ...rows[0], place_notice: placeNotice(placeOutcome), ...(submitted_drafts ? { submitted_drafts } : {}) });
 });
 
 // Close / reopen (owner, 2026-11-15): the place stopped working with us, but its payments and history stay (it cannot be deleted).

@@ -11,6 +11,17 @@ import { cleanReason } from "../../system/requests/rules.js";
 import { changedOnly } from "../editChanges.js";
 import { supersedePending } from "../pendingEdits.js";
 import { excelLockedBody, excelLockedChanges, getExcelSwitches } from "../../erp/excelSwitches.js";
+import { checkErpCode, logErpCodeChange } from "../erpCode.js";
+import { submitWaitingDrafts } from "../../orders/draftSubmit.js";
+
+// A proposed ERP code that fails the check every code the app saves goes through (customers/erpCode.js: 5 digits or known to the Excel,
+// never 10000): the approval is refused with that answer and nothing is saved (plan X3b, review X3b-final 2).
+class ErpCodeRefused extends Error {
+  constructor(result) {
+    super(result.body.error);
+    this.result = result;
+  }
+}
 
 export const editRequestsRouter = Router();
 
@@ -31,10 +42,24 @@ function canAutoApprovePin(user, customer, filtered) {
 
 // An approved request's changes written to the customer (the reviewer's Approve, and a reviewer's own change): the same fields and
 // rules as before, in the caller's transaction.
+// -> { newErpLink } (the customer had no ERP code and now has one: its waiting drafts are submitted after the commit). Throws ErpCodeRefused.
 async function applyRequestChanges(client, request, reviewerId) {
   const updates = [];
   const params = [];
   const changedFields = [];
+  // the ERP code: trimmed, an emptied one is no code, a new one checked; every change logged in this transaction
+  let erpBefore = null;
+  let erpAfter;
+  if (request.changes.erp_customer_id !== undefined && EDITABLE_FIELDS.includes("erp_customer_id")) {
+    const { rows: [cur] } = await client.query("SELECT erp_customer_id FROM customers WHERE id = $1", [request.customer_id]);
+    erpBefore = cur?.erp_customer_id ?? null;
+    erpAfter = String(request.changes.erp_customer_id ?? "").trim() || null;
+    if (erpAfter && erpAfter !== String(erpBefore ?? "").trim()) {
+      const checked = await checkErpCode(client, erpAfter);
+      if (!checked.ok) throw new ErpCodeRefused(checked);
+    }
+    request = { ...request, changes: { ...request.changes, erp_customer_id: erpAfter } };
+  }
   // a proposed region / subregion is matched against the Armenian places like a direct edit (places.js)
   const { rows: currentPlaces } = await client.query("SELECT region, subregion FROM customers WHERE id = $1", [request.customer_id]);
   const placeOutcome = normalizeIncomingPlaces({ region: request.changes.region, subregion: request.changes.subregion }, currentPlaces[0] ?? {});
@@ -59,6 +84,9 @@ async function applyRequestChanges(client, request, reviewerId) {
     await recordPlaceReviews(client, request.customer_id, reviewerId, placeOutcome);
     await supersedePending(client, request.customer_id, request.id, changedFields, reviewerId);
   }
+  const erpChanged = erpAfter !== undefined && erpAfter !== (erpBefore || null);
+  if (erpChanged) await logErpCodeChange(client, { customerId: request.customer_id, oldCode: erpBefore, newCode: erpAfter, source: "customer_edit", userId: reviewerId });
+  return { newErpLink: erpChanged && !String(erpBefore ?? "").trim() && Boolean(erpAfter) };
 }
 
 // The "from Excel" lock (erp/excelSwitches.js): the proposed fields the Excel sync is in charge of and that differ from the card.
@@ -101,6 +129,14 @@ editRequestsRouter.post("/", async (req, res) => {
 
   const lockedChanges = await lockedByExcel(pool, customerId, filtered);
   if (lockedChanges.length) return res.status(409).json(excelLockedBody(lockedChanges));
+  // a proposed ERP code is checked when it is proposed too, so the person learns at once (not only when it is approved)
+  if (filtered.erp_customer_id !== undefined && String(filtered.erp_customer_id ?? "").trim()) {
+    const { rows: [cur] } = await pool.query("SELECT erp_customer_id FROM customers WHERE id = $1", [customerId]);
+    if (String(filtered.erp_customer_id).trim() !== String(cur?.erp_customer_id ?? "").trim()) {
+      const checked = await checkErpCode(pool, filtered.erp_customer_id);
+      if (!checked.ok) return res.status(checked.status).json(checked.body);
+    }
+  }
 
   if (canAutoApprovePin(req.user, customerRows[0], filtered)) {
     const client = await pool.connect();
@@ -146,12 +182,14 @@ editRequestsRouter.post("/", async (req, res) => {
          RETURNING *`,
         [customerId, req.user.id, JSON.stringify(filtered), note ?? null]
       );
-      await applyRequestChanges(client, rows[0], req.user.id);
+      const { newErpLink } = await applyRequestChanges(client, rows[0], req.user.id);
       await client.query("COMMIT");
-      return res.status(201).json({ ...rows[0], self_approved: true });
+      const submitted_drafts = newErpLink ? await submitWaitingDrafts(customerId, req.user) : undefined;
+      return res.status(201).json({ ...rows[0], self_approved: true, ...(submitted_drafts ? { submitted_drafts } : {}) });
     } catch (err) {
-      releaseErr = err;
       await client.query("ROLLBACK");
+      if (err instanceof ErpCodeRefused) return res.status(err.result.status).json(err.result.body);
+      releaseErr = err;
       throw err;
     } finally {
       client.release(releaseErr);
@@ -267,6 +305,7 @@ editRequestsRouter.patch("/:id", async (req, res) => {
     // charge of are LEFT OUT and the rest is applied; the answer and the request's note say which. Only when nothing else is asked the
     // approval is refused (the request stays pending: reject it, or turn the switch off).
     let leftOut = [];
+    let newErpLink = false;
     if (action === "approve") {
       leftOut = await lockedByExcel(client, request.customer_id, request.changes ?? {});
       const rest = Object.keys(request.changes ?? {}).filter((f) => EDITABLE_FIELDS.includes(f) && !leftOut.includes(f));
@@ -276,7 +315,7 @@ editRequestsRouter.patch("/:id", async (req, res) => {
       }
       const applied = { ...request.changes };
       for (const f of leftOut) delete applied[f];
-      await applyRequestChanges(client, { ...request, changes: applied }, req.user.id);
+      ({ newErpLink } = await applyRequestChanges(client, { ...request, changes: applied }, req.user.id));
     }
     const leftOutNote = leftOut.length ? `Not applied, comes from Excel: ${leftOut.join(", ")}` : null;
 
@@ -289,11 +328,15 @@ editRequestsRouter.patch("/:id", async (req, res) => {
     );
 
     await client.query("COMMIT");
-    res.json(leftOut.length ? { ...updated[0], excel_left_out: leftOut } : updated[0]);
+    // a first ERP code: the customer's waiting drafts go now, under the approver's normal submit rights (draftSubmit.js)
+    const submitted_drafts = newErpLink ? await submitWaitingDrafts(request.customer_id, req.user) : undefined;
+    const body = leftOut.length ? { ...updated[0], excel_left_out: leftOut } : updated[0];
+    res.json(submitted_drafts ? { ...body, submitted_drafts } : body);
     notifyDecisionOf("customer_edit", updated[0].id, { deciderId: req.user.id, approved: action === "approve", reason });
   } catch (err) {
-    releaseErr = err;
     await client.query("ROLLBACK");
+    if (err instanceof ErpCodeRefused) return res.status(err.result.status).json(err.result.body);
+    releaseErr = err;
     throw err;
   } finally {
     client.release(releaseErr);

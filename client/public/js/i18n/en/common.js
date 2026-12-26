@@ -2,6 +2,12 @@
 
 export const enCommon = {
     customer_closed_error: "This customer is closed. The admin can reopen it on its card.",
+    erp_id_required_error: "This customer has no Excel code. Give it a code first.",
+    erp_id_taken_error: "That code is already taken. The next free code is {next}.",
+    erp_id_reserved_error: "That code is the company's own Excel account. The next free code is {next}.",
+    erp_id_reserved_plain_error: "That code is the company's own Excel account.",
+    erp_id_format_error: "An Excel code is 5 digits (or a code the Excel already has).",
+    erp_id_taken_plain_error: "That code is already another customer's.",
     customer_closed_tag: "closed",
     nav_dashboard: "Home",
     nav_map: "Map",
@@ -262,6 +268,7 @@ export const enCommon = {
     notification_type_order_corrected: "An order was corrected after confirmation",
     notification_type_order_status_changed: "My order's status changes",
     notification_type_order_placed: "A new order is placed",
+    notification_type_erp_code_needed: "An order waits for a customer's Excel code",
     notification_type_visit_reminder: "Reminder about unvisited planned stops",
     stat_remaining: "Remaining",
     stat_overdue: "Overdue",

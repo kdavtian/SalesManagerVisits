@@ -7,6 +7,7 @@
 // happened must fail cleanly (409), never silently re-apply.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { pool } from "../../src/db/pool.js";
 import {
   startTestServer,
   stopTestServer,
@@ -21,6 +22,7 @@ import {
 
 test.before(startTestServer);
 test.after(async () => {
+  await pool.query("DELETE FROM erp_customer_data WHERE erp_customer_id LIKE 'itest-lifecycle-%'");
   await cleanupAll();
   await stopTestServer();
 });
@@ -55,7 +57,9 @@ test("full order lifecycle: draft -> submit -> confirm -> pack -> deliver -> rec
   assert.equal(created.data.total_amd, "4500");
 
   // 2. Submit -- links the ERP customer id on the fly since the customer
-  // fixture deliberately didn't have one (see the note above).
+  // fixture deliberately didn't have one (see the note above). The code is one the Excel already has (plan X3b: a code is 5 digits or
+  // known to the Excel; a made-up text code keeps this file clear of every other file's codes).
+  await pool.query("INSERT INTO erp_customer_data (erp_customer_id) VALUES ($1) ON CONFLICT DO NOTHING", [`itest-lifecycle-${manager.id}`]);
   const submitted = await apiRequest(`/api/orders/${orderId}/submit`, {
     method: "POST",
     cookie: managerCookie,

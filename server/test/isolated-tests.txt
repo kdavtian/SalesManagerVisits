@@ -84,3 +84,5 @@ test/integration/excelStopped.test.js
 test/integration/payWithoutExcel.test.js
 # plan step X3: stops / restarts the Excel (one company-wide setting) and runs the debt-task creator, reorder follow-ups and the downpayment chaser over the database
 test/integration/excelStoppedChasing.test.js
+# plan step X3b: the next free ERP code is the highest code of the whole database
+test/integration/erpCodeRequired.test.js

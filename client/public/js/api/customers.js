@@ -55,6 +55,15 @@ export const customersApi = {
   // plan 1.2: the history of a Gold customer's special prices, and the management list of prices below net cost / above the list price
   getSpecialPriceHistory: (customerId, productId = null) => request(`/special-prices/history/${customerId}${productId ? `?product_id=${productId}` : ""}`, { fresh: true }),
   getSpecialPricesToReview: (customerId = null) => request(`/special-prices/review?no_cost=1${customerId ? `&customer_id=${customerId}` : ""}`, { fresh: true }), // no_cost=1: also the prices with no cost data (B2)
+  // plan X3b: the next free ERP (Excel) code, and giving one to a customer that has none (409 erp_id_taken carries a fresh suggestion)
+  getNextErpId: () => request("/customers/next-erp-id", { fresh: true }),
+  // answers the customer (with the code the server saved) and submitted_drafts: what happened to its drafts that waited for the code
+  giveErpCode: async (id, { code, suggested = null, orderId = null, source = "card", confirmOtherChannel = false }) => {
+    const updated = await json(`/customers/${id}/erp-code`, "POST", { erp_customer_id: code, suggested, order_id: orderId, source, confirm_other_channel: confirmOtherChannel });
+    const { submitted_drafts: drafts, ...customer } = updated ?? {};
+    await patchCachedCustomer(id, customer);
+    return { ...normalizeCustomer(customer), submitted_drafts: drafts ?? [] };
+  },
   updateCustomer: async (id, data) => {
     const updated = await json(`/customers/${id}`, "PATCH", data);
     // Patch with what the server returned (falling back to what we sent) so

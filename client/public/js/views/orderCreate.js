@@ -1,5 +1,6 @@
 import { api, isNoSignal } from "../api.js";
-import { escapeHtml, formatAmd, groupDigits, bindAmdInput, formatPriceOrFree, tierBadgeHtml, activateDialog, activateCombobox, formatDateDMY, openInfoPopup, erpCustomerMatches } from "../util.js";
+import { escapeHtml, formatAmd, groupDigits, bindAmdInput, formatPriceOrFree, tierBadgeHtml, activateDialog, formatDateDMY, openInfoPopup, showToast } from "../util.js";
+import { openErpCodeSheet, draftsOutcome } from "../erpCodeSheet.js";
 import { packQty, packStepUp, packStepDown, bindStepperButton } from "../stepper.js";
 import { t } from "../i18n.js";
 import { enqueueOrder } from "../offlineQueue.js";
@@ -1145,120 +1146,43 @@ export async function renderOrderCreate(root, navigate, customerId, checkinId, o
     });
   }
 
-  // An order for a customer with no ERP customer ID lands as a draft (see
-  // POST /orders) -- ask for the ID right away so it can go straight to
-  // "submitted" without the rep needing to remember to come back to it
-  // later. Closing without an ID is a valid choice too: the order is
-  // already safely saved as a draft either way.
+  // An order for a customer with no ERP customer ID lands as a draft (see POST /orders). Plan X3b (owner 2026-12-25): right away the app
+  // offers the next free Excel code (erpCodeSheet.js) -- "Give 10256" / "Type another" / "Later". Giving it submits the draft in the same
+  // call; "Later" keeps the draft (Submit in the order sheet asks again). A person who may not give this customer a code
+  // (canAssignErpCustomerId: the office, or the rep who created the customer) is told the office will give one.
   function openErpRequiredSheet(order) {
+    const mayGive = canAssignErpCustomerId(customer);
     container.innerHTML = `
       <div class="checkin-result result-warning">
         <div class="result-icon">📝</div>
         <h2>${t("order_saved_as_draft")}</h2>
         <p>${escapeHtml(customer.name)} · ${formatAmd(Number(order.total_amd))}</p>
-        <p class="muted">${t("draft_needs_erp_id")}</p>
+        <p class="muted">${t(mayGive ? "erp_code_submit_blocked" : "erp_code_office_will_give")}</p>
+        ${mayGive ? `<button class="btn btn-block" id="draft-give-btn">${t("erp_code_give_action")}</button>` : ""}
         <button class="btn btn-primary btn-block" id="draft-done-btn">${t("done")}</button>
       </div>
     `;
     container.querySelector("#draft-done-btn").addEventListener("click", () => {
       navigate(`#/customers/${customerId}`);
     });
-
-    if (!canAssignErpCustomerId(customer)) return;
-
-    const overlay = document.createElement("div");
-    overlay.className = "sheet-overlay";
-    overlay.innerHTML = `
-      <div class="sheet">
-        <h2>${t("erp_customer_id")}</h2>
-        <p class="muted">${t("draft_needs_erp_id")}</p>
-        <form id="submit-order-form">
-          <label class="erp-suggest-wrap">${t("erp_customer_id")}
-            <input type="text" name="erp_customer_id" id="draft-erp-input" autocomplete="off" />
-            <div class="erp-suggest-list" id="draft-erp-suggest-list" hidden></div>
-          </label>
-          <p class="form-error" id="draft-erp-error" hidden></p>
-          <div class="sheet-actions">
-            <button type="button" class="btn" id="draft-close-btn">${t("save_as_draft")}</button>
-            <button type="submit" class="btn btn-primary">${t("submit_order")}</button>
-          </div>
-        </form>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-    activateDialog(overlay);
-
-    function close() {
-      overlay.remove();
-    }
-    overlay.querySelector("#draft-close-btn").addEventListener("click", close);
-    overlay.addEventListener("click", (e) => e.target === overlay && close());
-
-    const erpInput = overlay.querySelector("#draft-erp-input");
-    const suggestList = overlay.querySelector("#draft-erp-suggest-list");
-    let erpOptions = [];
-    api
-      .getUnlinkedErpCustomers()
-      .then((results) => {
-        erpOptions = [...results].sort((a, b) =>
-          (a.customer_name || "").localeCompare(b.customer_name || "", undefined, { sensitivity: "base" })
-        );
-      })
-      .catch(() => {});
-
-    function renderSuggestions(query) {
-      const q = query.trim().toLowerCase();
-      const matches = q
-        ? erpOptions.filter((r) => erpCustomerMatches(r, q)) // util.js: a 5-digit ID exactly, else the name / ID in both scripts
-        : erpOptions;
-      if (!matches.length) {
-        suggestList.hidden = true;
-        suggestList.innerHTML = "";
-        return;
-      }
-      suggestList.innerHTML = matches
-        .slice(0, 30)
-        .map(
-          (r) => `
-        <div class="erp-suggest-item" data-id="${escapeHtml(r.erp_customer_id)}">
-          <span>${escapeHtml(r.customer_name || r.erp_customer_id)}</span>
-          ${r.debt_amd > 0 ? `<span class="muted">${formatAmd(r.debt_amd)}</span>` : ""}
-        </div>`
-        )
-        .join("");
-      suggestList.hidden = false;
-    }
-
-    erpInput.addEventListener("focus", () => renderSuggestions(erpInput.value));
-    erpInput.addEventListener("input", () => renderSuggestions(erpInput.value));
-    erpInput.addEventListener("blur", () => {
-      setTimeout(() => (suggestList.hidden = true), 150);
-    });
-    activateCombobox(erpInput, suggestList, (item) => {
-      erpInput.value = item.dataset.id;
-    });
-
-    const form = overlay.querySelector("#submit-order-form");
-    const errorEl = overlay.querySelector("#draft-erp-error");
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const submitBtn = form.querySelector('button[type="submit"]');
-      const erpId = erpInput.value.trim();
-      if (!erpId) {
-        errorEl.textContent = t("erp_customer_id_required");
-        errorEl.hidden = false;
-        return;
-      }
-      submitBtn.disabled = true;
-      try {
-        await api.submitOrder(order.id, erpId);
-        close();
-      } catch (err) {
-        errorEl.textContent = err.message;
-        errorEl.hidden = false;
-        submitBtn.disabled = false;
-      }
-    });
+    if (!mayGive) return;
+    const ask = async () => {
+      let submitted = null;
+      const code = await openErpCodeSheet({
+        save: async (value, opts) => {
+          submitted = await api.submitOrder(order.id, value, opts);
+          return submitted.erp_customer_id; // the code the server saved (review L4b)
+        },
+      });
+      if (!code || !submitted) return;
+      customer.erp_customer_id = code;
+      const drafts = draftsOutcome(submitted.other_drafts);
+      showToast([t("erp_code_saved_submitted").replace("{code}", code), drafts.text].filter(Boolean).join(" · "));
+      showOrderSaved({ ...order, ...submitted });
+      if (drafts.stayedHtml) openInfoPopup(drafts.stayedHtml);
+    };
+    container.querySelector("#draft-give-btn").addEventListener("click", ask);
+    ask();
   }
 
   function showOrderQueued() {

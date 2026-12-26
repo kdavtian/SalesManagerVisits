@@ -33,7 +33,9 @@ export const ordersApi = {
     return res.blob();
   },
   createOrder: (data, opts) => json("/orders", "POST", data, opts),
-  submitOrder: (id, erpCustomerId) => json(`/orders/${id}/submit`, "POST", erpCustomerId ? { erp_customer_id: erpCustomerId } : {}),
+  // the answer carries erp_customer_id (the code the server saved) and other_drafts (the customer's other drafts submitted with it)
+  submitOrder: (id, erpCustomerId, { suggested = null, confirmOtherChannel = false } = {}) =>
+    json(`/orders/${id}/submit`, "POST", erpCustomerId ? { erp_customer_id: erpCustomerId, suggested, confirm_other_channel: confirmOtherChannel } : {}),
   listOrders: (params = {}, options = {}) => {
     const qs = new URLSearchParams(params).toString();
     return request(`/orders${qs ? `?${qs}` : ""}`, options);

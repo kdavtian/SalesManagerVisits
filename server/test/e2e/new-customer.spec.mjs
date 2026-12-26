@@ -1,4 +1,4 @@
-import { test, expect, loginViaUi } from "./fixtures.mjs";
+import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 
 test.describe("New customer creation", () => {
   test("right-clicking the map drops a pin and a new customer can be saved through the form", async ({
@@ -72,12 +72,19 @@ test.describe("New customer creation", () => {
     await expect(form.locator("#new-customer-error")).toContainText("ERP customer ID is required");
     await expect(form).toBeVisible();
 
-    await form.locator("#new-customer-erp-input").fill(`E2E-ERP-${Date.now()}`);
-    const [response] = await Promise.all([
-      page.waitForResponse((res) => res.url().includes("/api/customers") && res.request().method() === "POST"),
-      form.locator('button[type="submit"]').click(),
-    ]);
-    expect(response.status()).toBe(201);
-    fixtures.trackRow("customers", (await response.json()).id);
+    // a code the Excel already has (plan X3b: a code is 5 digits or known to the Excel)
+    const erpCode = `E2E-ERP-${Date.now()}`;
+    await pool.query("INSERT INTO erp_customer_data (erp_customer_id) VALUES ($1)", [erpCode]);
+    try {
+      await form.locator("#new-customer-erp-input").fill(erpCode);
+      const [response] = await Promise.all([
+        page.waitForResponse((res) => res.url().includes("/api/customers") && res.request().method() === "POST"),
+        form.locator('button[type="submit"]').click(),
+      ]);
+      expect(response.status()).toBe(201);
+      fixtures.trackRow("customers", (await response.json()).id);
+    } finally {
+      await pool.query("DELETE FROM erp_customer_data WHERE erp_customer_id = $1", [erpCode]);
+    }
   });
 });

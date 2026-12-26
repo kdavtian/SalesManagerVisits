@@ -138,9 +138,19 @@ export function canEditOwnSalesChannel(role, customerCreatedBy, userId) {
 // day to day); a sales manager or director can only link customers they
 // personally created, so they can't relabel someone else's book.
 export function canAssignErpCustomerId(role, customerCreatedBy, userId) {
-  if (role === "admin" || role === "ceo" || role === "operations_director" || role === "accountant") return true;
+  if (givesAnyErpCode(role)) return true;
   if (role === "sales_manager" || role === "sales_director") return customerCreatedBy === userId;
   return false;
+}
+// The roles that may give ANY customer its ERP code (canAssignErpCustomerId without the "own customer" condition). Also who is told when an
+// order waits for a code its placer may not give (plan X3b, customers/erpCode.js notifyErpCodeNeeded).
+export function givesAnyErpCode(role) {
+  return role === "admin" || role === "ceo" || role === "operations_director" || role === "accountant";
+}
+// May ask for the next free ERP code (plan X3b, GET /api/customers/next-erp-id): every role that canAssignErpCustomerId lets give a code
+// to at least one customer. Which customer it may be given to is still canAssignErpCustomerId's, checked when the code is saved.
+export function mayGiveErpCodes(role) {
+  return ["admin", "ceo", "operations_director", "accountant", "sales_manager", "sales_director"].includes(role);
 }
 
 // Full product/pricing management (create/edit products, set standard and

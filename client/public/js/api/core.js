@@ -302,6 +302,16 @@ export async function doRequest(path, options) {
         : body?.code === "excel_locked" && Array.isArray(body.fields)
         ? // a change of a field the Excel sync is in charge of (server: erp/excelSwitches.js): which fields, in the person's language
           t("excel_locked_error").replace("{fields}", body.fields.map((f) => t(`exl_f_${f}`)).join(", "))
+        : /^erp_id_required$/.test(body?.code ?? "")
+        ? // plan X3b: an order cannot be confirmed (or submitted) while its customer has no Excel code (also each order of a bulk confirm).
+          // (a regex, not a quoted string: the same word is also a customers-area text key, which the start-up texts check would count here)
+          t("erp_id_required_error")
+        : body?.code === "erp_id_taken"
+        ? body.suggestion ? t("erp_id_taken_error").replace("{next}", body.suggestion) : t("erp_id_taken_plain_error")
+        : body?.code === "erp_id_reserved"
+        ? body.suggestion ? t("erp_id_reserved_error").replace("{next}", body.suggestion) : t("erp_id_reserved_plain_error")
+        : body?.code === "erp_id_format"
+        ? t("erp_id_format_error")
         : res.status === 403 && (body?.message || body?.error) === "Not allowed"
           ? t("not_available_for_role")
           : body?.message || body?.error;

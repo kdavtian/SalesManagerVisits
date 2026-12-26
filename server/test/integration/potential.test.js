@@ -19,6 +19,7 @@ test.before(async () => {
   await pool.query("UPDATE products SET brand = 'Lotos' WHERE id = $1", [other.id]);
 });
 test.after(async () => {
+  await pool.query("DELETE FROM erp_customer_data WHERE erp_customer_id LIKE 'ITEST-TIER-%'");
   await cleanupAll();
   await stopTestServer();
 });
@@ -161,7 +162,10 @@ test("a prospect cannot be moved to Bronze / Silver / Gold without an ERP custom
   const refused = await patch({ customer_tier: "gold" });
   assert.equal(refused.status, 400);
   assert.match(refused.data.error, /ERP customer ID is required/);
-  const ok = await patch({ customer_tier: "silver", erp_customer_id: `ITEST-TIER-${Date.now()}` });
+  // a code the Excel already has (plan X3b: a code is 5 digits or known to the Excel; a text code keeps clear of other files' codes)
+  const code = `ITEST-TIER-${Date.now()}`;
+  await pool.query("INSERT INTO erp_customer_data (erp_customer_id) VALUES ($1)", [code]);
+  const ok = await patch({ customer_tier: "silver", erp_customer_id: code });
   assert.equal(ok.status, 200, JSON.stringify(ok.data));
   // the edit sheet sends the current tier back with every save: an unchanged tier is never refused
   assert.equal((await patch({ customer_tier: "silver", notes: "again" })).status, 200);

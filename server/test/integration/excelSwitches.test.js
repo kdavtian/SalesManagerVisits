@@ -461,7 +461,9 @@ test("customers.erp_tier is never stale: a blank tier in the upload clears it, a
   await up("gold");
   assert.equal((await one("customer_tier")).differences, base + 1);
 
-  // linked to another Excel customer in the app (customer edit): the stored tier was the old customer's
+  // linked to another Excel customer in the app (customer edit): the stored tier was the old customer's (T2 is a customer the Excel has:
+  // plan X3b, a code is 5 digits or known to the Excel)
+  await pool.query("INSERT INTO erp_customer_data (erp_customer_id) VALUES ($1) ON CONFLICT DO NOTHING", [`${RUN}-T2`]);
   const patch = await apiRequest(`/api/customers/${c.id}`, { method: "PATCH", cookie: adminCookie, body: { erp_customer_id: `${RUN}-T2` } });
   assert.equal(patch.status, 200, JSON.stringify(patch.data));
   assert.deepEqual(await stored(), { customer_tier: "silver", erp_tier: null });
