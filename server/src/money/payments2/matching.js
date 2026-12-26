@@ -13,8 +13,21 @@ const MAX_CANDIDATES = 12; // a customer with more open payments than this in on
 
 const DAY_MS = 86400000;
 // ids are numbers (the books track) or text keys (the live debt, liveDebt.js): either way a stable order
-const byId = (a, b) => (typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b), "en", { numeric: true }));
-export const dayGap = (a, b) => Math.round(Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / DAY_MS);
+// (one collator for every comparison: the same order as String.localeCompare(.., "en", { numeric: true }), without building it per call)
+const ID_ORDER = new Intl.Collator("en", { numeric: true });
+const byId = (a, b) => (typeof a === "number" && typeof b === "number" ? a - b : ID_ORDER.compare(String(a), String(b)));
+// a day's number, kept: the live debt compares tens of thousands of payments with rows (the same few hundred days over and over)
+const dayNumbers = new Map();
+const dayNumber = (d) => {
+  let n = dayNumbers.get(d);
+  if (n === undefined) {
+    n = Date.parse(`${d}T00:00:00Z`);
+    if (dayNumbers.size > 20000) dayNumbers.clear();
+    dayNumbers.set(d, n);
+  }
+  return n;
+};
+export const dayGap = (a, b) => Math.round(Math.abs(dayNumber(a) - dayNumber(b)) / DAY_MS);
 
 // Subsets of `items` (already sorted by preference) of size 2..MAX_GROUP whose `value(item)` adds up to `target`: the first one found in
 // preference order, or null.
@@ -81,5 +94,20 @@ export function planMatches(payments, entries) {
     const group = findSubset(candidates, p.amount, (e) => free.get(e.key));
     if (group) book(p.id, group.map((e) => ({ key: e.key, amount: free.get(e.key) })));
   }
+  return out;
+}
+
+/**
+ * planMatches for many customers at once (the live debt over a whole list): a match never crosses customers (`near` needs the same ERP id),
+ * so each customer is planned on their own -- the same result per customer, without comparing every payment with every other customer's
+ * rows (10,000 customers took minutes). Matches come grouped by customer, each customer's in planMatches' own order.
+ */
+export function planMatchesByCustomer(payments, entries) {
+  const groups = new Map();
+  const group = (erp) => groups.get(erp) ?? groups.set(erp, { payments: [], entries: [] }).get(erp);
+  for (const p of payments) group(p.erp).payments.push(p);
+  for (const e of entries) group(e.erp).entries.push(e);
+  const out = [];
+  for (const g of groups.values()) if (g.payments.length && g.entries.length) out.push(...planMatches(g.payments, g.entries));
   return out;
 }

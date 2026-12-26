@@ -26,8 +26,10 @@ import { notifyUser } from "../shared/notifications.js";
 import { queueSyncNotice } from "../erp/syncNotifier.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { DEBT_AGE_LATERAL, overdueDebtSql, debtAgeDaysSql } from "./debtAge.js";
-import { LIVE_DEBT_CANDIDATE_SQL, liveDebtMap } from "./liveDebt.js";
+import { LIVE_DEBT_CANDIDATE_SQL, liveDebtMap, oldestDue } from "./liveDebt.js";
 import { excelStopped } from "../erp/excelStopped.js";
+import { lastPayments } from "./customerPayments.js";
+import { appOrderDaysSql } from "../orders/orderRhythm.js";
 import { MIN_TASK_PAYMENT_AMD } from "../team/taskPaymentRule.js";
 
 // Release 5 (owner 2026-11-03: Vaghinak's debt tasks on the LIVE debt): the Excel picks the overdue debtors, then the live debt
@@ -42,7 +44,9 @@ async function stillOverdueLive(rows, today) {
       const l = live.get(r.customer_id);
       if (!l) return [r];
       if (!(l.aging.overdue_amd > 0)) return [];
-      return [{ ...r, debt_amd: l.debt_amd, days_open: l.aging.oldest_due_days != null ? l.aging.oldest_due_days + Number(r.term_days) : r.days_open }];
+      // the most overdue piece by its own term (plan X3: an app order's own payment term), so the title's "N days, M late" adds up
+      const worst = oldestDue(l.aging, Number(r.term_days));
+      return [{ ...r, debt_amd: l.debt_amd, days_open: worst ? worst.days_open : r.days_open, term_days: worst ? worst.term_days : r.term_days }];
     })
     .sort((a, b) => Number(b.debt_amd) - Number(a.debt_amd));
 }
@@ -85,7 +89,12 @@ async function closeOnLiveDebt(today) {
     `SELECT t.id AS task_id, c.id AS customer_id, c.erp_customer_id, erp.debt_amd, COALESCE(c.credit_term_days, 45) AS credit_term_days,
             (EXISTS (SELECT 1 FROM payments p WHERE p.customer_id = c.id AND p.status IN ('pending', 'approved') AND p.created_at >= t.created_at)
              OR EXISTS (SELECT 1 FROM customer_payments cp WHERE cp.customer_id = c.id AND cp.voided_at IS NULL AND cp.legacy_payment_id IS NULL
-                          AND cp.created_at >= t.created_at)) AS money_since,
+                          AND cp.created_at >= t.created_at)
+             -- plan X3: the accountant's own Cashflow "money in" row for this customer (by customer_id, else its ERP id)
+             OR EXISTS (SELECT 1 FROM cash_entries e JOIN cash_categories k ON k.id = e.category_id AND k.kind = 'income'
+                         WHERE e.origin <> 'excel' AND e.amount_amd > 0 AND e.created_at >= t.created_at
+                           AND (e.customer_id = c.id OR (e.customer_id IS NULL AND NULLIF(btrim(c.erp_customer_id), '') IS NOT NULL
+                                                         AND btrim(e.erp_customer_id) = btrim(c.erp_customer_id))))) AS money_since,
             EXISTS (SELECT 1 FROM excel_stop_reviews x JOIN orders o ON o.id = x.order_id
                      WHERE o.customer_id = c.id AND x.decision = 'in_excel' AND x.decided_at >= t.created_at) AS reviewed_since
        FROM tasks t JOIN customers c ON c.id = t.customer_id LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
@@ -278,7 +287,8 @@ export async function createDebtCollectionTasks(now = new Date(), { notify = tru
   //     debt"). Owner, 2026-11-08: customer 10136, task of 10/10/2026, payments after it, the task stayed open.
   // Not touched: a task with a promise still running (outcome 'promised', date ahead) keeps its promise so a broken one is still caught
   // (the promise logic below reopens it); a customer with no Excel row (no proof the debt is gone).
-  const { rows: paidAfter } = await pool.query(
+  // Excel stopped (plan X3): no workbook payment comes any more; closeOnLiveDebt (step 1) and taskAutoComplete.js decide on the app's money
+  const { rows: paidAfter } = stoppedExcel ? { rows: [] } : await pool.query(
     `UPDATE tasks t SET status = 'done', completed_at = now(), completion_note = 'Ավտոմատ՝ վճարում է ստացվել (Excel)',
        outcome = CASE WHEN COALESCE(erp.debt_amd, 0) > 1 THEN 'partial' ELSE 'paid' END, updated_at = now()
      FROM customers c JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
@@ -384,6 +394,11 @@ export async function createDebtCollectionTasks(now = new Date(), { notify = tru
   const candidates = (await stillOverdueLive(found, today))
     .map((c) => ({ ...c, rep_id: c.rep_id ?? (isCallChannel(c.sales_channel) || c.force_collect ? director : null) }))
     .filter((c) => c.rep_id);
+  // Excel stopped (plan X3): the title's "last payment on" from the one payment history (money/customerPayments.js), not the Excel's date
+  if (stopped && candidates.length) {
+    const last = await lastPayments(pool, candidates.map((c) => c.customer_id));
+    for (const c of candidates) c.last_payment_date = last.get(c.customer_id)?.date ?? null;
+  }
 
   let created = 0;
   const broken = brokenOpen.map((r) => r.customer_name);
@@ -437,30 +452,41 @@ export async function createReorderFollowupTasks(now = new Date(), { notify = tr
   const creatorId = await systemCreatorId(pool);
   if (!creatorId) return { created: 0, perRep };
   const director = await martinId(pool);
-  const { rows: found } = await pool.query(
-    `WITH days AS (
-       SELECT erp_customer_id, order_date FROM erp_order_lines
+  // Excel stopped (plan X3): the order days are the Excel's + the app's own orders (orderRhythm.js appOrderDaysSql), per customer, so a
+  // customer without an ERP id counts too, and the last order is the newer of the two (the guard on newer app orders is then built in)
+  const stoppedExcel = await excelStopped(pool);
+  const daysSql = stoppedExcel
+    ? `days AS (
+       SELECT c0.id AS cid, l.order_date FROM erp_order_lines l JOIN customers c0 ON c0.erp_customer_id = l.erp_customer_id
+       WHERE l.order_date >= $1::date - 400 GROUP BY c0.id, l.order_date
+       UNION
+       SELECT a.customer_id, a.order_date FROM (${appOrderDaysSql("$1::date - 400")}) a
+     )`
+    : `days AS (
+       SELECT erp_customer_id AS cid, order_date FROM erp_order_lines
        WHERE order_date >= $1::date - 400 GROUP BY erp_customer_id, order_date
-     ), gaps AS (
-       SELECT erp_customer_id, order_date, order_date - LAG(order_date) OVER (PARTITION BY erp_customer_id ORDER BY order_date) AS gap FROM days
+     )`;
+  const { rows: found } = await pool.query(
+    `WITH ${daysSql}, gaps AS (
+       SELECT cid, order_date, order_date - LAG(order_date) OVER (PARTITION BY cid ORDER BY order_date) AS gap FROM days
      ), stats AS (
-       SELECT erp_customer_id, MAX(order_date) AS last_order, COUNT(gap) AS n_gaps,
+       SELECT cid, MAX(order_date) AS last_order, COUNT(gap) AS n_gaps,
               percentile_cont(0.5) WITHIN GROUP (ORDER BY gap) AS median_gap
-       FROM gaps WHERE gap IS NOT NULL GROUP BY erp_customer_id
+       FROM gaps WHERE gap IS NOT NULL GROUP BY cid
      )
      SELECT c.id AS customer_id, c.name AS customer_name, c.sales_channel, c.erp_customer_id, c.credit_limit_amd::float8 AS credit_limit_amd,
             COALESCE(erp.debt_amd, 0)::float8 AS debt_amd, COALESCE(c.credit_term_days, 45) AS term_days,
             CASE WHEN u.role IN ('sales_manager', 'sales_director') AND u.status = 'active' THEN u.id END AS rep_id,
             ROUND(st.median_gap)::int AS usual_gap, ($1::date - st.last_order)::int AS days_since
      FROM customers c
-     JOIN stats st ON st.erp_customer_id = c.erp_customer_id
+     JOIN stats st ON ${stoppedExcel ? "st.cid = c.id" : "st.cid = c.erp_customer_id"}
      LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
      LEFT JOIN users u ON u.id = c.assigned_manager_id
      WHERE st.n_gaps >= 3 AND st.median_gap BETWEEN 7 AND 90
        AND ($1::date - st.last_order) > GREATEST(st.median_gap * 1.5, st.median_gap + 7)
        AND ($1::date - st.last_order) <= 365
        AND ${SKIPPED_CHANNELS_SQL}
-       AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.created_at::date > st.last_order AND o.status <> 'draft')
+       ${stoppedExcel ? "" : "AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.created_at::date > st.last_order AND o.status <> 'draft')"}
        AND NOT EXISTS (
          SELECT 1 FROM tasks t WHERE t.customer_id = c.id AND (t.auto_kind = 'reorder_followup' OR t.task_kind = 'make_order')
            AND (t.status = 'open' OR t.created_at > now() - ($2 || ' days')::interval))
@@ -469,7 +495,7 @@ export async function createReorderFollowupTasks(now = new Date(), { notify = tr
   );
   // no overdue debt and within the credit limit -- on the LIVE debt (release 5): an app payment the Excel lacks counts, an app order too
   const live = found.length
-    ? await liveDebtMap(pool, found.filter((c) => c.erp_customer_id).map((c) => ({ id: c.customer_id, erp_customer_id: c.erp_customer_id, debt_amd: c.debt_amd, credit_term_days: c.term_days })), today)
+    ? await liveDebtMap(pool, found.filter((c) => c.erp_customer_id || stoppedExcel).map((c) => ({ id: c.customer_id, erp_customer_id: c.erp_customer_id, debt_amd: c.debt_amd, credit_term_days: c.term_days })), today)
     : new Map();
   const candidates = found
     .filter((c) => {
@@ -552,6 +578,8 @@ export async function autoTaskDiagnostics(now = new Date()) {
   const buckets = { paid_in_app: 0, channel_skipped: 0, on_hold: 0, has_open: 0, promise_running: 0, cooling: 0, no_rep: 0, ready: 0 };
   const perRep = new Map();
   const live = new Set((await stillOverdueLive(rows, today)).map((r) => r.customer_id));
+  // Excel stopped (plan X3): the candidates are everyone who may owe; "overdue" is the live debt's word alone (the same as the creator)
+  if (stopped) rows.splice(0, rows.length, ...rows.filter((r) => live.has(r.customer_id)));
   for (const r of rows) {
     if (!live.has(r.customer_id)) buckets.paid_in_app++;
     else if (rulesOf(r.sales_channel).debt_mode === "none" && !r.force_collect) buckets.channel_skipped++;

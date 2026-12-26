@@ -8,6 +8,7 @@ import { yerevanToday } from "../../utils/yerevanDate.js";
 import { repVisitSql } from "../../field/visitCount.js";
 import { NO_ROW_DEBT_CANDIDATE_SQL, liveAdjustments, liveDebtOf } from "../liveDebt.js";
 import { excelStopped } from "../../erp/excelStopped.js";
+import { lastPayments } from "../customerPayments.js";
 
 export const debtBalancesRouter = Router();
 
@@ -301,6 +302,7 @@ debtBalancesRouter.get("/", async (req, res) => {
   // debtAging.js): the oldest unpaid invoice's days past due and the overdue part of the balance.
   const today = asOfDate ?? yerevanToday();
   // The four follow-up reads depend only on the rows: they run at the same time (owner, 2026-10-29: the slowest screen to load).
+  // Excel stopped (plan X3): the last payment of the one history (money/customerPayments.js), not the Excel's or approved app payments alone
   const [orders, adjustments, history, sync] = await Promise.all([
     loadOrdersNewestFirst(pool, rows.filter((r) => Number(r.remaining_balance) > 0).map((r) => r.customer_id), { asOf: asOfDate }),
     // The app's delivered orders and payments the Excel (ERP) does not hold yet (live view only -- a past date has no "yet"): the live
@@ -309,6 +311,8 @@ debtBalancesRouter.get("/", async (req, res) => {
     loadCustomerHistory(rows, today, asOfDate),
     erpSyncFreshness("erp_customer_data"),
   ]);
+  // (the live debt's own payments, computed once above: confirmed payments only)
+  const stoppedLast = stopped ? await lastPayments(pool, rows.map((r) => r.internal_customer_id), { adj: adjustments }) : null;
   const withAging = rows.map(({ credit_term_days, frozen_credit_amd, ...r }) => {
     const excel = Number(r.remaining_balance);
     const adj = adjustments.get(r.internal_customer_id);
@@ -329,7 +333,9 @@ debtBalancesRouter.get("/", async (req, res) => {
       unrecorded_amd: live.payments_not_in_excel_amd,
       returns_not_in_excel_amd: live.returns_not_in_excel_amd, // Excel stopped (plan X1): returns it can no longer book
       unrecorded_count: adj?.payments_count ?? 0,
-      last_payment_amount: lastPaymentAmount(r, h, history.appPayments.get(r.internal_customer_id)),
+      ...(stoppedLast
+        ? { last_payment_date: stoppedLast.get(r.internal_customer_id)?.date ?? null, last_payment_amount: stoppedLast.get(r.internal_customer_id)?.amount ?? null }
+        : { last_payment_amount: lastPaymentAmount(r, h, history.appPayments.get(r.internal_customer_id)) }),
       last_order_date: h.last_order_date ?? null,
       last_order_amount: h.last_order_amount ?? null,
       orders_12m_amd: h.orders_12m_amd ?? 0,

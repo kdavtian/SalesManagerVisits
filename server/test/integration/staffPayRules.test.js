@@ -132,9 +132,23 @@ test("migration 242: the old month history becomes rules and every month's pay s
   const { rows: [u] } = await pool.query("INSERT INTO users (email, password_hash, name, role) VALUES ('itest-payrule-rep-' || floor(random() * 1e9)::text || '@x.test', 'x', 'ITest PayRule Rep', 'sales_manager') RETURNING id");
   const { rows: [p] } = await pool.query(
     `INSERT INTO staff_members (user_id, name, position, kind, fixed_salary_amd, visit_based, min_visit_pct, paid_dayoffs_per_month, commission_basis, commission_pct, commission_all_channels, start_date)
-     VALUES ($1, 'ITest PayRule Old', 'PayRuleIT Old', 'rep', 300000, true, 60, 2, 'collected', 2, true, '2026-08-11') RETURNING *, start_date::text AS start_date, fixed_salary_amd::float8 AS fixed_salary_amd, commission_pct::float8 AS commission_pct`,
+     VALUES ($1, 'ITest PayRule Old', 'PayRuleIT Old', 'rep', 300000, true, 60, 2, 'collected', 2, false, '2026-08-11') RETURNING *, start_date::text AS start_date, fixed_salary_amd::float8 AS fixed_salary_amd, commission_pct::float8 AS commission_pct`,
     [u.id]
   );
+  // its own made-up direction and its own Cashflow rows: the collected base is this test's money only (an "all directions" person counted
+  // every Oil order row of the shared database, so another file's row in the same shard changed the expected pay -- #827/#829 CI)
+  const channel = `PRIT-${p.id}-${Date.now().toString(36)}`;
+  await pool.query("INSERT INTO staff_assignments (staff_id, channel_code, from_date) VALUES ($1, $2, '2026-01-01')", [p.id, channel]);
+  const { rows: [oil] } = await pool.query("SELECT id FROM cash_categories WHERE lower(name) = 'oil order' LIMIT 1");
+  const { rows: [acc] } = await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'cash') RETURNING id", [`ITest PayRule Cash ${channel}`]);
+  const ownRows = [];
+  for (const [d, amount] of [["2026-08-20", 400000], ["2026-09-15", 250000], ["2026-10-10", 300000], ["2026-11-20", 500000], ["2026-12-05", 150000]]) {
+    const { rows: [e] } = await pool.query(
+      "INSERT INTO cash_entries (entry_date, amount, amount_amd, account_id, category_id, origin, sales_rep) VALUES ($1, $2, $2, $3, $4, 'manual', $5) RETURNING id",
+      [d, amount, acc.id, oil.id, channel]
+    );
+    ownRows.push(e.id);
+  }
   await pool.query(
     `INSERT INTO staff_salary_history (staff_id, effective_month, fixed_salary_amd, commission_pct) VALUES ($1, '2026-08-01', 240000, 1.5), ($1, '2026-10-01', 270000, 1.5), ($1, '2026-11-01', 300000, 2)`,
     [p.id]
@@ -166,6 +180,11 @@ test("migration 242: the old month history becomes rules and every month's pay s
     assert.equal(got.commission.base_amd, want.commission.base_amd, `${m} base`);
     assert.deepEqual(got.days.map((d) => d.state), want.days.map((d) => d.state), `${m} days`);
   }
+  // the base is this test's own money, not zero (otherwise the commission comparison would prove nothing)
+  assert.ok(expected["2026-10"].commission.base_amd > 0, "October base from its own rows");
+  await pool.query("DELETE FROM cash_entries WHERE id = ANY($1)", [ownRows]);
+  await pool.query("DELETE FROM cash_accounts WHERE id = $1", [acc.id]);
+  await pool.query("DELETE FROM staff_assignments WHERE staff_id = $1", [p.id]);
   await pool.query("DELETE FROM staff_members WHERE id = $1", [p.id]);
   await pool.query("DELETE FROM users WHERE id = $1", [u.id]);
 });

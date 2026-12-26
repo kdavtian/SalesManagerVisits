@@ -16,7 +16,7 @@ export function bucketOfDueDays(days) {
   return "d90_plus";
 }
 
-// orders: [{ order_id, date: "YYYY-MM-DD", total }] newest first. debt <= 0 -> nothing unpaid.
+// orders: [{ order_id, date: "YYYY-MM-DD", total, term_days? }] newest first. debt <= 0 -> nothing unpaid.
 export function allocateFifo({ orders, debt, today, termDays }) {
   const result = { invoices: [], opening: null, buckets: Object.fromEntries(AGING_BUCKETS.map((b) => [b, 0])), oldest_due_days: null, overdue_amd: 0 };
   let remaining = Number(debt) || 0;
@@ -27,9 +27,10 @@ export function allocateFifo({ orders, debt, today, termDays }) {
     if (total <= 0) continue;
     const unpaid = Math.min(total, remaining);
     remaining -= unpaid;
-    const days = dueDays(o.date, today, termDays);
+    // an app order with its own payment term (plan X3: Excel stopped) is due by it; every other order by the customer's term
+    const days = dueDays(o.date, today, o.term_days ?? termDays);
     const bucket = bucketOfDueDays(days);
-    result.invoices.push({ order_id: o.order_id, ...(o.code ? { code: o.code } : {}), date: o.date, total, unpaid, due_days: days, bucket });
+    result.invoices.push({ order_id: o.order_id, ...(o.code ? { code: o.code } : {}), ...(o.term_days != null ? { term_days: o.term_days } : {}), date: o.date, total, unpaid, due_days: days, bucket });
     result.buckets[bucket] += unpaid;
   }
   if (remaining > AMOUNT_EPSILON) {

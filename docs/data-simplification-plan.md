@@ -383,7 +383,28 @@ Owner decisions (2026-12-24):
       (409 `twin_of_payment`). Return to pending / reject / delete / a purged user removes the app row (her rows only unlinked); voiding
       only the new module's copy of a recorded payment is refused. Linked rows are read-only ("from payment"). Live debt pairs through the
       links first and reads rows by `customer_id` too. Still open: the data card's "customers_no_erp_id" will grow.
-- [ ] **X3** Debt tasks, visit priorities, KAD OS payments and the returns credit from the live debt (no Excel figure = 0 everywhere).
+- [x] **X3** Debt tasks, visit priorities, KAD OS payments and the card from the live debt (owner decisions 2026-12-25; nothing changes
+      while the Excel is live): an app order is overdue by ITS OWN payment term (`orders.payment_term_days`, 0 = on delivery) from its
+      delivery day, the customer's term only when it has none (the Excel's opening balance keeps the customer's term), so the debt tasks,
+      holds, statement, Debt balances and visit priorities follow (`liveDebt.js` / `debtAging.js`). One payment history
+      (`money/customerPayments.js`) = the live debt's OWN list of payments (liveAdjustments: a pair -- a bank payment and her row for the
+      same line, a rep payment and its row, any X2 link -- is one entry, as her row; the cut is the stop MOMENT, her row typed after it is
+      never taken as an old Excel line) + the Excel lines up to the stop day; rep payments waiting for approval are listed "not confirmed";
+      "last payment" (card, list, Debt balances, task title) is the newest confirmed one. Money since a task / since an order (task closing,
+      downpayment chaser) is read from the same list. Used by KAD OS (balance and `/payments`, customers without an ERP id too), the card's
+      "Payments received" (a rep keeps seeing their own collections, as her row) and last payment, the customer list,
+      Debt balances and the debt task title. KAD OS "not confirmed yet" = delivered-not-recorded app orders + pending rep payments, as of
+      now. The card shows the full debt tile for a customer with no Excel row, the Excel's "Data error" bucket is no longer read, the gap
+      reads "since Excel stopped", a recorded app order is the card's newest order and the map popup's last order. Visit priorities and
+      reorder follow-ups count the app's orders inside the live debt's window (order days, value; last order = the newest app order); the
+      order rhythm is rebuilt daily, in one transaction, from the Excel's + those app order days. Debt tasks close on her Cashflow rows and on bank payments adding up to the 20,000 threshold; the workbook-payment
+      step is off; diagnostics count only the customers overdue on the live debt. Downpayment chaser counts bank payments and her rows.
+      Statement: "data as of today", file named by the app id without an ERP id. Website mirror: the live debt; every push sends products and customers; a
+      live-debt failure fails the push and the next one retries; a daily push while stopped. Speed: the live debt matches payments
+      per customer (`planMatchesByCustomer`, same result): 2,000 customers 22 s -> 0.7 s, 10,000 about 3 s. Vaghinak's
+      missing-data chaser also takes customers without an ERP id who have an app order. ERP codes stay required (X3b next).
+- [ ] **X3b** ERP code required: after an order is submitted for a customer without one, the app suggests the next free code (accept or
+      type another); an order cannot be confirmed without it (owner 2026-12-25).
 - [ ] **X4** Stock count sets the stock: the January full count is the opening stock (logged, per product), the app's movements count
       from it; demand from app deliveries. The count must WRITE `products.stock_qty` (with `stock_changed_at`), which re-baselines the
       product (`appStock.js afterStockBaselineSql`): `stockCount.js` does not write the stock today; it needs a real "count sets the
@@ -437,3 +458,4 @@ Owner decisions (2026-12-24):
 - 2026-12-23 D1b Channels & reps screen (#/channels): cards with the rep now and customers, give to a rep from a day, move customers, rename (code too, Excel warning), merge, close / reopen, remove only when never used, To sort out list; `sales_channel_changes` log (migration 265); also a deleted manager's tasks never go to another manager deleted at the same moment (taskHandover lock), PR #822, 1.690.0
 - 2026-12-24 X1 Excel stopped: the stop's clock for stock and debt (after the stop counts for good), no Excel row = debt 0, no false "not in Excel" / Excel-age alarms, workbook push once per file, one-off review of 25.11..09.12 deliveries (migration 266), PR #826, 1.691.0
 - 2026-12-24 X2 pay and commission without Excel (recorded app orders on the delivery day, returns in their month, collected = Cashflow only) and the automatic Cashflow row of an approved payment (migration 267), PR #827, 1.694.0
+- 2026-12-25 X3 debt chasing, payment history and the customer card from the app (overdue by the order's own term, one payment history, KAD OS not confirmed = unrecorded deliveries + pending payments), PR #829, 1.696.0

@@ -10,10 +10,18 @@ import { createOpsTask, usersWithRole } from "../opsTasks.js";
 import { orderFlow } from "../../reports/opsReports.js";
 import { bullets, bulletNames } from "../../utils/bullets.js";
 import { listPurchases } from "../../products/purchases.js";
+import { EXCEL_STOPPED_AT_SQL, excelStopped } from "../../erp/excelStopped.js";
+import { moneySince, paymentHistory } from "../../money/customerPayments.js";
+import { yerevanToday } from "../../utils/yerevanDate.js";
 
 const MAX_NEW_PER_REP_PER_DAY = 3;
 const MAX_OPEN_PER_REP = 8;
 const COOLDOWN_DAYS = 14;
+// A real customer (not a prospect) whose data is chased: one in the Excel (an ERP id, not the company's own stock account 10000) -- or, once
+// the Excel has stopped (plan X3), also one without an ERP id who already has an app order (not a draft, not cancelled).
+const REAL_CUSTOMER_SQL = (c) => `((${c}.erp_customer_id IS NOT NULL AND ${c}.erp_customer_id <> '10000')
+       OR (${EXCEL_STOPPED_AT_SQL} IS NOT NULL AND NULLIF(btrim(${c}.erp_customer_id), '') IS NULL
+           AND EXISTS (SELECT 1 FROM orders ro WHERE ro.customer_id = ${c}.id AND ro.status <> 'draft' AND ro.cancelled_at IS NULL)))`;
 
 
 export async function dataChase({ db, day, settings, pick }) {
@@ -31,7 +39,7 @@ export async function dataChase({ db, day, settings, pick }) {
             COALESCE((SELECT MAX(l.order_date) FROM erp_order_lines l WHERE l.erp_customer_id = c.erp_customer_id), DATE '2000-01-01') AS last_order
      FROM customers c
      JOIN users u ON u.id = c.assigned_manager_id AND u.role = 'sales_manager' AND u.status = 'active' AND u.vaghinak_muted_day IS DISTINCT FROM $1::date
-     WHERE c.erp_customer_id IS NOT NULL AND c.erp_customer_id <> '10000' AND NOT COALESCE(c.checkin_for_all, false) AND c.closed_at IS NULL
+     WHERE ${REAL_CUSTOMER_SQL("c")} AND NOT COALESCE(c.checkin_for_all, false) AND c.closed_at IS NULL
        AND (COALESCE(c.phone, '') = '' OR COALESCE(c.region, '') = '')
        AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.customer_id = c.id AND t.auto_kind = 'data_missing' AND (t.status = 'open' OR t.created_at > now() - ($2 || ' days')::interval))`,
     [day, COOLDOWN_DAYS]
@@ -59,8 +67,8 @@ export async function dataChase({ db, day, settings, pick }) {
 
   // customers nobody owns -> the sales director
   const { rows: unowned } = await db.query(
-    `SELECT id, name FROM customers
-     WHERE erp_customer_id IS NOT NULL AND erp_customer_id <> '10000' AND NOT COALESCE(checkin_for_all, false) AND closed_at IS NULL
+    `SELECT id, name FROM customers c
+     WHERE ${REAL_CUSTOMER_SQL("c")} AND NOT COALESCE(checkin_for_all, false) AND closed_at IS NULL
        AND (assigned_manager_id IS NULL OR COALESCE(sales_channel, '') = '') ORDER BY id DESC`
   );
   if (unowned.length) {
@@ -129,7 +137,7 @@ export async function downpaymentChase({ db, day, settings, pick, now = new Date
               -- and the same money later seen in the cashflow must not count twice)
               COALESCE((SELECT sum(cf.amount_amd) FROM erp_cashflow_lines cf WHERE cf.erp_customer_id = c.erp_customer_id AND cf.amount_amd > 0
                          AND cf.cashflow_date >= (o.created_at AT TIME ZONE 'Asia/Yerevan')::date - 1), 0)
-            )::float8 AS paid,
+            )::float8 AS paid, o.created_at,
             COALESCE((SELECT MIN(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status IN ('packed_stock_out', 'delivered')), o.updated_at) AS since
      FROM orders o
      JOIN customers c ON c.id = o.customer_id
@@ -139,6 +147,15 @@ export async function downpaymentChase({ db, day, settings, pick, now = new Date
     // once the real date moved 60 days past it, 2026-12-10)
     [day, now]
   );
+  // Excel stopped (plan X3): what the customer paid since the order from the live debt's own list (customerPayments.js): the Excel lines up
+  // to the stop, then the app's money, a pair (a bank payment and her row, a rep payment and its row) once
+  if (rows.length && (await excelStopped(db))) {
+    const history = await paymentHistory(db, rows.map((o) => o.customer_id));
+    for (const o of rows) {
+      const since = new Date(new Date(o.created_at).getTime() - 86400000);
+      o.paid = moneySince(history.get(o.customer_id), { since, excelFromDay: yerevanToday(since), by: "date" }); // paid on or after (order - 1 day), as before
+    }
+  }
   const missing = rows.filter((o) => o.paid < o.down);
   // close the tasks whose customer has no missing downpayment any more
   await db.query(

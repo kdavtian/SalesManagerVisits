@@ -14,9 +14,9 @@ import { cashflowByCustomer } from "./cashflowCopy.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { netDebt, frozenApplied } from "../shared/netDebt.js";
 import { BOOKS_BOOKED_SQL, BOOKS_LINKS_SQL, FROM_EXCEL_SQL, settleWithCashflow } from "./paymentExcelMatch.js";
-import { planMatches } from "./payments2/matching.js";
+import { planMatchesByCustomer } from "./payments2/matching.js";
 import { BOOK_ROWS_SQL, withRowKeys } from "./payments2/books.js";
-import { EXCEL_CLOCK_DAY_SQL, EXCEL_CLOCK_SQL, EXCEL_LAST_ORDER_DAY_SQL, afterExcelStopSql, excelStopped, returnNotBookedSql } from "../erp/excelStopped.js";
+import { EXCEL_CLOCK_DAY_SQL, EXCEL_CLOCK_SQL, EXCEL_LAST_ORDER_DAY_SQL, EXCEL_STOPPED_AT_SQL, afterExcelStopDaySql, afterExcelStopSql, excelStopped, returnNotBookedSql } from "../erp/excelStopped.js";
 
 const EXCEL_GRACE_DAYS = 14;
 // The accountant's ledger rows count from the payments v2 cutover (the same date the books track starts; older rows were also typed in Excel).
@@ -33,14 +33,15 @@ const LIMITS_SQL = `lim AS (SELECT ${ORDERS_FROM_SQL} AS orders_from)`;
 // full once its return was marked booked). An Excel order holding the sale and its return under one id is matched by its net total
 // (erpAutoMatch.js markAppRowsInExcel) and leaves this list. A replacement is not a credit: like the Excel's negative lines, the goods sent
 // instead are their own order and count once delivered. Columns
-// customer_id, id, order_code, total, returned, date, delivered_day (alias o). Also used by orderReturns.js pendingCreditFor, so a return
+// customer_id, id, order_code, total, returned, date, term_days (the order's own payment term, NULL = none; plan X3), alias o. Also used by orderReturns.js pendingCreditFor, so a return
 // already taken off here is not shown again as a separate credit.
 export const LIVE_APP_ORDERS_SQL = `WITH ${LIMITS_SQL},
-      o AS (SELECT o.customer_id, o.id, o.order_code, o.total_amd,
+      o AS (SELECT o.customer_id, o.id, o.order_code, o.total_amd, o.payment_term_days,
                    ${day("COALESCE((SELECT MAX(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'), o.updated_at)")} AS delivered_day,
                    (SELECT COALESCE(SUM(r.credit_amd), 0) FROM order_returns r WHERE r.order_id = o.id AND r.kind = 'return' AND r.status IN ('approved', 'done')) AS returned_amd
             FROM orders o WHERE o.customer_id = ANY($1) AND o.status IN ('delivered', 'recorded') AND o.erp_matched_order_id IS NULL)
-  SELECT o.customer_id, o.id, o.order_code, o.total_amd::float8 AS total, o.returned_amd::float8 AS returned, to_char(o.delivered_day, 'YYYY-MM-DD') AS date
+  SELECT o.customer_id, o.id, o.order_code, o.total_amd::float8 AS total, o.returned_amd::float8 AS returned, to_char(o.delivered_day, 'YYYY-MM-DD') AS date,
+         o.payment_term_days AS term_days
   FROM o, lim WHERE o.delivered_day >= COALESCE(lim.orders_from, DATE '1900-01-01')`;
 
 // Excel stopped (plan X1, second review H1): a return decided AFTER the stop (approved / done, not marked booked) on an order the Excel held
@@ -52,6 +53,13 @@ export const LIVE_APP_ORDERS_SQL = `WITH ${LIMITS_SQL},
 export const isLiveAppOrderSql = (orderIdCol) => `EXISTS (SELECT 1 FROM orders lo WHERE lo.id = ${orderIdCol} AND lo.status IN ('delivered', 'recorded') AND lo.erp_matched_order_id IS NULL
     AND ${day("COALESCE((SELECT MAX(h.changed_at) FROM order_status_history h WHERE h.order_id = lo.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'), lo.updated_at)")}
         >= COALESCE(${ORDERS_FROM_SQL}, DATE '1900-01-01'))`;
+
+// An app order (alias `o`) inside the live debt's window (plan X3): delivered / recorded -> its delivery day, any other status -> the day it
+// was made, no earlier than ORDERS_FROM_SQL (the LIVE_APP_ORDERS_SQL rule). An older unmatched order is taken as already in the Excel, so the
+// order rhythm and the value per month must not count it a second time next to its Excel line.
+export const inLiveOrderWindowSql = (o) => `(${day(`CASE WHEN ${o}.status IN ('delivered', 'recorded')
+      THEN COALESCE((SELECT MAX(wh.changed_at) FROM order_status_history wh WHERE wh.order_id = ${o}.id AND wh.new_status = 'delivered' AND wh.old_status IS DISTINCT FROM 'recorded'), ${o}.updated_at)
+      ELSE ${o}.created_at END`)} >= COALESCE(${ORDERS_FROM_SQL}, DATE '1900-01-01'))`;
 
 // The same for a return decided BEFORE the stop that the one-off review (orders/excelStopReview.js) answered "Not in Excel": the Excel never
 // got it, so from the answer on the live debt takes it off too ("Already in Excel": in the Excel's last debt, nothing to take off).
@@ -96,7 +104,10 @@ export async function liveAdjustments(db, customerIds) {
     const net = Math.max(0, Math.round(o.total - o.returned));
     if (net === 0) continue;
     const e = entry(o.customer_id);
-    e.orders.push({ order_id: `app-${o.id}`, app_order_id: o.id, code: o.order_code, date: o.date, total: net, ...(o.returned > 0 ? { gross_total: Math.round(o.total), returned: Math.round(o.returned) } : {}) });
+    // Excel stopped (plan X3, owner 2026-12-25): an app order is due by ITS OWN payment term from its delivery day (0 = on delivery); the
+    // customer's term only when the order has none. While Excel is live the customer's term, as before.
+    const term = stopped && o.term_days != null ? { term_days: Number(o.term_days) } : {};
+    e.orders.push({ order_id: `app-${o.id}`, app_order_id: o.id, code: o.order_code, date: o.date, total: net, ...term, ...(o.returned > 0 ? { gross_total: Math.round(o.total), returned: Math.round(o.returned) } : {}) });
     e.orders_amd += net;
   }
   for (const [customerId, p] of payments) {
@@ -110,19 +121,21 @@ export async function liveAdjustments(db, customerIds) {
   // are never counted twice with the cash payments above. Excel stopped (plan X1): a payment made after the stop counts for good; one made
   // before keeps the 60 days, counted back from when the stop was set (EXCEL_CLOCK_DAY_SQL is today while Excel is live).
   const { rows: bank } = await db.query(
-    `SELECT customer_id, COALESCE(SUM(amount_amd), 0)::float8 AS amd, count(*)::int AS n FROM customer_payments
+    `SELECT customer_id, id, method, round(amount_amd)::float8 AS amd, to_char(pay_day, 'YYYY-MM-DD') AS date, created_at, paid_at, sales_manager_id FROM customer_payments
      WHERE customer_id = ANY($1) AND legacy_payment_id IS NULL AND voided_at IS NULL AND method IN ('bank', 'card')
        AND (books_state = 'open' OR ${afterExcelStopSql("paid_at")}) -- after the stop: no Excel row can hold it (Codex on #826); a booking
        -- with an app Cashflow row is the ledger's (pairedBank below), never counted twice
        AND (${afterExcelStopSql("paid_at")} OR pay_day >= ${EXCEL_CLOCK_DAY_SQL} - 60) AND NOT (id = ANY($2::int[]))
-     GROUP BY customer_id`,
+     ORDER BY customer_id, pay_day, id`,
     [ids, [...ledger.pairedBank]]
   );
   for (const b of bank) {
     const e = entry(b.customer_id);
     e.payments_amd += Math.round(b.amd);
-    e.payments_count += b.n;
-    e.bank_payments_amd = Math.round(b.amd);
+    e.payments_count += 1;
+    e.bank_payments_amd = (e.bank_payments_amd ?? 0) + Math.round(b.amd);
+    // each one, for the payment history (customerPayments.js, plan X3)
+    (e.bank_items ??= []).push({ id: b.id, method: b.method, date: b.date, amount: Math.round(b.amd), at: b.created_at, paid_at: b.paid_at, rep_id: b.sales_manager_id });
   }
   // 3. the accountant's own rows (owner, 2026-12-21: "accountant records debt collections through app, but the debt balance doesn't change
   // at all"; the accountant types them on the Cashflow screen only, not in the Excel): what the Excel does not show yet, see ledgerPairs.
@@ -170,6 +183,10 @@ async function ledgerPairs(db, customers) {
   if (!out.internalOf.size) return out;
   const { rows } = await db.query(
     `SELECT e.id, ${ROW_KEY_SQL} AS erp, to_char(e.entry_date, 'YYYY-MM-DD') AS day, round(e.amount_amd)::int AS amount,
+            -- after the stop (plan X3): dated after the stop day, or dated the stop day and typed after the stop moment; a row typed later
+            -- but dated earlier may record money the Excel's last workbook holds, so it is still matched with the Excel lines
+            e.created_at, (${afterExcelStopDaySql("e.entry_date")} OR (e.entry_date = (${EXCEL_STOPPED_AT_SQL} AT TIME ZONE 'Asia/Yerevan')::date
+                                                                 AND ${afterExcelStopSql("e.created_at")})) AS after_stop,
             CASE WHEN e.twin_checked_at IS NOT NULL THEN COALESCE(e.twin_checked_n, 0) ELSE 0 END AS twins
        FROM cash_entries e JOIN cash_categories k ON k.id = e.category_id AND k.kind = 'income'
        LEFT JOIN customers rc ON rc.id = e.customer_id
@@ -185,11 +202,13 @@ async function ledgerPairs(db, customers) {
   const since = shiftDay(out.rows[0].day, -MATCH_DAYS);
   const { rows: apps } = await db.query(
     `SELECT 'cash' AS kind, p.id, ${CUSTOMER_KEY_SQL} AS erp, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS day,
-            round(p.amount_amd)::int AS amount, ${FROM_EXCEL_SQL} AS from_erp, p.client_ref, ${afterExcelStopSql("p.payment_date")} AS after_stop
+            round(p.amount_amd)::int AS amount, ${FROM_EXCEL_SQL} AS from_erp, p.client_ref, ${afterExcelStopSql("p.payment_date")} AS after_stop,
+            p.created_at, p.status, p.sales_manager_id, NULL AS method, p.payment_date AS paid_at
        FROM payments p JOIN customers c ON c.id = p.customer_id
       WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date >= $2::date
      UNION ALL
-     SELECT 'bank', cp.id, ${CUSTOMER_KEY_SQL}, to_char(cp.pay_day, 'YYYY-MM-DD'), round(cp.amount_amd)::int, false, NULL, ${afterExcelStopSql("cp.paid_at")}
+     SELECT 'bank', cp.id, ${CUSTOMER_KEY_SQL}, to_char(cp.pay_day, 'YYYY-MM-DD'), round(cp.amount_amd)::int, false, NULL, ${afterExcelStopSql("cp.paid_at")},
+            cp.created_at, 'approved', cp.sales_manager_id, cp.method, cp.paid_at
        FROM customer_payments cp JOIN customers c ON c.id = cp.customer_id
       WHERE cp.customer_id = ANY($1) AND cp.legacy_payment_id IS NULL AND cp.voided_at IS NULL AND cp.method IN ('bank', 'card') AND cp.pay_day >= $2::date`,
     [internal, since]
@@ -197,8 +216,10 @@ async function ledgerPairs(db, customers) {
   const payments = apps.map((p) => ({ ...p, erp: String(p.erp).trim(), key: `${p.kind}-${p.id}` }));
   const byKey = new Map(payments.map((p) => [p.key, p]));
   const free = new Map(out.rows.map((r) => [r.id, r.amount]));
+  const pairedPayments = new Set(); // (the payments already paired: a lookup, not a scan of out.pairs per payment)
   const pair = (p, links, { excelPart = 0 } = {}) => {
     out.pairs.push({ payment: p, links, excelPart });
+    pairedPayments.add(p);
     for (const l of links) free.set(l.key, free.get(l.key) - l.amount);
     (p.kind === "cash" ? out.pairedCash : out.pairedBank).add(p.id);
   };
@@ -240,14 +261,14 @@ async function ledgerPairs(db, customers) {
       else b.excel += l.amount;
     }
     for (const [key, b] of byPayment) {
-      if (out.pairs.some((pr) => pr.payment === byKey.get(key))) continue; // paired through its own row above
+      if (pairedPayments.has(byKey.get(key))) continue; // paired through its own row above
       if (!b.app.length || !b.app.every((l) => free.get(l.key) >= l.amount)) continue;
       pair(byKey.get(key), b.app, { excelPart: Math.min(b.excel, byKey.get(key).amount) });
     }
   }
   // b. the rest by the one matching rule
-  const plan = planMatches(
-    payments.filter((p) => !out.pairs.some((pr) => pr.payment === p)).map((p) => ({ id: p.key, erp: p.erp, day: p.day, amount: p.amount })),
+  const plan = planMatchesByCustomer(
+    payments.filter((p) => !pairedPayments.has(p)).map((p) => ({ id: p.key, erp: p.erp, day: p.day, amount: p.amount })),
     out.rows.filter((r) => free.get(r.id) > 0).map((r) => ({ key: r.id, erp: r.erp, day: r.day, free: free.get(r.id) }))
   );
   for (const m of plan) pair(byKey.get(m.paymentId), m.links);
@@ -267,7 +288,9 @@ async function settleLedger(db, customers, ledger, excelLines = new Map()) {
     // a payment the Excel sync approved is in the Excel debt already: never taken off, but it still uses up its Excel line (fromErp)
     const p = pr.payment;
     // afterStop: the payment's exact moment is after the Excel stop (Codex on #826: a payment later on the stop's own day)
-    const base = { kind: p.kind, id: p.id, erp: p.erp, day: p.day, client_ref: p.client_ref, afterStop: p.after_stop === true };
+    // (+ for the payment history, plan X3: the rows it is paired with, its moment, status, rep and method)
+    const base = { kind: p.kind, id: p.id, erp: p.erp, day: p.day, client_ref: p.client_ref, afterStop: p.after_stop === true,
+                   rowIds: pr.links.map((l) => l.key), at: p.created_at, paidAt: p.paid_at, status: p.status, repId: p.sales_manager_id, method: p.method };
     // booked partly with an Excel row: that part is in the Excel (it uses up its line, never taken off), the rest is the row's money
     const appPart = p.amount - (pr.excelPart ?? 0);
     if (pr.excelPart > 0) pieces.push({ ...base, key: `${p.kind}-${p.id}-excel`, amount: pr.excelPart, fromErp: true });
@@ -275,7 +298,8 @@ async function settleLedger(db, customers, ledger, excelLines = new Map()) {
   }
   for (const r of ledger.rows) {
     const rest = r.amount - (usedOfRow.get(r.id) ?? 0);
-    if (rest > 0) pieces.push({ key: `ledger-${r.id}`, kind: "ledger", id: r.id, erp: r.erp, day: r.day, amount: rest });
+    // a row after the stop (dated after its day, or on its day typed after its moment) is never in the Excel (plan X3)
+    if (rest > 0) pieces.push({ key: `ledger-${r.id}`, kind: "ledger", id: r.id, erp: r.erp, day: r.day, amount: rest, rowIds: [r.id], at: r.created_at, afterStop: r.after_stop === true });
   }
   if (!pieces.length) return result;
   // the Excel's lines of these customers from the oldest piece on, less the ones the payments step used (same customer, day and amount)
@@ -318,13 +342,15 @@ async function settleLedger(db, customers, ledger, excelLines = new Map()) {
   const stopDay = (await excelStopped(db))?.day ?? null;
   // a paired payment by its exact moment (later on the stop's own day too); the accountant's own rows have a day only
   const matchable = pieces.filter((x) => !(x.afterStop || (stopDay && x.day > stopDay)));
-  const held = new Set(planMatches(matchable.map((x) => ({ id: x.key, erp: x.erp, day: x.day, amount: x.amount })), entries.filter((e) => e.free > 0)).map((m) => m.paymentId));
+  const held = new Set(planMatchesByCustomer(matchable.map((x) => ({ id: x.key, erp: x.erp, day: x.day, amount: x.amount })), entries.filter((e) => e.free > 0)).map((m) => m.paymentId));
+  const rowDay = new Map(ledger.rows.map((r) => [r.id, r.day]));
   for (const x of pieces) {
     if (held.has(x.key) || x.fromErp) continue;
     const customerId = ledger.internalOf.get(x.erp);
     const cur = result.get(customerId) ?? { amount: 0, items: [] };
     cur.amount += x.amount;
-    cur.items.push({ kind: x.kind, id: x.id, date: x.day, amount: x.amount, ...(x.client_ref ? { client_ref: x.client_ref } : {}) });
+    cur.items.push({ kind: x.kind, id: x.id, date: x.day, amount: x.amount, ...(x.client_ref ? { client_ref: x.client_ref } : {}),
+                     row_ids: x.rowIds ?? [], row_day: rowDay.get(x.rowIds?.[0]) ?? x.day, at: x.at ?? null, paid_at: x.paidAt ?? null, status: x.status ?? null, rep_id: x.repId ?? null, method: x.method ?? null });
     result.set(customerId, cur);
   }
   return result;
@@ -383,14 +409,16 @@ export async function frozenOf(db, customerIds) {
 }
 
 /** Map(customerId -> live numbers) for many customers at once (live view): what the debt-reading screens and jobs need. */
-export async function liveDebtMap(db, rows, today, { gross = false } = {}) {
+// `adj`: a liveAdjustments result the caller already has for these customers (plan X3: the customer list reads the debt and the last payment
+// from the same one), else computed here.
+export async function liveDebtMap(db, rows, today, { gross = false, adj: given = null } = {}) {
   // rows: [{ id, erp_customer_id, debt_amd (Excel), credit_term_days }]
   // debt_amd of the answer is the NET debt (live - frozen credit, owner 2026-11-03) unless gross is asked for (a paper the customer signs).
   // Excel stopped (plan X1): a customer with no Excel figure (no Excel row, or no ERP id at all) has an Excel debt of 0, so the app's own
   // orders and payments make their debt. While Excel is live "no figure" may mean "not loaded yet": nothing to compute.
   const stopped = await excelStopped(db);
   const withErp = stopped ? rows.map((r) => (r.debt_amd == null ? { ...r, debt_amd: 0 } : r)) : rows.filter((r) => r.erp_customer_id && r.debt_amd != null);
-  const [adj, frozen] = await Promise.all([liveAdjustments(db, withErp.map((r) => r.id)), gross ? new Map() : frozenOf(db, withErp.map((r) => r.id))]);
+  const [adj, frozen] = await Promise.all([given ?? liveAdjustments(db, withErp.map((r) => r.id)), gross ? new Map() : frozenOf(db, withErp.map((r) => r.id))]);
   // the Excel orders only for the customers who owe something live (a customer at zero or in advance has no unpaid order to age)
   const liveOf = (r) => Math.round(Number(r.debt_amd) || 0) + (adj.get(r.id)?.orders_amd ?? 0) - (adj.get(r.id)?.payments_amd ?? 0) - (adj.get(r.id)?.returns_amd ?? 0);
   const owing = withErp.filter((r) => liveOf(r) > 0);
@@ -475,6 +503,15 @@ export function liveDebtOf({ excelDebt, excelOrders = [], adj, today, termDays =
   };
 }
 
+/** The most overdue unpaid piece of an aging (allocateFifo's result): { days_open (days since its date), term_days (its own payment term:
+ *  an app order's own term while the Excel is stopped, plan X3, else the customer's) }, or null when nothing is unpaid. */
+export function oldestDue(aging, termDays) {
+  const pieces = [...aging.invoices.map((i) => ({ due: i.due_days, term: i.term_days ?? termDays })), ...(aging.opening ? [{ due: aging.opening.due_days, term: termDays }] : [])];
+  if (!pieces.length) return null;
+  const worst = pieces.reduce((a, b) => (b.due > a.due ? b : a));
+  return { days_open: worst.due + Number(worst.term), term_days: Number(worst.term) };
+}
+
 /** The debt chip / overdue fields of the customer card from a live result (the same shape as debtAge.js summarizeDebt). */
 export function liveSummary(live) {
   const a = live.aging;
@@ -508,7 +545,7 @@ export async function loadUnrecordedPayments(rows, user, db = pool, { skip = new
     scope = `AND p.sales_manager_id = $${params.length}`;
   }
   const { rows: appRows } = await db.query(
-    `SELECT p.id, p.customer_id, p.amount_amd, p.client_ref, ${BOOKS_BOOKED_SQL} AS books_booked, ${BOOKS_LINKS_SQL} AS books_links,
+    `SELECT p.id, p.customer_id, p.amount_amd, p.client_ref, p.created_at, p.payment_date, p.status, p.sales_manager_id, ${BOOKS_BOOKED_SQL} AS books_booked, ${BOOKS_LINKS_SQL} AS books_links,
             to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date, ${afterExcelStopSql("p.payment_date")} AS after_stop
        FROM payments p
       WHERE p.customer_id = ANY($1) AND p.status IN ('pending', 'approved') AND NOT ${FROM_EXCEL_SQL}
@@ -556,9 +593,11 @@ export async function loadUnrecordedPayments(rows, user, db = pool, { skip = new
   for (const p of appRows) {
     if (recorded.has(p.id)) continue;
     const cur = result.get(p.customer_id) ?? { amount: 0, count: 0, items: [] };
-    cur.amount += Number(p.amount_amd);
+    // whole AMD per payment, and the sum of those (plan X3 review: the payment history adds the same rounded amounts, so the two agree)
+    const amount = Math.round(Number(p.amount_amd));
+    cur.amount += amount;
     cur.count += 1;
-    cur.items.push({ id: p.id, amount: Number(p.amount_amd), client_ref: p.client_ref, date: p.date });
+    cur.items.push({ id: p.id, amount, client_ref: p.client_ref, date: p.date, at: p.created_at, paid_at: p.payment_date, status: p.status, rep_id: p.sales_manager_id });
     result.set(p.customer_id, cur);
   }
   return result;

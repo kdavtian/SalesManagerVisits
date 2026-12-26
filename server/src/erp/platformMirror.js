@@ -32,10 +32,18 @@ export function singleFlightWithTrailingRun(push, onError = () => {}) {
   };
 }
 
+// Every push sends the products and the wholesale customers (with their live debt while the Excel is stopped, plan X3): the shape the
+// website has always had. While stopped the daily job also pushes once (mirrorCustomersToPlatform), since no Excel sync triggers it any more.
 const push = singleFlightWithTrailingRun(syncProductsAndWholesaleCustomersToPlatform, (err) => console.error("Platform sync failed:", err.message));
 
 // Best effort, never blocks the caller's answer; not in the tests (no website there).
 export function mirrorProductsToPlatform() {
+  if (process.env.NODE_ENV === "test") return;
+  push();
+}
+
+/** The daily push while the Excel is stopped (team/taskReminders.js): products and the wholesale customers with their live debt. */
+export function mirrorCustomersToPlatform() {
   if (process.env.NODE_ENV === "test") return;
   push();
 }
