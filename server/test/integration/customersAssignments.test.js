@@ -30,6 +30,7 @@ test.before(async () => {
   }
 });
 test.after(async () => {
+  await pool.query("DELETE FROM erp_customer_data WHERE erp_customer_id LIKE 'ITEST-ERP-%'");
   await cleanupAll();
   await stopTestServer();
 });
@@ -122,6 +123,8 @@ test("POST /api/customers: a near-duplicate name+location is a 409 duplicate_war
 
 test("POST /api/customers: a duplicate erp_customer_id is a clean 409, not a raw DB error", async () => {
   const erpId = `ITEST-ERP-${Date.now()}`;
+  // a code the Excel already has (plan X3b: a code is 5 digits or known to the Excel; text codes keep this file clear of other files' codes)
+  await pool.query("INSERT INTO erp_customer_data (erp_customer_id) VALUES ($1)", [erpId]);
   const first = await apiRequest("/api/customers", {
     method: "POST",
     cookie: cookies.sales_manager,
@@ -141,6 +144,8 @@ test("POST /api/customers: a duplicate erp_customer_id is a clean 409, not a raw
 
 test("POST /api/customers: an ERP id already assigned to ANOTHER sales manager says whose it is and to contact management", async () => {
   const erpId = `ITEST-ERP-OWNED-${Date.now()}`;
+  // a code the Excel already has (plan X3b: a code is 5 digits or known to the Excel; text codes keep this file clear of other files' codes)
+  await pool.query("INSERT INTO erp_customer_data (erp_customer_id) VALUES ($1)", [erpId]);
   const owner = await createUser("sales_manager");
   const mine = await createCustomer({ created_by: owner.id, assigned_manager_id: owner.id, erp_customer_id: erpId });
   const conflict = await apiRequest("/api/customers", {

@@ -21,6 +21,8 @@ export const NOTIFICATION_GROUPS = [
     key: "orders",
     types: [
       { type: "order_placed", roles: ["admin", "ceo", "operations_director", "sales_director", "sales_manager", "accountant"] },
+      // an order waits as a draft because its customer has no Excel code and its placer may not give one (plan X3b, customers/erpCode.js)
+      { type: "erp_code_needed", roles: ["admin", "ceo", "operations_director", "accountant"] },
       { type: "order_status_changed", roles: ["admin", "ceo", "operations_director", "sales_director", "sales_manager", "accountant"] },
       { type: "order_corrected", roles: ["admin", "ceo", "operations_director", "sales_director", "sales_manager", "accountant"] },
       { type: "order_warehouse_review", roles: ["admin", "warehouse_manager"] },

@@ -24,6 +24,8 @@ import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { customerPrices, pricingDay, keepQuotedPromos } from "../../products/customerPrice.js";
 import { saveSpecialPrices } from "../../customers/specialPrices.js";
+import { giveErpCode, notifyErpCodeNeeded } from "../../customers/erpCode.js";
+import { submitDraft, submitWaitingDrafts, historyOfOwnApproval } from "../draftSubmit.js";
 import { canCorrectOrders, seesAllActivity, canConfirmOrders, canConfirmSubmittedOrders, canRequestAccountingDocs, canSetAccountingStatus, canSubmitOrdersForOthers, canAssignErpCustomerId, canRecordOrders, seesUnrecordedBadge, canMarkDeliveredWithoutRoute, seesProductCosts, seesOnlyRecentAccountingDocs, seesAmountPapers, ACCOUNTING_DOCS_RECENT_DAYS } from "../../shared/roles.js";
 import { notifyTelegram, escapeHtml } from "../../shared/telegram.js";
 import { notifyUser } from "../../shared/notifications.js";
@@ -253,7 +255,7 @@ export async function createOrderHandler(req, res) {
   // priority if a caller somehow sent both.
   if (discountAmd > 0) discountPct = 0;
 
-  const { rows: customerRows } = await pool.query("SELECT id, name, erp_customer_id, customer_tier, assigned_manager_id, closed_at FROM customers WHERE id = $1", [customerId]);
+  const { rows: customerRows } = await pool.query("SELECT id, name, erp_customer_id, customer_tier, assigned_manager_id, closed_at, created_by FROM customers WHERE id = $1", [customerId]);
   const customer = customerRows[0];
   if (!customer) return res.status(404).json({ error: "Customer not found" });
   // A closed customer takes no new orders (customerLifecycle.js); reopening it is one tap for the admin. After the client_ref check above,
@@ -405,6 +407,12 @@ export async function createOrderHandler(req, res) {
   // An order for this customer closes their "stopped ordering" task (taskAutoComplete.js).
   if (initialStatus === "submitted") {
     autoCompleteReorderTasks({ customerId: customer.id, actorId: req.user.id, orderCode: order.order_code }).catch((err) => console.error("Task auto-complete failed:", err.message));
+  }
+
+  // A draft whose placer may not give the customer a code ("the office will give it one"; a KAD OS order too): the people who may are
+  // told, once per customer per day (plan X3b review L3).
+  if (initialStatus === "draft" && !canAssignErpCustomerId(req.user.role, customer.created_by, req.user.id)) {
+    notifyErpCodeNeeded(pool, { customerId: customer.id, customerName: customer.name, notify: notifyUser }).catch((err) => console.error("ERP code notification failed:", err.message));
   }
 
   // Fire after responding -- the rep shouldn't wait on a Telegram round
@@ -782,7 +790,7 @@ ordersRouter.get("/unrecorded-count", async (req, res) => {
 
 ordersRouter.get("/:id", async (req, res) => {
   const { rows } = await pool.query(
-    `SELECT o.*, u.name AS user_name, c.name AS customer_name, c.erp_customer_id, c.customer_tier, c.assigned_manager_id AS customer_manager_id,
+    `SELECT o.*, u.name AS user_name, c.name AS customer_name, c.erp_customer_id, c.customer_tier, c.assigned_manager_id AS customer_manager_id, c.created_by AS customer_created_by,
             ${VAGHINAK_CHECKED_SQL} AS vaghinak_checked
      FROM orders o
      JOIN users u ON u.id = o.user_id
@@ -849,71 +857,41 @@ ordersRouter.post("/:id/submit", async (req, res) => {
   }
   if (order.cancelled_at) return res.status(409).json({ error: "The customer cancelled this order in KAD OS -- it cannot be submitted", code: "cancelled_by_customer" });
   if (order.customer_closed_at) return res.status(409).json(CUSTOMER_CLOSED_ERROR); // a draft from before the customer was closed
-  // A draft can wait for days: what it holds must still be on the shelf when it goes into the queue.
+  // A draft can wait for days: what it holds must still be on the shelf when it goes into the queue (checked before a code is given).
   const { rows: draftLines } = await pool.query("SELECT product_id, quantity FROM order_items WHERE order_id = $1", [order.id]);
   const outOfStock = await outOfStockProducts(draftLines, { excludeOrderId: order.id });
   if (outOfStock.length) return outOfStockResponse(res, outOfStock);
 
-  let erpCustomerId = order.erp_customer_id;
-  if (!erpCustomerId) {
+  let gaveCode = false;
+  if (!String(order.erp_customer_id ?? "").trim()) {
     const { erp_customer_id } = req.body ?? {};
     if (!erp_customer_id || !String(erp_customer_id).trim()) {
-      return res.status(400).json({ error: "This customer has no ERP customer ID -- provide one to submit the order" });
+      return res.status(400).json({ error: "This customer has no ERP customer ID -- provide one to submit the order", code: "erp_id_required" });
     }
     if (!canAssignErpCustomerId(req.user.role, order.customer_created_by, req.user.id)) {
       return res.status(403).json({ error: "Not allowed to assign an ERP customer ID to this customer" });
     }
-    erpCustomerId = String(erp_customer_id).trim();
-    await pool.query("UPDATE customers SET erp_customer_id = $1 WHERE id = $2", [erpCustomerId, order.customer_id]);
+    // the same rule, Bronze step-up and log as every code the app gives (customers/erpCode.js, plan X3b); a taken code answers 409
+    // erp_id_taken with a fresh suggestion (only while the Excel is stopped) instead of the database error it used to be
+    const given = await giveErpCode(pool, {
+      customerId: order.customer_id,
+      code: erp_customer_id,
+      user: req.user,
+      source: "order",
+      orderId: order.id,
+      suggested: req.body?.suggested ? String(req.body.suggested).slice(0, 32) : null,
+      confirmOtherChannel: req.body?.confirm_other_channel === true,
+    });
+    // someone gave the customer a code meanwhile: that code serves, the order goes on
+    if (!given.ok && given.body?.code !== "erp_id_already_set") return res.status(given.status).json(given.body);
+    gaveCode = given.ok;
   }
 
-  // Guard the WHERE clause against a concurrent submit of the same order
-  // (e.g. a double-tap or two tabs) racing this one -- the loser gets 0
-  // rows back and a 409 instead of silently re-submitting an already-moved
-  // order.
-  const credit = await evaluateCredit(pool, order.customer_id, order.total_amd, order.id);
-  const ownCredit = Boolean(credit?.exceeded) && canConfirmSubmittedOrders(req.user.role); // theirs to decide: approved at once (2026-11-19)
-  const { rows: updatedRows } = await pool.query(
-    `UPDATE orders SET status = 'submitted', updated_at = now(),
-            credit_status = $2, credit_exposure_amd = $3, credit_limit_snapshot_amd = $4,
-            credit_decided_by = CASE WHEN $5 THEN $6::int ELSE credit_decided_by END, credit_decided_at = CASE WHEN $5 THEN now() ELSE credit_decided_at END
-     WHERE id = $1 AND status = 'draft' RETURNING *`,
-    [order.id, credit?.exceeded ? (ownCredit ? "approved" : "pending") : "not_required", credit ? credit.exposure : null, credit ? credit.limit : null, ownCredit, req.user.id]
-  );
-  if (ownCredit && updatedRows[0]) await historyOfOwnApproval(pool, updatedRows[0], req.user.id, { credit: true });
-  const updated = updatedRows[0];
-  if (!updated) {
-    return res.status(409).json({ error: "This order was already submitted (or changed) by another request" });
-  }
-  await pool.query(
-    `INSERT INTO order_status_history (order_id, old_status, new_status, reason, changed_by)
-     VALUES ($1, 'draft', 'submitted', 'Submitted', $2)`,
-    [order.id, req.user.id]
-  );
-  const { rows: items } = await pool.query("SELECT oi.*, p.unit AS size FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = $1 ORDER BY oi.id", [order.id]);
-  res.json({ ...updated, items });
-
-  (async () => {
-    try {
-      const { rows: repRows } = await pool.query("SELECT name FROM users WHERE id = $1", [req.user.id]);
-      const repName = repRows[0]?.name || "Someone";
-      notifyTelegram(
-        `🛒 <b>New order</b>\n${escapeHtml(repName)} — ${escapeHtml(order.customer_name)}\n${Number(order.total_amd).toLocaleString()} AMD`
-      );
-      const approverIds = updated.approval_status === "pending" ? await notifyApproversOf("discount", order.id) : [];
-      const { rows: notifyRecipients } = await pool.query("SELECT id FROM users WHERE role = ANY($1)", [ORDER_NOTIFY_ROLES]);
-      for (const recipient of notifyRecipients) {
-        if (approverIds.includes(recipient.id)) continue;
-        notifyUser(recipient.id, "order_placed", {
-          title: "Նոր պատվեր",
-          body: `${repName}-ը պատվեր է ուղարկել ${order.customer_name}-ի համար — ${Number(order.total_amd).toLocaleString()} ԱՄԴ։`,
-          url: `/#/orders?open=${order.id}`,
-        });
-      }
-    } catch (err) {
-      console.error("Post-order-submit notification failed:", err);
-    }
-  })();
+  const result = await submitDraft(order.id, req.user);
+  if (!result.ok) return res.status(result.status).json(result.body);
+  // the customer's other drafts that waited only for this code go too (plan X3b review L3)
+  const other_drafts = gaveCode ? await submitWaitingDrafts(order.customer_id, req.user, { exceptOrderId: order.id }) : [];
+  res.json({ ...result.order, items: result.items, other_drafts });
 });
 
 // Edit line items (only while still "submitted", by the rep who placed it
@@ -1168,7 +1146,7 @@ ordersRouter.patch("/:id", async (req, res) => {
     // before confirming rather than trusting the state at submit time.
     const { rows: cRows } = await pool.query("SELECT erp_customer_id FROM customers WHERE id = $1", [order.customer_id]);
     if (!cRows[0]?.erp_customer_id) {
-      return res.status(409).json({ error: "This order's customer has no ERP customer ID -- link one before confirming" });
+      return res.status(409).json({ error: "This order's customer has no ERP customer ID -- link one before confirming", code: "erp_id_required", customer_id: order.customer_id });
     }
     // Submitted orders do not hold stock (owner, 2026-11-11): confirming is the moment the pieces are taken, so they must still be there.
     const short = await shortStockProducts(order.id, { lines: nextLines });
@@ -2208,13 +2186,4 @@ async function recordOwnApproval(db, order, userId, { discount = false, credit =
     [order.id, userId, discount, credit]
   );
   return rows[0] ?? order;
-}
-async function historyOfOwnApproval(db, order, userId, { discount = false, credit = false }) {
-  const reasons = [discount ? "Discount approved by the person who set it" : null, credit ? "Credit limit exception approved by the person who placed it" : null].filter(Boolean);
-  for (const reason of reasons) {
-    await db.query(
-      `INSERT INTO order_status_history (order_id, old_status, new_status, reason, changed_by) VALUES ($1, $2, $2, $3, $4)`,
-      [order.id, order.status, reason, userId]
-    );
-  }
 }

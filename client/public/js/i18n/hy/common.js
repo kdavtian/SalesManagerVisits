@@ -2,6 +2,12 @@
 
 export const hyCommon = {
     customer_closed_error: "Այս հաճախորդը փակված է։ Ադմինը կարող է վերաբացել այն քարտից։",
+    erp_id_required_error: "Այս հաճախորդը Excel կոդ չունի։ Նախ տվեք կոդ։",
+    erp_id_taken_error: "Այդ կոդն արդեն զբաղված է։ Հաջորդ ազատ կոդը՝ {next}։",
+    erp_id_reserved_error: "Այդ կոդը ընկերության սեփական Excel հաշիվն է։ Հաջորդ ազատ կոդը՝ {next}։",
+    erp_id_reserved_plain_error: "Այդ կոդը ընկերության սեփական Excel հաշիվն է։",
+    erp_id_format_error: "Excel կոդը 5 թվանշան է (կամ Excel-ում արդեն առկա կոդ)։",
+    erp_id_taken_plain_error: "Այդ կոդն արդեն այլ հաճախորդինն է։",
     customer_closed_tag: "փակված",
     nav_dashboard: "Գլխավոր",
     nav_map: "Քարտեզ",
@@ -262,6 +268,7 @@ export const hyCommon = {
     notification_type_order_corrected: "Պատվերը ուղղվել է հաստատումից հետո",
     notification_type_order_status_changed: "Իմ պատվերի կարգավիճակը փոխվել է",
     notification_type_order_placed: "Նոր պատվեր է ներկայացվել",
+    notification_type_erp_code_needed: "Պատվերը սպասում է հաճախորդի Excel կոդին",
     notification_type_visit_reminder: "Հիշեցում չայցելված պլանավորված կանգառների մասին",
     stat_remaining: "Մնացած",
     stat_overdue: "Բաց թողած",

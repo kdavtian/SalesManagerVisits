@@ -403,7 +403,7 @@ Owner decisions (2026-12-24):
       live-debt failure fails the push and the next one retries; a daily push while stopped. Speed: the live debt matches payments
       per customer (`planMatchesByCustomer`, same result): 2,000 customers 22 s -> 0.7 s, 10,000 about 3 s. Vaghinak's
       missing-data chaser also takes customers without an ERP id who have an app order. ERP codes stay required (X3b next).
-- [ ] **X3b** ERP code required: after an order is submitted for a customer without one, the app suggests the next free code (accept or
+- [x] **X3b** ERP code required: after an order is submitted for a customer without one, the app suggests the next free code (accept or
       type another); an order cannot be confirmed without it (owner 2026-12-25).
 - [ ] **X4** Stock count sets the stock: the January full count is the opening stock (logged, per product), the app's movements count
       from it; demand from app deliveries. The count must WRITE `products.stock_qty` (with `stock_changed_at`), which re-baselines the
@@ -459,3 +459,4 @@ Owner decisions (2026-12-24):
 - 2026-12-24 X1 Excel stopped: the stop's clock for stock and debt (after the stop counts for good), no Excel row = debt 0, no false "not in Excel" / Excel-age alarms, workbook push once per file, one-off review of 25.11..09.12 deliveries (migration 266), PR #826, 1.691.0
 - 2026-12-24 X2 pay and commission without Excel (recorded app orders on the delivery day, returns in their month, collected = Cashflow only) and the automatic Cashflow row of an approved payment (migration 267), PR #827, 1.694.0
 - 2026-12-25 X3 debt chasing, payment history and the customer card from the app (overdue by the order's own term, one payment history, KAD OS not confirmed = unrecorded deliveries + pending payments), PR #829, 1.696.0
+- 2026-12-26 X3b ERP code required: no Submit or Confirm without a code (409 erp_id_required, the reason and "Give a code" next to the button); while the Excel is stopped the next free 5-digit code is offered after an order (give / type another / later), while it runs the Excel's code is typed; codes are 5 digits or known to the Excel (create, edit, give); giving a code submits the drafts that waited for it, the office is told once a day when a rep cannot give one; "No Excel code" on the card; every code given or changed logged (migration 268), PR #NEW, 1.697.0

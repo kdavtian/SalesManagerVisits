@@ -17,6 +17,7 @@ import { cardSource, fetchedJustNow, isWholeBundle, lateParts, VISITS_PAGE } fro
 import { paymentsSource, allOrdersSource, orderDetailSource } from "../customerCardData.js";
 import { socialLinksHtml, bindSocialLinks } from "./customer/social.js";
 import { openAccountSettingsSheet } from "./customer/accountSettings.js";
+import { openErpCodeSheet, draftsOutcome } from "../erpCodeSheet.js";
 import { openEditSheet } from "./customer/editSheet.js";
 import { closedBannerHtml, bindClosedBanner } from "./customer/closedBanner.js";
 import { openCustomerFiles } from "./customer/files.js";
@@ -208,6 +209,14 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
           <button type="button" class="icon-btn" id="edit-customer-btn" aria-label="${t("edit_customer")}" title="${t("edit_customer")}">${icons.pencil}</button>
         </div>
       </div>
+      ${
+        // plan X3b: a customer with an order but no Excel code (its orders cannot be confirmed); "Give a code" for those who may
+        customer.needs_erp_code
+          ? `<div class="detail-fact erp-code-blocked" id="cd-no-erp-code"><span class="badge badge-warning">${t("erp_code_missing_chip")}</span>${
+              canAssignErpCustomerId(customer) ? `<button type="button" class="btn btn-sm" id="cd-give-erp-code">${t("erp_code_give_action")}</button>` : ""
+            }</div>`
+          : ""
+      }
       ${
         customer.region || customer.address
           ? `<div class="detail-fact"><span class="detail-fact-icon">${icons.pin}</span><span>${escapeHtml(placeText(customer))}${placeReviewChip(customer)}</span></div>`
@@ -424,6 +433,21 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
   });
   container.querySelector("#account-settings-btn")?.addEventListener("click", () => {
     openAccountSettingsSheet(customer, reload);
+  });
+  container.querySelector("#cd-give-erp-code")?.addEventListener("click", async () => {
+    let drafts = [];
+    const code = await openErpCodeSheet({
+      save: async (value, opts) => {
+        const c = await api.giveErpCode(customer.id, { code: value, ...opts, source: "card" });
+        drafts = c.submitted_drafts;
+        return c.erp_customer_id; // the code the server saved (review L4b)
+      },
+    });
+    if (!code) return;
+    const outcome = draftsOutcome(drafts);
+    showToast([t("erp_code_saved").replace("{code}", code), outcome.text].filter(Boolean).join(" · "));
+    if (outcome.stayedHtml) openInfoPopup(outcome.stayedHtml);
+    reload?.();
   });
   container.querySelector("#customer-photos-btn").addEventListener("click", () => openCustomerFiles(customer));
   // Stat tiles: Sales -> orders, Outstanding debt -> payments received,

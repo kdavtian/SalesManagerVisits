@@ -1,7 +1,8 @@
 // Customer card > account settings sheet (moved out of customerDetail.js with the refactor tool, docs/architecture-roadmap.md step 6).
 import { api } from "../../api.js";
 import { dockSheet } from "../../dockSheet.js";
-import { REGION_LIST, salesChannelOptionsHtml, YEREVAN_DISTRICTS, activateCombobox, activateDialog, escapeHtml, formatAmd, formatDateTime, regionLabelHy, showToast, subregionLabelHy, erpCustomerMatches } from "../../util.js";
+import { REGION_LIST, salesChannelOptionsHtml, YEREVAN_DISTRICTS, activateCombobox, activateDialog, escapeHtml, formatAmd, formatDateTime, regionLabelHy, showToast, subregionLabelHy, erpCustomerMatches, channelDisplayLabel, openInfoPopup } from "../../util.js";
+import { draftsOutcome } from "../../erpCodeSheet.js";
 import { placeNoticeText, wirePlaceInput } from "../../places.js";
 import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
@@ -319,9 +320,25 @@ export async function openAccountSettingsSheet(customer, onDone) {
     }
     if (showErp) {
       const erpInput = overlay.querySelector("#erp-customer-input");
+      // a first code of an Excel customer of another channel asks "link anyway?" (server 409 erp_id_other_channel; plan X3b review L6);
+      // the drafts that waited for the code are submitted by the server, and what happened to them is shown after the save
+      const code = erpInput.value.trim() || null;
+      const saveErp = async () => {
+        try {
+          return await api.updateCustomer(customer.id, { erp_customer_id: code });
+        } catch (err) {
+          if (err.body?.code !== "erp_id_other_channel" || !confirm(t("erp_code_other_channel").replace("{channel}", channelDisplayLabel(err.body.channel)))) throw err;
+          return api.updateCustomer(customer.id, { erp_customer_id: code, confirm_other_channel: true });
+        }
+      };
       sections.push({
         label: t("erp_customer_id"),
-        promise: api.updateCustomer(customer.id, { erp_customer_id: erpInput.value.trim() || null }),
+        promise: saveErp().then((updated) => {
+          const outcome = draftsOutcome(updated?.submitted_drafts);
+          if (outcome.text) showToast(outcome.text, { ms: 5000 });
+          if (outcome.stayedHtml) openInfoPopup(outcome.stayedHtml);
+          return updated;
+        }),
       });
     }
     if (showPayment) {
