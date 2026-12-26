@@ -32,8 +32,11 @@ test("Payments page: banner, group totals, two-tap approve, inline reason, wheel
   await expect(approve).toHaveText(/Confirm\?/);
   await page.screenshot({ path: "/tmp/payments-armed.png" });
 
-  // reject: an inline reason, no prompt()
-  await page.locator(`[data-payment-id="${first.id}"] .payment-row-main`).click();
+  // reject: an inline reason, no prompt(). Cash already with the accountant is rejected by admin / the CEO only (1.614.0, plan 0.16), so
+  // the accountant rejects a payment still in its collector's hands
+  const held = await fixtures.createPayment({ customer_id: customer.id, customer_name_snapshot: customer.name, sales_manager_id: manager.id, amount_amd: 17000 });
+  await page.reload();
+  await page.locator(`[data-payment-id="${held.id}"] .payment-row-main`).click();
   await page.locator('[data-action="reject"]').click();
   await expect(page.locator("#payment-reason")).toBeVisible();
   await page.locator("#payment-reason-go").click();
