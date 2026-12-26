@@ -35,7 +35,7 @@ export function openErpCodeSheet({ save }) {
         </div>
       </div>`;
     document.body.appendChild(overlay);
-    activateDialog(overlay, { onEscape: () => close(null) });
+    activateDialog(overlay, { onEscape: () => dismiss() });
 
     const $ = (sel) => overlay.querySelector(sel);
     const giveBtn = $("#erp-code-give");
@@ -47,10 +47,18 @@ export function openErpCodeSheet({ save }) {
     let suggestion = null;
     let busy = false;
 
+    let done = false;
     function close(result) {
+      if (done) return;
+      done = true;
       overlay.remove();
       resolve(result);
     }
+    // Later / Escape / a tap outside while a save is in flight would resolve "cancelled" although the code is being given and drafts may be
+    // submitted (Codex on #830): dismissing waits for the save, whose result then reaches the caller.
+    const dismiss = () => {
+      if (!busy) close(null);
+    };
     function openTyping() {
       form.hidden = false;
       saveBtn.hidden = false;
@@ -147,8 +155,8 @@ export function openErpCodeSheet({ save }) {
       e.preventDefault();
       run(input.value);
     });
-    $("#erp-code-later").addEventListener("click", () => close(null));
-    overlay.addEventListener("click", (e) => e.target === overlay && close(null));
+    $("#erp-code-later").addEventListener("click", dismiss);
+    overlay.addEventListener("click", (e) => e.target === overlay && dismiss());
   });
 }
 
