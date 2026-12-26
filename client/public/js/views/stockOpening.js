@@ -44,6 +44,13 @@ function rowHtml(i, picked) {
 
 /** Paints the opening list into `container`; returns nothing. Reloads itself after an apply. */
 export async function renderStockOpening(container) {
+  // painted again on every visit of the Month tab: the previous paint's listeners go first (Codex review: Month -> Day -> Month added a
+  // second click handler, one tap opened two confirms and sent two requests)
+  container.__scoAbort?.abort();
+  const listeners = new AbortController();
+  container.__scoAbort = listeners;
+  const on = { signal: listeners.signal };
+  let busy = false; // a confirm is open or the request is on its way: a second tap does nothing
   const picked = new Set();
   let data = null;
   container.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
@@ -69,7 +76,9 @@ export async function renderStockOpening(container) {
 
   const load = async () => {
     try {
-      data = await api.getStockOpening();
+      const fresh = await api.getStockOpening();
+      if (listeners.signal.aborted) return; // painted again meanwhile: that paint owns the container
+      data = fresh;
       paint();
     } catch (err) {
       container.innerHTML = `<p class="form-error" role="alert">${escapeHtml(err.message)}</p>`;
@@ -111,7 +120,16 @@ export async function renderStockOpening(container) {
 
   const apply = async (ids) => {
     const items = data.items.filter((i) => i.eligible && (!ids || ids.includes(i.product_id)));
-    if (!items.length || !(await confirmApply(items))) return;
+    if (busy || !items.length) return;
+    busy = true;
+    try {
+      if (!(await confirmApply(items))) return;
+      await send(ids);
+    } finally {
+      busy = false;
+    }
+  };
+  const send = async (ids) => {
     const errorEl = container.querySelector("#sco-error");
     for (const b of container.querySelectorAll(".sco-actions .btn")) b.disabled = true;
     try {
@@ -138,10 +156,10 @@ export async function renderStockOpening(container) {
       btn.disabled = !picked.size;
       btn.textContent = fill("sco_apply_picked", { n: picked.size });
     }
-  });
+  }, on);
   container.addEventListener("click", (e) => {
     if (e.target.closest("#sco-apply-all")) apply(null);
     else if (e.target.closest("#sco-apply-picked") && picked.size) apply([...picked]);
-  });
+  }, on);
   await load();
 }

@@ -166,3 +166,37 @@ test("@iphone the counter: a product needing a recount is due again as 'Count ag
     await pool.query("UPDATE app_settings SET opening_count_month = $1 WHERE id = 1", [saved.opening_count_month]);
   }
 });
+
+test("opening stock: after Month -> Day -> Month one tap opens one confirm and sends one request", async ({ page, fixtures }) => {
+  test.setTimeout(60_000);
+  const tag = `SO${Date.now().toString(36)}t`;
+  const { ids, restore } = await setup(fixtures, tag);
+  try {
+    await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "en"));
+    await page.setViewportSize({ width: 390, height: 844 });
+    const acc = await fixtures.createUser("accountant");
+    await loginViaUi(page, acc.email);
+    await page.goto("/#/stock-count?tab=month");
+    await expect(page.locator(`.sco-row[data-id="${ids[0]}"]`)).toBeVisible({ timeout: 15000 });
+    for (let i = 0; i < 2; i++) {
+      await page.locator('[data-tab="day"]').click();
+      await expect(page.locator("#sc-opening")).toBeHidden();
+      await page.locator('[data-tab="month"]').click();
+      await expect(page.locator(`.sco-row[data-id="${ids[0]}"]`)).toBeVisible();
+    }
+    let posts = 0;
+    page.on("request", (r) => r.url().includes("/api/stock-count/apply") && r.method() === "POST" && (posts += 1));
+    await page.locator(`.sco-row[data-id="${ids[0]}"] input[type=checkbox]`).check();
+    await page.locator("#sco-apply-picked").click();
+    await expect(page.locator(".sco-sheet")).toHaveCount(1);
+    const applied = page.waitForResponse((r) => r.url().includes("/api/stock-count/apply") && r.request().method() === "POST");
+    await page.locator('.sco-sheet [data-act="yes"]').click();
+    expect((await applied).status()).toBe(200);
+    await expect(page.locator(`.sco-row[data-id="${ids[0]}"]`)).toContainText("Applied");
+    await page.waitForTimeout(500);
+    expect(posts).toBe(1);
+    await expect(page.locator(".sco-sheet")).toHaveCount(0);
+  } finally {
+    await restore();
+  }
+});

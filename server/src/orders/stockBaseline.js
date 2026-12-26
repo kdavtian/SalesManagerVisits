@@ -35,23 +35,40 @@ export async function saveOpeningSettings(db, { month, recountPcs, recountAmd })
   if (m != null && !(typeof m === "string" && MONTH.test(m) && Number(m.slice(5, 7)) >= 1 && Number(m.slice(5, 7)) <= 12)) return { status: 400, error: "Month must be YYYY-MM" };
   const limit = (v, max) => v == null || (Number.isInteger(v) && v >= 0 && v <= max);
   if (!limit(recountPcs, 1_000_000) || !limit(recountAmd, 1_000_000_000)) return { status: 400, error: "Limits must be whole numbers, 0 or more" };
-  if (m != null) {
-    const { rows: [now] } = await db.query(
+  // the check and the change in ONE transaction that first locks the settings row, the same row applyCount locks: an apply committed at the
+  // same moment is seen here, and the month is never changed after it (Codex review of X4)
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows: [now] } = await client.query(
       `SELECT to_char(opening_count_month, 'YYYY-MM-DD') AS month,
-              to_char(date_trunc('month', excel_stopped_at AT TIME ZONE 'Asia/Yerevan'), 'YYYY-MM-DD') AS stop_month,
-              EXISTS (SELECT 1 FROM stock_counts WHERE applied_at IS NOT NULL) AS applied
-         FROM app_settings WHERE id = 1`
+              to_char(date_trunc('month', excel_stopped_at AT TIME ZONE 'Asia/Yerevan'), 'YYYY-MM-DD') AS stop_month
+         FROM app_settings WHERE id = 1 FOR UPDATE`
     );
-    // a count already applied belongs to the opening month: the month is fixed from then on (the limits stay editable)
-    if (now.applied && m !== now.month) return { status: 409, code: "opening_locked", error: "A count of the opening month is already applied; the month cannot change" };
-    // the opening count must be taken after the Excel stopped: a month that starts before the stop's month cannot be the opening month
-    if (now.stop_month && m < now.stop_month) return { status: 400, code: "opening_before_stop", error: "The opening month cannot start before the month the Excel stopped" };
+    if (m != null && m !== now.month) {
+      // a count already applied belongs to the opening month: the month is fixed from then on (the limits stay editable)
+      if (await anyCountApplied(client)) {
+        await client.query("ROLLBACK");
+        return { status: 409, code: "opening_locked", error: "A count of the opening month is already applied; the month cannot change" };
+      }
+      // the opening count must be taken after the Excel stopped: a month that starts before the stop's month cannot be the opening month
+      if (now.stop_month && m < now.stop_month) {
+        await client.query("ROLLBACK");
+        return { status: 400, code: "opening_before_stop", error: "The opening month cannot start before the month the Excel stopped" };
+      }
+    }
+    await client.query(
+      `UPDATE app_settings SET opening_count_month = COALESCE($1::date, opening_count_month), stock_recount_pcs = COALESCE($2::int, stock_recount_pcs),
+              stock_recount_amd = COALESCE($3::int, stock_recount_amd) WHERE id = 1`,
+      [m ?? null, recountPcs ?? null, recountAmd ?? null]
+    );
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
   }
-  await db.query(
-    `UPDATE app_settings SET opening_count_month = COALESCE($1::date, opening_count_month), stock_recount_pcs = COALESCE($2::int, stock_recount_pcs),
-            stock_recount_amd = COALESCE($3::int, stock_recount_amd) WHERE id = 1`,
-    [m ?? null, recountPcs ?? null, recountAmd ?? null]
-  );
   return openingSettings(db);
 }
 

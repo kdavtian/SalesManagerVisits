@@ -9,7 +9,7 @@ import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer
 import { pool } from "../../src/db/pool.js";
 import { APP_STOCK_SQL } from "../../src/orders/appStock.js";
 import { saveCount, closeDay, clearCount, dayList, deviceTime } from "../../src/orders/stockCount.js";
-import { applyCount, openingList } from "../../src/orders/stockBaseline.js";
+import { applyCount, openingList, saveOpeningSettings } from "../../src/orders/stockBaseline.js";
 import { forgetExcelStopped } from "../../src/erp/excelStopped.js";
 import { loadDemandInputs } from "../../src/products/demandInputs.js";
 import { forgetAppDemand } from "../../src/products/appDemandLines.js";
@@ -127,6 +127,22 @@ test("settings: only admin / CEO change them, bad values refused", async () => {
   const before = await apiRequest("/api/stock-count/opening-settings", { method: "PUT", cookie: cookies.admin, body: { month: STOP_MONTH_BEFORE } });
   assert.equal(before.status, 400);
   assert.equal(before.data.code, "opening_before_stop");
+  // an apply committing while the month is being changed: the change waits for it and is then refused (one lock, Codex review of X4)
+  const other = await pool.connect();
+  try {
+    await other.query("BEGIN");
+    await other.query("SELECT id FROM app_settings WHERE id = 1 FOR UPDATE"); // what applyCount takes first
+    await other.query("UPDATE stock_counts SET applied_at = now() WHERE month = $1 AND product_id = $2", [OPEN, P.G]);
+    const change = saveOpeningSettings(pool, { month: TODAY.slice(0, 7) });
+    await new Promise((r) => setTimeout(r, 300));
+    await other.query("COMMIT");
+    const r = await change;
+    assert.equal(r.status, 409, JSON.stringify(r));
+    assert.equal(r.code, "opening_locked");
+  } finally {
+    other.release();
+    await pool.query("UPDATE stock_counts SET applied_at = NULL WHERE month = $1 AND product_id = $2", [OPEN, P.G]);
+  }
   const g = await apiRequest("/api/stock-count/opening-settings", { cookie: cookies.accountant });
   assert.equal(g.status, 200);
   assert.deepEqual([g.data.month, g.data.recount_pcs, g.data.recount_amd, g.data.excel_stopped], [OPEN, 10, 50000, true]);
@@ -359,6 +375,16 @@ test("the last-day recount: in the next month's first 7 days it is saved on the 
   assert.equal(newMonth.counted_at, null, "the new month's row is untouched");
   assert.deepEqual((await applyCount(pool, { month: OPEN, productIds: [P.R] }, users.accountant)).applied, [], "its day is not closed yet");
   await closeDay(pool, N3, users.warehouse_manager.id);
+  // the day's saved numbers are those of the list it showed: the recount stands in for R's row of the new month (Codex review of X4)
+  const saved = (await pool.query("SELECT counted, differences, left_over FROM stock_count_days WHERE day = $1", [N3])).rows[0];
+  const list = await dayList(pool, N3, { showExpected: true });
+  assert.deepEqual(list.items.filter((i) => i.product_id === P.R).map((i) => [i.counted, i.counted_qty]), [[true, 79]], "R once, as the recount");
+  assert.deepEqual(saved, {
+    counted: list.items.filter((i) => i.counted).length,
+    differences: list.items.filter((i) => i.counted && i.difference).length,
+    left_over: list.items.filter((i) => !i.counted).length,
+  });
+  assert.ok(saved.counted >= 1 && saved.differences >= 1, JSON.stringify(saved));
   const applied = await applyCount(pool, { month: OPEN, productIds: [P.R] }, users.accountant);
   assert.deepEqual(applied.applied.map((x) => [x.product_id, x.counted_qty]), [[P.R, 79]]);
   // S on the 9th: outside the window, it stays "recount needed" and is never applied

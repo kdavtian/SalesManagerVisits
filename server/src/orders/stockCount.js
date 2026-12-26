@@ -119,20 +119,49 @@ async function closedDay(db, day) {
   return rows[0] ?? null;
 }
 
-/** The numbers of `day`: due (its plan + carried over to it, minus what was counted earlier), counted that day, left, differences. */
+// The opening month's recount may also be made in the first 7 days of the next month (orchestrator decision 2026-12-26: a product counted
+// on the month's last working day has no later day in it). It is saved on the OPENING month's row; on the day of such a recount that
+// product's counts go to that row (the new month's row is counted on another day). After the window it stays "recount needed": report-only,
+// never applied. `s` = stock_counts, `$4` = the day of the count, `$1` = its month.
+const OPENING_RECOUNT_WINDOW_SQL = `(s.month = (SELECT opening_count_month FROM app_settings WHERE id = 1) AND s.month < $1
+     AND $4::date < (s.month + interval '1 month')::date + 7)`;
+
+/**
+ * The numbers of `day`: due (its plan + carried over to it, minus what was counted earlier), counted that day, left, differences.
+ * The same rows as the day's list (dayList, plan X4): a product of this month waiting for its recount (an earlier day's count was too far
+ * off) is due again, and in the next month's first 7 days an opening-month recount stands in for that product's row of this month.
+ * Counted on a day before today, a waiting recount is not due (the list shows it from today on). month_* = this month's rows.
+ */
 export async function dayNumbers(db, day) {
   const { rows: [n] } = await db.query(
-    `SELECT count(*) FILTER (WHERE s.planned_date <= $2 AND (s.counted_at IS NULL OR s.counted_day = $2))::int AS due,
-            count(*) FILTER (WHERE s.planned_date = $2)::int AS own,
-            count(*) FILTER (WHERE s.planned_date < $2 AND (s.counted_at IS NULL OR s.counted_day = $2))::int AS carried,
-            count(*) FILTER (WHERE s.counted_day = $2)::int AS counted,
-            count(*) FILTER (WHERE s.counted_day = $2 AND s.expected_qty IS NOT NULL AND s.counted_qty <> s.expected_qty)::int AS differences,
-            count(*) FILTER (WHERE s.planned_date <= $2 AND s.counted_at IS NULL)::int AS left_over,
-            count(*)::int AS month_total,
-            count(*) FILTER (WHERE s.counted_at IS NOT NULL)::int AS month_counted
-     FROM stock_counts s JOIN products p ON p.id = s.product_id
-     WHERE s.month = $1 AND (p.active OR s.counted_at IS NOT NULL)`,
-    [monthOf(day), day]
+    `WITH win AS (
+       SELECT s.product_id, s.planned_date, s.counted_day, s.counted_qty, s.expected_qty, s.counted_day < $2 AS waiting
+         FROM stock_counts s
+        WHERE ${OPENING_RECOUNT_WINDOW_SQL.replaceAll("$4", "$2")}
+          AND ((s.recount_required_at IS NOT NULL AND s.counted_day < $2 AND $3::boolean) OR (s.first_counted_at IS NOT NULL AND s.counted_day = $2))
+     ),
+     day_rows AS (
+       SELECT s.planned_date, s.counted_day, s.counted_qty, s.expected_qty,
+              s.counted_at IS NULL OR (s.recount_required_at IS NOT NULL AND s.applied_at IS NULL AND s.counted_day < $2 AND $3::boolean) AS waiting
+         FROM stock_counts s JOIN products p ON p.id = s.product_id
+        WHERE s.month = $1 AND (p.active OR s.counted_at IS NOT NULL) AND s.product_id NOT IN (SELECT product_id FROM win)
+       UNION ALL
+       SELECT planned_date, counted_day, counted_qty, expected_qty, waiting FROM win
+     ),
+     day_n AS (
+       SELECT count(*) FILTER (WHERE planned_date <= $2 AND (waiting OR counted_day = $2))::int AS due,
+              count(*) FILTER (WHERE planned_date = $2)::int AS own,
+              count(*) FILTER (WHERE planned_date < $2 AND (waiting OR counted_day = $2))::int AS carried,
+              count(*) FILTER (WHERE counted_day = $2 AND NOT waiting)::int AS counted,
+              count(*) FILTER (WHERE counted_day = $2 AND NOT waiting AND expected_qty IS NOT NULL AND counted_qty <> expected_qty)::int AS differences,
+              count(*) FILTER (WHERE planned_date <= $2 AND waiting)::int AS left_over
+         FROM day_rows
+     )
+     SELECT day_n.*, m.month_total, m.month_counted FROM day_n,
+            (SELECT count(*)::int AS month_total, count(*) FILTER (WHERE s.counted_at IS NOT NULL)::int AS month_counted
+               FROM stock_counts s JOIN products p ON p.id = s.product_id
+              WHERE s.month = $1 AND (p.active OR s.counted_at IS NOT NULL)) m`,
+    [monthOf(day), day, day >= yerevanToday()]
   );
   return n;
 }
@@ -181,13 +210,6 @@ export async function stockCountToday(db = pool, today = yerevanToday()) {
   return { day: today, ...n, finished: Boolean(closed), not_finished: Boolean(closed && closed.left_over > 0) };
 }
 
-// The opening month's recount may also be made in the first 7 days of the next month (orchestrator decision 2026-12-26: a product counted
-// on the month's last working day has no later day in it). It is saved on the OPENING month's row; on the day of such a recount that
-// product's counts go to that row (the new month's row is counted on another day). After the window it stays "recount needed": report-only,
-// never applied. `s` = stock_counts, `$4` = the day of the count, `$1` = its month.
-const OPENING_RECOUNT_WINDOW_SQL = `(s.month = (SELECT opening_count_month FROM app_settings WHERE id = 1) AND s.month < $1
-     AND $4::date < (s.month + interval '1 month')::date + 7)`;
-
 /** The counting list of `day`: what is due (carried over first) and what was counted that day. */
 export async function dayList(db, day, { showExpected }) {
   if (day >= yerevanToday()) await ensurePlan(db, day); // an earlier day is only looked at: new products never go into the past
@@ -203,8 +225,8 @@ export async function dayList(db, day, { showExpected }) {
             ${reveal ? `CASE WHEN s.counted_at IS NULL OR ${recountSql} THEN ${APP_STOCK_SQL}::int END` : "NULL::int"} AS app_stock
      FROM stock_counts s JOIN products p ON p.id = s.product_id
      WHERE (s.month = $1 AND s.planned_date <= $2 AND (s.counted_day = $2 OR (s.counted_at IS NULL AND p.active) OR ${recountSql}))
-        OR (${OPENING_RECOUNT_WINDOW_SQL.replaceAll("$4", "$2")} AND $3::boolean AND s.applied_at IS NULL
-            AND ((s.recount_required_at IS NOT NULL AND s.counted_day < $2) OR (s.first_counted_at IS NOT NULL AND s.counted_day = $2)))`,
+        OR (${OPENING_RECOUNT_WINDOW_SQL.replaceAll("$4", "$2")}
+            AND ((s.recount_required_at IS NOT NULL AND s.counted_day < $2 AND $3::boolean) OR (s.first_counted_at IS NOT NULL AND s.counted_day = $2)))`,
     [monthOf(day), day, day >= yerevanToday()]
   );
   // the opening month's recount in the next month's first days (saveCount): it stands for the product that day, its new-month row waits
