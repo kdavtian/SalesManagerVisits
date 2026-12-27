@@ -97,10 +97,16 @@ test("0.19 a closed month still shows its plan in My performance and on the Comp
   assert.equal(Number(row.collections.actual), 3100000);
 
   await insertPlan(lastMonth, 903, "closed", 7000000);
+  // owner, 2026-12-27: a direction with a plan and no sale yet is on the board too, or the total plan is too small and its % too high
+  const early = await apiRequest("/api/sales-performance/?period=last_month", { cookie: adminCookie });
+  const planned = early.data.filter((r) => r.rep_name === CHANNEL);
+  assert.equal(planned.length, 1);
+  assert.deepEqual([planned[0].plan_amd, planned[0].sales_amd, planned[0].collected_amd].map(Number), [7000000, 0, 0]);
   await pool.query("INSERT INTO sales_performance (rep_name, month, sales_amd, collected_amd) VALUES ($1, $2, 1000, 500)", [CHANNEL, lastMonth]);
   const board = await apiRequest("/api/sales-performance/?period=last_month", { cookie: adminCookie });
   assert.equal(board.status, 200);
   const line = board.data.find((r) => r.rep_name === CHANNEL);
   assert.ok(line);
+  assert.equal(board.data.filter((r) => r.rep_name.trim().toLowerCase() === CHANNEL.toLowerCase()).length, 1, "the first sale fills the same row, no second one");
   assert.equal(Number(line.plan_amd), 7000000, "closed plan counted once");
 });
