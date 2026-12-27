@@ -54,3 +54,9 @@ Model: the direct-method cash flow statement (IAS 7). A row is **IN / OUT / Tran
    `Poxarutyun` -> Loan received (short-term), `Veradarcvox` -> Refundable deposit, `Balance` -> Opening balance correction.
 3. Keep the credit line as an account (`Evoca Credit Line`) and record drawdowns / repayments as transfers; interest as `Interest`.
 4. Give `Source` a dropdown too (EvocaBank AMD / Evocabank AMD are the same account written two ways).
+
+### Names in two languages (1.714.0, migration 275, owner 2026-12-27)
+`cash_categories.name` stays the key and the English name (the Excel, payments, payroll and purchase costs read it); `name_hy` is what an
+Armenian screen shows. The admin / CEO edits both in Cashflow -> Categories; "Oil order", "Salary" and "Goods & import" keep the English one.
+Every answer with a category carries `category_names`; a screen words a category through `catName()` (`client/public/js/cashCategoryNames.js`).
+The Pivot report still shows the English names (saved pivots filter by them).

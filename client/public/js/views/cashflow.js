@@ -3,6 +3,7 @@
 // in / out per category (moves between our own accounts are not counted), and the list of movements. Admin / CEO / accountant / operations director.
 import { api } from "../api.js";
 import { t } from "../i18n.js";
+import { catName } from "../cashCategoryNames.js";
 import { activateDialog, activateCombobox, escapeHtml, formatDateDMY, formatDateTime, showToast, formatDuration, bindAmdInput, parseAmd } from "../util.js";
 import { openBankSheet } from "../bankStatements.js";
 import { periodLabel, periodKey, periodAria, tapPeriod, periodDates } from "../periodButtons.js";
@@ -163,7 +164,7 @@ export async function renderCashflow(root, navigate) {
       return `<details class="cf-kind" ${k === "internal" ? "" : "open"}>
         <summary><span>${t(`cf_kind_${k}`)}</span><span class="cf-kind-total">${kin ? `<span class="cf-in">+${nf(kin)}</span>` : ""}${kout ? `<span class="cf-out">−${nf(kout)}</span>` : ""}</span></summary>
         ${rows
-          .map((r) => `<button type="button" class="cf-cat ${picked.has(String(r.id)) ? "cf-cat-active" : ""}" data-category="${r.id}" aria-pressed="${picked.has(String(r.id))}"><span>${r.parent ? `<small class="muted">${escapeHtml(r.parent)} › </small>` : ""}${escapeHtml(r.name)} <small class="muted">${r.n}</small></span><span>${r.in_amd ? `<span class="cf-in">+${nf(r.in_amd)}</span>` : ""}${r.out_amd ? `<span class="cf-out">−${nf(r.out_amd)}</span>` : ""}</span></button>${channelsOf(r)}`)
+          .map((r) => `<button type="button" class="cf-cat ${picked.has(String(r.id)) ? "cf-cat-active" : ""}" data-category="${r.id}" aria-pressed="${picked.has(String(r.id))}"><span>${r.parent ? `<small class="muted">${escapeHtml(catName(r.parent))} › </small>` : ""}${escapeHtml(catName(r.name))} <small class="muted">${r.n}</small></span><span>${r.in_amd ? `<span class="cf-in">+${nf(r.in_amd)}</span>` : ""}${r.out_amd ? `<span class="cf-out">−${nf(r.out_amd)}</span>` : ""}</span></button>${channelsOf(r)}`)
           .join("")}
       </details>`;
     }).join("");
@@ -184,7 +185,7 @@ export async function renderCashflow(root, navigate) {
     // the purchase cost this row paid (C6)
     const paidFor = e.purchase_id ? `<span class="cf-row-purchase">${escapeHtml(purchaseLineText({ invoice_no: e.purchase_no, invoice_id: e.purchase_id, kind: e.purchase_kind }))}</span>` : "";
     return `<button type="button" data-entry="${e.id}" class="cf-row">
-      <div class="cf-row-main"><strong>${escapeHtml(e.category || "—")}</strong>${e.category_kind === "internal" ? `<span class="badge badge-neutral">${t("cf_kind_internal_short")}</span>` : ""}${e.payment_id ? `<span class="badge badge-success">${t("cf_from_payment")}</span>` : e.origin !== "excel" ? `<span class="badge badge-info">${t("cf_manual")}</span>` : ""}${e.bank_ok ? `<span class="badge badge-success" title="${escapeHtml(t("bk_matched"))}">✓ ${t("bk_bank_ok")}</span>` : ""}<span class="muted cf-row-sub">${escapeHtml(sub)}</span>${paidFor}</div>
+      <div class="cf-row-main"><strong>${escapeHtml(catName(e.category) || "—")}</strong>${e.category_kind === "internal" ? `<span class="badge badge-neutral">${t("cf_kind_internal_short")}</span>` : ""}${e.payment_id ? `<span class="badge badge-success">${t("cf_from_payment")}</span>` : e.origin !== "excel" ? `<span class="badge badge-info">${t("cf_manual")}</span>` : ""}${e.bank_ok ? `<span class="badge badge-success" title="${escapeHtml(t("bk_matched"))}">✓ ${t("bk_bank_ok")}</span>` : ""}<span class="muted cf-row-sub">${escapeHtml(sub)}</span>${paidFor}</div>
       <div class="cf-row-amt ${neg ? "cf-out" : "cf-in"}">${neg ? "−" : "+"}${money(Math.abs(e.amount), e.currency)}${e.currency === "USD" ? `<small class="muted">${nf(Math.abs(e.amount_amd))}</small>` : ""}</div>
     </button>`;
   }
@@ -386,7 +387,7 @@ export async function renderCashflow(root, navigate) {
       `<li><span class="cf-log-when">${escapeHtml(formatDateTime(l.at, { year: true }))}</span> · <strong>${escapeHtml(t(`cf_log_${l.action}`))}</strong>${l.user_name ? ` · ${escapeHtml(l.user_name)}` : ""}${l.note ? `<br /><small class="muted">${escapeHtml(l.note)}</small>` : ""}</li>`;
     const neg = e ? e.amount < 0 : false;
     overlay.querySelector(".sheet").innerHTML = e
-      ? `<div class="cf-d-head"><h2>${escapeHtml(e.category || t("cf_details"))}</h2><span class="cf-chip-static">${escapeHtml(formatDateDMY(e.date))}</span></div>
+      ? `<div class="cf-d-head"><h2>${escapeHtml(catName(e.category) || t("cf_details"))}</h2><span class="cf-chip-static">${escapeHtml(formatDateDMY(e.date))}</span></div>
         <p class="cf-d-amount ${neg ? "cf-out" : "cf-in"}">${neg ? "−" : "+"}${money(Math.abs(e.amount), e.currency)}${e.currency === "USD" ? ` USD <small class="muted">${nf(Math.abs(e.amount_amd))}</small>` : ""}</p>
         <div class="cf-d-lines">
           ${line(t("cf_d_account"), escapeHtml(e.account || ""))}
@@ -497,7 +498,7 @@ export async function renderCashflow(root, navigate) {
       listEl.innerHTML = rows
         .map(
           (r) => `<div class="cf-twin" data-twin="${r.id}">
-            <button type="button" class="cf-twin-main" data-open="${r.id}"><span><strong>${escapeHtml(r.customer_name || r.category || "—")}</strong><span class="muted cf-row-sub">${escapeHtml([formatDateDMY(r.date), r.customer_name ? r.category : "", r.account].filter(Boolean).join(" · "))}</span></span><span class="cf-row-amt ${r.amount < 0 ? "cf-out" : "cf-in"}">${r.amount < 0 ? "−" : "+"}${money(Math.abs(r.amount), r.currency)}</span></button>
+            <button type="button" class="cf-twin-main" data-open="${r.id}"><span><strong>${escapeHtml(r.customer_name || catName(r.category) || "—")}</strong><span class="muted cf-row-sub">${escapeHtml([formatDateDMY(r.date), r.customer_name ? catName(r.category) : "", r.account].filter(Boolean).join(" · "))}</span></span><span class="cf-row-amt ${r.amount < 0 ? "cf-out" : "cf-in"}">${r.amount < 0 ? "−" : "+"}${money(Math.abs(r.amount), r.currency)}</span></button>
             <div class="cf-twin-actions"><button type="button" class="btn btn-danger" data-twin-del="${r.id}">${t("cf_twin_delete")}</button><button type="button" class="btn" data-twin-ok="${r.id}">${t("cf_twin_keep")}</button></div>
           </div>`
         )
@@ -550,7 +551,7 @@ export async function renderCashflow(root, navigate) {
               const neg = q.amount < 0;
               return `<div class="cf-req">
                 <button type="button" class="cf-row" data-open="${q.entry_id}">
-                  <div class="cf-row-main"><strong>${escapeHtml(q.category || "—")} · ${escapeHtml(t(`cf_req_${q.action}`))}</strong>
+                  <div class="cf-row-main"><strong>${escapeHtml(catName(q.category) || "—")} · ${escapeHtml(t(`cf_req_${q.action}`))}</strong>
                     <span class="muted cf-row-sub">${escapeHtml([formatDateDMY(q.date), q.account, q.info, q.requested_by_name, q.reason].filter(Boolean).join(" · "))}</span></div>
                   <div class="cf-row-amt ${neg ? "cf-out" : "cf-in"}">${q.amount == null ? "" : `${neg ? "−" : "+"}${money(Math.abs(q.amount), q.currency)}`}</div>
                 </button>
@@ -735,11 +736,11 @@ export async function renderCashflow(root, navigate) {
         b.classList.toggle("cf-dir-on", b.dataset.dir === f.dir);
         b.setAttribute("aria-pressed", String(b.dataset.dir === f.dir));
       });
-      overlay.querySelector("#cf-group-text").textContent = f.group === "unsorted" ? t("cf_unsorted") : catById.get(f.group)?.name ?? "—";
+      overlay.querySelector("#cf-group-text").textContent = f.group === "unsorted" ? t("cf_unsorted") : catName(catById.get(f.group)?.name) || "—";
       const subs = subsOf(f.group);
       // a category without subcategories is chosen as it is: the second chip says so
       overlay.querySelector("#cf-cat-chip").hidden = !subs.length && f.category !== "__new";
-      overlay.querySelector("#cf-cat-text").textContent = f.category === "__new" ? t("cf_new_subcategory") : f.category && f.category !== f.group ? catById.get(f.category)?.name ?? "—" : t("cf_choose");
+      overlay.querySelector("#cf-cat-text").textContent = f.category === "__new" ? t("cf_new_subcategory") : f.category && f.category !== f.group ? catName(catById.get(f.category)?.name) || "—" : t("cf_choose");
       overlay.querySelector("#cf-fx-row").hidden = f.currency !== "USD";
       overlay.querySelector("#cf-new-account").hidden = f.account !== "__new";
       overlay.querySelector("#cf-new-category").hidden = f.category !== "__new";
@@ -801,7 +802,7 @@ export async function renderCashflow(root, navigate) {
     });
     overlay.querySelector("#cf-group-chip").addEventListener("click", async () => {
       const groups = groupsFor(f.dir);
-      const v = await pickOne(t("cf_pick_category"), groups.map((g) => ({ value: String(g.id), label: g.name })), f.group);
+      const v = await pickOne(t("cf_pick_category"), groups.map((g) => ({ value: String(g.id), label: catName(g.name) })), f.group);
       if (v == null) return;
       f.group = v;
       const subs = subsOf(v);
@@ -812,7 +813,7 @@ export async function renderCashflow(root, navigate) {
     });
     overlay.querySelector("#cf-cat-chip").addEventListener("click", async () => {
       const subs = subsOf(f.group);
-      const opts = subs.map((c) => ({ value: String(c.id), label: c.name }));
+      const opts = subs.map((c) => ({ value: String(c.id), label: catName(c.name) }));
       const canAdd = f.group && f.group !== "unsorted";
       const v = await pickOne(t("cf_pick_subcategory"), canAdd ? [...opts, { value: "__new", label: t("cf_new_subcategory") }] : opts, f.category);
       if (v == null) return;
@@ -1029,10 +1030,10 @@ export async function renderCashflow(root, navigate) {
         const cats = meta.categories.filter((c) => (g.id ? String(c.parent_id) === String(g.id) || c.id === g.id : !c.is_group && !c.parent_id));
         return {
           key: `g${i}`,
-          name: g.name,
+          name: catName(g.name),
           allIds: cats.map((c) => String(c.id)),
           customerCount: cats.reduce((s, c) => s + (counts.get(String(c.id)) ?? 0), 0),
-          leaves: cats.map((c) => ({ id: String(c.id), name: `${c.name}${counts.get(String(c.id)) ? ` (${counts.get(String(c.id))})` : ""}` })),
+          leaves: cats.map((c) => ({ id: String(c.id), name: `${catName(c.name)}${counts.get(String(c.id)) ? ` (${counts.get(String(c.id))})` : ""}` })),
           children: null,
         };
       })
