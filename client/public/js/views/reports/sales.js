@@ -33,9 +33,15 @@ export async function renderSalesBudgetReport(root, navigate) {
     const data = new FormData(form);
     const params = Object.fromEntries([...data.entries()].filter(([, v]) => v));
     try {
-      const { rows, totals, sync } = await api.getSalesBudgetReport(params);
+      const { rows, totals, sync, basis } = await api.getSalesBudgetReport(params);
+      // the Excel's stop month mixes its lines and the app's recorded orders (plan X5b): one small line says where each part comes from
+      const dm = (day) => (day ? `${day.slice(8, 10)}.${day.slice(5, 7)}` : "");
+      const basisNote = basis?.mixed
+        ? `<p class="muted perf-basis-note">${escapeHtml(t("perf_basis_mixed").replace("{last}", dm(basis.excel_last_order_day)).replace("{from}", dm(basis.app_from)))}</p>`
+        : "";
       body.innerHTML = `
         ${syncAlert(sync)}
+        ${basisNote}
         <div class="stat-grid">
           <div class="stat-card">
             <span class="stat-value stat-value-amd">${amdWithUnitHtml(totals.sales_amd)}</span>

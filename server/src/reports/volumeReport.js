@@ -196,6 +196,25 @@ const shape = (r, prefix = "") => ({
   customers: num(r[`${prefix}customers`]),
 });
 
+// The app's pieces as rows of the report, summed in JS before they go to the database as one parameter: per day, customer, direction,
+// product and brand. Only the selected window and its comparison count orders (count DISTINCT order_key), so only their rows keep the
+// order; every other day (the standard periods, the months, the filter options: litres only) is one row per customer and product.
+// A line without a piece (an order whose pieces were all returned) carries no litres and is no row.
+export function volumeAppLines(lines, countWindows) {
+  const counts = (d) => countWindows.some((x) => d >= x.from && d <= x.to);
+  const out = new Map();
+  for (const l of lines) {
+    if (!(l.qty > 0)) continue;
+    const order_key = counts(l.date) ? `a:${l.order_id}` : "a:sum";
+    const own_liters = l.liters / l.qty;
+    const key = [l.date, order_key, l.customer_id, l.channel, l.erp_product_id, l.brand, l.name, own_liters].join("|");
+    const cur = out.get(key);
+    if (cur) cur.qty += l.qty;
+    else out.set(key, { d: l.date, order_key, erp_customer_id: l.erp_customer_id, cid: l.customer_id, brand: l.brand, product_name: l.name, product_id: l.erp_product_id, own_liters, qty: l.qty, line_channel: l.channel });
+  }
+  return [...out.values()];
+}
+
 // opts: { query, scopeUserId (sales manager: only their customers) }
 export async function buildVolumeReport({ query, scopeUserId = null }) {
   const w = resolveWindows(query);
@@ -205,10 +224,7 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
   const { where, params: filterParams } = buildFilters(query);
   // the app's delivered sales while the Excel is stopped (null while it is live: the report exactly as before)
   const app = await appSaleLines({ from: winStart, to: winEnd });
-  const appLines = (app?.lines ?? []).map((l) => ({
-    d: l.date, order_key: `a:${l.order_id}`, erp_customer_id: l.erp_customer_id, cid: l.customer_id, brand: l.brand, product_name: l.name,
-    product_id: l.erp_product_id, own_liters: l.qty > 0 ? l.liters / l.qty : 0, qty: l.qty, line_channel: l.channel,
-  }));
+  const appLines = volumeAppLines(app?.lines ?? [], [w, w.prev].filter(Boolean));
   const pendingStatuses = app ? "('confirmed', 'packed_stock_out')" : "('confirmed', 'packed_stock_out', 'delivered', 'recorded')";
 
   const client = await pool.connect();

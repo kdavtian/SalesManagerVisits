@@ -3,8 +3,8 @@
 // on the delivery day, less their decided returns; imported, never changed here) -- this file only gives each counted order the facts a
 // report groups by, so no report writes its own copy of the rule:
 //   - the direction: the customer's channel ON THE DELIVERY DAY (customer_channel_on), as pay and the team results;
-//   - its pieces: appSales.js ITEMS_SQL (ordered less returned, litres per piece by migration 255), each with the product's brand, name,
-//     ERP id and landing cost (products by the ERP id, as the demand lines: products/appDemandLines.js);
+//   - its pieces: appSales.js ITEMS_SQL (ordered less returned, litres per piece by migration 255), each with the brand, name, ERP id and
+//     landing cost of the line's own product (also one without an ERP id; no product: the line's brand);
 //   - each piece's share of the order's amount (by quantity x the order line's unit price; evenly by quantity when no price), only for a
 //     report that splits money by brand or product (Ask KAD sales).
 // Excel live: null, so every report reads the Excel exactly as before.
@@ -12,57 +12,82 @@ import { pool } from "../db/pool.js";
 import { appSales, ITEMS_SQL } from "./appSales.js";
 import { excelStopped } from "../erp/excelStopped.js";
 
-const PRODUCTS_SQL = `
-  SELECT DISTINCT ON (lower(btrim(erp_product_id))) lower(btrim(erp_product_id)) AS pid, erp_product_id, name, brand, family,
-         landing_cost_amd::float8 AS landing_cost
-    FROM products WHERE lower(btrim(erp_product_id)) = ANY($1::text[])
-   ORDER BY lower(btrim(erp_product_id)), active DESC, id`;
 const CHANNELS_SQL = `
   SELECT x.id, customer_channel_on(x.customer_id, x.day) AS channel, c.region
     FROM unnest($1::int[], $2::int[], $3::date[]) AS x(id, customer_id, day) LEFT JOIN customers c ON c.id = x.customer_id`;
-const PRICES_SQL = `
-  SELECT oi.order_id, lower(btrim(p.erp_product_id)) AS pid, max(oi.unit_price_amd)::float8 AS price
-    FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ANY($1::int[]) GROUP BY 1, 2`;
+// Each order line's product by the line's own product id (also a product without an ERP id: its brand, name and landing cost), keyed
+// like ITEMS_SQL's rows (order, ERP id, label), with the line's unit price; no product: the line's own brand.
+const ITEM_INFO_SQL = `
+  SELECT oi.order_id, lower(btrim(p.erp_product_id)) AS pid, concat_ws(' ', oi.brand, oi.product_name, p.unit) AS label,
+         max(oi.unit_price_amd)::float8 AS price, max(p.erp_product_id) AS erp_product_id, max(p.name) AS name,
+         COALESCE(max(p.brand), max(NULLIF(btrim(oi.brand), ''))) AS brand, max(p.family) AS family, max(p.landing_cost_amd)::float8 AS landing_cost
+    FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ANY($1::int[]) GROUP BY 1, 2, 3`;
+
+// The dashboard, the report screens and Ask KAD ask for the same days several times in a row: one answer is kept KEEP_MS per
+// (from, to, withLines), like products/appDemandLines.js, so appSales runs once for all of them. Company-wide numbers, nobody's own.
+const KEEP_MS = 15 * 1000;
+const kept = new Map(); // `${from}|${to}|${withLines}` -> { at, promise }
+
+/** Drop the kept answers (a test that changes orders and reads again at once). */
+export function forgetAppSaleLines() {
+  kept.clear();
+}
 
 /**
  * The app's sales delivered from..to (YYYY-MM-DD, both included) while the Excel is stopped, else null:
  *   { orders: [appSales counted row + { channel (on the delivery day), region }],
  *     lines:  [{ order_id, date, customer_id, erp_customer_id, channel, region, pid, erp_product_id, label, name, brand, family, qty,
  *                liters (qty x litres per piece), landing_cost (per piece, null when none), amount (the piece's share of the order) }] }
- * `withLines: false` skips the pieces (a report of totals and directions only).
+ * An order with an amount but no piece kept (every piece returned, or no lines) has one line with no product holding its amount, so
+ * the lines add up to the orders. `withLines: false` skips the pieces (a report of totals and directions only).
+ * Read through a transaction client (a snapshot), the answer is that client's own and is not kept.
  */
 export async function appSaleLines({ from, to }, db = pool, { withLines = true } = {}) {
   if (!(await excelStopped(db))) return null;
+  if (db !== pool) return readLines(from, to, db, withLines);
+  const key = `${from}|${to}|${withLines}`;
+  const hit = kept.get(key);
+  if (hit && Date.now() - hit.at < KEEP_MS) return hit.promise;
+  const promise = readLines(from, to, db, withLines);
+  kept.set(key, { at: Date.now(), promise });
+  promise.catch(() => kept.delete(key));
+  for (const [k, v] of kept) if (Date.now() - v.at >= KEEP_MS) kept.delete(k);
+  return promise;
+}
+
+async function readLines(from, to, db, withLines) {
   const { counted } = await appSales({ from, to }, db);
   if (!counted.length) return { orders: [], lines: [] };
   const ids = counted.map((o) => o.id);
-  const { rows: chans } = await db.query(CHANNELS_SQL, [ids, counted.map((o) => o.customer_id), counted.map((o) => o.date)]);
+  const queries = [[CHANNELS_SQL, [ids, counted.map((o) => o.customer_id), counted.map((o) => o.date)]]];
+  if (withLines) queries.push([ITEMS_SQL, [ids]], [ITEM_INFO_SQL, [ids]]);
+  // side by side on the pool; one after another on a transaction client (it runs one query at a time)
+  const results = [];
+  if (db === pool) results.push(...(await Promise.all(queries.map(([sql, params]) => db.query(sql, params)))));
+  else for (const [sql, params] of queries) results.push(await db.query(sql, params));
+  const [{ rows: chans }, items = { rows: [] }, info = { rows: [] }] = results;
   const chanOf = new Map(chans.map((r) => [r.id, r]));
   const orders = counted.map((o) => ({ ...o, channel: chanOf.get(o.id)?.channel ?? null, region: chanOf.get(o.id)?.region ?? null }));
   if (!withLines) return { orders, lines: [] };
-  const [{ rows: items }, { rows: prices }] = await Promise.all([db.query(ITEMS_SQL, [ids]), db.query(PRICES_SQL, [ids])]);
-  const pids = [...new Set(items.map((i) => i.pid).filter(Boolean))];
-  const { rows: products } = pids.length ? await db.query(PRODUCTS_SQL, [pids]) : { rows: [] };
-  const productOf = new Map(products.map((p) => [p.pid, p]));
-  const priceOf = new Map(prices.map((p) => [`${p.order_id}|${p.pid ?? ""}`, p.price]));
-  const byOrder = new Map(orders.map((o) => [o.id, o]));
+  const infoOf = new Map(info.rows.map((r) => [`${r.order_id}|${r.pid ?? ""}|${r.label}`, r]));
   const itemsOf = new Map();
-  for (const i of items) if (i.qty > 0) itemsOf.set(i.order_id, [...(itemsOf.get(i.order_id) ?? []), i]);
+  for (const i of items.rows) if (i.qty > 0) itemsOf.set(i.order_id, [...(itemsOf.get(i.order_id) ?? []), i]);
   const lines = [];
-  for (const [orderId, own] of itemsOf) {
-    const o = byOrder.get(orderId);
-    const weight = (i) => i.qty * (priceOf.get(`${orderId}|${i.pid ?? ""}`) || 0);
+  for (const o of orders) {
+    const base = { order_id: o.id, date: o.date, customer_id: o.customer_id, erp_customer_id: o.erp_customer_id ?? null, channel: o.channel, region: o.region };
+    const own = itemsOf.get(o.id) ?? [];
+    if (!own.length) {
+      lines.push({ ...base, pid: null, erp_product_id: null, label: null, name: null, brand: null, family: null, qty: 0, liters: 0, landing_cost: null, amount: o.amount });
+      continue;
+    }
+    const of = (i) => infoOf.get(`${o.id}|${i.pid ?? ""}|${i.label}`);
+    const weight = (i) => i.qty * (of(i)?.price || 0);
     const total = own.reduce((n, i) => n + weight(i), 0);
     const pieces = own.reduce((n, i) => n + i.qty, 0);
     for (const i of own) {
-      const p = i.pid ? productOf.get(i.pid) : null;
+      const p = of(i);
       lines.push({
-        order_id: orderId,
-        date: o.date,
-        customer_id: o.customer_id,
-        erp_customer_id: o.erp_customer_id ?? null,
-        channel: o.channel,
-        region: o.region,
+        ...base,
         pid: i.pid ?? null,
         erp_product_id: p?.erp_product_id ?? null,
         label: i.label,

@@ -141,14 +141,12 @@ export async function monthLanded({ to }, db = pool) {
  * `app` = appSaleLines' answer for the window when the caller already has it.
  */
 export async function salesByMonth({ from, to }, db = pool, app) {
-  const [{ rows }, a] = await Promise.all([
-    db.query(
-      `SELECT to_char(order_date, 'YYYY-MM') AS month, COALESCE(SUM(revenue_amd), 0)::float8 AS sales, COALESCE(SUM(qty * line_liters(size_l)), 0)::float8 AS liters
-         FROM erp_order_lines WHERE order_date BETWEEN $1 AND $2 GROUP BY 1`,
-      [from, to]
-    ),
-    app === undefined ? appSaleLines({ from, to }, db, { withLines: false }) : app,
-  ]);
+  const { rows } = await db.query(
+    `SELECT to_char(order_date, 'YYYY-MM') AS month, COALESCE(SUM(revenue_amd), 0)::float8 AS sales, COALESCE(SUM(qty * line_liters(size_l)), 0)::float8 AS liters
+       FROM erp_order_lines WHERE order_date BETWEEN $1 AND $2 GROUP BY 1`,
+    [from, to]
+  );
+  const a = app === undefined ? await appSaleLines({ from, to }, db, { withLines: false }) : app;
   const sales = Object.fromEntries(rows.map((r) => [r.month, r.sales]));
   const liters = Object.fromEntries(rows.map((r) => [r.month, r.liters]));
   for (const [month, m] of Object.entries(byMonth(a?.orders ?? []))) {
@@ -169,15 +167,13 @@ export async function ledgerMonths({ from, to }, db = pool) {
  * Once the Excel stopped (plan X5b): + the app's delivered sales, by the customer's channel on the delivery day (reports/appSaleLines.js).
  */
 export async function salesByChannel({ from, to }, db = pool, app) {
-  const [{ rows }, a] = await Promise.all([
-    db.query(
-      `SELECT to_char(l.order_date, 'YYYY-MM') AS month, COALESCE(NULLIF(trim(l.sales_rep), ''), c.sales_channel, '') AS channel, SUM(l.revenue_amd)::float8 AS amd
-         FROM erp_order_lines l LEFT JOIN customers c ON c.erp_customer_id = l.erp_customer_id
-        WHERE l.order_date BETWEEN $1 AND $2 GROUP BY 1, 2`,
-      [from, to]
-    ),
-    app === undefined ? appSaleLines({ from, to }, db, { withLines: false }) : app,
-  ]);
+  const { rows } = await db.query(
+    `SELECT to_char(l.order_date, 'YYYY-MM') AS month, COALESCE(NULLIF(trim(l.sales_rep), ''), c.sales_channel, '') AS channel, SUM(l.revenue_amd)::float8 AS amd
+       FROM erp_order_lines l LEFT JOIN customers c ON c.erp_customer_id = l.erp_customer_id
+      WHERE l.order_date BETWEEN $1 AND $2 GROUP BY 1, 2`,
+    [from, to]
+  );
+  const a = app === undefined ? await appSaleLines({ from, to }, db, { withLines: false }) : app;
   const out = {};
   for (const r of rows) (out[r.month] ??= []).push({ channel: r.channel, amd: r.amd });
   for (const o of a?.orders ?? []) (out[o.date.slice(0, 7)] ??= []).push({ channel: o.channel ?? "", amd: o.amount });
@@ -242,19 +238,19 @@ export async function measureFromLedger({ today = yerevanToday(), db = pool } = 
 
 async function measureInSnapshot(today, db) {
   const window = windowFor(today);
-  const [model, rules] = await Promise.all([getCostModel(db), overheadRules(db)]);
+  const model = await getCostModel(db);
+  const rules = await overheadRules(db);
   const resolved = await resolveCategories(rules, db);
   const needsCommission = [...rules.values()].some((r) => r.subtract_commission && isMapped(r));
   await refreshChannelRules(db).catch(() => {}); // the directions' commission kinds for the rates (a failure keeps the last copy)
   const app = await appSaleLines(window, db, { withLines: false }); // once for both: the same snapshot, one read of the app's sales
-  const [spend, fxMissing, { sales, liters }, months, payroll, byChannel] = await Promise.all([
-    spendByItem(resolved, window, db),
-    fxMissingByItem(resolved, window, db),
-    salesByMonth(window, db, app),
-    ledgerMonths(window, db),
-    needsCommission ? payrollCommission(window.months, db) : {},
-    needsCommission ? salesByChannel(window, db, app) : {},
-  ]);
+  // one after another: a pg client runs one query at a time (several at once on one client is deprecated in pg 9)
+  const spend = await spendByItem(resolved, window, db);
+  const fxMissing = await fxMissingByItem(resolved, window, db);
+  const { sales, liters } = await salesByMonth(window, db, app);
+  const months = await ledgerMonths(window, db);
+  const payroll = needsCommission ? await payrollCommission(window.months, db) : {};
+  const byChannel = needsCommission ? await salesByChannel(window, db, app) : {};
   const commission = needsCommission ? commissionByMonth(window.months, { payroll, salesByChannel: byChannel, model }) : {};
   const measurement = measureOverhead({ months: window.months, items: model.items, rules, resolved, spend, sales, liters, ledgerMonths: months, commission, fxMissing });
   return { window, measurement, commission, sales, liters, spend };

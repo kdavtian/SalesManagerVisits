@@ -1,13 +1,15 @@
 // The month reports once the Excel stopped (plan X5b): Sales vs budget, Brand volume and the Company dashboard's brand litres read tables
 // only the Excel filled (sales_performance, perf_actuals_brand_monthly); Today / This week read the bot's daily snapshot (erp_daily_report).
 // From the stop month on (reports/teamActuals.js stopMonthOf) while the Excel is stopped:
-//   - Sales vs budget: the team results' month (teamActuals.js monthActuals: the RECORDED basis, as plan vs actual and pay); the budget the
-//     Excel gave for the month, else the approved plan's sales target;
+//   - Sales vs budget: the team results' month (teamActuals.js monthActuals: the RECORDED basis, as plan vs actual and pay); the budget =
+//     the approved plan's sales target (as the Company dashboard's plan_amd); the Excel's budget only when the month has no approved plan
+//     at all (an Excel budget of 0 or empty is none);
 //   - Brand volume / brand litres: the Excel's litres of the month (what it held up to its last order day) + the app's delivered sales
 //     (reports/appSales.js) in litres, by the customer's channel on the delivery day and the product's brand (reports/appSaleLines.js);
 //   - Today / This week: the Excel's order lines + the app's delivered sales of the day and of the week so far, collected = the Cashflow
 //     "Oil order" rows (money/paySales.js PAY_COLLECTED_SOURCE_SQL), in the daily snapshot's field names.
 // Earlier months and live mode: null / nothing added, the reports exactly as before.
+// Collected (Today / This week here, the Monday brief in opsFeed/kpi.js): COLLECTED_IN_SQL, one filter for both.
 import { pool } from "../db/pool.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { PAY_COLLECTED_SOURCE_SQL } from "../money/paySales.js";
@@ -17,6 +19,10 @@ import { appSaleLines } from "./appSaleLines.js";
 import { INTERNAL_STOCK_ACCOUNT } from "./appSales.js";
 import { channelKey, monthActuals, monthBasis, monthEnd, stopMonthOf } from "./teamActuals.js";
 
+/** The Cashflow "Oil order" rows of the days $1..$2 that are money in (amount > 0), never the internal stock account: (amount, rep, day,
+ *  cust). The collected of the Monday brief and of Today / This week. */
+export const COLLECTED_IN_SQL = `(SELECT s.amount, s.rep, s.day, s.cust FROM ${PAY_COLLECTED_SOURCE_SQL} s
+    WHERE s.amount > 0 AND COALESCE(btrim(s.cust), '') <> '${INTERNAL_STOCK_ACCOUNT}')`;
 const DAY_MS = 86400000;
 const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 const mondayOf = (day) => addDays(day, -((new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7));
@@ -33,9 +39,10 @@ export async function stoppedSalesBudget(month, db = pool) {
   if (!basis.stopped) return null;
   const [map, { rows: budgets }, { rows: plan }, { rows: channels }] = await Promise.all([
     monthActuals(db, month),
-    db.query("SELECT rep_name, budget_amd::float8 AS budget FROM sales_performance WHERE month = $1::date", [month]),
+    db.query("SELECT rep_name, budget_amd::float8 AS budget FROM sales_performance WHERE month = $1::date AND budget_amd > 0", [month]),
     db.query(
-      `SELECT c.code, t.sales_target_amd::float8 AS target FROM perf_plan_targets t JOIN perf_plans p ON p.id = t.plan_id JOIN sales_channels c ON c.id = t.channel_id
+      `SELECT c.code, t.sales_target_amd::float8 AS target
+         FROM perf_plans p LEFT JOIN perf_plan_targets t ON t.plan_id = p.id LEFT JOIN sales_channels c ON c.id = t.channel_id
         WHERE p.month = $1::date AND p.status IN ('approved', 'closed')
           AND p.version = (SELECT max(x.version) FROM perf_plans x WHERE x.month = p.month AND x.status IN ('approved', 'closed'))`,
       [month]
@@ -44,13 +51,15 @@ export async function stoppedSalesBudget(month, db = pool) {
   ]);
   const budgetOf = new Map();
   for (const r of budgets) budgetOf.set(channelKey(r.rep_name), (budgetOf.get(channelKey(r.rep_name)) ?? 0) + (Number(r.budget) || 0));
-  const planOf = new Map(plan.map((r) => [channelKey(r.code), Number(r.target) || 0]));
+  const hasPlan = plan.length > 0; // an approved (or closed) plan for the month, whatever its targets
+  const planOf = new Map(plan.filter((r) => r.code != null).map((r) => [channelKey(r.code), Number(r.target) || 0]));
   const nameOf = new Map(channels.map((c) => [channelKey(c.code), c]));
   const keys = new Set([...map.keys(), ...budgetOf.keys(), ...planOf.keys()]);
   const rows = [...keys]
     .map((k) => {
       const a = map.get(k);
-      const budget = budgetOf.has(k) ? budgetOf.get(k) : (planOf.get(k) ?? 0);
+      // the approved plan's target (as the Company dashboard's plan); the Excel's budget only for a month with no approved plan at all
+      const budget = hasPlan ? (planOf.get(k) ?? 0) : (budgetOf.get(k) ?? 0);
       return { rep_name: k === "" ? "—" : (nameOf.get(k)?.code ?? a?.code ?? k), channel_name: nameOf.get(k)?.name ?? null, sales_amd: a?.sales ?? 0, budget_amd: Math.round(budget), collected_amd: a?.collected ?? 0 };
     })
     .filter((r) => r.sales_amd !== 0 || r.budget_amd !== 0 || r.collected_amd !== 0)
@@ -149,7 +158,7 @@ export async function appDayWeek(date, db = pool) {
       [monday, day]
     ),
     appSaleLines({ from: monday, to: day }, db, { withLines: false }),
-    db.query(`SELECT to_char(s.day, 'YYYY-MM-DD') AS day, NULLIF(trim(s.rep), '') AS channel, SUM(s.amount)::float8 AS amd FROM ${PAY_COLLECTED_SOURCE_SQL} s GROUP BY 1, 2`, [monday, day]),
+    db.query(`SELECT to_char(s.day, 'YYYY-MM-DD') AS day, NULLIF(trim(s.rep), '') AS channel, SUM(s.amount)::float8 AS amd FROM ${COLLECTED_IN_SQL} s GROUP BY 1, 2`, [monday, day]),
   ]);
   const sales = [...excel, ...(app?.orders ?? []).map((o) => ({ day: o.date, channel: o.channel, amd: o.amount }))];
   const total = (list, onlyDay) => Math.round(list.reduce((n, r) => n + (!onlyDay || r.day === day ? Number(r.amd) || 0 : 0), 0));

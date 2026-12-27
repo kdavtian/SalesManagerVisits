@@ -15,6 +15,8 @@ import { expenseSummary } from "../../src/money/expenseWatch.js";
 import { buildVolumeReport } from "../../src/reports/volumeReport.js";
 import { kpi } from "../../src/reports/opsFeed/kpi.js";
 import { withAppBrandSummary } from "../../src/reports/appMonthReports.js";
+import { appSaleLines, forgetAppSaleLines } from "../../src/reports/appSaleLines.js";
+import { volumeAppLines } from "../../src/reports/volumeReport.js";
 import { deadStock, winback } from "../../src/reports/opsReports.js";
 import { runTool } from "../../src/team/askKad/tools.js";
 import { yerevanToday } from "../../src/utils/yerevanDate.js";
@@ -37,6 +39,7 @@ async function setStopped(on) {
   else await pool.query("UPDATE app_settings SET excel_stopped_at = NULL, excel_last_order_day = NULL, excel_stopped_set_at = NULL WHERE id = 1");
   forgetExcelStopped();
   forgetAppDemand();
+  forgetAppSaleLines();
 }
 // both modes, live first: { live, stopped }
 async function both(fn) {
@@ -132,7 +135,14 @@ test("overhead: the 1 Jan run does not wait for an Excel line once stopped, and 
   assert.equal(landed.live.sales, false, "live: no Excel line at the month's end, no sync after it -> waits");
   assert.equal(landed.live.ok, false);
   assert.deepEqual([landed.stopped.ledger, landed.stopped.sales, landed.stopped.ok], [true, true, true]);
+  // review of X5b: the measurement runs its queries one after another on its one snapshot client (pg deprecates overlapping queries)
+  const warnings = [];
+  const onWarning = (w) => warnings.push(String(w.message));
+  process.on("warning", onWarning);
   const m = await both(() => measureFromLedger({ today: "2027-01-01" }));
+  await new Promise((r) => setImmediate(r));
+  process.off("warning", onWarning);
+  assert.deepEqual(warnings.filter((w) => /already executing a query/.test(w)), []);
   assert.equal(Math.round(m.stopped.sales["2026-12"] - m.live.sales["2026-12"]), 140000, "the delivered (100,000) and the recorded (40,000) order");
   assert.equal(Math.round(m.stopped.liters["2026-12"] - m.live.liters["2026-12"]), 28);
   assert.equal(m.live.sales["2026-11"] ?? 0, m.stopped.sales["2026-11"] ?? 0);
@@ -191,6 +201,7 @@ test("Sales vs budget: the stopped month on the recorded basis (the delivered-on
   assert.equal(a.collected_amd, 40000);
   assert.equal(r.stopped.rows.find((x) => x.rep_name === CH_B)?.sales_amd ?? 0, 0);
   assert.equal(r.stopped.recorded_basis, true);
+  assert.deepEqual([r.stopped.basis.mixed, r.stopped.basis.excel_last_order_day, r.stopped.basis.app_from], [true, LAST_DAY, "2026-12-10"]);
   // a month before the stop month stays sales_performance
   const nov = await get("/api/reports/sales-budget?month=2026-11");
   assert.equal(nov.recorded_basis, undefined);
@@ -223,7 +234,12 @@ test("Company dashboard Today / This week: computed from the Excel lines, the ap
   assert.deepEqual([s.sales_day_amd, s.sales_wtd_amd], [40000, 140000]);
   assert.deepEqual(s.sales_by_channel_wtd.find((c) => c.channel_code === CH_B), { channel_code: CH_B, amd: 100000 });
   assert.equal(r.stopped.available_dates.length, 30);
+  // the same "collected" as the Monday brief: money in only, never the internal stock account (review of X5b)
+  await cash(c1, "2026-12-26", -5000, CH_A);
+  await cash({ erp_customer_id: "10000" }, "2026-12-26", 70000, CH_A);
+  forgetAppSaleLines();
   const sat = (await get("/api/reports/daily-management?period=daily&dashboard=1&date=2026-12-26")).report;
+  await pool.query("DELETE FROM cash_entries WHERE entry_date = '2026-12-26' AND (amount_amd < 0 OR erp_customer_id = '10000') AND sales_rep = $1", [CH_A]);
   assert.deepEqual([sat.sales_day_amd, sat.sales_wtd_amd, sat.payments_day_amd, sat.payments_wtd_amd], [0, 0, 10000, 40000]);
   assert.deepEqual(sat.payments_by_channel_wtd, [{ channel_code: CH_A, amd: 40000 }]);
   // without the dashboard flag the daily report reads the stored snapshots as before
@@ -268,4 +284,75 @@ test("Ask KAD sales: the app's deliveries with brand, litres and channel on the 
   assert.equal(byBrand.stopped.rows[0].liters - byBrand.live.rows[0].liters, 28);
   const filtered = await tool("sales", { ...DEC, channel: CH_B });
   assert.equal(filtered.total.revenue_amd, 100000);
+});
+
+test("Sales vs budget: the approved plan's target first; the Excel's budget only for a month with no approved plan (0 = none)", async () => {
+  await setStopped(true);
+  const chA = (await pool.query("SELECT id FROM sales_channels WHERE code = $1", [CH_A])).rows[0].id;
+  await pool.query("INSERT INTO sales_performance (rep_name, month, budget_amd) VALUES ($1, '2026-12-01', 999000), ($2, '2026-12-01', 555000), ($1, '2027-01-01', 777000), ($2, '2027-01-01', 0)", [CH_A, CH_B]);
+  const plan = (await pool.query("INSERT INTO perf_plans (month, version, status, created_by) VALUES ('2026-12-01', 991, 'approved', $1) RETURNING id", [admin.id])).rows[0].id;
+  await pool.query("INSERT INTO perf_plan_targets (plan_id, channel_id, sales_target_amd, collection_target_amd) VALUES ($1, $2, 300000, 0)", [plan, chA]);
+  try {
+    const dec = await get("/api/reports/sales-budget?month=2026-12");
+    assert.equal(dec.rows.find((x) => x.rep_name === CH_A).budget_amd, 300000, "the plan's target, not the Excel's 999,000");
+    assert.equal(dec.rows.find((x) => x.rep_name === CH_B)?.budget_amd ?? 0, 0, "a plan for the month: no Excel budget for a direction without a target");
+    const jan = await get("/api/reports/sales-budget?month=2027-01");
+    assert.equal(jan.rows.find((x) => x.rep_name === CH_A).budget_amd, 777000, "no approved plan for January: the Excel's budget");
+    assert.equal(jan.rows.find((x) => x.rep_name === CH_B), undefined, "an Excel budget of 0 is none (and no sales): no row");
+    assert.equal(jan.basis.mixed, false);
+  } finally {
+    await pool.query("DELETE FROM perf_plans WHERE id = $1", [plan]);
+    await pool.query("DELETE FROM sales_performance WHERE rep_name = ANY($1)", [[CH_A, CH_B]]);
+  }
+});
+
+test("app pieces: a product without an ERP id shows under its own brand; an order with no piece still carries its amount", async () => {
+  await setStopped(true);
+  const shell = (await pool.query("INSERT INTO products (name, brand, unit, size_l, unit_price_amd, landing_cost_amd, active) VALUES ('Helix HX7', 'Shell', '1L', 1, 5000, 3000, true) RETURNING id")).rows[0];
+  const shellOrder = await order(c1, "2026-12-21", 15000, 3, { item: shell }); // 3 L of Shell, no ERP id
+  const bare = (await pool.query(
+    `INSERT INTO orders (customer_id, user_id, status, total_amd, order_code, created_at, updated_at) VALUES ($1, $2, 'delivered', 25000, $3, $4::timestamptz - interval '1 day', $4::timestamptz + interval '2 day') RETURNING id`,
+    [c3.id, admin.id, `R5-${stamp}-bare`, noon("2026-12-21")]
+  )).rows[0].id; // delivered, no lines at all
+  trackOrder(bare);
+  await pool.query("INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) VALUES ($1, 'on_the_way', 'delivered', $2)", [bare, noon("2026-12-21")]);
+  forgetAppSaleLines();
+  try {
+    const app = await appSaleLines(DEC);
+    const shellLine = app.lines.find((l) => l.order_id === shellOrder);
+    assert.deepEqual([shellLine.brand, shellLine.name, shellLine.landing_cost, shellLine.liters, shellLine.erp_product_id], ["Shell", "Helix HX7", 3000, 3, null]);
+    const bareLines = app.lines.filter((l) => l.order_id === bare);
+    assert.deepEqual(bareLines.map((l) => [l.amount, l.qty, l.liters, l.brand]), [[25000, 0, 0, null]]);
+    // the lines add up to the orders: Ask KAD's revenue and orders equal the Monday brief's
+    const lineSum = app.lines.reduce((n, l) => n + l.amount, 0);
+    assert.equal(Math.round(lineSum), app.orders.reduce((n, o) => n + o.amount, 0));
+    const ask = await tool("sales", DEC);
+    const brief = (await kpi(pool, { period: "month", mode: "complete", today: "2027-01-05" })).flows.current;
+    assert.equal(ask.total.revenue_amd, brief.sales_amd);
+    assert.equal(ask.total.orders, brief.orders);
+    const byBrand = await tool("sales", { ...DEC, group_by: "brand" });
+    assert.deepEqual(byBrand.rows.filter((r) => r.brand === "Shell").map((r) => [r.revenue_amd, r.liters]), [[15000, 3]]);
+    const vol = await get("/api/reports/brand-volume?month=2026-12");
+    assert.equal(Number(vol.rows.find((x) => x.channel_code === CH_A && x.brand === "Shell")?.liters), 3);
+  } finally {
+    await pool.query("DELETE FROM order_status_history WHERE order_id = ANY($1)", [[shellOrder, bare]]);
+    await pool.query("DELETE FROM orders WHERE id = ANY($1)", [[shellOrder, bare]]);
+    await pool.query("DELETE FROM products WHERE id = $1", [shell.id]);
+    forgetAppSaleLines();
+  }
+});
+
+test("app sale lines are kept 15 s per window (one read for the screens of one open), dropped on demand", async () => {
+  await setStopped(true);
+  const a = await appSaleLines(DEC);
+  assert.equal(await appSaleLines(DEC), a, "the same answer within the window");
+  assert.notEqual(await appSaleLines(DEC, pool, { withLines: false }), a, "kept per (from, to, withLines)");
+  forgetAppSaleLines();
+  assert.notEqual(await appSaleLines(DEC), a);
+});
+
+test("Products & litres: the app's pieces summed per day / customer / product, orders kept only inside the counted windows", () => {
+  const line = (order_id, date, qty) => ({ order_id, date, customer_id: 7, erp_customer_id: "E7", channel: "A", erp_product_id: "P1", brand: "Castrol", name: "Edge", qty, liters: qty * 4 });
+  const rows = volumeAppLines([line(1, "2026-12-15", 2), line(2, "2026-12-15", 3), line(3, "2026-11-15", 1), line(4, "2026-11-15", 4), { ...line(5, "2026-11-15", 0), liters: 0 }], [{ from: "2026-12-01", to: "2026-12-31" }]);
+  assert.deepEqual(rows.map((r) => [r.d, r.order_key, r.qty, r.own_liters]).sort(), [["2026-11-15", "a:sum", 5, 4], ["2026-12-15", "a:1", 2, 4], ["2026-12-15", "a:2", 3, 4]]);
 });
