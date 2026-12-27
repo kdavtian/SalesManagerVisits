@@ -256,12 +256,12 @@ test("GET /api/visit-plans/rules/overview: the accountant can view every rep's r
   assert.equal(write.status, 403);
 });
 
-test("POST /api/cash-handoffs: a sales_manager can only hand off to a sales_director or accountant -- sending to ceo directly is a 400", async () => {
+test("POST /api/cash-handoffs: a sales_manager can hand off to a sales_director, the CEO or an accountant -- not to another rep", async () => {
   const paymentId = await seedAvailablePayment(users.sales_manager.id);
   const res = await apiRequest("/api/cash-handoffs", {
     method: "POST",
     cookie: cookies.sales_manager,
-    body: { to_user_id: users.ceo.id, payment_ids: [paymentId] },
+    body: { to_user_id: users.sales_manager2.id, payment_ids: [paymentId] },
   });
   assert.equal(res.status, 400);
 });

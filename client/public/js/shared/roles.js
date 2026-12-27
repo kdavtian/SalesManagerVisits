@@ -462,7 +462,7 @@ export function seesAllPayments(role) {
 }
 
 // --- Cash custody chain ---------------------------------------------------
-// ONE route (owner, 2026-11-23): rep -> sales director -> accountant, and a rep may hand cash straight to the accountant. Each hop is
+// The route (owner, 2026-12-27): rep -> sales director -> office, or straight to the office; the office = the accountant or the CEO. Each hop is
 // declared by the sender and confirmed by the receiver (migrations/059_cash_handoffs.sql). The CEO / operations director are no longer a
 // stop on the way: a director's cash goes to the accountant. Cash one of them still holds from before can only go on to the accountant.
 // The accountant (the end of the route) never sends.
@@ -472,8 +472,9 @@ export function collectsCashInField(role) {
   return role === "sales_manager" || role === "delivery_manager";
 }
 export function validHandoffRecipientRoles(fromRole) {
-  if (collectsCashInField(fromRole)) return ["sales_director", "accountant"];
-  if (fromRole === "sales_director" || fromRole === "admin" || fromRole === "ceo" || fromRole === "operations_director") return ["accountant"];
+  if (collectsCashInField(fromRole)) return ["sales_director", "ceo", "accountant"];
+  if (fromRole === "sales_director" || fromRole === "admin" || fromRole === "operations_director") return ["accountant", "ceo"];
+  if (fromRole === "ceo") return ["accountant"]; // cash a CEO still holds from before he was the office himself
   return [];
 }
 
@@ -481,8 +482,9 @@ export function validHandoffRecipientRoles(fromRole) {
 // confirmation -- and only that one -- is what flips the underlying
 // payments to the existing 'approved' status everything downstream already
 // keys off.
+// The CEO is the office too (owner, 2026-12-27: "go up to office (accountant, ceo) and sit in Cash"): what he approves is received.
 export function isTerminalHandoffRole(role) {
-  return role === "accountant";
+  return role === "accountant" || role === "ceo" || role === "admin"; // admin: whatever the CEO is (owner, 2026-12-19)
 }
 
 // The owner's side keeps every right on cash (owner, 2026-11-23: "CEO can do all"): admin and the CEO may take cash without a hand-over

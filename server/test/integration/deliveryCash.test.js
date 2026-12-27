@@ -173,7 +173,7 @@ test("'Other' (card / transfer) at delivery makes no driver-held cash: the accou
 test("driver hand-over -> custody moves to the sales director (no cash sheet); the director passes it on to the accountant", async () => {
   const avail = await apiRequest("/api/cash-handoffs/available", { cookie: cookies.delivery_manager });
   assert.equal(avail.status, 200);
-  assert.deepEqual(avail.data.recipient_roles, ["sales_director", "accountant"]);
+  assert.deepEqual(avail.data.recipient_roles, ["sales_director", "ceo", "accountant"]);
   assert.ok(avail.data.payments.length >= 1);
   const ids = avail.data.payments.map((p) => p.id);
 

@@ -6,7 +6,7 @@
 //       collector's hands keeps the simple reject.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, trackPayment, trackHandoff } from "./helpers.js";
+import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, trackPayment, trackHandoff, confirmWithDifference } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 
 let users, cookies, customer;
@@ -45,7 +45,11 @@ async function handAndCount(from, to, ids, counted, note) {
   const r = await apiRequest("/api/cash-handoffs", { method: "POST", cookie: cookies[from], body: { to_user_id: users[to].id, payment_ids: ids } });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   trackHandoff(r.data.id);
-  const body = counted === undefined ? {} : { counted_amd: counted, note };
+  if (note) {
+    await confirmWithDifference(r.data.id, users[to].id, counted, note);
+    return r.data.id;
+  }
+  const body = counted === undefined ? {} : { counted_amd: counted };
   const c = await apiRequest(`/api/cash-handoffs/${r.data.id}/confirm`, { method: "POST", cookie: cookies[to], body });
   assert.equal(c.status, 200, JSON.stringify(c.data));
   return r.data.id;
@@ -215,8 +219,7 @@ test("0.15: when admin confirmed a hand-over for the director, the director (who
   const r = await apiRequest("/api/cash-handoffs", { method: "POST", cookie: cookies.sales_manager, body: { to_user_id: users.sales_director.id, payment_ids: [p] } });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   trackHandoff(r.data.id);
-  const c = await apiRequest(`/api/cash-handoffs/${r.data.id}/confirm`, { method: "POST", cookie: cookies.admin, body: { counted_amd: 20000, note: "6,000 missing" } });
-  assert.equal(c.status, 200, JSON.stringify(c.data));
+  await confirmWithDifference(r.data.id, users.admin.id, 20000, "6,000 missing");
   const { rows: [sf] } = await pool.query("SELECT id FROM cash_shortfalls WHERE handoff_id = $1", [r.data.id]);
   assert.equal((await close("sales_director", sf.id, "paid", "brought it")).status, 403);
   assert.equal((await close("admin", sf.id, "paid", "brought it to me")).status, 200);

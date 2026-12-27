@@ -21,14 +21,15 @@ import { openHandoverSheet, channelBreakdownHtml, groupByDay, sumAmd } from "../
 const HANDOFF_STATUS_META = {
   pending: { key: "handoff_status_pending", cls: "badge-warning" },
   confirmed: { key: "handoff_status_confirmed", cls: "badge-success" },
-  rejected: { key: "handoff_status_rejected", cls: "badge-danger" },
+  // "rejected" in the database = returned to its sender (owner, 2026-12-27)
+  rejected: { key: "handoff_status_returned", cls: "badge-warning" },
 };
 
 function roleLabel(role) {
   return t(`role_${role}`) || role;
 }
 
-export async function renderCashHandoffs(root, navigate, focusHandoffId, { handover = false, old = false } = {}) {
+export async function renderCashHandoffs(root, navigate, focusHandoffId, { handover = false, old = false, change = 0 } = {}) {
   document.querySelectorAll(".sheet-overlay").forEach((el) => el.remove());
 
   const role = state.user.role;
@@ -246,6 +247,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
   // director/CEO/accountant/admin) one of the reps who just handed you an
   // envelope. `null` means "my own".
   let actingFor = null;
+  let revising = null; // the returned hand-over being changed
   let senders = [];
   let historyOffset = 0;
   let historyRows = [];
@@ -498,7 +500,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
 
     let data;
     try {
-      data = await api.getHandoffAvailable(actingFor?.id);
+      data = await api.getHandoffAvailable(revising ? (revising.from_user_id === state.user.id ? undefined : revising.from_user_id) : actingFor?.id);
     } catch (err) {
       availableEl.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
       return;
@@ -510,11 +512,14 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
     // The rep picker exists only for the first hop: a director declaring
     // "I have received this rep's collections". Everything past that is
     // strictly first-person, so the picker is hidden for those hops.
-    const showSenderPicker = canActForOthers;
+    const showSenderPicker = canActForOthers && !revising;
+    // a returned hand-over being changed: its own payments are ticked, its receiver comes first
+    const inIt = revising ? new Set(revising.payments.map((p) => p.id)) : null;
+    if (revising) data.recipients = [...data.recipients].sort((a, b) => (b.id === revising.to_user_id) - (a.id === revising.to_user_id));
     // Declaring a rep's cash on their behalf is only legal into the actor's
     // OWN custody (server checkOnBehalf; admin and the CEO may pick anyone), so don't
     // offer the other receivers -- they would only produce an error.
-    if (actingFor && !decidesAnyHandoff(role)) data.recipients = data.recipients.filter((r) => r.id === state.user.id);
+    if ((actingFor || (revising && revising.from_user_id !== state.user.id)) && !decidesAnyHandoff(role)) data.recipients = data.recipients.filter((r) => r.id === state.user.id);
     const canSubmit = data.recipients.length > 0 && data.count > 0;
 
     // Wrapped in a <form> purely so the app's `form label`/`form select`
@@ -522,6 +527,12 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
     // type="button" and goes through the two-step sheet instead).
     availableEl.innerHTML = `
       <form id="handoff-form">
+      ${
+        revising
+          ? `<div class="handoff-revise" id="handoff-revise"><strong>${t("handover_changing").replace("{id}", revising.id)}</strong>${revising.rejection_reason ? `<span>${escapeHtml(revising.rejected_by_name ?? "")}: ${escapeHtml(revising.rejection_reason)}</span>` : ""}
+              <button type="button" class="link-btn" id="handoff-revise-cancel">${t("cancel")}</button></div>`
+          : ""
+      }
       ${
         showSenderPicker
           ? `<label for="handoff-sender-select">${t("handoff_whose_cash")}
@@ -563,7 +574,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
                 ${g.rows
                   .map(
                     (p) => `<label class="handoff-pick-row">
-                      <input type="checkbox" data-pick="${p.id}" checked />
+                      <input type="checkbox" data-pick="${p.id}" ${!inIt || inIt.has(p.id) ? "checked" : ""} />
                       <span class="handoff-pick-main"><strong>${escapeHtml(p.customer_name_snapshot || "")}</strong><span class="muted">${p.erp_customer_id_snapshot ? `ID ${escapeHtml(p.erp_customer_id_snapshot)} · ` : ""}${escapeHtml(channelDisplayLabel(p.sales_channel || "—"))}</span></span>
                       <span class="text-amount">${formatAmd(Number(p.amount_amd))}</span>
                     </label>`
@@ -603,6 +614,11 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
     // On a computer: the tables' dropdown chips instead of window-wide selects (desktop roadmap step 9).
     deskSelectChip(availableEl.querySelector("#handoff-sender-select"), "");
     deskSelectChip(availableEl.querySelector("#handoff-recipient-select"), "");
+
+    availableEl.querySelector("#handoff-revise-cancel")?.addEventListener("click", () => {
+      revising = null;
+      loadAvailable();
+    });
 
     const senderSelect = availableEl.querySelector("#handoff-sender-select");
     if (senderSelect) {
@@ -645,14 +661,26 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
       openHandoverSheet({
         payments: picked(),
         recipients,
-        onBehalfOf: actingFor?.id,
-        onDone: reload,
+        onBehalfOf: revising ? (revising.from_user_id === state.user.id ? undefined : revising.from_user_id) : actingFor?.id,
+        revise: revising ? { id: revising.id, note: revising.note } : undefined,
+        onDone: async () => {
+          revising = null;
+          await reload();
+        },
         onStale: async (message) => {
           showToast(message, { ms: 6000 });
           await reload();
         },
       });
     });
+  }
+
+  // Change a returned hand-over: the same list and button as a new one, filled with what it held (owner, 2026-12-27).
+  async function startChange(handoff) {
+    revising = handoff;
+    actingFor = null;
+    await loadAvailable();
+    availableSection.scrollIntoView({ block: "start" });
   }
 
   // The receiver's "count the cash against this" view.
@@ -739,7 +767,15 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
               .join("")}</ul>`
           : ""
       }
-      ${handoff.rejection_reason ? `<p class="form-error" style="position:static;">${escapeHtml(handoff.rejection_reason)}</p>` : ""}
+      ${handoff.note ? `<p class="muted">${escapeHtml(handoff.note)}</p>` : ""}
+      ${handoff.status === "rejected" && handoff.rejection_reason ? `<p class="handoff-diff-note">${escapeHtml(handoff.rejected_by_name ?? "")}: ${escapeHtml(handoff.rejection_reason)}</p>` : ""}
+      ${
+        handoff.events?.length
+          ? `<details class="handover-events"><summary>${t("handover_events")}</summary><ul class="hc-history">${handoff.events
+              .map((e) => `<li><strong>${escapeHtml(t(`handover_ev_${e.kind}`))} · ${formatAmd(e.amount_amd)}${e.to_name && (e.kind === "sent" || e.kind === "sent_again") ? ` → ${escapeHtml(e.to_name)}` : ""}</strong><span class="muted">${e.note ? `${escapeHtml(e.note)} · ` : ""}${escapeHtml(e.by_name ?? "—")} · ${formatDateTime(e.created_at)}</span></li>`)
+              .join("")}</ul></details>`
+          : ""
+      }
       ${
         handoff.status === "confirmed" && handoff.counted_amd !== null && handoff.counted_amd !== handoff.amount_amd
           ? `<p class="handoff-diff-note">${t("cash_sheet_counted").replace("{amount}", formatAmd(handoff.counted_amd))}${
@@ -757,9 +793,6 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
       ${
         canDecide
           ? `<form class="handoff-decide" id="handoff-decide" novalidate>
-              <label>${t("handoff_counted_label")}<input id="handoff-counted" value="${formatAmd(handoff.amount_amd).replace(/[^\d,]/g, "")}" /></label>
-              <p class="handoff-diff" id="handoff-diff" hidden></p>
-              <label id="handoff-note-wrap" hidden>${t("handoff_discrepancy_note")}<input id="handoff-note" maxlength="500" autocomplete="off" /></label>
               ${ownDeclared ? `<label>${t("handoff_own_note")}<input id="handoff-own-note" maxlength="500" autocomplete="off" /></label>` : ""}
               <label id="handoff-reason-wrap" hidden>${t("handoff_reject_reason_label")}<input id="handoff-reason" maxlength="300" autocomplete="off" /></label>
             </form>`
@@ -776,6 +809,13 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
             : onlyReject
               ? `<button type="button" class="btn btn-danger" id="handoff-reject-btn">${t("handoff_reject")}</button>`
               : ""
+        }
+        ${handoff.can_take_back && !canDecide && !onlyReject ? `<button type="button" class="btn" id="handoff-take-back">${t("handover_take_back")}</button>` : ""}
+        ${
+          handoff.can_change
+            ? `<button type="button" class="btn btn-danger" id="handoff-delete">${t("handover_delete")}</button>
+               <button type="button" class="btn btn-primary" id="handoff-change">${t("handover_change")}</button>`
+            : ""
         }
         ${canCorrect && handoff.status === "confirmed" ? `<button type="button" class="btn btn-danger" id="handoff-undo-btn">${t("hc_undo")}</button>` : ""}
       </div>
@@ -920,44 +960,40 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
         window.dispatchEvent(new Event("payments-changed"));
         await Promise.all([loadInbox(), loadAvailable(), loadSheets(), loadShortfalls(), loadOld()]);
       } catch (err) {
+        // its sender changed it while it was open here: show it as it is now
+        if (err.body?.code === "changed") {
+          overlay.remove();
+          showToast(t("handover_changed_meanwhile"), { ms: 6000 });
+          return openHandoffSheet(handoff.id);
+        }
         errorEl.textContent = err.message;
         errorEl.hidden = false;
         overlay.querySelectorAll("button").forEach((b) => (b.disabled = false));
       }
     }
 
-    // Count, then confirm (owner, 2026-10-28): the counted amount starts at the expected total; a different amount turns the button into
-    // "Confirm with discrepancy" and asks what happened. Reject asks for the reason in the sheet (no browser pop-ups).
-    const countedInput = overlay.querySelector("#handoff-counted");
-    const noteWrap = overlay.querySelector("#handoff-note-wrap");
-    const diffEl = overlay.querySelector("#handoff-diff");
-    const confirmBtn = overlay.querySelector("#handoff-confirm-btn");
+    // Two answers (owner, 2026-12-27): approve = the money on the table is exactly this; anything else goes back with a note.
     overlay.querySelector("#handoff-decide")?.addEventListener("submit", (e) => e.preventDefault());
-    const counted = () => Number(String(countedInput?.value ?? "").replace(/\D/g, ""));
-    const paintDiff = () => {
-      if (!countedInput) return;
-      const diff = counted() - Math.round(handoff.amount_amd);
-      diffEl.hidden = noteWrap.hidden = diff === 0;
-      diffEl.textContent = diff === 0 ? "" : t("handoff_diff").replace("{amount}", `${diff > 0 ? "+" : "−"}${formatAmd(Math.abs(diff))}`);
-      confirmBtn.textContent = diff === 0 ? t("handoff_confirm") : t("handoff_confirm_with_diff");
-      confirmBtn.classList.toggle("btn-warning", diff !== 0);
-    };
-    if (countedInput) bindAmdInput(countedInput, paintDiff);
-    confirmBtn?.addEventListener("click", () => {
-      const note = overlay.querySelector("#handoff-note").value.trim();
-      if (!countedInput.value.trim()) return countedInput.focus();
-      if (counted() !== Math.round(handoff.amount_amd) && !note) {
-        errorEl.textContent = t("handoff_discrepancy_note_needed");
-        errorEl.hidden = false;
-        return overlay.querySelector("#handoff-note").focus();
-      }
+    overlay.querySelector("#handoff-confirm-btn")?.addEventListener("click", () => {
       const own = overlay.querySelector("#handoff-own-note");
       if (own && own.value.trim().length < 3) {
         errorEl.textContent = t("handoff_own_note_needed");
         errorEl.hidden = false;
         return own.focus();
       }
-      act(() => api.confirmCashHandoff(handoff.id, { counted_amd: counted(), note: note || undefined, ...(own ? { confirm_note: own.value.trim() } : {}) }));
+      // what is on this screen is what is approved: the server refuses it when the hand-over was changed meanwhile
+      act(() => api.confirmCashHandoff(handoff.id, { counted_amd: Math.round(Number(handoff.amount_amd)), seen_at: handoff.submitted_at, ...(own ? { confirm_note: own.value.trim() } : {}) }));
+    });
+    // Its sender: take it back while it waits; a returned one is changed and sent again, or deleted (two taps, no pop-up).
+    overlay.querySelector("#handoff-take-back")?.addEventListener("click", () => act(() => api.takeBackCashHandoff(handoff.id)));
+    overlay.querySelector("#handoff-change")?.addEventListener("click", () => {
+      overlay.remove();
+      startChange(handoff);
+    });
+    overlay.querySelector("#handoff-delete")?.addEventListener("click", (e) => {
+      if (e.currentTarget.dataset.armed) return act(() => api.deleteCashHandoff(handoff.id));
+      e.currentTarget.dataset.armed = "1";
+      e.currentTarget.textContent = t("pay_tap_confirm");
     });
     overlay.querySelector("#handoff-reject-btn")?.addEventListener("click", () => {
       const wrap = overlay.querySelector("#handoff-reason-wrap");
@@ -977,7 +1013,10 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
   loadShortfalls();
   loadExcelBalance();
   loadOld({ scroll: old });
-  if (focusHandoffId) openHandoffSheet(Number(focusHandoffId));
+  if (change) {
+    const h = await api.getCashHandoff(change).catch(() => null);
+    if (h?.can_change) await startChange(h);
+  } else if (focusHandoffId) openHandoffSheet(Number(focusHandoffId));
   // From the Home card "Hand over today's cash": straight to the one confirm step when there is cash and one place to give it.
   else if (handover) availableEl.querySelector("#handoff-submit-all:not([disabled])")?.click();
 }

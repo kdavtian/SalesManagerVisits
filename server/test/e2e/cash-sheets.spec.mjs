@@ -2,7 +2,7 @@ import { test, expect, loginViaUi, newIdentityPage, pool } from "./fixtures.mjs"
 
 // Document flow (owner, 2026-10-28): the rep taps "Hand over today's cash" on Home and confirms once; the director counts in the sheet
 // (a different amount needs a note, no browser pop-ups); the confirmation makes the daily cash sheet, which closes by itself (the mark by hand only for a late one).
-test("hand over from Home, count with a difference, the daily sheet for the accountant", async ({ page, browser, fixtures }) => {
+test("hand over from Home, the director approves, the daily sheet for the accountant", async ({ page, browser, fixtures }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const stamp = `${Date.now() % 100000}${Math.floor(Math.random() * 1000)}`;
   const rep = await fixtures.createUser("sales_manager", { name: `SheetRep${stamp}` });
@@ -34,24 +34,17 @@ test("hand over from Home, count with a difference, the daily sheet for the acco
   const handoff = await created.json();
   fixtures.trackRow("cash_handoffs", handoff.id);
 
-  // director: counts 140,000 -> a note is required, then it goes through
+  // director: the money is there -> approve (no approving with a difference: it would go back, owner 2026-12-27)
   const { context, page: desk } = await newIdentityPage(browser);
   await desk.setViewportSize({ width: 390, height: 844 });
   await loginViaUi(desk, director.email);
   await desk.goto(`/#/cash-handoffs/${handoff.id}`);
-  const counted = desk.locator("#handoff-counted");
-  await expect(counted).toHaveValue("150,000", { timeout: 10000 });
-  await counted.fill("140000");
-  await expect(desk.locator("#handoff-diff")).toContainText("10,000");
-  await expect(desk.locator("#handoff-confirm-btn")).toHaveText("Confirm with difference");
-  await desk.locator("#handoff-confirm-btn").click();
-  await expect(desk.locator("#handoff-detail-error")).toBeVisible();
-  await desk.locator("#handoff-note").fill("10,000 short");
+  await expect(desk.locator("#handoff-reject-btn")).toBeVisible({ timeout: 10000 });
   await desk.screenshot({ path: `${process.env.GB_SHOTS ?? "/tmp"}/handover-count.png` });
   await desk.locator("#handoff-confirm-btn").click();
   await expect(desk.locator("#handoff-detail-overlay")).toHaveCount(0, { timeout: 10000 });
-  const { rows } = await pool.query("SELECT h.counted_amd, s.id AS sheet_id FROM cash_handoffs h JOIN cash_sheets s ON s.handoff_id = h.id WHERE h.id = $1", [handoff.id]);
-  expect(Number(rows[0].counted_amd)).toBe(140000);
+  const { rows } = await pool.query("SELECT h.status, s.id AS sheet_id FROM cash_handoffs h JOIN cash_sheets s ON s.handoff_id = h.id WHERE h.id = $1", [handoff.id]);
+  expect(rows[0].status).toBe("confirmed");
   await context.close();
 
   // accountant: the sheet with its Excel file
@@ -61,7 +54,6 @@ test("hand over from Home, count with a difference, the daily sheet for the acco
   await acc.page.goto("/#/cash-handoffs");
   const sheet = acc.page.locator(`.cash-sheet-row[data-sheet="${rows[0].sheet_id}"]`);
   await expect(sheet).toContainText(`SheetRep${stamp}`, { timeout: 10000 });
-  await expect(sheet).toContainText("Counted");
   await acc.page.screenshot({ path: `${process.env.GB_SHOTS ?? "/tmp"}/cash-sheets-desk.png` });
   // the sheet closes by itself when the Excel has its payments: a fresh one offers no mark (owner, 2026-11-23) ...
   await expect(sheet.locator("[data-sheet-record]")).toHaveCount(0);

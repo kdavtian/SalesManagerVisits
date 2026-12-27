@@ -4,6 +4,7 @@
 // Telegram group (its rows are in the Excel already) and nothing in today's numbers. The others stay: somebody has to look.
 import { pool } from "../db/pool.js";
 import { usersWithRole } from "../team/opsTasks.js";
+import { isTerminalHandoffRole } from "../shared/roles.js";
 import { confirmHandoffInTx } from "./handoffConfirm.js";
 import { CorrectionError } from "./handoffCorrections.js";
 import { BOOKS_BOOKED_SQL, EXCEL_MATCH_DAYS, FROM_EXCEL_SQL, WORKBOOK_OLD_AMOUNT_SQL, WORKBOOK_ROW_LINK_SQL } from "./paymentExcelMatch.js";
@@ -112,7 +113,7 @@ export async function closeOldHandoffs(db, { handoffIds, reason, userId }) {
   const open = found.filter((f) => !f.ready);
   if (open.length) throw new CorrectionError(409, `The Excel does not hold all payments of hand-over ${open.map((f) => `#${f.handoff.id}`).join(", ")}`, "not_all_in_excel");
   const [accountantId] = await usersWithRole("accountant", db);
-  if (!accountantId && found.some((f) => f.handoff.to_role !== "accountant")) throw new CorrectionError(409, "There is no accountant to receive the cash");
+  if (!accountantId && found.some((f) => !isTerminalHandoffRole(f.handoff.to_role))) throw new CorrectionError(409, "There is no accountant to receive the cash");
   const close = async (handoff, day) => {
     await confirmHandoffInTx(db, handoff, { confirmerId: userId });
     await db.query("UPDATE payments SET approved_at = $2 WHERE approved_by = $3 AND approved_at = now() AND id IN (SELECT payment_id FROM cash_handoff_items WHERE handoff_id = $1)", [handoff.id, day, userId]);
@@ -132,7 +133,7 @@ export async function closeOldHandoffs(db, { handoffIds, reason, userId }) {
       [handoff.id, handoff.submitted_at]
     );
     await close(handoff, handoff.submitted_at);
-    if (handoff.to_role === "accountant") continue;
+    if (isTerminalHandoffRole(handoff.to_role)) continue;
     const { rows: [onward] } = await db.query(
       `INSERT INTO cash_handoffs (from_user_id, to_user_id, amount_amd, status, submitted_by, note) VALUES ($1, $2, $3, 'pending', $4, $5) RETURNING *`,
       [handoff.to_user_id, accountantId, handoff.amount_amd, userId, reason]

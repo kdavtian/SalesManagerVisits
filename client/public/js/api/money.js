@@ -98,6 +98,9 @@ export const moneyApi = {
   closeOldHandoffs: (ids, reason) => json("/cash-handoffs/old/close", "POST", { handoff_ids: ids, reason }),
   listCashSheets: () => request("/cash-sheets"),
   markCashSheetRecorded: (id, recorded = true) => json(`/cash-sheets/${id}/recorded`, "POST", { recorded }),
+  takeBackCashHandoff: (id) => json(`/cash-handoffs/${id}/take-back`, "POST", {}),
+  sendAgainCashHandoff: (id, data) => json(`/cash-handoffs/${id}`, "PUT", data),
+  deleteCashHandoff: (id) => json(`/cash-handoffs/${id}`, "DELETE", {}),
   rejectCashHandoff: (id, reason) => json(`/cash-handoffs/${id}/reject`, "POST", { reason }),
   listCashExpenses: (params = {}) => {
     const qs = new URLSearchParams(params).toString();

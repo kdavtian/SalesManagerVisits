@@ -206,19 +206,19 @@ test("seesAllPayments: the money roles only (2026-11-28, 0.13) -- the warehouse 
 });
 
 test("validHandoffRecipientRoles: the exact custody chain", () => {
-  assert.deepEqual(validHandoffRecipientRoles("sales_manager"), ["sales_director", "accountant"]);
-  assert.deepEqual(validHandoffRecipientRoles("delivery_manager"), ["sales_director", "accountant"], "plan 1.5: a driver hands delivery cash over like a rep");
+  assert.deepEqual(validHandoffRecipientRoles("sales_manager"), ["sales_director", "ceo", "accountant"], "owner 2026-12-27: the CEO receives again");
+  assert.deepEqual(validHandoffRecipientRoles("delivery_manager"), ["sales_director", "ceo", "accountant"], "plan 1.5: a driver hands delivery cash over like a rep");
   assert.deepEqual(validHandoffRecipientRoles("warehouse_manager"), []);
-  assert.deepEqual(validHandoffRecipientRoles("sales_director"), ["accountant"], "one route (2026-11-23): the director's cash goes to the accountant, no CEO stop");
+  assert.deepEqual(validHandoffRecipientRoles("sales_director"), ["accountant", "ceo"], "the office: accountant or CEO (2026-12-27)");
   assert.deepEqual(validHandoffRecipientRoles("ceo"), ["accountant"]);
-  assert.deepEqual(validHandoffRecipientRoles("operations_director"), ["accountant"]);
+  assert.deepEqual(validHandoffRecipientRoles("operations_director"), ["accountant", "ceo"]);
   assert.deepEqual(validHandoffRecipientRoles("accountant"), [], "the terminal role is never a sender");
-  assert.deepEqual(validHandoffRecipientRoles("admin"), ["accountant"], "owner 2026-12-19: whatever the CEO can do, admin can do");
+  assert.deepEqual(validHandoffRecipientRoles("admin"), ["accountant", "ceo"], "owner 2026-12-19: whatever the CEO can do, admin can do");
 });
 
-test("isTerminalHandoffRole: accountant only", () => {
+test("isTerminalHandoffRole: the office, accountant or CEO", () => {
   assert.equal(isTerminalHandoffRole("accountant"), true);
-  assert.equal(isTerminalHandoffRole("ceo"), false, "CEO is only an intermediate custodian");
+  assert.equal(isTerminalHandoffRole("ceo"), true, "owner 2026-12-27: what the CEO approves is received");
 });
 
 test("canSubmitHandoffForOthers: mirrors canSubmitPaymentsForOthers", () => {

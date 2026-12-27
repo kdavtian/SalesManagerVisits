@@ -158,10 +158,12 @@ export async function correctPayment(db, { handoffId, paymentId, action, amount,
     const byExcel = Boolean(payment.approved_from_erp) && !flag; // flagged only by closing the hand-over as old: taken back with it
     if (!byExcel) status = "pending";
     if (status === "pending" && payment.status === "approved") await dropPaymentCashRow(db, paymentId, userId, reason, { keepInExcel: true });
-    handoffs = handoffs.filter((h) => h.id >= handoffId);
+    // "later" by when it was sent, not by its number: a returned hand-over sent again keeps its old number
+    const here = handoffs.find((h) => h.id === handoffId);
+    handoffs = handoffs.filter((h) => h.id === handoffId || h.submitted_at > here.submitted_at);
     await db.query(
       `UPDATE payments SET status = $2, approved_by = NULL, approved_at = CASE WHEN $2 = 'approved' THEN approved_at END, pending_handoff_id = NULL, current_holder_id = $3, approved_from_erp = $4 WHERE id = $1`,
-      [paymentId, status, handoffs[0].from_user_id, byExcel]
+      [paymentId, status, here.from_user_id, byExcel]
     );
   }
   const said = action === "amount" ? `Amount corrected: ${Math.round(old)} -> ${amount}. ${reason}` : action === "not_collected" ? `Not collected: ${reason}` : `Not handed over: ${reason}`;
@@ -203,8 +205,8 @@ export async function undoConfirmation(db, { handoffId, reason, userId }) {
   );
   const { rows: [later] } = await db.query(
     `SELECT h.id FROM cash_handoffs h JOIN cash_handoff_items i ON i.handoff_id = h.id
-     WHERE i.payment_id = ANY($1::int[]) AND h.id > $2 AND h.status <> 'rejected' ORDER BY h.id DESC LIMIT 1`,
-    [payments.map((p) => p.id), handoffId]
+     WHERE i.payment_id = ANY($1::int[]) AND h.id <> $2 AND h.submitted_at > $3 AND h.status <> 'rejected' ORDER BY h.submitted_at DESC LIMIT 1`,
+    [payments.map((p) => p.id), handoffId, h.submitted_at]
   );
   if (later) throw new CorrectionError(409, `This cash was handed on in hand-over #${later.id}: undo that one first`, "handed_on", { handoff_id: later.id });
   if (payments.some((p) => p.current_holder_id !== h.to_user_id)) throw new CorrectionError(409, "Some of this cash is no longer with the receiver: correct its payments one by one", "moved_on");

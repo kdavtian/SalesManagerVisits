@@ -4,7 +4,7 @@
 //  - counted less than handed over: the difference stays on the sender's line (cash_shortfalls) until paid in or written off.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, trackPayment, trackHandoff } from "./helpers.js";
+import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, trackPayment, trackHandoff, confirmWithDifference } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 
 let users, cookies, customer;
@@ -70,8 +70,7 @@ test("counted less: the shortfall stays on the rep's line until paid in or writt
   const a = await seed(50000);
   const b = await seed(20000);
   const id = await hand("sales_director", [a, b]);
-  const confirm = await apiRequest(`/api/cash-handoffs/${id}/confirm`, { method: "POST", cookie: cookies.sales_director, body: { counted_amd: 65000, note: "5,000 missing" } });
-  assert.equal(confirm.status, 200, JSON.stringify(confirm.data));
+  await confirmWithDifference(id, users.sales_director.id, 65000, "5,000 missing");
   const avail = await apiRequest("/api/cash-handoffs/available", { cookie: cookies.sales_manager });
   assert.equal(avail.data.shortfall_amd, 5000);
   const mine = await apiRequest("/api/cash-handoffs/shortfalls", { cookie: cookies.sales_manager });
@@ -91,6 +90,6 @@ test("counted less: the shortfall stays on the rep's line until paid in or writt
   // counted MORE than handed over: only the note, nothing on the line
   const c = await seed(10000);
   const id2 = await hand("sales_director", [c]);
-  await apiRequest(`/api/cash-handoffs/${id2}/confirm`, { method: "POST", cookie: cookies.sales_director, body: { counted_amd: 11000, note: "1,000 extra" } });
+  await confirmWithDifference(id2, users.sales_director.id, 11000, "1,000 extra");
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM cash_shortfalls WHERE handoff_id = $1", [id2])).rows[0].n, 0);
 });
