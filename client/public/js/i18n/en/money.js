@@ -607,6 +607,7 @@ export const enMoney = {
     hc_many_pick: "Return",
     hc_many_choose: "Tick the payments to return",
     hc_many_sum: "Returning {n} · {amount}. Staying {m} · {left}",
+    handoff_received_hint: "You record the cash you are taking: count it, and it is confirmed at once.",
     xb_d_twin: "the same amount was already recorded a day around: check it is not a repeat",
     xb_saved: "Saved",
   // payment history steps (2026-12-07)
