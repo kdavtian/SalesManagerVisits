@@ -28,7 +28,7 @@ function roleLabel(role) {
   return t(`role_${role}`) || role;
 }
 
-export async function renderCashHandoffs(root, navigate, focusHandoffId, { handover = false } = {}) {
+export async function renderCashHandoffs(root, navigate, focusHandoffId, { handover = false, old = false } = {}) {
   document.querySelectorAll(".sheet-overlay").forEach((el) => el.remove());
 
   const role = state.user.role;
@@ -48,6 +48,11 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
       <section id="handoff-incoming-section" hidden>
         <h2 class="list-group-heading">${t("handoff_pending_confirmations")}</h2>
         <div class="card-list" id="handoff-incoming"></div>
+      </section>
+
+      <section id="old-section" hidden>
+        <h2 class="list-group-heading">${t("old_title")}</h2>
+        <div id="old-handoffs"></div>
       </section>
 
       <section id="shortfalls-section" hidden>
@@ -369,6 +374,87 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
     el.querySelectorAll("[data-open-handoff]").forEach((b) => b.addEventListener("click", () => openHandoffSheet(Number(b.dataset.openHandoff))));
   }
 
+  // Hand-overs nobody confirmed for more than a week (admin; server money/oldHandoffs.js): the ones the Excel holds completely are ticked and
+  // closed together with one note; the others say what the Excel does not have.
+  async function loadOld({ scroll = false } = {}) {
+    if (!correctsCashHandoffs(role)) return;
+    const section = container.querySelector("#old-section");
+    const el = container.querySelector("#old-handoffs");
+    let list;
+    try {
+      list = (await api.getOldHandoffs()).handoffs;
+    } catch {
+      return;
+    }
+    if (!root.isConnected) return;
+    section.hidden = !list.length;
+    if (!list.length) return;
+    const ready = list.filter((h) => h.ready);
+    el.innerHTML = `
+      <p class="muted">${t("old_hint")}</p>
+      ${ready.length ? `<button type="button" class="link-btn hc-many-btn" id="old-all">${t("old_all").replace("{n}", ready.length)}</button>` : ""}
+      <div class="card-list">${list
+        .map(
+          (h) => `<div class="card old-row">
+            ${h.ready ? `<label class="old-pick"><input type="checkbox" value="${h.id}" aria-label="${escapeHtml(`${h.from_name} → ${h.to_name} · ${formatAmd(h.amd)}`)}" /></label>` : `<span class="old-pick" aria-hidden="true"></span>`}
+            <button type="button" class="old-main" data-open-handoff="${h.id}">
+              <span class="list-row-top"><strong>${escapeHtml(h.from_name)} → ${escapeHtml(h.to_name)}</strong><span class="text-amount">${formatAmd(h.amd)}</span></span>
+              <span class="muted">${escapeHtml(formatDateDMY(h.submitted_at))} · ${escapeHtml(t("cash_turn_payments_n").replace("{n}", h.n))}</span>
+              <span><span class="badge ${h.ready ? "badge-success" : "badge-warning"}">${escapeHtml(h.ready ? t("old_ready") : h.own && !h.missing_n ? t("old_own") : t("old_missing").replace("{n}", h.missing_n).replace("{amount}", formatAmd(h.missing_amd)))}</span></span>
+              ${h.ready ? "" : `<span class="muted old-missing">${h.missing.map((m) => escapeHtml(`${m.customer_name} · ${formatAmd(m.amd)}`)).join("<br>")}</span>`}
+            </button>
+          </div>`
+        )
+        .join("")}</div>
+      ${
+        ready.length
+          ? `<form class="hc-form" id="old-form" novalidate hidden>
+              <p class="hc-picked" role="status"></p>
+              <label>${t("hc_reason")}<input class="hc-reason" maxlength="300" autocomplete="off" /></label>
+              <p class="form-error hc-error" hidden></p>
+              <button type="submit" class="btn btn-primary btn-block">${t("old_close")}</button>
+            </form>`
+          : ""
+      }`;
+    el.querySelectorAll("[data-open-handoff]").forEach((b) => b.addEventListener("click", () => openHandoffSheet(Number(b.dataset.openHandoff))));
+    if (scroll) section.scrollIntoView({ block: "start" });
+    if (!ready.length) return;
+    const form = el.querySelector("#old-form");
+    const boxes = [...el.querySelectorAll(".old-pick input")];
+    const picked = () => ready.filter((h) => boxes.some((b) => b.checked && Number(b.value) === h.id));
+    const err = form.querySelector(".hc-error");
+    const paint = () => {
+      const p = picked();
+      form.hidden = !p.length;
+      form.querySelector(".hc-picked").textContent = t("old_sum").replace("{n}", p.length).replace("{amount}", formatAmd(p.reduce((s, h) => s + h.amd, 0)));
+    };
+    boxes.forEach((b) => b.addEventListener("change", paint));
+    el.querySelector("#old-all").addEventListener("click", () => {
+      const all = boxes.every((b) => b.checked);
+      boxes.forEach((b) => (b.checked = !all));
+      paint();
+      if (!all) form.scrollIntoView({ block: "nearest" });
+    });
+    form.addEventListener("input", () => (err.hidden = true));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const reason = form.querySelector(".hc-reason");
+      const say = (text) => Object.assign(err, { textContent: text, hidden: false });
+      if (reason.value.trim().length < 3) return say(t("hc_reason_needed")), reason.focus();
+      const btn = form.querySelector('[type="submit"]');
+      btn.disabled = true;
+      try {
+        const { closed } = await api.closeOldHandoffs(picked().map((h) => h.id), reason.value.trim());
+        window.dispatchEvent(new Event("payments-changed"));
+        showToast(t("old_closed").replace("{n}", closed.length));
+        await Promise.all([loadOld(), loadInbox(), loadAvailable()]);
+      } catch (ex) {
+        say(ex.code === "changed" || ex.code === "not_all_in_excel" ? t(`old_err_${ex.code}`) : ex.message);
+        btn.disabled = false;
+      }
+    });
+  }
+
   function paintHistory() {
     if (!historyRows.length) {
       historyEl.innerHTML = `<p class="empty-state">${t("handoff_no_history")}</p>`;
@@ -555,7 +641,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
       const chosen = Number(recipientSelect?.value);
       // the receiver picked on the screen comes first in the sheet
       const recipients = [...data.recipients].sort((a, b) => (b.id === chosen) - (a.id === chosen));
-      const reload = () => Promise.all([loadAvailable(), loadInbox()]);
+      const reload = () => Promise.all([loadAvailable(), loadInbox(), loadSheets(), loadShortfalls(), loadOld()]);
       openHandoverSheet({
         payments: picked(),
         recipients,
@@ -619,7 +705,8 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
       ${channelBreakdownHtml(handoff.by_channel, handoff.total_amd)}
       ${canDecide ? `<p class="muted">${t("handoff_count_hint")}</p>` : ""}
       ${onlyReject ? `<p class="handoff-diff-note">${t("handoff_own_blocked").replace("{name}", () => escapeHtml(handoff.to_user_name))}</p>` : ""}
-      ${handoff.confirm_note ? `<p class="handoff-diff-note">${t("handoff_confirmed_own").replace("{name}", () => escapeHtml(handoff.confirmed_by_name ?? "—"))}: ${escapeHtml(handoff.confirm_note)}</p>` : ""}
+      ${handoff.closed_old ? `<p class="handoff-diff-note">${t("old_closed_note").replace("{name}", () => escapeHtml(handoff.confirmed_by_name ?? "—"))}: ${escapeHtml(handoff.confirm_note ?? "")}</p>` : ""}
+      ${handoff.confirm_note && !handoff.closed_old ? `<p class="handoff-diff-note">${t("handoff_confirmed_own").replace("{name}", () => escapeHtml(handoff.confirmed_by_name ?? "—"))}: ${escapeHtml(handoff.confirm_note)}</p>` : ""}
       <h3 class="list-group-heading">${t("handoff_items_title")}</h3>
       ${canCorrect && handoff.payments.length > 1 ? `<button type="button" class="link-btn hc-many-btn" id="handoff-return-many" aria-expanded="false">${t("hc_many")}</button>` : ""}
       <div class="card-list handoff-items" id="handoff-item-list" style="margin:8px 0 12px;">
@@ -732,7 +819,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
           overlay.remove();
           window.dispatchEvent(new Event("payments-changed"));
           showToast(t("hc_saved"));
-          await Promise.all([loadInbox(), loadAvailable(), loadSheets(), loadShortfalls()]);
+          await Promise.all([loadInbox(), loadAvailable(), loadSheets(), loadShortfalls(), loadOld()]);
           openHandoffSheet(handoff.id);
         } catch (ex) {
           const known = ["in_stopped_excel", "shortfall_closed", "handed_on", "moved_on", "changed"].includes(ex.code);
@@ -831,7 +918,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
         await fn();
         overlay.remove();
         window.dispatchEvent(new Event("payments-changed"));
-        await Promise.all([loadInbox(), loadAvailable(), loadSheets(), loadShortfalls()]);
+        await Promise.all([loadInbox(), loadAvailable(), loadSheets(), loadShortfalls(), loadOld()]);
       } catch (err) {
         errorEl.textContent = err.message;
         errorEl.hidden = false;
@@ -889,6 +976,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
   loadSheets();
   loadShortfalls();
   loadExcelBalance();
+  loadOld({ scroll: old });
   if (focusHandoffId) openHandoffSheet(Number(focusHandoffId));
   // From the Home card "Hand over today's cash": straight to the one confirm step when there is cash and one place to give it.
   else if (handover) availableEl.querySelector("#handoff-submit-all:not([disabled])")?.click();

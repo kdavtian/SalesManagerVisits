@@ -94,6 +94,8 @@ export const moneyApi = {
   correctHandoffPayment: (id, paymentId, data) => json(`/cash-handoffs/${id}/payments/${paymentId}/correct`, "POST", data),
   returnHandoffPayments: (id, paymentIds, reason) => json(`/cash-handoffs/${id}/return-payments`, "POST", { payment_ids: paymentIds, reason }),
   undoHandoffConfirm: (id, reason) => json(`/cash-handoffs/${id}/undo-confirm`, "POST", { reason }),
+  getOldHandoffs: () => request("/cash-handoffs/old", { fresh: true }),
+  closeOldHandoffs: (ids, reason) => json("/cash-handoffs/old/close", "POST", { handoff_ids: ids, reason }),
   listCashSheets: () => request("/cash-sheets"),
   markCashSheetRecorded: (id, recorded = true) => json(`/cash-sheets/${id}/recorded`, "POST", { recorded }),
   rejectCashHandoff: (id, reason) => json(`/cash-handoffs/${id}/reject`, "POST", { reason }),
