@@ -26,6 +26,8 @@ import { createPaymentSlip, saveOwnSignature } from "../../orders/signedActs.js"
 import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
 import { ensurePaymentCashRow, dropPaymentCashRow, HELD_FOR_CASHFLOW_CHECK_SQL } from "../paymentCashRow.js";
 import { afterLedgerChange } from "../ledgerIncome.js";
+import { CorrectionError, correctOwnAmount, ownAmountBlock, OWN_AMOUNT_SELECT } from "../handoffCorrections.js";
+import { holderCondition, holderOrderBy, holderTotalsSql, ownPaymentsSql, wallets } from "../wallets.js";
 import { canSeeHandoff } from "./cashHandoffs.js";
 
 export const paymentsRouter = Router();
@@ -54,7 +56,7 @@ async function loadPaymentRow(id) {
     `SELECT p.*, sm.name AS current_sales_manager_name, cb.name AS created_by_name,
             ab.name AS approved_by_name, rb.name AS rejected_by_name,
             ch.name AS current_holder_name,
-            pending_to.name AS pending_handoff_to_name, ${CASH_PLACE_SELECT},
+            pending_to.name AS pending_handoff_to_name, ${CASH_PLACE_SELECT}, ${OWN_AMOUNT_SELECT},
             COALESCE(c.name, p.customer_name_snapshot) AS customer_name_snapshot,
             ${IN_EXCEL_SQL} AS in_excel, ${DAYS_OLD_SQL}::int AS days_old, ${CASH_COUNTED_SQL} AS cash_counted,
             GREATEST(0, (p.created_at AT TIME ZONE 'Asia/Yerevan')::date - (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date)::int AS days_back
@@ -76,7 +78,7 @@ async function loadPaymentRow(id) {
 
 export function canSeePayment(user, payment) {
   if (seesAllPayments(user.role)) return true;
-  return payment.sales_manager_id === user.id;
+  return payment.sales_manager_id === user.id || payment.current_holder_id === user.id;
 }
 
 // Amount/customer/manager/day duplicate check -- a same-shape submission
@@ -393,15 +395,18 @@ paymentsRouter.get("/pending-count", async (req, res) => {
   res.json(rows[0]);
 });
 
+// The cards on top of the Payments screen: how much cash each person holds now, what is on its way to him, and the office (money/wallets.js)
+paymentsRouter.get("/wallets", async (req, res) => res.json(await wallets(req.user)));
+
 paymentsRouter.get("/", async (req, res) => {
-  const { status, sales_channel, sales_manager_id, customer_id, month, from, to, q, sort, order, offset, excel, confirmation, place, received, waiting } = req.query;
+  const { status, sales_channel, sales_manager_id, customer_id, month, from, to, q, sort, order, offset, excel, confirmation, place, received, waiting, holder, rejected } = req.query;
 
   const conditions = [];
   const params = [];
 
   if (!seesAllPayments(req.user.role)) {
     params.push(req.user.id);
-    conditions.push(`p.sales_manager_id = $${params.length}`);
+    conditions.push(ownPaymentsSql(`$${params.length}`));
   } else if (sales_manager_id) {
     params.push(sales_manager_id);
     conditions.push(`p.sales_manager_id = $${params.length}`);
@@ -413,6 +418,14 @@ paymentsRouter.get("/", async (req, res) => {
     params.push(place);
     conditions.push(`${CASH_PLACE_SQL} = $${params.length}${place === "office" || place === "rejected" ? "" : ` AND ${CASH_IN_HAND_SQL}`}`);
   }
+  // holder = a card of the Payments screen: a person's cash (and what is on its way to him), or the office
+  if (holder !== undefined) {
+    const condition = holderCondition(holder, params, { ownPeriod: Boolean(month || from || to || q || excel) });
+    if (!condition) return res.status(400).json({ error: "Unknown holder" });
+    conditions.push(condition);
+  }
+  // rejected=0: without the refused ones (nobody holds that money)
+  if (rejected === "0") conditions.push("p.status <> 'rejected'");
   if (status) {
     params.push(status);
     conditions.push(`p.status = $${params.length}`);
@@ -440,7 +453,7 @@ paymentsRouter.get("/", async (req, res) => {
   }
   if (month && /^\d{4}-\d{2}$/.test(month)) {
     params.push(`${month}-01`);
-    conditions.push(`date_trunc('month', p.payment_date) = $${params.length}::date`);
+    conditions.push(`date_trunc('month', p.payment_date AT TIME ZONE 'Asia/Yerevan') = $${params.length}::date`);
   }
   if (from) {
     params.push(from);
@@ -483,13 +496,15 @@ paymentsRouter.get("/", async (req, res) => {
   // other list's sort menu -- the channel grouping itself has no
   // direction of its own to reverse, so it's untouched by this.
   const dateDir = order === "asc" ? "ASC" : "DESC";
-  const orderBy = sort === "date" ? `p.payment_date ${dateDir}` : `p.sales_channel NULLS LAST, p.payment_date ${dateDir}`;
+  const orderBy = sort === "date" ? `p.payment_date ${dateDir}` : sort === "holder" ? holderOrderBy(dateDir) : `p.sales_channel NULLS LAST, p.payment_date ${dateDir}`;
   const offsetNum = Math.max(0, Number(offset) || 0);
 
   // How many payments and how much money the WHOLE filtered list holds, by direction: the screen adds up only the rows it has loaded, so
   // its headings showed the first page's sum as if it were everything (owner, 2026-12-27). First page only; the next pages keep it.
   const totalsQuery = offsetNum
     ? null
+    : sort === "holder"
+    ? pool.query(holderTotalsSql(where), [...params])
     : pool.query(
         `SELECT p.sales_channel, count(*)::int AS count, COALESCE(sum(p.amount_amd), 0)::float8 AS amd
          FROM payments p LEFT JOIN customers c ON c.id = p.customer_id ${CASH_PLACE_JOINS} ${where} GROUP BY p.sales_channel`,
@@ -540,7 +555,7 @@ paymentsRouter.get("/:id", async (req, res) => {
     can_open_handoff = Boolean(handoff) && canSeeHandoff(req.user, handoff);
   }
   // Reject / Reopen are offered only where the server accepts them (cashRoute.js cashDecisionBlock: counted cash -> admin / CEO)
-  res.json({ ...payment, history, can_open_handoff, can_approve, can_reject: mayRejectPayment(payment, req.user), can_reopen: mayReopenPayment(payment, req.user) });
+  res.json({ ...payment, history, can_open_handoff, can_approve, can_reject: mayRejectPayment(payment, req.user), can_reopen: mayReopenPayment(payment, req.user), can_correct_amount: !ownAmountBlock(payment, req.user) });
 });
 
 // --- The Approve button and the cash route ---
@@ -556,7 +571,8 @@ async function holderRoleOf(payment, db = pool) {
 
 // Approves ONE pending payment, in its own transaction: the same checks for a single tap and for "approve the selected" (owner,
 // 2026-11-13: approve one by one OR several at once). Returns { row } or { status, error }.
-async function approveOnePayment(id, user, { loadRow = true } = {}) {
+// `shown`: the amount on the approver's screen (an older app sends none). Its collector may correct it meanwhile: never approve a sum nobody saw.
+async function approveOnePayment(id, user, { loadRow = true, shown = null } = {}) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -570,6 +586,10 @@ async function approveOnePayment(id, user, { loadRow = true } = {}) {
     if (!payment) {
       await client.query("ROLLBACK");
       return { status: 404, error: "Payment not found" };
+    }
+    if (Number.isFinite(shown) && Math.round(shown) !== Math.round(Number(payment.amount_amd))) {
+      await client.query("ROLLBACK");
+      return { status: 409, error: `The amount was corrected to ${amdText(payment.amount_amd)}: look at the payment again`, code: "changed" };
     }
     payment.holder_role = await holderRoleOf(payment, client);
     const blocked = approvalBlock(payment, user, { accountantDirect: await getAccountantDirectApproval(client) });
@@ -608,12 +628,12 @@ async function approveOnePayment(id, user, { loadRow = true } = {}) {
 
 paymentsRouter.post("/:id/approve", async (req, res) => {
   if (!canReviewPayments(req.user.role)) return res.status(403).json({ error: "Not allowed to approve payments" });
-  const result = await approveOnePayment(Number(req.params.id), req.user);
-  if (result.error) return res.status(result.status).json({ error: result.error });
+  const result = await approveOnePayment(Number(req.params.id), req.user, { shown: req.body?.amount });
+  if (result.error) return res.status(result.status).json({ error: result.error, code: result.code });
   res.json(result.row);
 });
 
-// POST /approve-many { ids: [...] } -- the selected payments, each approved on its own (one that cannot be approved never blocks the
+// POST /approve-many { ids: [...], amounts: { id: shown amount } } -- the selected payments, each approved on its own (one that cannot be approved never blocks the
 // others), in the order sent. Answers which were approved and why the others were not.
 const APPROVE_MANY_MAX = 200;
 paymentsRouter.post("/approve-many", async (req, res) => {
@@ -629,7 +649,7 @@ paymentsRouter.post("/approve-many", async (req, res) => {
     // an unexpected error on one payment (its own transaction is rolled back) is reported for it; the ones already approved stay
     // approved and the answer says so, instead of a bare 500 after half the batch
     try {
-      const result = await approveOnePayment(id, req.user, { loadRow: false });
+      const result = await approveOnePayment(id, req.user, { loadRow: false, shown: req.body?.amounts?.[id] });
       if (result.error) failed.push({ id, error: result.error });
       else approved.push(id);
     } catch (err) {
@@ -665,6 +685,43 @@ async function notifyCountedDecision(payment, user, { reopened, reason }) {
   } catch (err) {
     console.error("Counted-cash notification failed:", err.message);
   }
+}
+
+// Body: { amount, reason } -- the real amount, while the cash is still with the person who collected it (handoffCorrections.js ownAmountBlock)
+paymentsRouter.post("/:id/amount", async (req, res) => {
+  const reason = String(req.body?.reason ?? "").trim().slice(0, 300);
+  if (reason.length < 3) return res.status(400).json({ error: "Write why it is corrected", code: "reason_required" });
+  const id = Number(req.params.id);
+  const amount = Number(req.body?.amount);
+  let done;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    done = await correctOwnAmount(client, { paymentId: Number.isSafeInteger(id) ? id : 0, amount, reason, user: req.user });
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (err instanceof CorrectionError) return res.status(err.status).json({ error: err.message, code: err.code });
+    throw err;
+  } finally {
+    client.release();
+  }
+  afterLedgerChange();
+  res.json(await loadPaymentRow(id));
+  tellAmountCorrected(req.user, done, amount, reason).catch((err) => console.error("Amount correction notice failed:", err.message));
+});
+
+// Management always hears it (cash in somebody's pocket became another sum), the collector when it was not him, and the accountants when the
+// Excel holds the old amount.
+async function tellAmountCorrected(user, { payment, old, inExcel }, amount, reason) {
+  const { rows } = await pool.query("SELECT id FROM users WHERE status = 'active' AND (role IN ('admin', 'ceo') OR ($1 AND role = 'accountant'))", [inExcel]);
+  // whoever holds the notes too: a driver's cash in hand became another sum
+  const to = new Set([...rows.map((r) => r.id), payment.sales_manager_id, payment.current_holder_id].filter(Boolean));
+  to.delete(user.id);
+  const { rows: [me] } = await pool.query("SELECT name FROM users WHERE id = $1", [user.id]);
+  const signed = payment.customer_confirmation === "signed" || payment.customer_confirmation === "photo";
+  const body = [payment.customer_name_snapshot, `${me?.name ?? ""}: ${reason}`, signed ? "Հաճախորդի հաստատած թղթում հին գումարն է" : null, inExcel ? "Excel-ում էլ է պետք ուղղել" : null].filter(Boolean).join("\n");
+  for (const id of to) await notifyUser(id, "fraud_alert", { title: `Վճարման գումարը ուղղվեց՝ ${amdText(old)} → ${amdText(amount)}`, body, url: `/#/payments/${payment.id}` }).catch(() => {});
 }
 
 paymentsRouter.post("/:id/reject", async (req, res) => {

@@ -66,12 +66,15 @@ export const moneyApi = {
     return request(`/payments${qs ? `?${qs}` : ""}`);
   },
   getPayment: (id) => request(`/payments/${id}`),
+  getWallets: () => request("/payments/wallets"),
   getPaymentsPendingCount: () => request("/payments/pending-count"),
   getEligiblePaymentManagers: () => request("/payments/eligible-managers"),
-  approvePayment: (id) => request(`/payments/${id}/approve`, { method: "POST" }),
-  approvePayments: (ids) => json("/payments/approve-many", "POST", { ids }),
+  // with the amount on the screen: corrected meanwhile = refused, never approved unseen
+  approvePayment: (id, amount) => json(`/payments/${id}/approve`, "POST", { amount: amount === undefined ? undefined : Number(amount) }),
+  approvePayments: (rows) => json("/payments/approve-many", "POST", { ids: rows.map((p) => p.id), amounts: Object.fromEntries(rows.map((p) => [p.id, Number(p.amount_amd)])) }),
   deletePayment: (id, reason) => json(`/payments/${id}`, "DELETE", { reason }),
   getDeletedPayments: () => request("/payments/deleted/list", { fresh: true }),
+  correctPaymentAmount: (id, amount, reason) => json(`/payments/${id}/amount`, "POST", { amount, reason }),
   rejectPayment: (id, reason) => json(`/payments/${id}/reject`, "POST", { reason }),
   returnPaymentToPending: (id, reason) => json(`/payments/${id}/return-to-pending`, "POST", { reason }),
   // Cash custody chain (see server/src/money/routes/cashHandoffs.js) -- the

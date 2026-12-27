@@ -44,6 +44,23 @@ test("sales of the month and of the same days of last month come from the workbo
   assert.equal(k.sales.prev_month_amd - before.sales.prev_month_amd, 1300000);
 });
 
+test("the plan is the whole approved plan of the month, a direction with no sale yet included; a draft does not count", async () => {
+  const month = "2033-03-01";
+  const now = new Date("2033-03-05T08:00:00Z");
+  assert.equal((await computeKpis(now)).sales.plan_amd, 0);
+  const { rows: channels } = await pool.query("INSERT INTO sales_channels (code, name) VALUES ($1, $1), ($2, $2) RETURNING id", [`${ERP}-A`, `${ERP}-B`]);
+  const { rows: [plan] } = await pool.query("INSERT INTO perf_plans (month, status, created_by) VALUES ($1, 'draft', $2) RETURNING id", [month, admin.id]);
+  try {
+    await pool.query("INSERT INTO perf_plan_targets (plan_id, channel_id, sales_target_amd) VALUES ($1, $2, 100000000), ($1, $3, 60000000)", [plan.id, channels[0].id, channels[1].id]);
+    assert.equal((await computeKpis(now)).sales.plan_amd, 0);
+    await pool.query("UPDATE perf_plans SET status = 'approved' WHERE id = $1", [plan.id]);
+    assert.equal((await computeKpis(now)).sales.plan_amd, 160000000);
+  } finally {
+    await pool.query("DELETE FROM perf_plans WHERE id = $1", [plan.id]);
+    await pool.query("DELETE FROM sales_channels WHERE id = ANY($1)", [channels.map((c) => c.id)]);
+  }
+});
+
 // Desktop Home "Today" (step 7): management only; each active field rep with plan vs visits today, and today's visits for the map.
 test("Today: management only, the rep's visit today is counted and mapped", async () => {
   assert.equal((await apiRequest("/api/dashboard/today", { cookie: repCookie })).status, 403);

@@ -25,7 +25,7 @@ const DECIDE = {
   // a return: the approver's choice of outcome (reduce the total / send a replacement) goes with the approval
   return: { approve: (r) => api.approveReturn(r.id, "", r.details?.resolution ?? undefined), deny: (r, reason) => api.rejectReturn(r.id, reason) },
   customer_edit: { approve: (r) => api.reviewEditRequest(r.id, "approve"), deny: (r, reason) => api.reviewEditRequest(r.id, "reject", reason) },
-  payment: { approve: (r) => api.approvePayment(r.id), deny: (r, reason) => api.rejectPayment(r.id, reason) },
+  payment: { approve: (r) => api.approvePayment(r.id, r.amount_amd), deny: (r, reason) => api.rejectPayment(r.id, reason) },
   cashflow: { approve: (r) => api.decideCashRequest(r.id, "approve"), deny: (r, reason) => api.decideCashRequest(r.id, "reject", reason) },
   visit_plan: { approve: (r) => api.reviewVisitPlan(r.id, "approve"), deny: (r, reason) => api.reviewVisitPlan(r.id, "reject", reason) },
   perf_plan: { approve: (r) => api.approvePerfPlan(r.id), deny: (r, reason) => api.rejectPerfPlan(r.id, reason) },

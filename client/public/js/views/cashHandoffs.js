@@ -5,17 +5,17 @@
 // Two halves:
 //   "Hand over"  -- what the signed-in user currently holds (or, for a
 //                   director, what one of their reps is handing them), with
-//                   per-channel subtotals and a Submit-all button.
+//                   the sum and a Submit-all button.
 //   "To confirm" -- incoming handoffs awaiting this user's decision, each
-//                   broken down by sales channel so they can count the
-//                   physical notes channel by channel before confirming.
+//                   with its sum, to count the physical notes against
+//                   before confirming.
 import { api } from "../api.js";
-import { escapeHtml, formatAmd, formatDateTime, formatDateDMY, activateDialog, channelDisplayLabel, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, bindAmdInput, downloadFromUrl, showToast } from "../util.js";
+import { escapeHtml, formatAmd, formatDateTime, formatDateDMY, activateDialog, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, bindAmdInput, downloadFromUrl, showToast } from "../util.js";
 import { t } from "../i18n.js";
 import { state } from "../state.js";
 import { validHandoffRecipientRoles, offersHandoffOnBehalf, seesExcelBalance, setsExcelBalanceMode, decidesAnyHandoff, correctsCashHandoffs, confirmsOwnDeclaredHandoff } from "../shared/roles.js";
 import { deskSelectChip } from "../deskTable.js";
-import { openHandoverSheet, channelBreakdownHtml, groupByDay, sumAmd } from "../handoverSheet.js";
+import { openHandoverSheet, groupByDay, sumAmd } from "../handoverSheet.js";
 
 
 const HANDOFF_STATUS_META = {
@@ -451,7 +451,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
         showToast(t("old_closed").replace("{n}", closed.length));
         await Promise.all([loadOld(), loadInbox(), loadAvailable()]);
       } catch (ex) {
-        say(ex.code === "changed" || ex.code === "not_all_in_excel" ? t(`old_err_${ex.code}`) : ex.message);
+        say(["changed", "not_all_in_excel"].includes(ex.body?.code) ? t(`old_err_${ex.body.code}`) : ex.message);
         btn.disabled = false;
       }
     });
@@ -560,8 +560,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
           ? `<p class="empty-state" id="handoff-nothing">${t("handoff_nothing_available")}</p>`
           : `
             <div class="card" id="handoff-available-card">
-              ${channelBreakdownHtml(data.by_channel, data.total_amd)}
-              <p class="muted">${t("handoff_items_n").replace("{n}", data.count)}</p>
+              <p class="handover-sheet-total"><strong>${t("handoff_items_n").replace("{n}", data.count)}</strong> <strong class="text-amount">${formatAmd(data.total_amd)}</strong></p>
             </div>
             <div class="handoff-pick-head">
               <strong>${t("handoff_pick_title")}</strong>
@@ -575,7 +574,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
                   .map(
                     (p) => `<label class="handoff-pick-row">
                       <input type="checkbox" data-pick="${p.id}" ${!inIt || inIt.has(p.id) ? "checked" : ""} />
-                      <span class="handoff-pick-main"><strong>${escapeHtml(p.customer_name_snapshot || "")}</strong><span class="muted">${p.erp_customer_id_snapshot ? `ID ${escapeHtml(p.erp_customer_id_snapshot)} · ` : ""}${escapeHtml(channelDisplayLabel(p.sales_channel || "—"))}</span></span>
+                      <span class="handoff-pick-main"><strong>${escapeHtml(p.customer_name_snapshot || "")}</strong>${p.erp_customer_id_snapshot ? `<span class="muted">ID ${escapeHtml(p.erp_customer_id_snapshot)}</span>` : ""}</span>
                       <span class="text-amount">${formatAmd(Number(p.amount_amd))}</span>
                     </label>`
                   )
@@ -729,8 +728,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
           ? `<p class="handoff-diff-note">${t("handoff_from_excel_not_counted").replace("{name}", () => escapeHtml(handoff.to_user_name))}</p>`
           : ""
       }
-      <h3 class="list-group-heading">${t("handoff_channel_breakdown")}</h3>
-      ${channelBreakdownHtml(handoff.by_channel, handoff.total_amd)}
+      <p class="handover-sheet-total"><strong>${t("handoff_items_n").replace("{n}", handoff.payments.length)}</strong> <strong class="text-amount">${formatAmd(handoff.total_amd)}</strong></p>
       ${canDecide ? `<p class="muted">${t("handoff_count_hint")}</p>` : ""}
       ${onlyReject ? `<p class="handoff-diff-note">${t("handoff_own_blocked").replace("{name}", () => escapeHtml(handoff.to_user_name))}</p>` : ""}
       ${handoff.closed_old ? `<p class="handoff-diff-note">${t("old_closed_note").replace("{name}", () => escapeHtml(handoff.confirmed_by_name ?? "—"))}: ${escapeHtml(handoff.confirm_note ?? "")}</p>` : ""}
@@ -746,7 +744,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
               ${customerNameLinkHtml(p.customer_name_snapshot, p.customer_id, "span", "order-line-name")}
               <strong class="text-amount">${formatAmd(Number(p.amount_amd))}</strong>
             </div>
-            <span class="order-line-meta">${escapeHtml(p.sales_channel ? channelDisplayLabel(p.sales_channel) : "—")} · ${escapeHtml(
+            <span class="order-line-meta">${escapeHtml(
               p.sales_manager_name_snapshot
             )} · ${formatDateTime(p.payment_date)}</span>
             ${canCorrect && p.status !== "rejected" ? `<button type="button" class="link-btn hc-open" data-correct="${p.id}" aria-expanded="false">${t("hc_open")}</button>` : ""}
@@ -862,8 +860,8 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
           await Promise.all([loadInbox(), loadAvailable(), loadSheets(), loadShortfalls(), loadOld()]);
           openHandoffSheet(handoff.id);
         } catch (ex) {
-          const known = ["in_stopped_excel", "shortfall_closed", "handed_on", "moved_on", "changed"].includes(ex.code);
-          say(known ? t(`hc_err_${ex.code}`) : ex.message);
+          const known = ["in_stopped_excel", "shortfall_closed", "handed_on", "moved_on", "changed"].includes(ex.body?.code);
+          say(known ? t(`hc_err_${ex.body.code}`) : ex.message);
           btn.disabled = false;
         }
       });

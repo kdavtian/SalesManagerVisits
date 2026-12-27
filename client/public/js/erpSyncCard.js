@@ -17,6 +17,7 @@ function fileAgeText(hours) {
 
 // true when something needs attention: no sync yet, the sync or the file is older than the limit, or the newest call failed
 export function syncNeedsAttention(st) {
+  if (st.excel_stopped) return false; // stopped on purpose (plan X1): the line is information, not a fault
   return Boolean(st.pause?.paused) || Boolean(st.guard?.refused_open) || !st.last_success || st.sync_stale || st.workbook_stale || Boolean(st.last_failure);
 }
 

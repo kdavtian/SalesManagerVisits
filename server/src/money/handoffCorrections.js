@@ -10,6 +10,7 @@
 // the counted amount, an open shortfall and the cash sheet keep saying the same thing. Custody then follows what is true.
 import { dropPaymentCashRow, ensurePaymentCashRow } from "./paymentCashRow.js";
 import { WORKBOOK_HAS_SQL } from "./paymentExcelMatch.js";
+import { correctsCashHandoffs } from "../shared/roles.js";
 import { addEvent } from "./payments2/service.js";
 
 export const PAYMENT_CORRECTIONS = ["amount", "not_collected", "not_handed"];
@@ -27,7 +28,7 @@ const note = (db, r) =>
   db.query(
     `INSERT INTO cash_handoff_corrections (handoff_id, payment_id, action, old_amd, new_amd, customer_name, reason, created_by)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [r.handoffId, r.paymentId ?? null, r.action, r.oldAmd ?? null, r.newAmd ?? null, r.customerName ?? null, r.reason, r.userId]
+    [r.handoffId ?? null, r.paymentId ?? null, r.action, r.oldAmd ?? null, r.newAmd ?? null, r.customerName ?? null, r.reason, r.userId]
   );
 
 const history = (db, paymentId, from, to, reason, userId) =>
@@ -98,6 +99,41 @@ async function settleHandoff(db, h, { reason, userId }) {
   );
 }
 
+// The payment gets its real amount, with everything that copies it: its Cashflow row, the books track's copy and links, the visit or the
+// delivery it was collected at (cash reconciliation and team reports read those), and a customer check call not made yet. What was written
+// first stays in the payment's history.
+async function setAmount(db, payment, { amount, inExcel, reason, userId }) {
+  const old = Number(payment.amount_amd);
+  if (!Number.isInteger(amount) || amount <= 0 || amount >= 10_000_000_000) throw new CorrectionError(400, "Write the real amount");
+  if (amount === old) throw new CorrectionError(400, "The amount is the same");
+  // the Excel holds this payment with the OLD amount until the accountant corrects it there. That it is in the Excel stays written on the
+  // payment (approved_from_erp), else the live debt would take the new amount off on top of the old one, and a later approval would book it
+  // in Cashflow a second time. It keeps the old row (erp_match_key) while the workbook has it, so no other payment is approved from it; the
+  // sync moves it to the corrected row (erp/erpAutoMatch.js).
+  const held = Boolean(inExcel); // also while it still waits for approval (two payments booked as one Excel row)
+  await dropPaymentCashRow(db, payment.id, userId, reason);
+  await db.query(
+    "UPDATE payments SET amount_amd = $2, approved_from_erp = $3, erp_match_key = CASE WHEN $3 THEN erp_match_key END WHERE id = $1",
+    [payment.id, amount, held]
+  );
+  if (payment.status === "approved") await ensurePaymentCashRow(db, payment.id, userId);
+  const visit = /^checkin-(\d+)$/.exec(payment.client_ref ?? "");
+  if (visit) await db.query("UPDATE checkins SET amount_collected_amd = $2 WHERE id = $1 AND amount_collected_amd IS NOT NULL", [Number(visit[1]), amount]);
+  await db.query(
+    `UPDATE pod_records SET amount_collected_amd = $2, new_balance_after_amd = new_balance_after_amd + amount_collected_amd - $2
+     WHERE payment_id = $1 AND amount_collected_amd IS NOT NULL`,
+    [payment.id, amount]
+  );
+  await db.query("UPDATE fraud_spot_checks SET amount_amd = $2 WHERE payment_id = $1 AND status IN ('todo', 'no_answer')", [payment.id, amount]);
+  const { rows: copies } = await db.query("SELECT id FROM customer_payments WHERE legacy_payment_id = $1 AND voided_at IS NULL FOR UPDATE", [payment.id]);
+  for (const { id } of copies) {
+    await db.query("DELETE FROM payment_book_links WHERE payment_id = $1", [id]);
+    await db.query("DELETE FROM payment_allocations WHERE payment_id = $1", [id]);
+    await db.query("UPDATE customer_payments SET amount_amd = $2, books_state = 'open', books_note = NULL, updated_at = now() WHERE id = $1", [id, amount]);
+    await addEvent(db, id, userId, "amount_corrected", { from: old, to: amount, reason });
+  }
+}
+
 /** -> { payment, handoffs, inExcel, leftApproved } */
 export async function correctPayment(db, { handoffId, paymentId, action, amount, reason, userId }) {
   if (!PAYMENT_CORRECTIONS.includes(action)) throw new CorrectionError(400, "Choose what to correct");
@@ -124,26 +160,7 @@ export async function correctPayment(db, { handoffId, paymentId, action, amount,
   let status = payment.status;
 
   if (action === "amount") {
-    if (!Number.isInteger(amount) || amount <= 0 || amount >= 10_000_000_000) throw new CorrectionError(400, "Write the real amount");
-    if (amount === old) throw new CorrectionError(400, "The amount is the same");
-    // the Excel holds this payment with the OLD amount until the accountant corrects it there. That it is in the Excel stays written on the
-    // payment (approved_from_erp), else the live debt would take the new amount off on top of the old one, and a later approval would book it
-    // in Cashflow a second time. It keeps the old row (erp_match_key) while the workbook has it, so no other payment is approved from it; the
-    // sync moves it to the corrected row (erp/erpAutoMatch.js).
-    const held = Boolean(inExcel); // also while it still waits for approval (two payments booked as one Excel row)
-    await dropPaymentCashRow(db, paymentId, userId, reason);
-    await db.query(
-      "UPDATE payments SET amount_amd = $2, approved_from_erp = $3, erp_match_key = CASE WHEN $3 THEN erp_match_key END WHERE id = $1",
-      [paymentId, amount, held]
-    );
-    if (status === "approved") await ensurePaymentCashRow(db, paymentId, userId);
-    const { rows: copies } = await db.query("SELECT id FROM customer_payments WHERE legacy_payment_id = $1 AND voided_at IS NULL FOR UPDATE", [paymentId]);
-    for (const { id } of copies) {
-      await db.query("DELETE FROM payment_book_links WHERE payment_id = $1", [id]);
-      await db.query("DELETE FROM payment_allocations WHERE payment_id = $1", [id]);
-      await db.query("UPDATE customer_payments SET amount_amd = $2, books_state = 'open', books_note = NULL, updated_at = now() WHERE id = $1", [id, amount]);
-      await addEvent(db, id, userId, "amount_corrected", { from: old, to: amount, reason });
-    }
+    await setAmount(db, payment, { amount, inExcel, reason, userId });
   } else if (action === "not_collected") {
     status = "rejected";
     await dropPaymentCashRow(db, paymentId, userId, reason);
@@ -236,4 +253,53 @@ export async function undoConfirmation(db, { handoffId, reason, userId }) {
   await db.query("UPDATE cash_handoff_items SET closing_flagged = false WHERE payment_id = ANY($1::int[])", [payments.map((p) => p.id)]);
   await note(db, { handoffId, action: "undo", oldAmd: Number(h.amount_amd), reason, userId });
   return { payment: null, handoffs: [h], inExcel: false, leftApproved };
+}
+
+/**
+ * Why this person may not correct the amount now, or null. The one who collected the money, while it is still with him and in no waiting
+ * hand-over (owner, 2026-12-27) -- and only what he recorded himself: a sum his director or the accountant wrote down for him is not his to
+ * lower. Admin whoever holds it. What the Excel holds already is admin's: the workbook has to change too. Cash
+ * somebody received is corrected in its hand-over (correctPayment). payment: with OWN_AMOUNT_SELECT.
+ */
+export const OWN_AMOUNT_SELECT = `${WORKBOOK_HAS_SQL} AS in_workbook,
+  EXISTS (SELECT 1 FROM cash_handoff_items oi JOIN cash_handoffs oh ON oh.id = oi.handoff_id WHERE oi.payment_id = p.id AND oh.status = 'confirmed') AS in_confirmed,
+  (SELECT excel_stopped_at IS NOT NULL FROM app_settings WHERE id = 1) AS excel_stopped`;
+export function ownAmountBlock(payment, user) {
+  const admin = correctsCashHandoffs(user.role);
+  if (!admin && !(payment.sales_manager_id === user.id && payment.current_holder_id === user.id)) return { status: 403, error: "Only the person who collected this money can correct it while he still has it", code: "not_yours" };
+  if (!admin && payment.created_by !== user.id) return { status: 403, error: "Somebody else recorded this payment: ask admin to correct it", code: "recorded_by_other" };
+  if (payment.pending_handoff_id) return { status: 409, error: "It is in a hand-over waiting for approval: take the hand-over back first", code: "in_handover" };
+  if (payment.status === "rejected" || payment.approved_by || (payment.status === "approved" && !payment.approved_from_erp)) return { status: 409, error: "This money was already received or the payment was refused", code: "received" };
+  // its hand-over, count and cash sheet have the old amount: corrected there, all of them together
+  if (payment.in_confirmed) return { status: 409, error: "It went through an approved hand-over: admin corrects it there", code: "in_confirmed" };
+  if (payment.in_workbook && !admin) return { status: 409, error: "The Excel already has this payment: ask admin to correct it", code: "in_excel" };
+  if (payment.in_workbook && payment.excel_stopped) return { status: 409, error: "The Excel already holds this payment and has stopped: the accountant enters the difference in Cashflow instead", code: "in_stopped_excel" };
+  return null;
+}
+
+/** The amount of a payment still with its collector. Returned hand-overs it is in show the new sum at once. -> { payment, old, inExcel } */
+export async function correctOwnAmount(db, { paymentId, amount, reason, user }) {
+  await db.query("SELECT pg_advisory_xact_lock(hashtext('payments_books_track'))");
+  // hand-overs first, then the payment (the lock order of a confirmation); whatever their status: one being returned at this very moment is
+  // waited for, and is then read as returned (Codex on #842)
+  const { rows: handoffs } = await db.query(
+    `SELECT h.* FROM cash_handoffs h WHERE h.id IN (SELECT handoff_id FROM cash_handoff_items WHERE payment_id = $1) ORDER BY h.id FOR UPDATE`,
+    [paymentId]
+  );
+  const { rows: [payment] } = await db.query(`SELECT p.*, ${OWN_AMOUNT_SELECT} FROM payments p WHERE p.id = $1 FOR UPDATE OF p`, [paymentId]);
+  if (!payment) throw new CorrectionError(404, "Payment not found");
+  const blocked = ownAmountBlock(payment, user);
+  if (blocked) throw new CorrectionError(blocked.status, blocked.error, blocked.code);
+  const returned = handoffs.filter((h) => h.status === "rejected" && !h.deleted_at);
+  const old = Number(payment.amount_amd);
+  await setAmount(db, payment, { amount, inExcel: payment.in_workbook, reason, userId: user.id });
+  await history(db, paymentId, payment.status, payment.status, `Amount corrected: ${Math.round(old)} -> ${amount}. ${reason}`, user.id);
+  const line = { paymentId, action: "amount", oldAmd: old, newAmd: amount, customerName: payment.customer_name_snapshot, reason, userId: user.id };
+  if (!returned.length) await note(db, line);
+  for (const h of returned) {
+    // sent again meanwhile: the payment would be inside it, and refused above
+    await note(db, { ...line, handoffId: h.id });
+    await settleHandoff(db, h, { reason, userId: user.id });
+  }
+  return { payment, old, inExcel: Boolean(payment.in_workbook) };
 }

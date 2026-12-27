@@ -25,11 +25,15 @@ function tile({ href, label, value, sub, tone = "", extra = "" }) {
 
 function html(k) {
   const s = k.sales;
+  const plan = Number(s.plan_amd) || 0; // the month's approved plan, all directions (0 = none): the first tile then measures against it
   const delta = s.prev_mtd_amd > 0 ? Math.round(((s.mtd_amd - s.prev_mtd_amd) / s.prev_mtd_amd) * 100) : null;
   const trend = delta == null ? "" : `<span class="${delta >= 0 ? "trend-up" : "trend-down"}">${delta >= 0 ? "&#8593;" : "&#8595;"} ${fill(t("kpi_vs_last"), { pct: `${delta >= 0 ? "+" : ""}${delta}` })}</span>`;
   const lastMonth = fill(t("kpi_last_month"), { amount: formatAmd(s.prev_month_amd) });
-  const inclApp = s.app_only_amd > 0 ? `<span class="muted">${escapeHtml(fill(t("sales_incl_app"), { amount: formatAmd(s.app_only_amd), n: fmt(s.app_only_count) }))}</span>` : "";
-  const bar = s.prev_month_amd > 0 ? Math.min(100, Math.round((s.mtd_amd / s.prev_month_amd) * 100)) : 0;
+  // (once the Excel is stopped every new sale is the app's: nothing to tell apart)
+  const inclApp = s.app_only_amd > 0 && !k.payments.excel_stopped ? `<span class="muted">${escapeHtml(fill(t("sales_incl_app"), { amount: formatAmd(s.app_only_amd), n: fmt(s.app_only_count) }))}</span>` : "";
+  const goal = plan > 0 ? plan : s.prev_month_amd;
+  const bar = goal > 0 ? Math.min(100, Math.round((s.mtd_amd / goal) * 100)) : 0;
+  const planLine = plan > 0 ? `<span class="home-kpi-plan">${escapeHtml(fill(t("kpi_plan"), { amount: formatAmd(plan), pct: Math.round((s.mtd_amd / plan) * 100) }))}</span>` : "";
   // collected this month from the Cashflow (plan X5a: sent while the Excel is stopped), against the month's sales
   const collected =
     s.collected_mtd_amd != null
@@ -48,7 +52,7 @@ function html(k) {
         href: "#/sales",
         label: t("kpi_sales"),
         value: escapeHtml(formatAmd(s.mtd_amd)),
-        sub: `${trend}<span class="muted">${escapeHtml(lastMonth)}</span>${inclApp}${collected}`,
+        sub: `${planLine}${trend}<span class="muted">${escapeHtml(lastMonth)}</span>${inclApp}${collected}`,
         extra: `<span class="home-kpi-bar" aria-hidden="true"><span style="width:${bar}%"></span></span>`,
       })}
       ${tile({
@@ -59,7 +63,7 @@ function html(k) {
         tone: k.debt.overdue_amd > 0 ? "warn" : "",
       })}
       ${tile({
-        href: p.excel_stopped ? "#/payments?status=waiting" : "#/payments", // pending and held on "Check with Cashflow": the tile's own payments
+        href: p.excel_stopped ? "#/payments?status=waiting" : "#/payments?status=excel_missing", // pending and held on "Check with Cashflow": the tile's own payments
         label: payTile.label,
         value: escapeHtml(formatAmd(payTile.amd)),
         sub: `<span class="${payTile.warn ? "trend-down" : "muted"}">${escapeHtml(payTile.sub)}</span>`,
@@ -158,10 +162,10 @@ function attentionHtml(k) {
   const waiting = o.to_confirm + o.to_pack + o.to_deliver;
   const rows = [
     { kind: "orders", href: "#/orders", label: t("home_att_orders"), count: waiting, sub: waiting ? fill(t("kpi_orders_sub"), { a: fmt(o.to_confirm), b: fmt(o.to_pack), c: fmt(o.to_deliver) }) : "" },
-    { kind: "unconfirmed", href: "#/payments", label: t("home_att_unconfirmed"), count: k.payments.pending_approval, sub: k.payments.pending_approval ? t("home_att_unconfirmed_sub") : "" },
+    { kind: "unconfirmed", href: "#/payments?status=pending", label: t("home_att_unconfirmed"), count: k.payments.pending_approval, sub: k.payments.pending_approval ? t("home_att_unconfirmed_sub") : "" },
     { kind: "tasks", href: "#/tasks", label: t("home_att_tasks"), count: k.tasks.overdue, sub: fill(t("home_att_tasks_sub"), { n: fmt(k.tasks.open) }), warn: true },
     { kind: "excel", href: "#/payments?status=excel_missing", label: t("home_att_excel"), count: k.payments.not_in_excel_count, sub: k.payments.not_in_excel_count ? formatAmd(k.payments.not_in_excel_amd) : "", warn: true },
-  ];
+  ].filter((r) => r.kind !== "excel" || r.count || !k.payments.excel_stopped); // nothing goes to the Excel once it is stopped
   const clear = rows.every((r) => !r.count);
   return `<section class="card home-col home-attention" aria-labelledby="home-att-h">
     <h2 class="home-col-title" id="home-att-h">${t("home_attention")}</h2>
@@ -324,7 +328,7 @@ async function loadToday() {
 
 // Home repaints itself (cache first, then the live answer) and its slot is a new element each time: both paints share one request,
 // and whatever slot is current gets the numbers.
-const recent = { at: 0, run: null, slot: null, last: null };
+const recent = { at: 0, run: null, slot: null, last: null, hasMenuLink: false };
 
 // "This week's progress" sits under "Needs attention" on a computer, so the left column is not a short card beside the tall "Today"
 // with an empty hole under it (owner, 2026-11-07). It goes back to its place in Home's flow (before the quick actions) on a phone width
@@ -354,6 +358,8 @@ function paintInto(slot, k) {
   if (!slot?.isConnected) return;
   progressHome(slot, false);
   slot.innerHTML = html(k);
+  // the company card leaves only when nothing goes with it: the tile has the plan and the collected money, the menu has the page
+  slot.closest(".dashboard-grid")?.classList.toggle("has-plan-tile", k.sales.plan_amd > 0 && k.sales.collected_mtd_amd != null && recent.hasMenuLink);
   progressHome(slot, true);
   watchDesk();
   slot.hidden = false;
@@ -367,9 +373,10 @@ function paintInto(slot, k) {
 
 // A failure leaves the block empty (the rest of Home is not affected).
 // teamTodayPlans: today's plan of every rep (GET /visit-plans/team-today, loaded by dashboard.js), shown under each rep in "Today".
-export async function renderHomeKpis(slot, { teamTodayPlans = null } = {}) {
+export async function renderHomeKpis(slot, { teamTodayPlans = null, hasMenuLink = false } = {}) {
   if (!slot || !wantsKpis()) return;
   recent.slot = slot;
+  recent.hasMenuLink = hasMenuLink;
   todayEl();
   if (teamTodayPlans) {
     today.plans = new Map(teamTodayPlans.map((m) => [m.user_id, m.customers ?? []]));

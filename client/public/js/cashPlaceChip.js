@@ -6,11 +6,17 @@ import { escapeHtml } from "./util.js";
 // amber = still on its way to the office, green = the company has it, red = refused
 const CLS = { with_rep: "badge-warning", on_the_way: "badge-info", with_director: "badge-warning", office: "badge-success", rejected: "badge-danger" };
 
+// A person's name in a text, with its Armenian ending: "{name}ի մոտ" -> "Արտակի մոտ", "Աննայի մոտ". Function replacements: a name is put in as
+// it is (a "$&" in a name is not a pattern).
+export function withName(text, name) {
+  const who = name || "—";
+  return text.replace(/\{name\}(ից|ի)?/, (_, ending) => (ending ? `${who}${/[աոաao]$/i.test(who) ? "յ" : ""}${ending}` : who));
+}
+
 export function cashPlaceText(place) {
   if (!place) return "";
-  const text = t(place.direct ? "cash_place_received_by" : `cash_place_${place.place}`);
-  // function replacements: a person's name is put in as it is (a "$&" in a name is not a pattern)
-  return text.replace("{name}", () => place.name || "—").replace("{to}", () => place.to || "—");
+  // what the CEO or admin received himself is at the office too (owner, 2026-12-27); who holds it stands on the payment's sheet
+  return withName(t(`cash_place_${place.place}`), place.name).replace("{to}", () => place.to || "—");
 }
 
 export function cashPlaceChipHtml(place, { extraClass = "" } = {}) {

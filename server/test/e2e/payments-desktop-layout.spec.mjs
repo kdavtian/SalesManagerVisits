@@ -20,7 +20,7 @@ test("desktop: Payments cells never overlap, totals stand in the Amount column, 
   await Promise.all([page.waitForResponse((res) => res.url().includes("/api/payments?") && res.url().includes("q=")), page.locator("#payment-search").fill(customer.name)]);
   await expect(page.locator(".pay-desk-row")).toHaveCount(1, { timeout: 15000 });
   const row = page.locator(`.pay-desk-row[data-payment-id="${pay.id}"]`);
-  await expect(row.locator(".cash-place-chip")).toContainText("Դեռ չի հաշվել՝ Մարտին");
+  await expect(row.locator(".cash-place-chip")).toContainText("Artak → Մարտին");
   // a list narrowed to one place says its own count and money, not those of ALL waiting payments
   await expect(page.locator("#payments-pending-summary")).toHaveText("1 վճարում · 5,511,850 դր");
 
@@ -42,9 +42,9 @@ test("desktop: Payments cells never overlap, totals stand in the Amount column, 
   const middle = async (sel) => page.locator(sel).first().boundingBox().then((b) => b.y + b.height / 2);
   expect(Math.abs((await middle(".pay-tools .list-toolbar")) - (await middle("#payment-quick-filters")))).toBeLessThanOrEqual(2);
   expect(Math.abs((await middle("#payments-handoffs-btn")) - (await middle("#payments-new-btn")))).toBeLessThanOrEqual(2);
-  // taking the place filter off brings the waiting line back
+  // taking the place filter off: the line still says the list's own count and money
   await page.locator("#payment-active-filters [data-clear-filter]").click();
-  await expect(page.locator("#payments-pending-summary")).toContainText("սպասում է հաստատման");
+  await expect(page.locator("#payments-pending-summary")).toHaveText("1 վճարում · 5,511,850 դր");
   // the sheet leads to the hand-over it waits for
   await row.click();
   await expect(page.locator(".pay-open-handoff")).toBeVisible();
