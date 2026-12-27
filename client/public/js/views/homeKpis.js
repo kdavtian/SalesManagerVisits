@@ -37,7 +37,7 @@ function html(k) {
       : "";
   const p = k.payments;
   const payTile = p.excel_stopped
-    ? { label: t("kpi_unrec_stopped"), amd: p.pending_approval_amd, sub: fill(t("kpi_unrec_stopped_sub"), { n: fmt(p.pending_approval) }), warn: p.pending_approval > 0 }
+    ? { label: t("kpi_unrec_stopped"), amd: p.pending_approval_amd, sub: fill(t("kpi_unrec_stopped_sub"), { n: fmt(p.waiting_count ?? p.pending_approval) }), warn: (p.waiting_count ?? p.pending_approval) > 0 }
     : { label: t("kpi_unrec"), amd: p.not_in_excel_amd, sub: fill(t("kpi_unrec_sub"), { n: fmt(p.not_in_excel_count), p: fmt(p.pending_approval) }), warn: p.not_in_excel_count > 0 };
   const o = k.orders;
   const waiting = o.to_confirm + o.to_pack + o.to_deliver;

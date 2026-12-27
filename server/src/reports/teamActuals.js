@@ -5,8 +5,9 @@
 //   pending sales     = app orders DELIVERED but not yet recorded, on their delivery day, by the customer's channel that day; the same
 //                       "the Excel does not hold it" rules as pay and the live debt (appSales.js NOT_IN_EXCEL_SQL, liveDebt.js
 //                       inLiveOrderWindowSql), never the internal stock account; less their decided returns;
-//   pending collected = rep payments no Cashflow row holds yet (still 'pending', or approved and held on "Check with Cashflow"; never
-//                       one a free Cashflow row of its amount already holds), by the customer's channel on the payment day.
+//   pending collected = rep payments no Cashflow row holds yet (still 'pending', or approved and held on "Check with Cashflow"), less
+//                       what the customer's free candidate Cashflow rows already hold (per customer, oldest payment first), by the
+//                       customer's channel on the payment day.
 // Only for months from the Excel stop month on (the month of the day after the Excel's last order day) while the Excel is stopped
 // (erp/excelStopped.js). Earlier months and live mode read sales_performance exactly as before. Home and the Sales screen keep the
 // delivered basis (reports/appSales.js). Channels are matched as payroll.js mineSql does: lower(trim(code)).
@@ -14,7 +15,7 @@ import { pool } from "../db/pool.js";
 import { PAY_SALES_SOURCE_SQL, PAY_COLLECTED_SOURCE_SQL, LIVE_SALES_SOURCE_SQL } from "../money/paySales.js";
 import { DELIVERED_ON, INTERNAL_STOCK_ACCOUNT, NOT_IN_EXCEL_SQL } from "./appSales.js";
 import { inLiveOrderWindowSql } from "../money/liveDebt.js";
-import { FREE_ROW_FOR_PAYMENT_SQL, HELD_FOR_CASHFLOW_CHECK_SQL } from "../money/paymentCashRow.js";
+import { CANDIDATE_ROWS_SQL, HELD_FOR_CASHFLOW_CHECK_SQL } from "../money/paymentCashRow.js";
 import { EXCEL_LAST_ORDER_DAY_SQL, afterExcelLastOrderDaySql, excelStopped } from "../erp/excelStopped.js";
 
 const YEREVAN_DAY = (col) => `((${col}) AT TIME ZONE 'Asia/Yerevan')::date`;
@@ -52,18 +53,39 @@ export const PENDING_SALES_SQL = `(
   OFFSET 0)`;
 
 // Rep payments whose money no Cashflow row holds yet, of the days $1..$2 (payment day, Yerevan): still waiting for approval, or approved
-// and held on the "Check with Cashflow" list (money/paymentCashRow.js) -- but never one a free Cashflow row of the same amount already
-// holds (that row is in "collected": counted once).
+// and held on the "Check with Cashflow" list (money/paymentCashRow.js). Netted PER CUSTOMER (second review of X5a): what the customer's
+// candidate Cashflow rows around those payments still hold free (the "Check with Cashflow" candidates, each row once) is already in
+// "collected", so it comes off the customer's waiting payments, oldest first -- one 150,000 row against 100,000 + 50,000 leaves nothing
+// pending; one 100,000 row against two of 100,000 leaves one; 60,000 + 40,000 rows against one 100,000 leave nothing. amount = the part
+// of the payment still pending (0 when covered).
 export const PENDING_COLLECTED_SQL = `(
-  SELECT p.id, p.customer_id, COALESCE(c.name, p.customer_name_snapshot) AS customer_name, p.sales_manager_name_snapshot AS logged_by,
-         ${YEREVAN_DAY("p.payment_date")} AS day, p.payment_date AS at, p.status,
-         customer_channel_on(p.customer_id, ${YEREVAN_DAY("p.payment_date")}) AS rep, p.amount_amd::float8 AS amount
-    FROM payments p JOIN customers c ON c.id = p.customer_id
-   WHERE (p.status = 'pending' OR ${HELD_FOR_CASHFLOW_CHECK_SQL})
-     AND NOT ${FREE_ROW_FOR_PAYMENT_SQL}
-     AND p.payment_date >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan')
-     AND p.payment_date < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Yerevan')
+  WITH w AS MATERIALIZED (
+    SELECT p.id, p.customer_id, COALESCE(c.name, p.customer_name_snapshot) AS customer_name, p.sales_manager_name_snapshot AS logged_by,
+           ${YEREVAN_DAY("p.payment_date")} AS day, p.payment_date AS at, p.status,
+           customer_channel_on(p.customer_id, ${YEREVAN_DAY("p.payment_date")}) AS rep, p.amount_amd::float8 AS full_amount
+      FROM payments p JOIN customers c ON c.id = p.customer_id
+     WHERE (p.status = 'pending' OR ${HELD_FOR_CASHFLOW_CHECK_SQL})
+       AND p.payment_date >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan')
+       AND p.payment_date < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Yerevan')),
+  cover AS (
+    SELECT r.customer_id, SUM(r.free) AS free
+      FROM (SELECT DISTINCT ON (x.id) w.customer_id, x.id, x.free
+              FROM w JOIN payments p ON p.id = w.id JOIN customers c ON c.id = p.customer_id
+              CROSS JOIN LATERAL (${CANDIDATE_ROWS_SQL}) x) r
+     GROUP BY r.customer_id),
+  run AS (SELECT w.*, SUM(w.full_amount) OVER (PARTITION BY w.customer_id ORDER BY w.at, w.id) AS upto FROM w)
+  SELECT run.id, run.customer_id, run.customer_name, run.logged_by, run.day, run.at, run.status, run.rep, run.full_amount,
+         GREATEST(0, LEAST(run.full_amount, run.upto - COALESCE(cover.free, 0)))::float8 AS amount
+    FROM run LEFT JOIN cover ON cover.customer_id = run.customer_id
   OFFSET 0)`;
+
+/** The first month counted from the app (YYYY-MM-01: the month of the day after the Excel's last order day) for excelStopped()'s
+ *  value, null while the Excel is live. */
+export function stopMonthOf(stop) {
+  if (!stop) return null;
+  const appFrom = stop.lastOrderDay ? nextDay(stop.lastOrderDay) : stop.day;
+  return `${appFrom.slice(0, 7)}-01`;
+}
 
 /**
  * How the month `month` (YYYY-MM-01) is counted: { stopped, excel_last_order_day, app_from, mixed }. stopped = the Excel is stopped and
@@ -71,10 +93,9 @@ export const PENDING_COLLECTED_SQL = `(
  */
 export async function monthBasis(db, month) {
   const stop = await excelStopped(db);
-  if (!stop) return { stopped: false, excel_last_order_day: null, app_from: null, mixed: false };
+  const stopMonth = stopMonthOf(stop);
+  if (!stopMonth || month < stopMonth) return { stopped: false, excel_last_order_day: null, app_from: null, mixed: false };
   const appFrom = stop.lastOrderDay ? nextDay(stop.lastOrderDay) : stop.day;
-  const stopMonth = `${appFrom.slice(0, 7)}-01`;
-  if (month < stopMonth) return { stopped: false, excel_last_order_day: null, app_from: null, mixed: false };
   const mixed = month === stopMonth && appFrom > month;
   return { stopped: true, excel_last_order_day: mixed ? stop.lastOrderDay : null, app_from: mixed ? appFrom : null, mixed };
 }

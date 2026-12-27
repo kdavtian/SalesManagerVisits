@@ -4,10 +4,11 @@ import { requireAuth } from "../../middleware/auth.js";
 import { seesAllPerformance } from "../../shared/roles.js";
 import { appSales } from "../appSales.js";
 import { periodWindow } from "../../utils/periodWindows.js";
-import { actualsOf, channelKey, monthBasis, monthEnd, monthActuals } from "../teamActuals.js";
+import { actualsOf, channelKey, monthEnd, monthActuals, stopMonthOf } from "../teamActuals.js";
 import { channelCodesForUser } from "../channelsOfUser.js";
 import { PAY_COLLECTED_SOURCE_SQL } from "../../money/paySales.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
+import { excelStopped } from "../../erp/excelStopped.js";
 
 // The dashboard's period codes -> the standard period they mean.
 const LEADERBOARD_PERIODS = { mtd: "month", last_month: "last_month", qtd: "quarter", last_quarter: "last_quarter", ytd: "year", last_year: "last_year" };
@@ -41,10 +42,6 @@ function summarize(rows) {
   return ytd;
 }
 
-const nextMonth = (m) => {
-  const [y, mo] = m.split("-").map(Number);
-  return new Date(Date.UTC(y, mo, 1)).toISOString().slice(0, 10);
-};
 // a DATE column comes back as local midnight: its own year / month, whatever the server's time zone
 const monthText = (m) => (m instanceof Date ? `${m.getFullYear()}-${String(m.getMonth() + 1).padStart(2, "0")}-01` : `${String(m).slice(0, 7)}-01`);
 
@@ -66,27 +63,28 @@ async function channelsOfRep(user) {
 async function withStoppedMonths(user, excelRows) {
   const today = yerevanToday();
   const months = Array.from({ length: Number(today.slice(5, 7)) }, (_, i) => `${today.slice(0, 4)}-${String(i + 1).padStart(2, "0")}-01`);
-  const stoppedMonths = [];
-  for (const m of months) if ((await monthBasis(pool, m)).stopped) stoppedMonths.push(m);
+  const stopMonth = stopMonthOf(await excelStopped(pool)); // one read of the setting for the whole year
+  const stoppedMonths = stopMonth ? months.filter((m) => m >= stopMonth) : [];
   if (!stoppedMonths.length) return excelRows;
   const codes = await channelsOfRep(user);
-  let earlier = excelRows;
+  // the Excel's months (sales, collected, budget) over the same directions; a director keeps the Excel's "Sales Director" block
+  let excel = excelRows;
   if (user.role !== "sales_director") {
-    ({ rows: earlier } = await pool.query(
+    ({ rows: excel } = await pool.query(
       `SELECT month, sum(sales_amd) AS sales_amd, sum(collected_amd) AS collected_amd, sum(budget_amd) AS budget_amd
          FROM sales_performance
-        WHERE lower(trim(rep_name)) = ANY($1::text[]) AND month >= $2::date AND month < $3::date
+        WHERE lower(trim(rep_name)) = ANY($1::text[]) AND month >= $2::date AND month <= $3::date
         GROUP BY month ORDER BY month`,
-      [codes.map(channelKey), months[0], stoppedMonths[0]]
+      [codes.map(channelKey), months[0], months[months.length - 1]]
     ));
   }
-  const byMonth = new Map(earlier.filter((r) => monthText(r.month) < stoppedMonths[0]).map((r) => [monthText(r.month), r]));
-  const budgets = new Map(excelRows.map((r) => [monthText(r.month), r]));
+  const byMonth = new Map(excel.filter((r) => monthText(r.month) < stoppedMonths[0]).map((r) => [monthText(r.month), r]));
+  const budgets = new Map(excel.map((r) => [monthText(r.month), r]));
   for (const m of stoppedMonths) {
     const map = await monthActuals(pool, m);
     const sum = (f) => codes.reduce((n, c) => n + actualsOf(map, c)[f], 0);
     byMonth.set(m, {
-      month: budgets.get(m)?.month ?? new Date(`${m}T00:00:00Z`),
+      month: excelRows.find((r) => monthText(r.month) === m)?.month ?? new Date(`${m}T00:00:00Z`),
       sales_amd: sum("sales"),
       collected_amd: sum("collected"),
       budget_amd: Number(budgets.get(m)?.budget_amd ?? 0),
@@ -177,54 +175,63 @@ salesPerformanceRouter.get("/", async (req, res) => {
   // 2026-12-24). A channel whose only sales are the app's gets its own row. app_only_amd = the added part (inside sales_amd).
   const lastDay = new Date(Date.UTC(Number(w.to.slice(0, 4)), Number(w.to.slice(5, 7)), 0)).toISOString().slice(0, 10);
   const app = await appSales({ from: monthParams[0], to: lastDay });
+  // Every source is grouped as pay matches a channel -- lower(trim(code)) -- and each group is shown under its channel's code (second
+  // review of X5a: "SM A" in the Excel and "sm a " in the app made two rows); a group with no channel is "—".
+  const add = (map, code, amd) => {
+    const k = channelKey(code);
+    const cur = map.get(k) ?? { shown: String(code ?? "").trim() || "—", amd: 0 };
+    cur.amd += Number(amd) || 0;
+    map.set(k, cur);
+  };
   const byChannel = new Map();
-  for (const o of app.counted) byChannel.set(o.channel || "—", (byChannel.get(o.channel || "—") ?? 0) + o.amount);
+  for (const o of app.counted) add(byChannel, o.channel, o.amount);
   // Collected (plan X5a): the months from the Excel stop month on (while stopped) are the Cashflow "Oil order" rows by channel (pay's
   // PAY_COLLECTED_SOURCE_SQL), not the frozen sales_performance; earlier months as before. Sales keep the delivered basis (owner).
-  let stopMonth = null;
-  for (let m = monthParams[0]; m <= monthParams[1] && !stopMonth; m = nextMonth(m)) if ((await monthBasis(pool, m)).stopped) stopMonth = m;
+  const first = stopMonthOf(await excelStopped(pool));
+  const stopMonth = first && first <= monthParams[1] ? (first > monthParams[0] ? first : monthParams[0]) : null;
   const cash = new Map();
   if (stopMonth) {
-    // grouped as pay matches a channel (lower(trim)), each group shown under its channel's code (teamActuals.js does the same)
     const { rows: cashRows } = await pool.query(
-      `SELECT s.k, COALESCE((SELECT sc.code FROM sales_channels sc WHERE lower(trim(sc.code)) = s.k ORDER BY sc.id LIMIT 1), max(s.rep)) AS rep,
-              SUM(s.amount)::float8 AS amd
-         FROM (SELECT lower(trim(COALESCE(x.rep, ''))) AS k, trim(COALESCE(x.rep, '')) AS rep, x.amount FROM ${PAY_COLLECTED_SOURCE_SQL} x) s
-        GROUP BY s.k`,
+      `SELECT trim(COALESCE(x.rep, '')) AS rep, SUM(x.amount)::float8 AS amd FROM ${PAY_COLLECTED_SOURCE_SQL} x GROUP BY 1`,
       [stopMonth, monthEnd(monthParams[1])]
     );
-    for (const r of cashRows) if (r.k !== SALES_DIRECTOR_REP_NAME.toLowerCase()) cash.set(r.rep || "—", (cash.get(r.rep || "—") ?? 0) + Number(r.amd));
+    for (const r of cashRows) add(cash, r.rep, r.amd);
   }
+  cash.delete(channelKey(SALES_DIRECTOR_REP_NAME));
+  const arr = (map) => [[...map.keys()], [...map.values()].map((v) => v.shown), [...map.values()].map((v) => v.amd)];
+  const [appK, appShown, appAmd] = arr(byChannel);
+  const [cashK, cashShown, cashAmd] = arr(cash);
   const { rows } = await pool.query(
     `WITH sales AS (
-       SELECT sp.rep_name, sum(sp.sales_amd) AS excel_amd,
+       SELECT lower(trim(sp.rep_name)) AS k, max(trim(sp.rep_name)) AS shown, sum(sp.sales_amd) AS excel_amd,
               COALESCE(sum(sp.collected_amd) FILTER (WHERE $6::date IS NULL OR sp.month < $6::date), 0) AS collected_amd
-       FROM sales_performance sp WHERE sp.month >= $2::date AND sp.month <= $3::date AND sp.rep_name != $1
-       GROUP BY sp.rep_name
+       FROM sales_performance sp WHERE sp.month >= $2::date AND sp.month <= $3::date AND lower(trim(sp.rep_name)) <> lower($1)
+       GROUP BY 1
      ), app AS (
-       SELECT * FROM unnest($4::text[], $5::numeric[]) AS a(rep_name, amd)
+       SELECT * FROM unnest($4::text[], $9::text[], $5::numeric[]) AS a(k, shown, amd)
      ), cash AS (
-       SELECT * FROM unnest($7::text[], $8::numeric[]) AS a(rep_name, amd)
+       SELECT * FROM unnest($7::text[], $10::text[], $8::numeric[]) AS a(k, shown, amd)
      ), reps AS (
-       SELECT rep_name FROM sales UNION SELECT rep_name FROM app UNION SELECT rep_name FROM cash
+       SELECT k FROM sales UNION SELECT k FROM app UNION SELECT k FROM cash
      ), plans AS (
-       SELECT sc.code, sum(pt.sales_target_amd) AS plan_amd
+       SELECT lower(trim(sc.code)) AS k, sum(pt.sales_target_amd) AS plan_amd
        FROM perf_plan_targets pt
        -- a closed month keeps counting its plan (improvement plan 0.19); newest approved/closed version only
        JOIN perf_plans pp ON pp.id = pt.plan_id AND pp.status IN ('approved', 'closed')
          AND pp.version = (SELECT max(x.version) FROM perf_plans x WHERE x.month = pp.month AND x.status IN ('approved', 'closed'))
        JOIN sales_channels sc ON sc.id = pt.channel_id
        WHERE pp.month >= $2::date AND pp.month <= $3::date
-       GROUP BY sc.code
+       GROUP BY 1
      )
-     SELECT reps.rep_name, (COALESCE(sales.excel_amd, 0) + COALESCE(app.amd, 0))::numeric AS sales_amd,
+     SELECT COALESCE((SELECT sc.code FROM sales_channels sc WHERE lower(trim(sc.code)) = reps.k AND reps.k <> '' ORDER BY sc.id LIMIT 1),
+                     sales.shown, app.shown, cash.shown) AS rep_name,
+       (COALESCE(sales.excel_amd, 0) + COALESCE(app.amd, 0))::numeric AS sales_amd,
        (COALESCE(sales.collected_amd, 0) + COALESCE(cash.amd, 0))::numeric AS collected_amd, COALESCE(plans.plan_amd, 0)::numeric AS plan_amd,
        COALESCE(app.amd, 0)::numeric AS app_only_amd, $6::date IS NOT NULL AS collected_from_cashflow
-     FROM reps LEFT JOIN sales USING (rep_name) LEFT JOIN app USING (rep_name) LEFT JOIN cash USING (rep_name)
-     LEFT JOIN plans ON plans.code = reps.rep_name
-     WHERE sales.rep_name IS NOT NULL OR app.amd <> 0 OR cash.amd <> 0
-     ORDER BY 2 DESC, reps.rep_name`,
-    [SALES_DIRECTOR_REP_NAME, ...monthParams, [...byChannel.keys()], [...byChannel.values()], stopMonth, [...cash.keys()], [...cash.values()]]
+     FROM reps LEFT JOIN sales USING (k) LEFT JOIN app USING (k) LEFT JOIN cash USING (k) LEFT JOIN plans USING (k)
+     WHERE sales.k IS NOT NULL OR app.amd <> 0 OR cash.amd <> 0
+     ORDER BY 2 DESC, 1`,
+    [SALES_DIRECTOR_REP_NAME, ...monthParams, appK, appAmd, stopMonth, cashK, cashAmd, appShown, cashShown]
   );
   // live mode answers exactly as before (no collected_from_cashflow field)
   res.json(stopMonth ? rows : rows.map(({ collected_from_cashflow: _c, ...r }) => r));

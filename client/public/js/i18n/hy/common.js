@@ -64,7 +64,7 @@ export const hyCommon = {
     kpi_debt_sub: "{overdue} ուշացած \u00b7 {n} հաճախորդ",
     kpi_unrec: "Վճարումներ, որ Excel-ում չկան",
     kpi_unrec_sub: "{n} վճարում \u00b7 {p}-ը սպասում է հաստատման",
-    kpi_unrec_stopped: "Գործակալների վճարումներ՝ հաստատման սպասող",
+    kpi_unrec_stopped: "Գործակալների վճարումներ, դեռ Cashflow-ում չեն",
     kpi_unrec_stopped_sub: "{n} վճարում",
     kpi_collected: "Հավաքագրված՝ {amount} ({pct}%)",
     kpi_orders: "Սպասող պատվերներ",

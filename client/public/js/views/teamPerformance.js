@@ -507,6 +507,7 @@ async function renderManagementView(root, navigate, managerId, initialTab = null
       </div>
       ${scopedNote}
       ${basisNoteHtml(dashboard.basis)}
+      ${dashboard.closed_on_excel ? `<p class="muted perf-basis-note">${escapeHtml(t("perf_closed_on_excel"))}</p>` : ""}
       ${managerId == null && channels.length ? aggregateBarHtml(channels, dashboard.outside_plan, dashboard.basis) : ""}
       <div class="perf-channel-grid">${channels.map(channelCardHtml).join("")}</div>
     `;

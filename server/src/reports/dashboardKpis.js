@@ -9,6 +9,7 @@ import { IN_EXCEL_SQL, DAYS_OLD_SQL, EXCEL_GRACE_DAYS } from "../money/paymentEx
 import { PAYMENT_AFTER_EXCEL_STOP_SQL, excelStopped } from "../erp/excelStopped.js";
 import { PAY_COLLECTED_SOURCE_SQL } from "../money/paySales.js";
 import { appSales } from "./appSales.js";
+import { PENDING_COLLECTED_SQL } from "./teamActuals.js";
 import { rolesWhere, seesHomeKpis } from "../shared/roles.js";
 
 export const KPI_ROLES = rolesWhere(seesHomeKpis);
@@ -93,6 +94,11 @@ export async function computeKpis(now = new Date()) {
     ),
     excelStopped(pool),
   ]);
+  // while stopped, the tile = the rep payments no Cashflow row holds yet: waiting for approval or held on "Check with Cashflow", netted
+  // per customer against her free rows -- the same rows as the team results' "pending collected" (reports/teamActuals.js)
+  const waiting = stopped
+    ? (await pool.query(`SELECT count(*) FILTER (WHERE w.amount > 0)::int AS n, COALESCE(sum(w.amount), 0)::float8 AS amd FROM ${PENDING_COLLECTED_SQL} w`, ["2000-01-01", today])).rows[0]
+    : null;
   return {
     as_of: today,
     sales,
@@ -102,7 +108,7 @@ export async function computeKpis(now = new Date()) {
       not_in_excel_count: notInExcel.rows[0].n,
       not_in_excel_amd: Math.round(num(notInExcel.rows[0].amd)),
       pending_approval: pending.rows[0].n,
-      ...(stopped ? { excel_stopped: true, pending_approval_amd: Math.round(num(pending.rows[0].amd)) } : {}),
+      ...(stopped ? { excel_stopped: true, waiting_count: waiting.n, pending_approval_amd: Math.round(num(waiting.amd)) } : {}),
     },
     orders: orders.rows[0],
     tasks: tasks.rows[0],

@@ -9,7 +9,8 @@ import { pool } from "../../src/db/pool.js";
 import { forgetExcelStopped } from "../../src/erp/excelStopped.js";
 import { commissionSegmentsOf } from "../../src/money/payroll.js";
 import { refreshChannelRules } from "../../src/shared/salesChannelRules.js";
-import { monthActuals, monthBasis } from "../../src/reports/teamActuals.js";
+import { monthActuals, monthBasis, PENDING_COLLECTED_SQL } from "../../src/reports/teamActuals.js";
+import { channelCodesForUser } from "../../src/reports/channelsOfUser.js";
 import { computeKpis } from "../../src/reports/dashboardKpis.js";
 import { runTool } from "../../src/team/askKad/tools.js";
 import { yerevanToday } from "../../src/utils/yerevanDate.js";
@@ -19,6 +20,7 @@ const CH_A = `X5A${stamp}`;
 const CH_B = `X5B${stamp}`;
 const CH_X = `X5X${stamp}`; // a direction with sales but not in the plan
 const CH_C = `X5C${stamp}`; // the rep's second direction (no plan target)
+const CH_N = `X5N${stamp}`; // a direction for the per-customer netting cases (not in the plan, nobody's)
 const STOP_AT = "2026-12-11T06:00:00Z"; // 10:00 Yerevan
 const LAST_DAY = "2026-12-09";
 const DEC = "2026-12-01";
@@ -105,7 +107,7 @@ test.before(async () => {
   await pool.query("UPDATE users SET position = $1 WHERE id = $2", [CH_A, users.rep.id]);
   for (const role of ["admin", "accountant", "sales_manager"]) cookies[role] = await loginAs(users[role].email);
   cookies.rep = cookies.sales_manager;
-  for (const [k, code] of [["A", CH_A], ["B", CH_B], ["X", CH_X], ["C", CH_C]]) {
+  for (const [k, code] of [["A", CH_A], ["B", CH_B], ["X", CH_X], ["C", CH_C], ["N", CH_N]]) {
     chId[k] = (await pool.query("INSERT INTO sales_channels (code, name, manager_user_id) VALUES ($1, $1, $2) RETURNING id", [code, ["A", "C"].includes(k) ? users.rep.id : null])).rows[0].id;
   }
   await refreshChannelRules(pool);
@@ -127,7 +129,7 @@ test.before(async () => {
   // the Excel's December for the direction outside the plan, and November of the rep's two directions
   await pool.query(
     `INSERT INTO sales_performance (rep_name, month, sales_amd, collected_amd, budget_amd, synced_at)
-     VALUES ($1, $2, 0, 70000, 0, now()), ($3, '2026-11-01', 1000, 100, 0, now()), ($4, '2026-11-01', 2000, 200, 0, now())`,
+     VALUES ($1, $2, 0, 70000, 0, now()), ($3, '2026-11-01', 1000, 100, 10, now()), ($4, '2026-11-01', 2000, 200, 20, now())`,
     [CH_X, DEC, CH_A, CH_C]
   );
   await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd, sales_rep) VALUES ($1, $2, '2026-12-05', 50000, $3), ($1, $4, '2026-12-15', 9999, $3)", [
@@ -141,7 +143,7 @@ test.after(async () => {
   ]);
   forgetExcelStopped();
   await pool.query("DELETE FROM perf_plans WHERE id = $1", [planId]);
-  await pool.query("DELETE FROM sales_performance WHERE rep_name = ANY($1)", [[CH_A, CH_B, CH_X, CH_C]]);
+  await pool.query("DELETE FROM sales_performance WHERE rep_name = ANY($1)", [[CH_A, CH_B, CH_X, CH_C, CH_N, ` ${CH_A.toLowerCase()} `]]);
   await pool.query("DELETE FROM payment_cash_checks").catch(() => {});
   await pool.query("DELETE FROM cash_entries WHERE customer_id = ANY($1) OR btrim(erp_customer_id) = ANY($2)", [
     Object.values(cust).map((c) => c.id), Object.values(cust).map((c) => c.erp_customer_id).filter((e) => e && e !== "10000"),
@@ -171,7 +173,7 @@ test("live mode: every team endpoint answers exactly as before, whatever the app
   const paid = await payment(cust.c1, "2026-12-17", 2000, users.accountant.id); // cash the accountant holds
   const approved = await apiRequest(`/api/payments/${paid}/approve`, { method: "POST", cookie: cookies.accountant });
   assert.equal(approved.status, 200, JSON.stringify(approved.data));
-  await payment(cust.c1, "2026-12-20", 1500); // waiting for approval
+  await payment(cust.c1, "2026-12-23", 1500); // waiting for approval (no free row of hers within 5 days of it)
   // the accountant's own "Oil order" row (no Sales Rep: the customer's channel that day), typed after the approval
   await pool.query(
     `INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, erp_customer_id, origin, created_by)
@@ -310,6 +312,8 @@ test("leaderboard collected: one row per channel, whatever the case and spaces o
      VALUES ('2026-12-03', 500, 'AMD', 500, $1, $2, $3, 'manual', $4)`,
     [oilCat, cust.cx.erp_customer_id, ` ${CH_A.toLowerCase()} `, users.accountant.id]
   );
+  // the Excel's figure and a customer of the app under the same channel, spelled in lower case with spaces
+  await pool.query("INSERT INTO sales_performance (rep_name, month, sales_amd, collected_amd, budget_amd, synced_at) VALUES ($1, $2, 1, 0, 0, now())", [` ${CH_A.toLowerCase()} `, DEC]);
   const a = (await monthActuals(pool, DEC)).get(CH_A.toLowerCase());
   const period = { "2026-12": "mtd", "2027-01": "last_month" }[yerevanToday().slice(0, 7)];
   if (!period) return;
@@ -325,17 +329,93 @@ test("/me reads one set of directions for the year; a manager opens his second d
   if (yerevanToday().slice(0, 4) === "2026") {
     const me = (await get("/api/sales-performance/me", "rep")).data;
     const nov = me.monthly.find((r) => new Date(r.month).toISOString().slice(0, 7) === "2026-11");
-    assert.deepEqual([Number(nov.sales_amd), Number(nov.collected_amd)], [3000, 300], "November = the Excel over both his directions");
+    assert.deepEqual([Number(nov.sales_amd), Number(nov.collected_amd), Number(nov.budget_amd)], [3000, 300, 30], "November = the Excel over both his directions, budget too");
   }
   assert.equal((await get(`/api/team-performance/plans/${planId}/channels/${chId.C}/drilldown?kpi=sales_pending`, "rep")).status, 200);
   assert.equal((await get(`/api/team-performance/plans/${planId}/channels/${chId.B}/drilldown?kpi=sales_pending`, "rep")).status, 403);
 });
 
+test("pending collected is netted per customer against her free rows, oldest payment first", async () => {
+  await setStopped(true);
+  const pendingOf = async (c) => (await pool.query(`SELECT COALESCE(sum(s.amount), 0)::float8 AS n FROM ${PENDING_COLLECTED_SQL} s WHERE s.customer_id = $3`, [DEC, "2026-12-31", c.id])).rows[0].n;
+  const row = (c, day, amount) => pool.query(
+    `INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, erp_customer_id, origin, created_by)
+     VALUES ($1, $2, 'AMD', $2, $3, $4, 'manual', $5)`,
+    [day, amount, oilCat, c.erp_customer_id, users.accountant.id]
+  );
+  const n = [];
+  for (let i = 1; i <= 3; i++) n.push((cust[`n${i}`] = await createCustomer({ created_by: users.rep.id, erp_customer_id: `X5N${i}${stamp}`, sales_channel: CH_N })));
+  // one 150,000 row holds payments of 100,000 + 50,000: nothing pending (it was 150,000 collected AND 150,000 pending)
+  await payment(n[0], "2026-12-12", 100000);
+  await payment(n[0], "2026-12-13", 50000);
+  await row(n[0], "2026-12-13", 150000);
+  assert.equal(await pendingOf(n[0]), 0);
+  // two payments of 100,000, one 100,000 row: one stays pending (it was 0)
+  await payment(n[1], "2026-12-14", 100000);
+  const later = await payment(n[1], "2026-12-15", 100000);
+  await row(n[1], "2026-12-15", 100000);
+  assert.equal(await pendingOf(n[1]), 100000);
+  const rows = (await pool.query(`SELECT s.id, s.amount FROM ${PENDING_COLLECTED_SQL} s WHERE s.customer_id = $3 AND s.amount > 0`, [DEC, "2026-12-31", n[1].id])).rows;
+  assert.deepEqual(rows.map((r) => r.id), [later], "the oldest payment is the one covered");
+  // one 100,000 payment, two rows of 60,000 + 40,000: nothing pending
+  await payment(n[2], "2026-12-16", 100000);
+  await row(n[2], "2026-12-16", 60000);
+  await row(n[2], "2026-12-17", 40000);
+  assert.equal(await pendingOf(n[2]), 0);
+  const dec = await monthActuals(pool, DEC);
+  const nn = dec.get(CH_N.toLowerCase());
+  assert.deepEqual([nn.collected, nn.pending_collected], [350000, 100000], "the money once: collected 350,000, pending 100,000");
+  // Home's tile = the same rows as the team figure (held payments included, netted the same way)
+  const kpis = await computeKpis(new Date("2026-12-27T08:00:00Z"));
+  const all = (await pool.query(`SELECT COALESCE(sum(s.amount), 0)::float8 AS n FROM ${PENDING_COLLECTED_SQL} s`, ["2000-01-01", "2026-12-27"])).rows[0].n;
+  assert.equal(kpis.payments.pending_approval_amd, Math.round(all));
+  assert.ok(kpis.payments.pending_approval_amd >= 300000 + 100000, "the held 300,000 and the uncovered 100,000 are on the tile");
+});
+
+test("a manager's position never borrows another manager's direction", async () => {
+  const other = await createUser("sales_manager");
+  const me = await createUser("sales_manager");
+  await pool.query("UPDATE sales_channels SET manager_user_id = $1 WHERE id = $2", [other.id, chId.X]);
+  try {
+    assert.deepEqual(await channelCodesForUser({ ...me, position: CH_X }), [], "X is another manager's");
+    assert.deepEqual(await channelCodesForUser({ ...me, position: CH_N }), [CH_N], "N is nobody's: the position still names it");
+    assert.deepEqual(await channelCodesForUser({ ...other, position: "" }), [CH_X]);
+  } finally {
+    await pool.query("UPDATE sales_channels SET manager_user_id = NULL WHERE id = $1", [chId.X]);
+  }
+});
+
+test("a month closed on the Excel's figures (before X5a) keeps them: no app label, outside plan from the Excel, a note", async () => {
+  await setStopped(true);
+  const old = (await pool.query("INSERT INTO perf_plans (month, version, status, created_by, closed_at) VALUES ($1, 978, 'closed', $2, now()) RETURNING id", [JAN, users.admin.id])).rows[0].id;
+  try {
+    await pool.query(
+      `INSERT INTO perf_plan_closed_snapshot (plan_id, channel_id, channel_code, channel_name, sales_target_amd, sales_actual_amd, collection_target_amd,
+                                              collection_actual_amd, new_customers_target, new_customers_actual, brand_actuals)
+       VALUES ($1, $2, $3, $3, 300000, 59999, 0, 8888, 0, 0, '[]')`,
+      [old, chId.A, CH_A]
+    );
+    await pool.query("INSERT INTO sales_performance (rep_name, month, sales_amd, collected_amd, budget_amd, synced_at) VALUES ($1, $2, 0, 70000, 0, now())", [CH_X, JAN]);
+    const dash = (await get(`/api/team-performance/plans/${old}/dashboard`)).data;
+    assert.equal(dash.basis, undefined);
+    assert.equal(dash.closed_on_excel, true);
+    assert.deepEqual(dash.outside_plan.filter((r) => r.rep_name === CH_X), [{ rep_name: CH_X, sales_amd: 0, collected_amd: 70000 }]);
+  } finally {
+    await pool.query("DELETE FROM perf_plans WHERE id = $1", [old]);
+    await pool.query("DELETE FROM sales_performance WHERE rep_name = $1 AND month = $2", [CH_X, JAN]);
+  }
+});
+
 test("closing December stores the Map's numbers with the Excel and app parts; the closed month reads them", async () => {
   await setStopped(true);
   const a = (await monthActuals(pool, DEC)).get(CH_A.toLowerCase());
-  const closed = await apiRequest(`/api/team-performance/plans/${planId}/close`, { method: "POST", cookie: cookies.accountant });
-  assert.equal(closed.status, 200, JSON.stringify(closed.data));
+  // two closes at once: one closes, the other is refused (409) and changes nothing
+  const close = () => apiRequest(`/api/team-performance/plans/${planId}/close`, { method: "POST", cookie: cookies.accountant });
+  const both = await Promise.all([close(), close()]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409], JSON.stringify(both.map((r) => r.data)));
+  const frozenAt = (await pool.query("SELECT closed_outside_plan, closed_at FROM perf_plans WHERE id = $1", [planId])).rows[0];
+  assert.equal((await close()).status, 409, "closing again: refused");
+  assert.deepEqual((await pool.query("SELECT closed_outside_plan, closed_at FROM perf_plans WHERE id = $1", [planId])).rows[0], frozenAt, "... and the frozen rows stay");
   const { rows } = await pool.query(
     "SELECT channel_code, sales_actual_amd::float8 AS s, collection_actual_amd::float8 AS c, excel_part_amd::float8 AS x, app_part_amd::float8 AS p FROM perf_plan_closed_snapshot WHERE plan_id = $1 ORDER BY channel_code",
     [planId]

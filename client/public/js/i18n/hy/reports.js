@@ -161,6 +161,7 @@ export const hyReports = {
     perf_pending_approval: "գործակալների վճարումներ, դեռ Cashflow-ում չեն",
     perf_pending_sales: "առաքված, դեռ չգրանցված",
     perf_basis_mixed: "Excel՝ մինչև {last} + հավելված՝ {from}-ից",
+    perf_closed_on_excel: "Փակված է Excel-ի թվերով",
     perf_outside_plan_app: "Այս ընդամենի մեջ չկա․ վաճառք կամ գումար ուղղության, որը այս պլանում չէ։",
     perf_rec_payments_waiting: "{amount} գործակալների վճարումներ դեռ Cashflow-ում չեն (սպասում են հաստատման կամ Cashflow-ի ստուգման)։",
     perf_forecast: "Կանխատեսվող արդյունք",

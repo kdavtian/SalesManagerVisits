@@ -312,14 +312,18 @@ teamPerformanceRouter.get("/plans/:id/dashboard", async (req, res) => {
   // Directions Excel has numbers for this month that are not a channel of this plan: they are in no card and so not in the total
   // (owner, 2026-12-05: "SM CAS" collected 70,000 and the total was 70,000 under Excel). The shared "Sales Director" block is a sum of
   // other directions, not a direction.
-  // A stopped month (plan X5a): the same Map, its channels outside the plan (money with no channel shows as "—"); a closed one reads the
-  // rows frozen at its close (or, closed before they were kept, the Map again -- never the frozen Excel figures).
+  // A stopped month (plan X5a): the same Map, its channels outside the plan (money with no channel shows as "—"). A closed month keeps
+  // the basis of its own cards: closed from the app's numbers -> the rows frozen at its close (or the Map, closed before they were kept);
+  // closed on the Excel's figures (before X5a: no Excel / app parts, nothing frozen) -> sales_performance, with no app label.
   let outsidePlan;
-  const closedBasis = detail.status === "closed" ? await monthBasis(pool, monthStr) : null;
+  const closed = detail.status === "closed";
+  const closedBasis = closed ? await monthBasis(pool, monthStr) : null;
+  const closedFromApp = closed && (detail.closed_outside_plan != null || rows.some((r) => r.sales.excel_part != null));
+  const closedOnExcel = closed && !closedFromApp && !!closedBasis?.stopped;
   const planCodes = rows.map((r) => r.channel_code);
-  if (detail.status === "closed" && detail.closed_outside_plan) {
+  if (closed && detail.closed_outside_plan) {
     outsidePlan = detail.closed_outside_plan;
-  } else if (stopped || closedBasis?.stopped) {
+  } else if (stopped || (closedFromApp && closedBasis?.stopped)) {
     outsidePlan = outsidePlanRows(stopped?.map ?? (await monthActuals(pool, monthStr)), planCodes, [SALES_DIRECTOR_REP_NAME]);
   } else {
     ({ rows: outsidePlan } = await pool.query(
@@ -331,11 +335,11 @@ teamPerformanceRouter.get("/plans/:id/dashboard", async (req, res) => {
     ));
   }
 
-  // the label of a month counted from the app (plan X5a); absent in live mode and for months before the stop
-  const closedFromApp = detail.status === "closed" && (detail.closed_outside_plan != null || rows.some((r) => r.sales.excel_part != null));
-  const basis = basisOf(stopped?.basis ?? (closedFromApp || closedBasis?.stopped ? closedBasis : null));
+  // the label of a month counted from the app (plan X5a); absent in live mode, for months before the stop and for a month closed on the Excel
+  const basis = basisOf(stopped?.basis ?? (closedFromApp ? closedBasis : null));
   res.json({
     ...(basis ? { basis } : {}),
+    ...(closedOnExcel ? { closed_on_excel: true } : {}),
     plan_id: detail.id,
     month: detail.month,
     status: detail.status,
@@ -941,9 +945,14 @@ teamPerformanceRouter.post("/plans/:id/close", async (req, res) => {
     const { rows: updated } = await client.query(
       `UPDATE perf_plans SET status = 'closed', closed_by = $1, closed_at = now(), lock_version = lock_version + 1, updated_at = now(),
               closed_outside_plan = $3
-       WHERE id = $2 RETURNING *`,
+       WHERE id = $2 AND status = 'approved' RETURNING *`,
       [req.user.id, detail.id, outside ? JSON.stringify(outside) : null]
     );
+    // closed (or changed) by someone else since it was read: nothing of this close stays (second review of X5a)
+    if (!updated[0]) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Only an approved plan can be closed" });
+    }
     await writeAudit(client, detail.id, req.user.id, "close", { status: "approved" }, { status: "closed" });
 
     await client.query("COMMIT");

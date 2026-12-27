@@ -63,10 +63,10 @@ const CANDIDATES_SQL = `${ROWS_NEAR_SQL}
 export const HELD_FOR_CASHFLOW_CHECK_SQL = `(p.status = 'approved'
     AND EXISTS (SELECT 1 FROM payment_cash_checks k WHERE k.payment_id = p.id AND k.decision IS NULL)
     AND NOT EXISTS (SELECT 1 FROM payment_cash_links l WHERE l.payment_id = p.id))`;
-/** A payment (alias p, its customer c) whose money one of the customer's Cashflow rows around the day already holds: a candidate row
- *  (the list above) with exactly the payment's amount still free -- the row adoption or her answer would link. Its money is counted
- *  through that row (plan X5a: team results' "pending collected" leaves such a payment out, so it is never counted twice). */
-export const FREE_ROW_FOR_PAYMENT_SQL = `EXISTS (SELECT 1 FROM (${CANDIDATES_SQL}) fr WHERE round(fr.free) = round(p.amount_amd))`;
+/** The customer's Cashflow rows that may hold a payment's money (alias p, its customer c): the "Check with Cashflow" candidates -- "Oil
+ *  order" rows made in the app (hand-typed, bank, app), 5 days either side, with a part still free of links. Columns id, date, amount,
+ *  info, origin, account, free. Plan X5a: team results net a customer's waiting payments against them (reports/teamActuals.js). */
+export const CANDIDATE_ROWS_SQL = CANDIDATES_SQL;
 
 // For a payment approved before the stop (reason before_stop): what the Excel itself holds for the customer around the day, shown to her as
 // information only -- its Cash table rows and its cashflow lines (by the customer's ERP id or the payment's snapshot).

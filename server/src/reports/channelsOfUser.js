@@ -21,8 +21,17 @@ export async function channelCodesForUser(user) {
   );
   if (rows.length) return rows.map((r) => r.code);
   // a position that IS a direction's code ("SM Gyumri") before the old word guesses (which read "Gyumri" as SM Shirak)
-  const { rows: exact } = await pool.query("SELECT code FROM sales_channels WHERE active = true AND lower(code) = lower($1)", [String(user.position ?? "").trim()]);
+  // never a direction another manager owns (second review of X5a: a position naming someone else's direction showed his numbers)
+  const { rows: exact } = await pool.query(
+    "SELECT code FROM sales_channels WHERE active = true AND lower(code) = lower($1) AND (manager_user_id IS NULL OR manager_user_id = $2)",
+    [String(user.position ?? "").trim(), user.id]
+  );
   if (exact[0]) return [exact[0].code];
   const fallback = channelFromPosition(user.position);
-  return fallback ? [fallback] : [];
+  if (!fallback) return [];
+  const { rows: owned } = await pool.query(
+    "SELECT 1 FROM sales_channels WHERE lower(trim(code)) = lower(trim($1)) AND manager_user_id IS NOT NULL AND manager_user_id <> $2",
+    [fallback, user.id]
+  );
+  return owned.length ? [] : [fallback];
 }

@@ -430,12 +430,13 @@ Owner decisions (2026-12-24):
         performance) and Ask KAD `plan_vs_actual` count sales on the RECORDED basis exactly as pay (`money/paySales.js`: the Excel's
         lines up to its last order day + recorded app orders on the delivery day by the customer's channel that day, returns in the
         return's month, the replacement rule); collected = the Cashflow "Oil order" rows. Delivered-not-recorded orders show apart as
-        "pending sales", rep payments no Cashflow row holds yet (waiting for approval, or held on "Check with Cashflow"; never one a free
-        Cashflow row of its amount already holds) as "pending collected" (both with a drill-down list). One Map per month
+        "pending sales", rep payments no Cashflow row holds yet (waiting for approval, or held on "Check with Cashflow"), netted per customer against
+        the free part of her candidate Cashflow rows around them, oldest payment first, as "pending collected" (also Home's tile) (both with a drill-down list). One Map per month
         and request (`reports/teamActuals.js`, five grouped queries, never one per channel). Only months from the Excel stop month on,
         while stopped; earlier months and live mode read `sales_performance` as before. The stop month says "Excel to {last day} + app
         from {next day}". The month close stores the Map's sales / collected, the Excel and app parts and the "Not in this total" directions
-        (migration 270, with an index on the trimmed customer ERP id). A rep's `/me` year reads one set of directions (My performance's). Home keeps
+        (migration 270, with an index on the trimmed customer ERP id). A rep's `/me` year reads one set of directions (My performance's). A month closed on the Excel's figures keeps
+        them ("Closed on Excel figures"); a second close at the same moment is refused (409). Home keeps
         the delivered sales and adds collected this month (Cashflow); its "payments not in Excel" tile becomes "rep payments waiting for
         approval"; the company dashboard keeps the delivered sales, its collected is the Cashflow's for stopped months (the preview
         card's % against all sales). Data quality: no 45-day "no Excel sync" alarm while stopped. No close guard (owner waits to
