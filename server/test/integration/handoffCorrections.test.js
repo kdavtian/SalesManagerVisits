@@ -1,7 +1,7 @@
 // Correcting a cash hand-over after a mistake (owner, 2026-12-27; money/handoffCorrections.js): admin only, always with a note.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs } from "./helpers.js";
+import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, confirmWithDifference } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { correctPayment, returnPayments } from "../../src/money/handoffCorrections.js";
 import { autoApprovePaymentsFromErp } from "../../src/erp/erpAutoMatch.js";
@@ -87,7 +87,7 @@ test("a part collected: the amount is corrected in every hand-over of the chain,
 test("not collected: the payment is refused and leaves the hand-over; a shortfall it caused goes with it", async () => {
   const [p, q] = [await pay(40000), await pay(10000)];
   const h = await hand("rep", director, [p, q]);
-  await confirm("director", h, { counted_amd: 10000, note: "40,000 missing" });
+  await confirmWithDifference(h, director.id, 10000, "40,000 missing");
   assert.deepEqual(await shortfall(h), { status: "open", amd: 40000 });
   assert.equal((await fix("admin", h, p, { action: "not_collected", reason: "the shop did not pay" })).status, 200);
   assert.equal((await payment(p)).status, "rejected");
@@ -102,7 +102,7 @@ test("not collected: the payment is refused and leaves the hand-over; a shortfal
 test("a counted difference stays: the shortfall is what is still missing of the corrected total", async () => {
   const p = await pay(50000);
   const h = await hand("rep", director, [p]);
-  await confirm("director", h, { counted_amd: 30000, note: "short" });
+  await confirmWithDifference(h, director.id, 30000, "short");
   assert.equal((await fix("admin", h, p, { action: "amount", amount: 45000, reason: "typing mistake" })).status, 200);
   assert.deepEqual(await handoff(h), { status: "confirmed", amd: 45000, counted: 30000 });
   assert.deepEqual(await shortfall(h), { status: "open", amd: 15000 });
@@ -126,7 +126,7 @@ test("not handed over: back with the sender of THAT hand-over, the ones before i
 test("a confirmation undone: the later hand-over first; then it waits again and can be confirmed again", async () => {
   const p = await pay(9000);
   const h1 = await hand("rep", director, [p]);
-  await confirm("director", h1, { counted_amd: 8000, note: "short" });
+  await confirmWithDifference(h1, director.id, 8000, "short");
   const h2 = await hand("director", accountant, [p]);
   await confirm("accountant", h2);
   const early = await post("admin", `/${h1}/undo-confirm`, { reason: "mistake" });
@@ -155,7 +155,7 @@ test("a payment the Excel holds: it stays marked so with the new amount (never t
 test("missing cash is never lost: two corrections in a row keep the real count; a shortfall somebody paid in is not reopened silently", async () => {
   const p = await pay(50000);
   const h = await hand("rep", director, [p]);
-  await confirm("director", h, { counted_amd: 30000, note: "short" });
+  await confirmWithDifference(h, director.id, 30000, "short");
   assert.equal((await fix("admin", h, p, { action: "amount", amount: 30000, reason: "by mistake" })).status, 200);
   assert.equal((await shortfall(h)).status, "written_off");
   assert.equal((await fix("admin", h, p, { action: "amount", amount: 45000, reason: "the real one" })).status, 200);
@@ -373,7 +373,7 @@ test("a returned payment the Excel holds: nobody is told to correct the Excel (t
   }
 });
 
-test("the receiver records the cash he takes and its count in one step: confirmed at once; a difference needs a note; somebody else's or an old app's still waits", async () => {
+test("the receiver records the cash he takes and its count in one step: confirmed at once; a difference is not taken; somebody else's or an old app's still waits", async () => {
   const take = (who, to, body) => post(who, "", { on_behalf_of_user_id: rep.id, to_user_id: to.id, ...body });
   const [a, b, c, d] = [await pay(4000), await pay(5000), await pay(6000), await pay(7000)];
   const one = await take("director", director, { payment_ids: [a], counted_amd: 4000 });
@@ -382,12 +382,8 @@ test("the receiver records the cash he takes and its count in one step: confirme
   assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM cash_sheets WHERE handoff_id = $1", [one.data.id])).rows[0].n, 1);
 
   const short = await take("accountant", accountant, { payment_ids: [b], counted_amd: 4500 });
-  assert.deepEqual([short.status, short.data.code], [400, "discrepancy_note_required"]);
+  assert.deepEqual([short.status, short.data.code], [409, "count_differs"]);
   assert.deepEqual([(await payment(b)).inside, (await payment(b)).holder], [null, rep.id], "nothing saved");
-  const noted = await take("accountant", accountant, { payment_ids: [b], counted_amd: 4500, discrepancy_note: "500 missing" });
-  assert.equal(noted.data.status, "confirmed");
-  assert.equal((await payment(b)).status, "approved");
-  assert.deepEqual(await shortfall(noted.data.id), { status: "open", amd: 500 });
 
   assert.equal((await take("director", director, { payment_ids: [c] })).data.status, "pending", "no count sent (an older app): it waits");
   assert.equal((await take("admin", accountant, { payment_ids: [d], counted_amd: 7000 })).data.status, "pending", "not his own receipt: the count is not his to give");

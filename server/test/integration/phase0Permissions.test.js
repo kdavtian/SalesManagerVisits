@@ -20,8 +20,7 @@ import {
   trackOrder,
   trackCheckin,
   trackPayment,
-  trackHandoff,
-} from "./helpers.js";
+  trackHandoff, confirmWithDifference } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { PRODUCT_FIELDS_FOR_ALL, PRODUCT_COST_FIELDS } from "../../src/products/routes/products.js";
 
@@ -197,8 +196,7 @@ test("0.13: payments, hand-overs and shortfalls -- the money roles see all; a re
   const h = await apiRequest("/api/cash-handoffs", { method: "POST", cookie: cookies.sales_manager, body: { to_user_id: users.sales_director.id, payment_ids: [pay.id] } });
   assert.equal(h.status, 201, JSON.stringify(h.data));
   trackHandoff(h.data.id);
-  const confirmed = await apiRequest(`/api/cash-handoffs/${h.data.id}/confirm`, { method: "POST", cookie: cookies.sales_director, body: { counted_amd: 29000, note: "short" } });
-  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  await confirmWithDifference(h.data.id, users.sales_director.id, 29000, "short");
   const { rows: [sf] } = await pool.query("SELECT id FROM cash_shortfalls WHERE handoff_id = $1", [h.data.id]);
   assert.ok(sf, "a shortfall was opened");
 

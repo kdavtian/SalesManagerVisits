@@ -5,6 +5,7 @@
 //   received    cash that reached the office (hand-overs to the accountant + payments approved directly)
 //   bank        bank / card payments of the day (Bank & cash desks)
 //   now         cash still in someone's hands (cashCustody.js), open shortfalls, statement lines to check, payments the Excel lacks
+import { isTerminalHandoffRole } from "../../shared/roles.js";
 import { pool } from "../../db/pool.js";
 import { CASH_IN_HAND_SQL } from "../cashCustody.js";
 import { getCutover } from "./service.js";
@@ -58,8 +59,8 @@ export async function moneyBoard(db = pool, day) {
     ),
   ]);
   const hand = handoffs.rows;
-  const toOffice = hand.filter((h) => h.to_role === "accountant");
-  const counted = hand.filter((h) => h.to_role !== "accountant");
+  const toOffice = hand.filter((h) => isTerminalHandoffRole(h.to_role));
+  const counted = hand.filter((h) => !isTerminalHandoffRole(h.to_role));
   const sum = (rows, key = "amd") => rows.reduce((s, r) => s + n(r[key]), 0);
   const bankBy = Object.fromEntries(bank.rows.map((r) => [r.method, { amd: n(r.amd), n: r.n }]));
   return {

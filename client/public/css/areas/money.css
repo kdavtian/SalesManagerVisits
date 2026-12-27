@@ -2026,3 +2026,8 @@ button.cash-row:active { background: var(--bg-card-pressed); }
 .old-main .list-row-top { display: flex; justify-content: space-between; gap: 10px; }
 .old-main .text-amount { flex: none; white-space: nowrap; font-weight: 700; }
 .old-missing { font-size: 0.82rem; overflow-wrap: anywhere; }
+
+/* A returned hand-over being changed (its sender), and the steps of a hand-over */
+.handoff-revise { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 12px; margin-bottom: 10px; border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 10%, var(--bg-card)); overflow-wrap: anywhere; }
+.handover-events { margin: 0 0 12px; }
+.handover-events > summary { min-height: 44px; display: flex; align-items: center; font-weight: 600; cursor: pointer; }

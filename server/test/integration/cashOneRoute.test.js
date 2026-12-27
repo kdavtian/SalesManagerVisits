@@ -42,12 +42,11 @@ const hand = async (from, to, ids) => {
   return r;
 };
 
-test("the director's cash goes to the accountant only: the CEO and the operations director are no longer a stop", async () => {
+test("the director's cash goes to the office: the accountant or the CEO, not the operations director (owner, 2026-12-27)", async () => {
   const id = await seed(40000, "sales_director");
   const avail = await apiRequest("/api/cash-handoffs/available", { cookie: cookies.sales_director });
-  assert.deepEqual(avail.data.recipient_roles, ["accountant"]);
-  assert.ok(avail.data.recipients.every((r) => r.role === "accountant"));
-  assert.equal((await hand("sales_director", "ceo", [id])).status, 400);
+  assert.deepEqual(avail.data.recipient_roles, ["accountant", "ceo"]);
+  assert.ok(avail.data.recipients.every((r) => ["accountant", "ceo"].includes(r.role)));
   assert.equal((await hand("sales_director", "operations_director", [id])).status, 400);
   const ok = await hand("sales_director", "accountant", [id]);
   assert.equal(ok.status, 201, JSON.stringify(ok.data));

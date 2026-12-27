@@ -214,3 +214,21 @@ export async function loginAs(email, password = TEST_PASSWORD) {
   if (res.status !== 200) throw new Error(`Login failed for ${email}: ${res.status} ${JSON.stringify(res.data)}`);
   return res.cookie;
 }
+
+// A hand-over approved with a counted difference: impossible in the app since 2026-12-27, but old ones exist (their shortfalls, corrections).
+export async function confirmWithDifference(id, confirmerId, counted, note) {
+  const { confirmHandoffInTx } = await import("../../src/money/handoffConfirm.js");
+  const { pool } = await import("../../src/db/pool.js");
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    const { rows: [h] } = await c.query("SELECT * FROM cash_handoffs WHERE id = $1 FOR UPDATE", [id]);
+    await confirmHandoffInTx(c, h, { confirmerId, counted, discrepancyNote: note });
+    await c.query("COMMIT");
+  } catch (err) {
+    await c.query("ROLLBACK");
+    throw err;
+  } finally {
+    c.release();
+  }
+}

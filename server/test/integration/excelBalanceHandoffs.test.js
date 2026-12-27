@@ -196,10 +196,10 @@ test("a hand-over waiting for a director: closed by the exact Balance pair and o
   const name5 = `Cash R5 ${tag}`;
   const box5 = (await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'cash') RETURNING id", [name5])).rows[0].id;
   await pool.query("INSERT INTO cash_desk_holders (account_id, user_id) VALUES ($1, $2)", [box5, rep5.id]);
-  const hand = async (amounts, daysAgo) => {
+  const hand = async (amounts, daysAgo, to = director) => {
     const ids = [];
     for (const a of amounts) ids.push(await pay(rep5.id, a, daysAgo));
-    const h = await apiRequest("/api/cash-handoffs", { method: "POST", cookie: cookie5, body: { to_user_id: director.id, payment_ids: ids } });
+    const h = await apiRequest("/api/cash-handoffs", { method: "POST", cookie: cookie5, body: { to_user_id: to.id, payment_ids: ids } });
     assert.equal(h.status, 201, JSON.stringify(h.data));
     await pool.query("UPDATE cash_handoffs SET submitted_at = now() - $2::int * interval '1 day' WHERE id = $1", [h.data.id, daysAgo]);
     return { id: h.data.id, ids };
@@ -248,6 +248,14 @@ test("a hand-over waiting for a director: closed by the exact Balance pair and o
     await syncExcelBalance();
     assert.deepEqual([(await link("live", 25000)).outcome, (await link("live", 25000)).handoff_id], ["already", b1.id]);
     assert.equal((await handoff(b2.id)).status, "pending", "the other one still waits for its count");
+
+    // waiting for the CEO: he did not confirm it and the money is in the accountant's box, so it is hers, in her name
+    const toCeo = await hand([71000], 1, await createUser("ceo"));
+    await pairRow(box5, 71000, day(0));
+    await syncExcelBalance();
+    assert.equal((await handoff(toCeo.id)).confirmed_by, accountant.id);
+    const { rows: [ceoPaid] } = await pool.query("SELECT status, current_holder_id AS holder, approved_by AS by FROM payments WHERE id = $1", [toCeo.ids[0]]);
+    assert.deepEqual(ceoPaid, { status: "approved", holder: accountant.id, by: accountant.id });
     assert.equal(await openLines(), 0);
 
     // the closed one's sheet and the day's board never say that somebody counted it

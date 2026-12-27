@@ -8,6 +8,7 @@
 // condition (GET /api/payments?place= / received=today / excel=missing), so a tap never opens other payments than the number counted.
 import { pool } from "../db/pool.js";
 import { CASH_IN_HAND_SQL } from "./cashCustody.js";
+import { handoffRecipients } from "./handoffRecipients.js";
 import { CASH_PLACE_JOINS, CASH_PLACE_SQL, RECEIVED_TODAY_SQL } from "./cashPlaceSql.js";
 import { EXCEL_MISSING_SQL } from "./paymentExcelMatch.js";
 import { confirmsOwnDeclaredHandoff, decidesAnyHandoff, seesAllPayments, validHandoffRecipientRoles, canRecordBankPayments } from "../shared/roles.js";
@@ -16,7 +17,7 @@ const n = (v) => Math.round(Number(v) || 0);
 
 export async function cashOverview(user, db = pool) {
   const sendsTo = validHandoffRecipientRoles(user.role);
-  const [mine, waiting, short, toConfirm, next] = await Promise.all([
+  const [mine, waiting, short, toConfirm, next, returned] = await Promise.all([
     db.query(
       `SELECT COALESCE(SUM(p.amount_amd), 0)::float8 AS amd, count(*)::int AS n FROM payments p
        WHERE p.current_holder_id = $1 AND p.pending_handoff_id IS NULL AND ${CASH_IN_HAND_SQL}`,
@@ -36,23 +37,24 @@ export async function cashOverview(user, db = pool) {
       // $3: admin also those he declared for somebody else (he may confirm them, with a note)
       [user.id, decidesAnyHandoff(user.role), confirmsOwnDeclaredHandoff(user, { submitted_by: user.id, from_user_id: null })]
     ),
-    sendsTo.length
-      ? db.query(
-          // the same first choice as the hand-over screen: my boss in Staff, then a sales director, then the rest
-          `SELECT u.id, u.name FROM users u WHERE u.role = ANY($1) AND u.status = 'active'
-           ORDER BY (u.id = (SELECT boss.user_id FROM staff_members me JOIN staff_members boss ON boss.id = me.reports_to WHERE me.user_id = $2 LIMIT 1)) DESC NULLS LAST,
-                    (u.role = 'sales_director') DESC, u.role, u.name LIMIT 1`,
-          [sendsTo, user.id]
-        )
-      : { rows: [] },
+    handoffRecipients(user, db),
+    // returned to me (or taken back): to change and send again, or to delete
+    db.query(
+      `SELECT h.id, h.amount_amd::float8 AS amd, h.rejection_reason AS note, rb.name AS by_name, (h.rejected_by = $1) AS by_me FROM cash_handoffs h LEFT JOIN users rb ON rb.id = h.rejected_by
+       WHERE h.from_user_id = $1 AND h.status = 'rejected' AND h.deleted_at IS NULL AND h.rejected_at > now() - interval '60 days'
+         AND EXISTS (SELECT 1 FROM cash_handoff_items i JOIN payments p ON p.id = i.payment_id
+                      WHERE i.handoff_id = h.id AND p.current_holder_id = $1 AND p.pending_handoff_id IS NULL AND ${CASH_IN_HAND_SQL}) ORDER BY h.rejected_at`,
+      [user.id]
+    ),
   ]);
   const out = {
     me: {
       amd: n(mine.rows[0].amd),
       n: mine.rows[0].n,
       can_hand_over: sendsTo.length > 0,
-      next: next.rows[0] ?? null,
+      next: next[0] ? { id: next[0].id, name: next[0].name } : null,
       waiting: waiting.rows.map((r) => ({ id: r.id, to_name: r.to_name, amd: n(r.amd), submitted_at: r.submitted_at })),
+      returned: returned.rows.map((r) => ({ id: r.id, amd: n(r.amd), note: r.note, by_name: r.by_name, by_me: r.by_me })),
       shortfall_amd: n(short.rows[0].amd),
     },
     to_confirm: toConfirm.rows.map((r) => ({ id: r.id, from_name: r.from_name, to_name: r.to_name, mine: r.to_user_id === user.id, amd: n(r.amd), n: r.n, submitted_at: r.submitted_at })),

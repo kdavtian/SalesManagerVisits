@@ -7,7 +7,6 @@
 import { cashSourceOf } from "../shared/salesChannelRules.js";
 import ExcelJS from "exceljs";
 import { pool } from "../db/pool.js";
-import { notifyUser } from "../shared/notifications.js";
 import { IN_EXCEL_SQL, WORKBOOK_OLD_AMOUNT_SQL } from "./paymentExcelMatch.js";
 import { createOpsTask, closeOpsTasks, usersWithRole } from "../team/opsTasks.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
@@ -184,18 +183,6 @@ export async function closeSheetsFoundInExcel(db = pool) {
      RETURNING s.id`
   );
   return rows.map((r) => r.id);
-}
-
-// A discrepancy is told at once: the owner's side (admin, CEO) gets the notification and a task.
-export async function reportDiscrepancy({ handoffId, repName, directorName, expected, counted, note }, db = pool) {
-  const diff = Number(counted) - Number(expected);
-  const title = `Կանխիկի տարբերություն՝ ${repName} → ${directorName}: ${diff > 0 ? "+" : "−"}${amd(Math.abs(diff))} AMD`;
-  const body = [`• Սպասվող՝ ${amd(expected)} AMD`, `• Հաշվված՝ ${amd(counted)} AMD`, note ? `• ${note}` : null].filter(Boolean).join("\n");
-  const { rows } = await db.query("SELECT id FROM users WHERE role IN ('admin', 'ceo') AND status = 'active'");
-  for (const u of rows) {
-    notifyUser(u.id, "fraud_alert", { title, body, url: `/#/cash-handoffs/${handoffId}` }).catch(() => {});
-    await createOpsTask({ kind: "cash_discrepancy", title: "Ստուգիր կանխիկի տարբերությունը", assigneeId: u.id, items: [title, body], notify: false, db }).catch(() => {});
-  }
 }
 
 // Every half hour (opsJobs): the evening check and the "not recorded after 2 days" check, on working days.
