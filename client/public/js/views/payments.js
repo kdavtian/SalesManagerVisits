@@ -240,6 +240,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       if (mine !== walletSeq || !walletsEl.isConnected) return;
       walletData = data;
       paintWallets();
+      paintHolderDesk(); // "Hand over" is offered from the balance, which may come after the hand-overs
       paintActiveFilters();
     } catch {
       /* the list works without the cards */

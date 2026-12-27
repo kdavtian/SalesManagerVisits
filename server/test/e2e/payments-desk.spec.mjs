@@ -74,3 +74,18 @@ test("Payments: a tapped card shows the person's hand-overs; the rep has his own
   await expect(his.locator(`.pay-desk-history [data-go="#/cash-handoffs/${waits}"]`)).toHaveCount(1); // done: from "waiting" into the history
   await martin.context.close();
 });
+
+test("Payments: Hand over is offered on the rep's own desk also when the balance comes after the hand-overs", async ({ page, fixtures }) => {
+  const rep = await fixtures.createUser("sales_manager", { name: "Artak" });
+  await fixtures.createUser("sales_director");
+  const customer = await fixtures.createCustomer({ created_by: rep.id });
+  await fixtures.createPayment({ customer_id: customer.id, customer_name_snapshot: customer.name, sales_manager_id: rep.id, sales_manager_name_snapshot: rep.name, amount_amd: 5000 });
+  await page.route(/\/api\/payments\/wallets$/, async (route) => {
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.continue();
+  });
+  await loginViaUi(page, rep.email);
+  await page.goto("/#/payments");
+  await expect(page.locator("#payments-desk")).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('#payments-desk [data-go="#/cash-handoffs?handover=1"]')).toBeVisible({ timeout: 5000 });
+});
