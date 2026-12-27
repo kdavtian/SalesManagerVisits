@@ -39,6 +39,42 @@ test("desktop Home keeps its order in Safari's engine too: numbers first, the sy
   expect(covered).toBeLessThan(0.25);
 });
 
+// The company card repeats the sales tile, so it leaves the desktop Home -- but only when the tile really has everything the card had.
+test("desktop Home: the plan is in the sales tile, and the company card leaves only when nothing goes with it", async ({ page, fixtures }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const admin = await fixtures.createUser("admin");
+  let sales = {};
+  await page.route("**/api/dashboard/kpis", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    await route.fulfill({ response: res, json: { ...body, sales: { ...body.sales, mtd_amd: 40000000, ...sales } } });
+  });
+  await page.route(/\/api\/sales-performance/, (route) => route.fulfill({ json: [{ rep_name: "A", sales_amd: 40000000, collected_amd: 20000000, plan_amd: 100000000, app_only_amd: 0 }] }));
+  const open = async (next) => {
+    sales = next;
+    await page.goto("/#/dashboard");
+    await page.reload();
+    await expect(page.locator(".home-kpi").first()).toContainText("40,000,000", { timeout: 20000 });
+  };
+  await loginViaUi(page, admin.email);
+  const card = page.locator("#company-dashboard-preview-card");
+
+  await open({ plan_amd: 160000000, collected_mtd_amd: 20000000 });
+  await expect(page.locator(".home-kpi-plan")).toContainText("160,000,000");
+  await expect(page.locator(".home-kpi-plan")).toContainText("25%");
+  await expect(page.locator(".home-kpi").first()).toContainText("20,000,000"); // collected
+  await expect(card).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(card).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await open({ plan_amd: 160000000, collected_mtd_amd: undefined }); // the Excel still runs: collected is only on the card
+  await expect(card).toBeVisible();
+  await open({ plan_amd: 0, collected_mtd_amd: 20000000 });
+  await expect(page.locator(".home-kpi-plan")).toHaveCount(0);
+  await expect(card).toBeVisible();
+});
+
 test("desktop Home: KPI row, Needs attention and Today side by side", async ({ page, fixtures }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const admin = await fixtures.createUser("admin");

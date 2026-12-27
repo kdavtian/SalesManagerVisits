@@ -40,7 +40,15 @@ async function salesFigures(today) {
   // while the Excel is stopped only; live mode answers as before
   const stopped = !!(await excelStopped(pool));
   const cash = stopped ? (await pool.query(`SELECT COALESCE(SUM(s.amount), 0)::float8 AS amd FROM ${PAY_COLLECTED_SOURCE_SQL} s`, [monthStart, today])).rows : null;
+  // the month's whole approved plan, every direction, those with no sale yet included (the leaderboard lists only directions with money);
+  // the same version rule as there: the newest approved or closed one
+  const plan = await pool.query(
+    `SELECT COALESCE(SUM(pt.sales_target_amd), 0)::float8 AS amd FROM perf_plan_targets pt
+      WHERE pt.plan_id = (SELECT id FROM perf_plans WHERE month = $1::date AND status IN ('approved', 'closed') ORDER BY version DESC LIMIT 1)`,
+    [monthStart]
+  );
   return {
+    plan_amd: Math.round(num(plan.rows[0].amd)),
     mtd_amd: Math.round(num(rows[0].mtd)) + now.amount,
     prev_mtd_amd: Math.round(num(rows[0].prev_mtd)) + prevSameDays,
     prev_month_amd: Math.round(num(rows[0].prev_month)) + prevAll.amount,

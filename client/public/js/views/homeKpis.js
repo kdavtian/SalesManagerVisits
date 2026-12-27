@@ -23,9 +23,9 @@ function tile({ href, label, value, sub, tone = "", extra = "" }) {
   </a>`;
 }
 
-// plan: the month's approved sales plan, all directions (0 = none): the first tile then measures against it
-function html(k, plan) {
+function html(k) {
   const s = k.sales;
+  const plan = Number(s.plan_amd) || 0; // the month's approved plan, all directions (0 = none): the first tile then measures against it
   const delta = s.prev_mtd_amd > 0 ? Math.round(((s.mtd_amd - s.prev_mtd_amd) / s.prev_mtd_amd) * 100) : null;
   const trend = delta == null ? "" : `<span class="${delta >= 0 ? "trend-up" : "trend-down"}">${delta >= 0 ? "&#8593;" : "&#8595;"} ${fill(t("kpi_vs_last"), { pct: `${delta >= 0 ? "+" : ""}${delta}` })}</span>`;
   const lastMonth = fill(t("kpi_last_month"), { amount: formatAmd(s.prev_month_amd) });
@@ -328,7 +328,7 @@ async function loadToday() {
 
 // Home repaints itself (cache first, then the live answer) and its slot is a new element each time: both paints share one request,
 // and whatever slot is current gets the numbers.
-const recent = { at: 0, run: null, slot: null, last: null, plan: 0 };
+const recent = { at: 0, run: null, slot: null, last: null, hasMenuLink: false };
 
 // "This week's progress" sits under "Needs attention" on a computer, so the left column is not a short card beside the tall "Today"
 // with an empty hole under it (owner, 2026-11-07). It goes back to its place in Home's flow (before the quick actions) on a phone width
@@ -357,8 +357,9 @@ function watchDesk() {
 function paintInto(slot, k) {
   if (!slot?.isConnected) return;
   progressHome(slot, false);
-  slot.innerHTML = html(k, recent.plan);
-  slot.closest(".dashboard-grid")?.classList.toggle("has-plan-tile", recent.plan > 0);
+  slot.innerHTML = html(k);
+  // the company card leaves only when nothing goes with it: the tile has the plan and the collected money, the menu has the page
+  slot.closest(".dashboard-grid")?.classList.toggle("has-plan-tile", k.sales.plan_amd > 0 && k.sales.collected_mtd_amd != null && recent.hasMenuLink);
   progressHome(slot, true);
   watchDesk();
   slot.hidden = false;
@@ -372,10 +373,10 @@ function paintInto(slot, k) {
 
 // A failure leaves the block empty (the rest of Home is not affected).
 // teamTodayPlans: today's plan of every rep (GET /visit-plans/team-today, loaded by dashboard.js), shown under each rep in "Today".
-export async function renderHomeKpis(slot, { teamTodayPlans = null, plan = 0 } = {}) {
+export async function renderHomeKpis(slot, { teamTodayPlans = null, hasMenuLink = false } = {}) {
   if (!slot || !wantsKpis()) return;
   recent.slot = slot;
-  recent.plan = plan;
+  recent.hasMenuLink = hasMenuLink;
   todayEl();
   if (teamTodayPlans) {
     today.plans = new Map(teamTodayPlans.map((m) => [m.user_id, m.customers ?? []]));

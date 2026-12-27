@@ -87,7 +87,6 @@ function quickActionsHtml(ids) {
 // today's MTD Sales-vs-Plan and Collected, from the same leaderboard
 // Company Dashboard's own Overview reads (see GET /api/sales-performance,
 // now returning plan_amd instead of the old unreliable budget_amd).
-const planTotal = (rows) => (Array.isArray(rows) ? rows.reduce((n, r) => n + (Number(r.plan_amd) || 0), 0) : 0);
 function companyDashboardPreviewHtml(planPreview) {
   if (!Array.isArray(planPreview) || !planPreview.length) return "";
   const totals = planPreview.reduce(
@@ -392,7 +391,10 @@ export async function renderDashboard(root, navigate) {
   `;
 
   fitTileLabels(container.querySelector(".quick-actions-grid"));
-  renderHomeKpis(container.querySelector("#home-kpis"), { teamTodayPlans, plan: planTotal(planPreview) });
+  renderHomeKpis(container.querySelector("#home-kpis"), {
+    teamTodayPlans,
+    hasMenuLink: visibleQuickActionIds(state.user.role, settings.quick_action_visibility).includes("qa_company_dashboard"),
+  });
   container.querySelector("#view-all-activity")?.addEventListener("click", () => navigate("#/activity"));
   container.querySelector("#company-dashboard-preview-card")?.addEventListener("click", () => navigate("#/company-dashboard"));
   // Every tile is optional now (an admin can hide any of them for any role),
