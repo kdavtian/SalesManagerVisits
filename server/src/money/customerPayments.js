@@ -23,10 +23,26 @@ import { cashflowByCustomer, lastPayment } from "./cashflowCopy.js";
 const newestFirst = (a, b) => b.date.localeCompare(a.date) || new Date(b.at ?? 0).getTime() - new Date(a.at ?? 0).getTime();
 const earliest = (a, b) => (a == null ? b : b == null ? a : new Date(a) < new Date(b) ? a : b);
 
-/** The day a history entry's money was PAID (review of X5c-A, L1): its earliest piece -- a rep payment of 16 Dec her row of 19 Dec records
- *  was paid on 16 Dec. The debt as of a day (debtAsOf.js) and the Payments report (paymentsReport.js) both date an entry by this. */
-export function paidDay(e) {
-  return (e.parts ?? []).reduce((d, x) => (x.day && x.day < d ? x.day : d), e.date);
+/** A history entry's money by the day it was PAID (review of X5c-A L1; Codex on #851): [{ day, amount, count }] oldest first, one per day.
+ *  Each piece counts on its own day -- a rep payment on its payment date, her row's unmatched remainder on the row's day -- so a 19 Dec row
+ *  holding 20,000 paid on 16 Dec and 30,000 paid on 19 Dec is 20,000 on 16 Dec and 30,000 on 19 Dec. An entry without pieces (an Excel line)
+ *  is its own day. The pieces add up to the entry (anything they miss stays on the entry's day). The debt as of a day (debtAsOf.js) and the
+ *  Payments report (paymentsReport.js) both read this, so they agree. */
+export function paidParts(e) {
+  const byDay = new Map();
+  const add = (day, amount, count) => {
+    const cur = byDay.get(day) ?? { day, amount: 0, count: 0 };
+    cur.amount += amount;
+    cur.count += count;
+    byDay.set(day, cur);
+  };
+  let rest = e.amount;
+  for (const x of e.parts ?? []) {
+    add(x.day ?? e.date, x.amount, 1);
+    rest -= x.amount;
+  }
+  if (rest !== 0 || !byDay.size) add(e.date, rest, byDay.size ? 0 : 1);
+  return [...byDay.values()].filter((p) => p.amount !== 0 || p.count > 0).sort((a, b) => a.day.localeCompare(b.day));
 }
 
 /** The Excel's own last payment day per ERP id (erp_customer_data.last_payment_date), up to the stop day: Map(erpId -> 'YYYY-MM-DD'). The

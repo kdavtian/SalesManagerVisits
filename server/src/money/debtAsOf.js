@@ -12,7 +12,7 @@
 // The Excel's debt and its orders stay as they are (the Excel stopped before D). Customers without an ERP id are included (Excel debt 0).
 // Excel live, or D before the stop's day: null -- the callers keep their Excel history.
 import { frozenOf, liveAdjustments, liveDebtOf, LIVE_APP_ORDERS_SQL, RETURNS_AFTER_STOP_SQL } from "./liveDebt.js";
-import { excelLastPaymentDays, laterOfExcelDay, liveEntries, paidDay, paymentHistory } from "./customerPayments.js";
+import { excelLastPaymentDays, laterOfExcelDay, liveEntries, paidParts, paymentHistory } from "./customerPayments.js";
 import { loadOrdersNewestFirst } from "./debtAging.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
@@ -47,10 +47,13 @@ function entryAsOf(entry, { orders, returnsOf, afterStop, asOf }) {
     out.orders.push({ order_id: `app-${o.id}`, app_order_id: o.id, code: o.order_code, date: o.date, total: net, ...term, ...(returned > 0 ? { gross_total: Math.round(o.total), returned: Math.round(returned) } : {}) });
     out.orders_amd += net;
   }
+  // each piece on the day it was paid (review of X5c-A L1, Codex on #851: one row may hold payments of several days)
   for (const e of liveEntries(entry)) {
-    if (paidDay(e) > asOf) continue; // on the day it was paid (review of X5c-A, L1)
-    out.payments_amd += e.amount;
-    out.payments_count += Math.max(1, e.parts?.length ?? 1);
+    for (const p of paidParts(e)) {
+      if (p.day > asOf) continue;
+      out.payments_amd += p.amount;
+      out.payments_count += p.count;
+    }
   }
   const returns = afterStop.filter((r) => r.day <= asOf).reduce((s, r) => s + Math.round(r.credit), 0);
   if (returns) out.returns_amd = returns;
@@ -103,7 +106,9 @@ export async function debtAsOfMap(db, rows, asOf, { today = yerevanToday() } = {
     const id = Number(r.id);
     const a = adjAsOf.get(id);
     const live = liveDebtOf({ excelDebt: r.debt_amd ?? 0, excelOrders: excelOrders.get(r.erp_customer_id) ?? [], adj: a, today: String(asOf), termDays: r.credit_term_days ?? 45, frozenAmd: frozen.get(id) ?? 0 });
-    const last = (history.get(id) ?? []).filter((e) => e.confirmed && paidDay(e) <= asOf).map((e) => ({ date: paidDay(e), amount: e.amount })).sort((x, y) => y.date.localeCompare(x.date))[0] ?? null;
+    // the newest day money was paid by D (its amount: what was paid that day in that entry)
+    const last = (history.get(id) ?? []).filter((e) => e.confirmed).flatMap((e) => paidParts(e)).filter((p) => p.day <= asOf && p.amount > 0)
+      .map((p) => ({ date: p.day, amount: p.amount })).sort((x, y) => y.date.localeCompare(x.date))[0] ?? null;
     out.set(id, { live, adj: a, last_payment: laterOfExcelDay(last, excelDays.get(r.erp_customer_id)) });
   }
   return out;

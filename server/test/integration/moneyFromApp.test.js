@@ -166,6 +166,12 @@ test.before(async () => {
   const kPay = await repPayment(k, "2026-12-16", 20000, "approved");
   const kRow = await cashRow(k, "2026-12-19", 20000, { origin: "app", byId: true });
   await pool.query("INSERT INTO payment_cash_links (payment_id, cash_entry_id, amount_amd, how) VALUES ($1, $2, 20000, 'app')", [kPay, kRow]);
+  // M (Codex on #851): one Cashflow row of 19 Dec (50,000) records a rep payment of 16 Dec (20,000) and one of 19 Dec (30,000)
+  const m = await customer("M", { debt: 100000, balance0: 100000, lastPaid: "2026-11-01" });
+  const m16 = await repPayment(m, "2026-12-16", 20000, "approved");
+  const m19 = await repPayment(m, "2026-12-19", 30000, "approved");
+  const mRow = await cashRow(m, "2026-12-19", 50000, { origin: "app", byId: true });
+  await pool.query("INSERT INTO payment_cash_links (payment_id, cash_entry_id, amount_amd, how) VALUES ($1, $3, 20000, 'app'), ($2, $3, 30000, 'app')", [m16, m19, mRow]);
   // L (review L4): an Excel order of 600,000 (20 Nov) the app order is linked to; 200,000 of it returned on 20 Dec
   const l = await customer("L", { debt: 0, balance0: 0 });
   await excelOrder(l, `X5CX-${stamp}-4`, "2026-11-20", 600000);
@@ -252,6 +258,11 @@ test("debt as of a day: as of today = the live debt for every customer; a past d
   const d17 = mine((await get("/api/debt-balances?date=2026-12-17")).rows);
   assert.equal(d17.get(c.K.id).remaining_balance, 30000);
   assert.equal(d17.get(c.K.id).last_payment_date, "2026-12-16");
+  // Codex on #851: each piece of a row on its own day -- as of 17 Dec only the 16 Dec 20,000 is paid
+  assert.equal(d17.get(c.M.id).remaining_balance, 80000);
+  assert.equal(d17.get(c.M.id).last_payment_date, "2026-12-16");
+  assert.equal(live.get(c.M.id).remaining_balance, 50000);
+  assert.equal(asOfToday.get(c.M.id).remaining_balance, 50000);
   const d20 = mine((await get("/api/debt-balances?date=2026-12-20")).rows);
   assert.equal(d20.get(c.A.id).remaining_balance, 113000, "20 Dec: the return and her 19 Dec row count, the 21 Dec bank payment not yet");
   // the aging is on that day: the 15 Dec order is not overdue on 18 Dec (45 days), the Excel's opening part is
@@ -300,6 +311,10 @@ test("Payments report: every payment the live debt counts, by kind, each once (n
   assert.equal(t.by_kind.excel.count, 0, "no Excel line after the stop");
   // review L1: the rep payment of 16 Dec her 19 Dec row records is listed on 16 Dec
   assert.deepEqual(r.rows.filter((x) => x.customer_id === c.K.id).map((x) => [x.date, x.kind, x.amount_amd]), [["2026-12-16", "cashflow", 20000]]);
+  // Codex on #851: the row holding payments of 16 and 19 Dec is listed on both days with its parts; in all once (50,000)
+  assert.deepEqual(r.rows.filter((x) => x.customer_id === c.M.id).map((x) => [x.date, x.kind, x.amount_amd]), [["2026-12-19", "cashflow", 30000], ["2026-12-16", "cashflow", 20000]]);
+  const only16 = await get("/api/reports/erp-payments?from=2026-12-16&to=2026-12-16");
+  assert.deepEqual(only16.rows.filter((x) => x.customer_id === c.M.id).map((x) => x.amount_amd), [20000], "the period filters on the day each part was paid");
   // review L3: up to the stop the report totals what the old (Excel) report did, an ERP id with no app customer included
   const early = await get("/api/reports/erp-payments?from=2026-12-01&to=2026-12-11");
   const orphan = early.rows.find((x) => x.erp_customer_id === `X5CORPHAN${stamp}`);

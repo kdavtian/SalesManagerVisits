@@ -8,7 +8,7 @@
 // it waits for approval) -- plus the Excel's Cashflow lines up to the stop's day ('excel': the money the Excel's last debt holds). So the
 // report's total for a period is the money the debt counts for that period, and nothing is counted twice.
 import { pool } from "../db/pool.js";
-import { paidDay, paymentHistory } from "./customerPayments.js";
+import { paidParts, paymentHistory } from "./customerPayments.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { exactErpId } from "../shared/searchQuery.js";
 
@@ -107,13 +107,16 @@ export async function paymentsFromApp(db = pool, { from = null, to = null, q = "
   for (const c of customers) {
     for (const e of history.get(c.id) ?? []) {
       if (e.source === "excel") continue; // (the Excel's lines: from the table above, each once)
-      const date = paidDay(e); // the day it was paid (review of X5c-A, L1; the debt as of a day uses the same)
-      if ((from && date < from) || (to && date > to)) continue;
-      if (exact && c.erp_customer_id !== exact && Math.abs(e.amount) !== Number(exact)) continue;
-      all.push({
-        date, amount_amd: e.amount, kind: e.source, confirmed: e.confirmed, at: e.at,
-        customer_id: c.id, erp_customer_id: c.erp_customer_id, customer_name: c.customer_name, sales_channel: c.sales_channel, region: c.region, subregion: c.subregion,
-      });
+      // one row per day money was paid (review of X5c-A L1, Codex on #851; the debt as of a day uses the same pieces): a row of hers holding
+      // payments of 16 and 19 Dec is listed on both days, each with its part, the entry's kind -- in all the entry's amount, once
+      for (const p of paidParts(e)) {
+        if ((from && p.day < from) || (to && p.day > to)) continue;
+        if (exact && c.erp_customer_id !== exact && Math.abs(p.amount) !== Number(exact) && Math.abs(e.amount) !== Number(exact)) continue;
+        all.push({
+          date: p.day, amount_amd: p.amount, kind: e.source, confirmed: e.confirmed, at: e.at,
+          customer_id: c.id, erp_customer_id: c.erp_customer_id, customer_name: c.customer_name, sales_channel: c.sales_channel, region: c.region, subregion: c.subregion,
+        });
+      }
     }
   }
   all.sort((a, b) => b.date.localeCompare(a.date) || new Date(b.at ?? 0).getTime() - new Date(a.at ?? 0).getTime() || a.customer_id - b.customer_id);
