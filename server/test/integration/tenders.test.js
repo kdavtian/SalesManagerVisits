@@ -1,9 +1,10 @@
 // Tender deposits (owner, 2026-12-27): money paid for a tender is money to get back, not a cost; what comes back, what is kept, and who is told
-// when it is late.
+// when it is late. Isolated: it stops the Excel.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, apiRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
+import { forgetExcelStopped } from "../../src/erp/excelStopped.js";
 import { checkLateTenders } from "../../src/money/tenders.js";
 
 const S = `ITT-${Date.now()}`;
@@ -112,9 +113,12 @@ test("a row typed as Office becomes the tender's deposit and leaves the expenses
   assert.equal((await acc("GET", `/entries/${row}`)).data.tender.code, `${S}-6`);
 
   const excel = await add("excel");
-  const { rows: [{ excel_stopped_at: stopped }] } = await pool.query("SELECT excel_stopped_at FROM app_settings WHERE id = 1");
-  if (!stopped) assert.equal((await adm("POST", "/tenders/link", { entry_id: excel, tender_id: r.data.tender.id })).data.code, "fixed_row");
-  assert.equal((await acc("POST", "/tenders/link", { entry_id: excel, tender_id: r.data.tender.id })).data.code, "fixed_row", "management only");
+  const link = (as_) => as_("POST", "/tenders/link", { entry_id: excel, tender_id: r.data.tender.id });
+  assert.equal((await link(adm)).data.code, "fixed_row", "the next Excel refresh would replace it");
+  await pool.query("UPDATE app_settings SET excel_stopped_at = '2034-01-01', excel_last_order_day = '2034-01-01', excel_stopped_set_at = now() WHERE id = 1");
+  forgetExcelStopped();
+  assert.equal((await link(acc)).data.code, "fixed_row", "management only");
+  assert.equal((await link(adm)).data.tender.owed_amd, 7500000);
 });
 
 test("who may: the operations director reads, a rep sees nothing", async () => {
