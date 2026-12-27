@@ -278,7 +278,7 @@ test("a row the books track gave to another payment does not put this one in the
     assert.equal(await has(), true, "no books answer yet: the one-line rule");
     // the books track looked (its Excel rows reach this day) and left it open: the row is another payment's
     const { rows: [cat] } = await pool.query("SELECT id FROM cash_categories LIMIT 1");
-    const { rows: [acc] } = await pool.query("SELECT id FROM cash_accounts LIMIT 1");
+    const { rows: [acc] } = await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ('HC-3 box', 'cash') RETURNING id");
     const { rows: [e] } = await pool.query("INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, account_id, origin) VALUES ((now() AT TIME ZONE 'Asia/Yerevan')::date, 1, 'AMD', 1, $1, $2, 'excel') RETURNING id", [cat.id, acc.id]);
     await pool.query(
       `INSERT INTO customer_payments (customer_id, customer_name_snapshot, amount_amd, paid_at, pay_day, method, collected_by, sales_manager_id, cash_state, holder_id, source, legacy_payment_id, created_by)
@@ -287,6 +287,7 @@ test("a row the books track gave to another payment does not put this one in the
     );
     assert.equal(await has(), false);
     await pool.query("DELETE FROM cash_entries WHERE id = $1", [e.id]);
+    await pool.query("DELETE FROM cash_accounts WHERE id = $1", [acc.id]);
 
     // still waiting for approval, but its money is in the Excel: corrected, it stays out of what the live debt takes off
     const q = await pay(50000);
