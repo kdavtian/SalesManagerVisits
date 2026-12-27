@@ -27,6 +27,7 @@ import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
 import { ensurePaymentCashRow, dropPaymentCashRow, HELD_FOR_CASHFLOW_CHECK_SQL } from "../paymentCashRow.js";
 import { afterLedgerChange } from "../ledgerIncome.js";
 import { CorrectionError, correctOwnAmount, ownAmountBlock, OWN_AMOUNT_SELECT } from "../handoffCorrections.js";
+import { cashDesk, maySeeDesk } from "../cashDesk.js";
 import { holderCondition, holderOrderBy, holderTotalsSql, ownPaymentsSql, wallets } from "../wallets.js";
 import { canSeeHandoff } from "./cashHandoffs.js";
 
@@ -397,6 +398,15 @@ paymentsRouter.get("/pending-count", async (req, res) => {
 
 // The cards on top of the Payments screen: how much cash each person holds now, what is on its way to him, and the office (money/wallets.js)
 paymentsRouter.get("/wallets", async (req, res) => res.json(await wallets(req.user)));
+// ... and the hand-overs behind one card: what waits, what was returned, what was done (money/cashDesk.js). ?offset= = older history
+paymentsRouter.get("/wallets/:holder", async (req, res) => {
+  const { holder } = req.params;
+  const id = Number(holder);
+  if (holder !== "office" && !(Number.isInteger(id) && id >= 0 && id <= 2147483647)) return res.status(400).json({ error: "Unknown holder" });
+  if (!maySeeDesk(req.user, holder)) return res.status(403).json({ error: "Not allowed" });
+  const offset = Math.min(100000, Math.max(0, Math.trunc(Number(req.query.offset)) || 0));
+  res.json(await cashDesk(holder === "office" ? holder : id, { offset }));
+});
 
 paymentsRouter.get("/", async (req, res) => {
   const { status, sales_channel, sales_manager_id, customer_id, month, from, to, q, sort, order, offset, excel, confirmation, place, received, waiting, holder, rejected } = req.query;

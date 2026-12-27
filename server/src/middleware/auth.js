@@ -45,7 +45,7 @@ export async function requireAuth(req, res, next) {
   }
 
   const { rows } = await pool.query(
-    "SELECT id, role, position, token_version, last_seen_at, status FROM users WHERE id = $1",
+    "SELECT id, name, role, position, token_version, last_seen_at, status FROM users WHERE id = $1",
     [payload.sub]
   );
   const user = rows[0];
@@ -53,7 +53,8 @@ export async function requireAuth(req, res, next) {
     return res.status(401).json({ error: "Invalid or expired session" });
   }
 
-  req.user = { id: user.id, role: user.role, position: user.position };
+  // name: notifications and stamps say who did it (tasks said "undefined" without it, 2026-12-27)
+  req.user = { id: user.id, name: user.name, role: user.role, position: user.position };
   applyRoleRedaction(res, user.role);
   // A KAD OS install's account (partner_links) may use only the partner API (see appOrders.js), whatever its role would otherwise allow.
   if (!partnerMayUse(req) && (await isPartnerAccount(user.id))) {
