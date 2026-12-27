@@ -306,7 +306,7 @@ export const enCommon = {
     payment_channel_label: "Sales channel",
     payment_submitted_toast: "Payment submitted",
     cash_place_office: "At the office",
-    cash_place_on_the_way: "Handed to {to} · waiting",
+    cash_place_on_the_way: "Not counted yet · {to}",
     cash_place_received_by: "Received · {name}",
     cash_place_rejected: "Rejected",
     cash_place_with_director: "Counted · {name}",

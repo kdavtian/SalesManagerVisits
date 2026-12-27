@@ -1925,7 +1925,39 @@ button.bk-line { display: block; width: 100%; text-align: left; font: inherit; c
 .xb-row .badge { white-space: normal; text-align: left; line-height: 1.3; }
 /* Payments header: back, title, Select, + -- on a 320 px phone the title gives way (the + button went off the screen) */
 #payments-select-btn { flex: none; }
-.list-header-row:has(#payments-select-btn) h1 { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Payments: title row, then the waiting line and (phone) the hand-overs button; computer: the button stands in the title row and search,
+   status filters and the chosen filters share one row, with even gaps (owner, 2026-12-27). */
+.pay-head { flex-wrap: wrap; row-gap: 10px; }
+.pay-head > h1 { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pay-head > #payments-pending-summary { flex: 0 0 100%; margin: 0; }
+@media (max-width: 359px) { .pay-head { column-gap: 8px; } .pay-head > h1 { font-size: 1.25rem; } }
+.pay-tools { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 14px; }
+.pay-tools > .order-status-filter-row { padding: 0; }
+.pay-tools > .list-toolbar { margin-top: 0; margin-bottom: 0; }
+/* a filter that came with the link: lighter than the chosen status, with an x to take it off */
+.pay-view .pay-active-filters .map-filter-chip.chip-active { background: color-mix(in srgb, var(--accent) 12%, var(--bg-card)); border-color: var(--accent); color: var(--accent-dark, var(--accent)); }
+@media (min-width: 1024px) {
+  .pay-head > h1 { font-size: 1.3rem; }
+  .pay-head > #payments-handoffs-btn { order: 0; flex: none; min-width: 0; min-height: 44px; height: 44px; padding-top: 0; padding-bottom: 0; align-items: center; align-self: center; }
+  .pay-head > #payments-select-btn { order: 1; }
+  .pay-head > #payments-new-btn { order: 2; }
+  .pay-head > #payments-pending-summary { order: 3; }
+  .pay-tools { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+  .pay-tools > .list-toolbar { order: -1; flex: 1 1 300px; max-width: 460px; min-height: 44px; }
+  .pay-tools > .order-status-filter-row { flex: 0 1 auto; flex-wrap: wrap; overflow: visible; -webkit-mask-image: none; mask-image: none; }
+  /* a long badge is cut inside its column, never drawn over the next one (this table only: Sales keeps chip + amount on one line) */
+  .pay-desk-list .dtl-main { max-width: 100%; }
+  /* a group's count and money stand in the Amount column, its name where the rows start */
+  .pay-desk-list .dtl-group { display: grid; column-gap: 12px; align-items: baseline; }
+  .pay-desk-list .dtl-group > :first-child { grid-column: 2 / -5; }
+  .pay-desk-list .dtl-group > :last-child { grid-column: -5 / -3; text-align: right; }
+  .pay-desk-list .pay-day-group { padding-left: 16px; }
+}
+@media (min-width: 1024px) and (max-width: 1279px) {
+  /* a narrow window: the day stands in the group heading, so its column gives its room to the names */
+  .pay-desk-list { --desk-cols-pay: var(--pay-lead, 8px) minmax(0, 2fr) minmax(0, 1.1fr) minmax(0, 2.2fr) 150px 116px var(--pay-approve, 104px) 0; }
+  .pay-desk-list :is(.desk-thead, .dtl-row) > :nth-child(2) { display: none; }
+}
 
 /* The Cash screen (views/money.js, owner 2026-11-23): "Your turn" and "Where is the cash now" as two cards of rows; a row with a
    destination is a button (44 px and more), the amount stands at the right in one column. */

@@ -9116,8 +9116,6 @@ html[data-text-size="xlarge"] { font-size: 130%; }
   white-space: normal;
   line-height: 1.15;
 }
-/* Payments: the cash-handoffs button no longer touches the title row. */
-#payments-handoffs-btn { margin-top: 12px; }
 /* Settings: sections already carry their own 16 px inset -- the extra 16 px
    on the page made every row 32 px narrower than elsewhere (Push row wrapped
    to 3 lines, its status was cut to "Անջա…"). */
