@@ -129,6 +129,8 @@ const RUNNERS = {
     const app = await appSaleLines({ from, to }, db);
     const appRows = (app?.lines ?? []).map((l) => ({
       d: l.date, erp_customer_id: l.erp_customer_id || `c${l.customer_id}`, order_id: `a:${l.order_id}`, brand: l.brand, product_name: l.name,
+      // the pack size, so 1L and 4L of one product stay apart as the Excel's lines do (Codex on #845)
+      size_l: l.qty > 0 && l.liters > 0 ? String(Math.round((l.liters / l.qty) * 1000) / 1000) : null,
       revenue_amd: l.amount, channel: l.channel, region: l.region, liters: l.liters,
     }));
     params.push(JSON.stringify(appRows));
@@ -141,8 +143,8 @@ const RUNNERS = {
           FROM erp_order_lines eol LEFT JOIN customers c ON c.erp_customer_id = eol.erp_customer_id
          WHERE eol.order_date BETWEEN $1 AND $2 AND eol.erp_customer_id <> '10000'
         UNION ALL
-        SELECT x.d, x.erp_customer_id, x.order_id, x.brand, x.product_name, NULL, x.revenue_amd, x.channel, x.region, x.liters
-          FROM jsonb_to_recordset(${appParam}::jsonb) AS x(d date, erp_customer_id text, order_id text, brand text, product_name text,
+        SELECT x.d, x.erp_customer_id, x.order_id, x.brand, x.product_name, x.size_l, x.revenue_amd, x.channel, x.region, x.liters
+          FROM jsonb_to_recordset(${appParam}::jsonb) AS x(d date, erp_customer_id text, order_id text, brand text, product_name text, size_l text,
                                                         revenue_amd numeric, channel text, region text, liters numeric))
       SELECT %KEY% COALESCE(sum(revenue_amd), 0) AS revenue_amd, COALESCE(sum(liters), 0) AS liters,
              count(DISTINCT erp_customer_id || ':' || order_id) AS orders, count(DISTINCT erp_customer_id) AS customers

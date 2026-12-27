@@ -308,8 +308,10 @@ test("Sales vs budget: the approved plan's target first; the Excel's budget only
 
 test("app pieces: a product without an ERP id shows under its own brand; an order with no piece still carries its amount", async () => {
   await setStopped(true);
-  const shell = (await pool.query("INSERT INTO products (name, brand, unit, size_l, unit_price_amd, landing_cost_amd, active) VALUES ('Helix HX7', 'Shell', '1L', 1, 5000, 3000, true) RETURNING id")).rows[0];
+  const shell = (await pool.query("INSERT INTO products (name, brand, family, unit, size_l, unit_price_amd, landing_cost_amd, active) VALUES ('Helix HX7', 'Shell', 'HelixFam', '1L', 1, 5000, 3000, true) RETURNING id")).rows[0];
+  const shell4 = (await pool.query("INSERT INTO products (name, brand, family, unit, size_l, unit_price_amd, landing_cost_amd, active) VALUES ('Helix HX7', 'Shell', 'HelixFam', '4L', 4, 18000, 11000, true) RETURNING id")).rows[0];
   const shellOrder = await order(c1, "2026-12-21", 15000, 3, { item: shell }); // 3 L of Shell, no ERP id
+  const shell4Order = await order(c1, "2026-12-21", 18000, 1, { item: shell4 }); // the same oil in 4 L, no ERP id
   const bare = (await pool.query(
     `INSERT INTO orders (customer_id, user_id, status, total_amd, order_code, created_at, updated_at) VALUES ($1, $2, 'delivered', 25000, $3, $4::timestamptz - interval '1 day', $4::timestamptz + interval '2 day') RETURNING id`,
     [c3.id, admin.id, `R5-${stamp}-bare`, noon("2026-12-21")]
@@ -331,13 +333,22 @@ test("app pieces: a product without an ERP id shows under its own brand; an orde
     assert.equal(ask.total.revenue_amd, brief.sales_amd);
     assert.equal(ask.total.orders, brief.orders);
     const byBrand = await tool("sales", { ...DEC, group_by: "brand" });
-    assert.deepEqual(byBrand.rows.filter((r) => r.brand === "Shell").map((r) => [r.revenue_amd, r.liters]), [[15000, 3]]);
+    assert.deepEqual(byBrand.rows.filter((r) => r.brand === "Shell").map((r) => [r.revenue_amd, r.liters]), [[33000, 7]]);
+    // by product: 1 L and 4 L of the same oil stay apart, as the Excel's lines do (Codex on #845)
+    const byProduct = await tool("sales", { ...DEC, group_by: "product" });
+    const helix = byProduct.rows.filter((r) => String(r.product ?? r.key ?? "").startsWith("Helix HX7")).map((r) => [r.revenue_amd, r.liters]).sort((x, y) => x[1] - y[1]);
+    assert.deepEqual(helix, [[15000, 3], [18000, 4]]);
     const vol = await get("/api/reports/brand-volume?month=2026-12");
-    assert.equal(Number(vol.rows.find((x) => x.channel_code === CH_A && x.brand === "Shell")?.liters), 3);
+    assert.equal(Number(vol.rows.find((x) => x.channel_code === CH_A && x.brand === "Shell")?.liters), 7);
+    // Products & litres keeps the product line of a product without an ERP id: grouped and filtered by it (Codex on #845)
+    const fam = await buildVolumeReport({ query: { from: DEC.from, to: DEC.to, group_by: "family", compare: "none" } });
+    assert.equal(fam.rows.find((x) => x.key === "HelixFam")?.liters, 7);
+    const only = await buildVolumeReport({ query: { from: DEC.from, to: DEC.to, group_by: "brand", compare: "none", families: "HelixFam" } });
+    assert.equal(only.totals.liters, 7);
   } finally {
-    await pool.query("DELETE FROM order_status_history WHERE order_id = ANY($1)", [[shellOrder, bare]]);
-    await pool.query("DELETE FROM orders WHERE id = ANY($1)", [[shellOrder, bare]]);
-    await pool.query("DELETE FROM products WHERE id = $1", [shell.id]);
+    await pool.query("DELETE FROM order_status_history WHERE order_id = ANY($1)", [[shellOrder, shell4Order, bare]]);
+    await pool.query("DELETE FROM orders WHERE id = ANY($1)", [[shellOrder, shell4Order, bare]]);
+    await pool.query("DELETE FROM products WHERE id = ANY($1)", [[shell.id, shell4.id]]);
     forgetAppSaleLines();
   }
 });

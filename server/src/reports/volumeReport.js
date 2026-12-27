@@ -207,10 +207,10 @@ export function volumeAppLines(lines, countWindows) {
     if (!(l.qty > 0)) continue;
     const order_key = counts(l.date) ? `a:${l.order_id}` : "a:sum";
     const own_liters = l.liters / l.qty;
-    const key = [l.date, order_key, l.customer_id, l.channel, l.erp_product_id, l.brand, l.name, own_liters].join("|");
+    const key = [l.date, order_key, l.customer_id, l.channel, l.erp_product_id, l.brand, l.family, l.name, own_liters].join("|");
     const cur = out.get(key);
     if (cur) cur.qty += l.qty;
-    else out.set(key, { d: l.date, order_key, erp_customer_id: l.erp_customer_id, cid: l.customer_id, brand: l.brand, product_name: l.name, product_id: l.erp_product_id, own_liters, qty: l.qty, line_channel: l.channel });
+    else out.set(key, { d: l.date, order_key, erp_customer_id: l.erp_customer_id, cid: l.customer_id, brand: l.brand, product_name: l.name, product_id: l.erp_product_id, family: l.family, own_liters, qty: l.qty, line_channel: l.channel });
   }
   return [...out.values()];
 }
@@ -239,18 +239,19 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
        WITH src AS (
          SELECT 'erp'::text AS src, eol.order_date AS d, 'e:' || eol.erp_customer_id || ':' || eol.order_id AS order_key,
                 eol.erp_customer_id, c1.id AS cid,
-                eol.brand, eol.product_name, eol.product_id, eol.size_l, NULL::numeric AS own_liters, eol.qty, eol.sales_rep AS line_channel
+                eol.brand, eol.product_name, eol.product_id, eol.size_l, NULL::numeric AS own_liters, eol.qty, eol.sales_rep AS line_channel,
+                NULL::text AS own_family
            FROM erp_order_lines eol
            LEFT JOIN customers c1 ON c1.erp_customer_id = eol.erp_customer_id
           WHERE eol.order_date BETWEEN $1 AND $2 AND eol.erp_customer_id <> '10000'
          UNION ALL
          -- Excel stopped: the app's delivered sales, sold like an Excel line (an empty list while the Excel is live)
-         SELECT 'erp', x.d, x.order_key, x.erp_customer_id, x.cid, x.brand, x.product_name, x.product_id, NULL, x.own_liters, x.qty, x.line_channel
+         SELECT 'erp', x.d, x.order_key, x.erp_customer_id, x.cid, x.brand, x.product_name, x.product_id, NULL, x.own_liters, x.qty, x.line_channel, x.family
            FROM jsonb_to_recordset(${appParam}::jsonb) AS x(d date, order_key text, erp_customer_id text, cid int, brand text, product_name text,
-                                                         product_id text, own_liters numeric, qty numeric, line_channel text)
+                                                         product_id text, family text, own_liters numeric, qty numeric, line_channel text)
          UNION ALL
          SELECT 'app', (o.created_at AT TIME ZONE 'Asia/Yerevan')::date, 'a:' || o.id, c0.erp_customer_id, c0.id,
-                oi.brand, oi.product_name, p0.erp_product_id, p0.unit, product_liters(p0.size_l, p0.unit), oi.quantity, NULL
+                oi.brand, oi.product_name, p0.erp_product_id, p0.unit, product_liters(p0.size_l, p0.unit), oi.quantity, NULL, p0.family
            FROM order_items oi
            JOIN orders o ON o.id = oi.order_id
            JOIN customers c0 ON c0.id = o.customer_id
@@ -261,7 +262,7 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
             AND (o.created_at AT TIME ZONE 'Asia/Yerevan')::date BETWEEN $1 AND $2
        ), j AS (
          SELECT s.*, c.id AS c_id, c.name AS c_name, c.sales_channel, c.region, c.subregion, c.customer_tier,
-                ecd.customer_name AS ecd_name, ecd.assigned_sales_rep, p.family,
+                ecd.customer_name AS ecd_name, ecd.assigned_sales_rep, COALESCE(p.family, s.own_family) AS family,
                 -- litres by the one rule of migration 255 (plan step B4): the product's own litres (size field, else unit text), else the
                 -- line's own size text (an ERP line whose product the app does not know)
                 COALESCE(NULLIF(product_liters(p.size_l, p.unit), 0), NULLIF(s.own_liters, 0), line_liters(s.size_l)) AS size_n
