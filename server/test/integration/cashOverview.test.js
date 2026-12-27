@@ -73,17 +73,21 @@ test("the rep sees his own cash and whom it goes to; the company part is for the
   const excelOnly = await seed(70000, { status: "approved", fromErp: true });
   await pool.query("INSERT INTO payment_status_history (payment_id, old_status, new_status, reason) VALUES ($1, 'pending', 'approved', 'From ERP (payment found in the workbook)')", [excelOnly]);
   let now = (await overview("admin")).company;
-  assert.equal(now.office_today.amd, before.office_today.amd, "the Excel's approval is not a receipt");
+  // this file's own payments only: other files running in the same shard database add and remove today's receipts, so a company-wide
+  // "office today" total can move between two readings (CI, #827/#829); the list behind the number, filtered to this customer, cannot
+  const receivedToday = async () => (await apiRequest(`/api/payments?customer_id=${customer.id}&received=today`, { cookie: cookies.admin })).data.rows;
+  assert.ok(!(await receivedToday()).some((r) => r.id === excelOnly), "the Excel's approval is not a receipt");
   assert.equal(mineOf(now, "with_rep") - mineOf(before, "with_rep"), 70000);
   const h2 = await apiRequest("/api/cash-handoffs", { method: "POST", cookie: cookies.sales_manager, body: { to_user_id: users.accountant.id, payment_ids: [b] } });
   trackHandoff(h2.data.id);
   await apiRequest(`/api/cash-handoffs/${h2.data.id}/confirm`, { method: "POST", cookie: cookies.accountant, body: {} });
   now = (await overview("admin")).company;
-  assert.equal(now.office_today.amd - before.office_today.amd, 12000);
-  assert.equal(now.office_today.n - before.office_today.n, 1);
-  // ... and the list behind the number is exactly those payments
-  const list = await apiRequest(`/api/payments?customer_id=${customer.id}&received=today`, { cookie: cookies.admin });
-  assert.deepEqual(list.data.rows.map((r) => r.id), [b]);
+  // the accountant's confirmed hand-over is received today, once: exactly that payment, for its amount
+  const rows = await receivedToday();
+  assert.deepEqual(rows.map((r) => r.id), [b]);
+  assert.equal(rows.reduce((n, r) => n + Number(r.amount_amd), 0), 12000);
+  // and the company figure contains at least it (other files may add their own receipts today)
+  assert.ok(now.office_today.amd >= 12000 && now.office_today.n >= 1);
 });
 
 test("the payments list filters by place, and a rep only ever gets his own", async () => {
