@@ -170,7 +170,8 @@ export async function correctPayment(db, { handoffId, paymentId, action, amount,
     await note(db, { handoffId: h.id, paymentId, action, oldAmd: old, newAmd: action === "amount" ? amount : null, customerName: payment.customer_name_snapshot, reason, userId });
     await settleHandoff(db, h, { reason, userId });
   }
-  return { payment, handoffs, inExcel, leftApproved: payment.status === "approved" && status !== "approved" ? [paymentId] : [] };
+  // inExcel = "correct it in the Excel too": never for a returned payment -- the customer paid what the Excel says, only the cash is elsewhere
+  return { payment, handoffs, inExcel: inExcel && action !== "not_handed", leftApproved: payment.status === "approved" && status !== "approved" ? [paymentId] : [] };
 }
 
 /** Several payments that do not belong to this hand-over, in one go with one note: all of them go back, or none. -> the same shape */

@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
+import { correctPayment, returnPayments } from "../../src/money/handoffCorrections.js";
 import { autoApprovePaymentsFromErp } from "../../src/erp/erpAutoMatch.js";
 import { cashSheetText, loadCashSheet, closeSheetsFoundInExcel } from "../../src/money/cashSheets.js";
 
@@ -349,4 +350,25 @@ test("several payments returned at once: all or none, one note; the rep hands th
   assert.equal(r.data.corrections.length, 2);
   const again = await hand("rep", accountant, [a, b]);
   assert.deepEqual(await handoff(again), { status: "pending", amd: 3000, counted: null });
+});
+
+test("a returned payment the Excel holds: nobody is told to correct the Excel (the customer paid what it says); a changed amount: they are", async () => {
+  const held = async () => {
+    const id = await pay(21000);
+    await pool.query("UPDATE payments SET status = 'approved', approved_at = now(), approved_from_erp = true WHERE id = $1", [id]);
+    return id;
+  };
+  const [a, b, c] = [await held(), await held(), await held()];
+  const h = await hand("rep", director, [a, b, c]);
+  const c1 = await pool.connect();
+  try {
+    await c1.query("BEGIN");
+    const base = { handoffId: h, reason: "wrong group", userId: admin.id };
+    assert.equal((await correctPayment(c1, { ...base, paymentId: a, action: "not_handed" })).inExcel, false);
+    assert.equal((await returnPayments(c1, { ...base, paymentIds: [b] })).inExcel, false);
+    assert.equal((await correctPayment(c1, { ...base, paymentId: c, action: "amount", amount: 20000 })).inExcel, true);
+  } finally {
+    await c1.query("ROLLBACK");
+    c1.release();
+  }
 });

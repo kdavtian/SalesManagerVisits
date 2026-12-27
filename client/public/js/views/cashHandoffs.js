@@ -753,7 +753,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
             .map((a) => `<label class="hc-choice"><input type="radio" name="hc-action" value="${a}" /><span><strong>${t(`hc_${a}`)}</strong><span class="muted">${t(`hc_${a}_hint`)}</span></span></label>`)
             .join("")}</div>
           <label class="hc-amount-wrap" hidden>${t("hc_real_amount")}<input class="hc-amount" value="${formatAmd(p.amount_amd).replace(/[^\d,]/g, "")}" /></label>
-          ${p.in_excel ? `<p class="handoff-diff-note">${t("hc_in_excel")}</p>` : ""}`,
+          ${p.in_excel ? `<p class="handoff-diff-note hc-excel-note" hidden>${t("hc_in_excel")}</p>` : ""}`,
           async (f, reason, say) => {
             const action = f.querySelector('[name="hc-action"]:checked')?.value;
             if (!action) return say(t("hc_choose")), false;
@@ -765,7 +765,11 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
         );
         bindAmdInput(form.querySelector(".hc-amount"), () => {});
         form.addEventListener("change", (e) => {
-          if (e.target.name === "hc-action") form.querySelector(".hc-amount-wrap").hidden = e.target.value !== "amount";
+          if (e.target.name !== "hc-action") return;
+          form.querySelector(".hc-amount-wrap").hidden = e.target.value !== "amount";
+          // a returned payment changes nothing in the Excel: the customer paid what it says
+          const excelNote = form.querySelector(".hc-excel-note");
+          if (excelNote) excelNote.hidden = e.target.value === "not_handed";
         });
       })
     );
