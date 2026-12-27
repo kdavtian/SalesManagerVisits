@@ -1,9 +1,9 @@
 // Handing chosen cash payments to the next person (owner, 2026-11-13: "allow cash handovers one by one (selected)"). One sheet for the
-// Payments screen's "Hand over (n)" and the Cash handovers screen: who receives it, the money by direction and by day, then ONE explicit
+// Payments screen's "Hand over (n)" and the Cash handovers screen: who receives it, the money by day, then ONE explicit
 // "Hand over" button. The server re-checks every payment (POST /api/cash-handoffs with payment_ids: the whole batch is refused when one of
 // them is no longer this person's to give) and re-sums the amount itself.
 import { api } from "./api.js";
-import { escapeHtml, formatAmd, activateDialog, channelDisplayLabel, formatDayMonth } from "./util.js";
+import { escapeHtml, formatAmd, activateDialog, formatDayMonth } from "./util.js";
 import { t } from "./i18n.js";
 import { state } from "./state.js";
 
@@ -33,48 +33,9 @@ export function groupByDay(rows, dateOf = (r) => r.payment_date) {
 
 export const sumAmd = (rows) => rows.reduce((n, r) => n + Number(r.amount_amd || 0), 0);
 
-// Per direction: count and money (the receiver counts the notes direction by direction).
-export function byChannel(rows) {
-  const map = new Map();
-  for (const r of rows) {
-    const key = r.sales_channel || "—";
-    const e = map.get(key) ?? { sales_channel: key, count: 0, total_amd: 0 };
-    e.count += 1;
-    e.total_amd += Number(r.amount_amd || 0);
-    map.set(key, e);
-  }
-  return [...map.values()].sort((a, b) => a.sales_channel.localeCompare(b.sales_channel));
-}
-
-export function channelBreakdownHtml(rowsByChannel, total) {
-  if (!rowsByChannel?.length) return "";
-  return `
-    <table class="handoff-breakdown">
-      <tbody>
-        ${rowsByChannel
-          .map(
-            (c) => `<tr>
-              <th scope="row">${escapeHtml(channelDisplayLabel(c.sales_channel))}</th>
-              <td class="muted">${c.count}</td>
-              <td class="text-amount">${formatAmd(c.total_amd)}</td>
-            </tr>`
-          )
-          .join("")}
-      </tbody>
-      <tfoot>
-        <tr>
-          <th scope="row">${t("handoff_total")}</th>
-          <td></td>
-          <td class="text-amount"><strong>${formatAmd(total)}</strong></td>
-        </tr>
-      </tfoot>
-    </table>
-  `;
-}
-
 const roleLabel = (role) => t(`role_${role}`) || role;
 
-// payments: the chosen rows ({ id, amount_amd, sales_channel, payment_date }); recipients: [{ id, name, role }] (the first is the
+// payments: the chosen rows ({ id, amount_amd, payment_date }); recipients: [{ id, name, role }] (the first is the
 // default: the holder's own boss); onBehalfOf: the rep whose cash a director declares (first hop), else undefined.
 // revise: a returned hand-over ({ id, note }) that is changed and sent again instead of a new one.
 // onStale: the server refused because a chosen payment is no longer this person's to give (handed over or approved meanwhile): the sheet
@@ -98,7 +59,6 @@ export function openHandoverSheet({ payments, recipients, onBehalfOf, revise, on
           : `<p class="form-error" style="position:static;">${t("handoff_no_recipients")}</p>`
       }
       <p class="handover-sheet-total"><strong>${t("handoff_items_n").replace("{n}", payments.length)}</strong> <strong class="text-amount">${formatAmd(total)}</strong></p>
-      ${channelBreakdownHtml(byChannel(payments), total)}
       ${
         days.length > 1
           ? `<div class="handover-sheet-days">${days

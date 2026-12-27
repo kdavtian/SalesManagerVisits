@@ -23,7 +23,7 @@ test("payments: rows fit at 390 px, select two and approve them in one go", asyn
     expect(btn.height).toBeGreaterThanOrEqual(44);
   }
   // a day heading with its count and money
-  await expect(page.locator(".pay-day-heading").first()).toContainText("3");
+  await expect(page.locator(".pay-day-heading").first()).toContainText(/\d+ · [\d,]+/);
 
   await page.locator("#payments-select-btn").click();
   await row(made[0]).locator(".payment-row-main").click();

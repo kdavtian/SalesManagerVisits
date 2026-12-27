@@ -63,7 +63,7 @@ function html(k) {
         tone: k.debt.overdue_amd > 0 ? "warn" : "",
       })}
       ${tile({
-        href: p.excel_stopped ? "#/payments?status=waiting" : "#/payments", // pending and held on "Check with Cashflow": the tile's own payments
+        href: p.excel_stopped ? "#/payments?status=waiting" : "#/payments?status=excel_missing", // pending and held on "Check with Cashflow": the tile's own payments
         label: payTile.label,
         value: escapeHtml(formatAmd(payTile.amd)),
         sub: `<span class="${payTile.warn ? "trend-down" : "muted"}">${escapeHtml(payTile.sub)}</span>`,
@@ -162,7 +162,7 @@ function attentionHtml(k) {
   const waiting = o.to_confirm + o.to_pack + o.to_deliver;
   const rows = [
     { kind: "orders", href: "#/orders", label: t("home_att_orders"), count: waiting, sub: waiting ? fill(t("kpi_orders_sub"), { a: fmt(o.to_confirm), b: fmt(o.to_pack), c: fmt(o.to_deliver) }) : "" },
-    { kind: "unconfirmed", href: "#/payments", label: t("home_att_unconfirmed"), count: k.payments.pending_approval, sub: k.payments.pending_approval ? t("home_att_unconfirmed_sub") : "" },
+    { kind: "unconfirmed", href: "#/payments?status=pending", label: t("home_att_unconfirmed"), count: k.payments.pending_approval, sub: k.payments.pending_approval ? t("home_att_unconfirmed_sub") : "" },
     { kind: "tasks", href: "#/tasks", label: t("home_att_tasks"), count: k.tasks.overdue, sub: fill(t("home_att_tasks_sub"), { n: fmt(k.tasks.open) }), warn: true },
     { kind: "excel", href: "#/payments?status=excel_missing", label: t("home_att_excel"), count: k.payments.not_in_excel_count, sub: k.payments.not_in_excel_count ? formatAmd(k.payments.not_in_excel_amd) : "", warn: true },
   ].filter((r) => r.kind !== "excel" || r.count || !k.payments.excel_stopped); // nothing goes to the Excel once it is stopped

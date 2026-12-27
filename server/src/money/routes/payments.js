@@ -27,6 +27,7 @@ import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
 import { ensurePaymentCashRow, dropPaymentCashRow, HELD_FOR_CASHFLOW_CHECK_SQL } from "../paymentCashRow.js";
 import { afterLedgerChange } from "../ledgerIncome.js";
 import { CorrectionError, correctOwnAmount, ownAmountBlock, OWN_AMOUNT_SELECT } from "../handoffCorrections.js";
+import { holderCondition, holderOrderBy, holderTotalsSql, ownPaymentsSql, wallets } from "../wallets.js";
 import { canSeeHandoff } from "./cashHandoffs.js";
 
 export const paymentsRouter = Router();
@@ -77,7 +78,7 @@ async function loadPaymentRow(id) {
 
 export function canSeePayment(user, payment) {
   if (seesAllPayments(user.role)) return true;
-  return payment.sales_manager_id === user.id;
+  return payment.sales_manager_id === user.id || payment.current_holder_id === user.id;
 }
 
 // Amount/customer/manager/day duplicate check -- a same-shape submission
@@ -394,15 +395,18 @@ paymentsRouter.get("/pending-count", async (req, res) => {
   res.json(rows[0]);
 });
 
+// The cards on top of the Payments screen: how much cash each person holds now, what is on its way to him, and the office (money/wallets.js)
+paymentsRouter.get("/wallets", async (req, res) => res.json(await wallets(req.user)));
+
 paymentsRouter.get("/", async (req, res) => {
-  const { status, sales_channel, sales_manager_id, customer_id, month, from, to, q, sort, order, offset, excel, confirmation, place, received, waiting } = req.query;
+  const { status, sales_channel, sales_manager_id, customer_id, month, from, to, q, sort, order, offset, excel, confirmation, place, received, waiting, holder, rejected } = req.query;
 
   const conditions = [];
   const params = [];
 
   if (!seesAllPayments(req.user.role)) {
     params.push(req.user.id);
-    conditions.push(`p.sales_manager_id = $${params.length}`);
+    conditions.push(ownPaymentsSql(`$${params.length}`));
   } else if (sales_manager_id) {
     params.push(sales_manager_id);
     conditions.push(`p.sales_manager_id = $${params.length}`);
@@ -414,6 +418,14 @@ paymentsRouter.get("/", async (req, res) => {
     params.push(place);
     conditions.push(`${CASH_PLACE_SQL} = $${params.length}${place === "office" || place === "rejected" ? "" : ` AND ${CASH_IN_HAND_SQL}`}`);
   }
+  // holder = a card of the Payments screen: a person's cash (and what is on its way to him), or the office
+  if (holder !== undefined) {
+    const condition = holderCondition(holder, params, { ownPeriod: Boolean(month || from || to || q || excel) });
+    if (!condition) return res.status(400).json({ error: "Unknown holder" });
+    conditions.push(condition);
+  }
+  // rejected=0: without the refused ones (nobody holds that money)
+  if (rejected === "0") conditions.push("p.status <> 'rejected'");
   if (status) {
     params.push(status);
     conditions.push(`p.status = $${params.length}`);
@@ -441,7 +453,7 @@ paymentsRouter.get("/", async (req, res) => {
   }
   if (month && /^\d{4}-\d{2}$/.test(month)) {
     params.push(`${month}-01`);
-    conditions.push(`date_trunc('month', p.payment_date) = $${params.length}::date`);
+    conditions.push(`date_trunc('month', p.payment_date AT TIME ZONE 'Asia/Yerevan') = $${params.length}::date`);
   }
   if (from) {
     params.push(from);
@@ -484,13 +496,15 @@ paymentsRouter.get("/", async (req, res) => {
   // other list's sort menu -- the channel grouping itself has no
   // direction of its own to reverse, so it's untouched by this.
   const dateDir = order === "asc" ? "ASC" : "DESC";
-  const orderBy = sort === "date" ? `p.payment_date ${dateDir}` : `p.sales_channel NULLS LAST, p.payment_date ${dateDir}`;
+  const orderBy = sort === "date" ? `p.payment_date ${dateDir}` : sort === "holder" ? holderOrderBy(dateDir) : `p.sales_channel NULLS LAST, p.payment_date ${dateDir}`;
   const offsetNum = Math.max(0, Number(offset) || 0);
 
   // How many payments and how much money the WHOLE filtered list holds, by direction: the screen adds up only the rows it has loaded, so
   // its headings showed the first page's sum as if it were everything (owner, 2026-12-27). First page only; the next pages keep it.
   const totalsQuery = offsetNum
     ? null
+    : sort === "holder"
+    ? pool.query(holderTotalsSql(where), [...params])
     : pool.query(
         `SELECT p.sales_channel, count(*)::int AS count, COALESCE(sum(p.amount_amd), 0)::float8 AS amd
          FROM payments p LEFT JOIN customers c ON c.id = p.customer_id ${CASH_PLACE_JOINS} ${where} GROUP BY p.sales_channel`,
