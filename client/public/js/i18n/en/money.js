@@ -174,6 +174,7 @@ export const enMoney = {
     desk_returned: "Returned: to be corrected",
     desk_shortfall: "Open shortfall",
     desk_more_waiting: "{n} more waiting",
+    desk_closed_old: "old, closed in the clean-up",
     desk_none: "No hand-overs yet",
     wallet_office: "Office",
     wallet_month: "this month",

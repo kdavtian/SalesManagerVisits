@@ -150,14 +150,24 @@ test("a card's desk: what waits, what came back, the history page by page; a rep
   assert.deepEqual(d.waiting.map((h) => h.id), [waits, toOffice]);
   assert.deepEqual(d.returned.map((r) => [r.id, r.amd, r.note, r.by_me]), [[back, 7000, "count again", false]]);
   assert.deepEqual([d.history.length, d.more], [10, true]);
-  const older = (await desk("rep", rep.id, "?offset=10")).data;
-  assert.deepEqual([older.history.map((h) => h.id), older.more, older.waiting], [done.slice(0, 2).reverse(), false, undefined]);
+  const older = (await desk("rep", rep.id, "?take=20")).data;
+  assert.deepEqual([older.history.map((h) => h.id), older.more], [[...done].reverse(), false]);
 
   // the same places as the cards: his director's desk, the office's (also what was handed to the CEO)
   const at = async (holder) => (await desk("admin", holder)).data.waiting.map((h) => h.id);
   assert.ok((await at(users.sales_director.id)).includes(waits));
   assert.ok((await at("office")).includes(toOffice));
   assert.ok(!(await at(users.ceo.id)).includes(toOffice));
+
+  // an old one the cards do not count (before the cut-over, in the Excel) is said apart; closed in the clean-up it stands at its own day
+  await pool.query("UPDATE payments SET status = 'approved', approved_from_erp = true, payment_date = '2020-01-05' WHERE pending_handoff_id = $1", [waits]);
+  await pool.query("UPDATE cash_handoffs SET submitted_at = '2020-01-06' WHERE id = $1", [waits]);
+  assert.equal((await desk("rep", rep.id)).data.waiting.find((h) => h.id === waits).old, true);
+  await pool.query("UPDATE cash_handoffs SET status = 'confirmed', confirmed_at = now(), closed_old = true WHERE id = $1", [waits]);
+  await pool.query("UPDATE cash_handoffs SET closed_old = true, submitted_at = confirmed_at WHERE id = $1", [done[0]]); // the leg the clean-up made itself
+  const cleaned = (await desk("rep", rep.id, "?take=20")).data.history;
+  assert.deepEqual([cleaned.at(-1).id, cleaned.at(-1).old, String(cleaned.at(-1).at).slice(0, 4)], [waits, true, "2020"]);
+  assert.ok(!cleaned.some((h) => h.id === done[0]));
 
   assert.equal((await desk("rep", users.sales_director.id)).status, 403);
   assert.equal((await desk("rep", "office")).status, 403);

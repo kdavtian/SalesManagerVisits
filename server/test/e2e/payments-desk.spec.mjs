@@ -89,3 +89,31 @@ test("Payments: Hand over is offered on the rep's own desk also when the balance
   await expect(page.locator("#payments-desk")).toBeVisible({ timeout: 15000 });
   await expect(page.locator('#payments-desk [data-go="#/cash-handoffs?handover=1"]')).toBeVisible({ timeout: 5000 });
 });
+
+test("Payments: the unfolded history keeps what was loaded when one of it was opened and Back was pressed", async ({ page, fixtures }) => {
+  const rep = await fixtures.createUser("sales_manager", { name: "Artak" });
+  const director = await fixtures.createUser("sales_director", { name: "Martin" });
+  const ids = [];
+  for (let i = 0; i < 14; i++) {
+    const { rows: [h] } = await pool.query("INSERT INTO cash_handoffs (from_user_id, to_user_id, amount_amd, status, submitted_by, confirmed_by, confirmed_at) VALUES ($1, $2, $3, 'confirmed', $1, $2, now() - $4::int * interval '1 hour') RETURNING id", [rep.id, director.id, 1000 + i, i]);
+    fixtures.track("cash_handoffs", h.id);
+    ids.push(h.id);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loginViaUi(page, rep.email);
+  await page.goto("/#/payments");
+  const rows = page.locator("#payments-desk .pay-desk-history [data-go]");
+  await page.locator("#payments-desk .pay-desk-history summary").click({ timeout: 15000 });
+  await expect(rows).toHaveCount(10);
+  await page.locator("#payments-desk [data-desk-more]").click();
+  await expect(rows).toHaveCount(14);
+  await expect(page.locator("#payments-desk [data-desk-more]")).toHaveCount(0);
+  await page.locator(`#payments-desk [data-go="#/cash-handoffs/${ids[13]}"]`).click();
+  await expect(page.locator("#handoff-detail-overlay")).toBeVisible();
+  await page.goBack(); // the sheet
+  await expect(page.locator("#handoff-detail-overlay")).toHaveCount(0);
+  if (!page.url().includes("#/payments")) await page.goBack(); // the page
+  await page.waitForTimeout(700);
+  await expect(rows).toHaveCount(14);
+  await expect(page.locator(`#payments-desk [data-go="#/cash-handoffs/${ids[13]}"]`)).toBeVisible();
+});

@@ -4,9 +4,10 @@ import { pool } from "../db/pool.js";
 import { CASH_IN_HAND_SQL } from "./cashCustody.js";
 import { seesAllPayments } from "../shared/roles.js";
 
-const HISTORY_PAGE = 10;
+export const HISTORY_PAGE = 10;
+export const HISTORY_MAX = 300;
 const OFFICE = "tu.role IN ('accountant', 'ceo', 'admin')"; // roles.js isTerminalHandoffRole
-const SELECT = `SELECT h.id, h.from_user_id, h.to_user_id, fu.name AS from_name, tu.name AS to_name, h.amount_amd::float8 AS amd, h.submitted_at, h.confirmed_at,
+const select = (more) => `SELECT h.id, h.from_user_id, h.to_user_id, fu.name AS from_name, tu.name AS to_name, h.amount_amd::float8 AS amd, ${more},
     (SELECT count(*)::int FROM cash_handoff_items i WHERE i.handoff_id = h.id) AS n
   FROM cash_handoffs h JOIN users fu ON fu.id = h.from_user_id JOIN users tu ON tu.id = h.to_user_id`;
 
@@ -26,22 +27,33 @@ export async function returnedTo(userId, db = pool) {
 /** Who may look at this desk: his own, or everybody's for the people who see every payment. holder: a user id or "office". */
 export const maySeeDesk = (user, holder) => seesAllPayments(user.role) || String(holder) === String(user.id);
 
-/** -> { waiting, returned, history, more, shortfall_amd }; with `offset` only the next page of the history. */
-export async function cashDesk(holder, { offset = 0 } = {}, db = pool) {
+/**
+ * -> { waiting, returned, shortfall_amd, history, more }. `take`: how many of the newest finished ones (the screen asks for all it shows, so a
+ * page is never put behind another that has moved).
+ *   waiting   old = the cards count nothing of it (money the books have since before the payments cut-over): said apart from what is to be counted
+ *   history   one closed in the clean-up (oldHandoffs.js) stands at its own day, not at the day of the clean-up, and says so; the second leg the
+ *             clean-up made by itself (sent and approved in the same moment) is not shown
+ */
+export async function cashDesk(holder, { take = HISTORY_PAGE } = {}, db = pool) {
   const office = holder === "office";
   const args = office ? [] : [holder];
-  const view = (r) => ({ id: r.id, from_id: r.from_user_id, to_id: r.to_user_id, from: r.from_name, to: r.to_name, amd: Math.round(r.amd), n: r.n, at: r.confirmed_at ?? r.submitted_at });
-  const { rows: past } = await db.query(
-    `${SELECT} WHERE h.status = 'confirmed' AND ${office ? OFFICE : "(h.from_user_id = $1 OR h.to_user_id = $1)"} ORDER BY h.confirmed_at DESC, h.id DESC LIMIT ${HISTORY_PAGE + 1} OFFSET ${offset}`,
-    args
-  );
-  const history = { history: past.slice(0, HISTORY_PAGE).map(view), more: past.length > HISTORY_PAGE };
-  if (offset) return history;
-  const [{ rows: waiting }, returned, { rows: [short] }] = await Promise.all([
+  const view = (r) => ({ id: r.id, from_id: r.from_user_id, to_id: r.to_user_id, from: r.from_name, to: r.to_name, amd: Math.round(r.amd), n: r.n, at: r.at });
+  const DONE_AT = "CASE WHEN h.closed_old THEN h.submitted_at ELSE h.confirmed_at END";
+  const [{ rows: past }, { rows: waiting }, returned, { rows: [short] }] = await Promise.all([
+    db.query(
+      `${select(`${DONE_AT} AS at, h.closed_old AS old`)} WHERE h.status = 'confirmed' AND NOT (h.closed_old AND h.submitted_at = h.confirmed_at)
+         AND ${office ? OFFICE : "(h.from_user_id = $1 OR h.to_user_id = $1)"} ORDER BY ${DONE_AT} DESC, h.id DESC LIMIT ${take + 1}`,
+      args
+    ),
     // what waits for the office stands at the office, also when it was handed to the CEO: the same as the cards
-    db.query(`${SELECT} WHERE h.status = 'pending' AND ${office ? OFFICE : `(h.from_user_id = $1 OR (h.to_user_id = $1 AND NOT ${OFFICE}))`} ORDER BY h.submitted_at, h.id`, args),
+    db.query(
+      `${select(`h.submitted_at AS at, NOT EXISTS (SELECT 1 FROM cash_handoff_items i JOIN payments p ON p.id = i.payment_id WHERE i.handoff_id = h.id AND ${CASH_IN_HAND_SQL}) AS old`)}
+       WHERE h.status = 'pending' AND ${office ? OFFICE : `(h.from_user_id = $1 OR (h.to_user_id = $1 AND NOT ${OFFICE}))`} ORDER BY h.submitted_at, h.id`,
+      args
+    ),
     office ? [] : returnedTo(holder, db),
     office ? { rows: [{ amd: 0 }] } : db.query("SELECT COALESCE(SUM(amount_amd), 0)::float8 AS amd FROM cash_shortfalls WHERE user_id = $1 AND status = 'open'", args),
   ]);
-  return { waiting: waiting.map(view), returned, shortfall_amd: Math.round(short.amd), ...history };
+  const flagged = (r) => ({ ...view(r), ...(r.old ? { old: true } : {}) });
+  return { waiting: waiting.map(flagged), returned, shortfall_amd: Math.round(short.amd), history: past.slice(0, take).map(flagged), more: past.length > take };
 }

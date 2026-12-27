@@ -174,6 +174,7 @@ export const hyMoney = {
     desk_returned: "Վերադարձված՝ ուղղելու",
     desk_shortfall: "Բաց պակասորդ",
     desk_more_waiting: "Եվս {n} սպասող",
+    desk_closed_old: "հին, փակված է մաքրմամբ",
     desk_none: "Հանձնումներ դեռ չկան",
     wallet_office: "Գրասենյակում",
     wallet_month: "այս ամիս",
