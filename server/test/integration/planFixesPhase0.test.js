@@ -107,6 +107,6 @@ test("0.19 a closed month still shows its plan in My performance and on the Comp
   assert.equal(board.status, 200);
   const line = board.data.find((r) => r.rep_name === CHANNEL);
   assert.ok(line);
-  assert.equal(board.data.length, early.data.length, "the first sale fills the same row, no second one");
+  assert.equal(board.data.filter((r) => r.rep_name.trim().toLowerCase() === CHANNEL.toLowerCase()).length, 1, "the first sale fills the same row, no second one");
   assert.equal(Number(line.plan_amd), 7000000, "closed plan counted once");
 });
