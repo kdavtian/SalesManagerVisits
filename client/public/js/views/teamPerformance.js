@@ -94,7 +94,6 @@ function mergedBarHtml(row) {
   const salesPct = sales.target ? Math.min(100, Math.max(0, (sales.actual / sales.target) * 100)) : 0;
   const collectionsPct = sales.target ? Math.min(100, Math.max(0, (collections.actual / sales.target) * 100)) : null;
   const achievementPct = sales.achievement_pct != null ? Math.round(sales.achievement_pct * 100) : null;
-  const canDrill = row.plan_id != null;
   return `
     <div class="perf-bar-main">
       <span class="perf-bar-actual">${formatAmd(Math.round(sales.actual))}</span>
@@ -109,12 +108,24 @@ function mergedBarHtml(row) {
       ${sales.forecast != null ? ` · ${t("perf_forecast")}${labelColon()}${formatAmd(Math.round(sales.forecast))}` : ""}
       ${sales.required_daily_rate != null && sales.required_daily_rate > 0 ? ` · ${t("perf_required_daily_rate")}${labelColon()}${formatAmd(Math.round(sales.required_daily_rate))}` : ""}
     </div>
-    ${
-      collections.pending_amd
-        ? `<p class="perf-pending-hint muted${canDrill ? " perf-drill-link" : ""}" ${canDrill ? `data-drill-plan="${row.plan_id}" data-drill-channel="${row.channel_id}" data-drill-kpi="collections_pending"` : ""}>+${formatAmd(Math.round(collections.pending_amd))} ${t("perf_pending_not_recorded")}</p>`
-        : ""
-    }
+    ${sales.pending_amd ? pendingHintHtml(row, "sales_pending", sales.pending_amd, t("perf_pending_sales")) : ""}
+    ${collections.pending_amd ? pendingHintHtml(row, "collections_pending", collections.pending_amd, t(row.basis ? "perf_pending_approval" : "perf_pending_not_recorded")) : ""}
   `;
+}
+
+// "+amount what" under the bar; a button that opens the list behind it when the row is one channel's (plan X5a: also the delivered orders
+// not recorded yet), plain text on the total
+function pendingHintHtml(row, kpi, amount, what) {
+  const text = `+${formatAmd(Math.round(amount))} ${escapeHtml(what)}`;
+  if (row.plan_id == null) return `<p class="perf-pending-hint muted">${text}</p>`;
+  return `<button type="button" class="perf-pending-hint perf-drill-link muted" data-drill-plan="${row.plan_id}" data-drill-channel="${row.channel_id}" data-drill-kpi="${kpi}" data-drill-title="${escapeHtml(what)}">${text}</button>`;
+}
+
+const dm = (day) => (day ? `${day.slice(8, 10)}.${day.slice(5, 7)}` : "");
+// The stop month mixes the Excel's lines and the app's recorded orders (plan X5a): one small line says where each part comes from.
+function basisNoteHtml(basis) {
+  if (!basis?.mixed) return "";
+  return `<p class="muted perf-basis-note">${escapeHtml(t("perf_basis_mixed").replace("{last}", dm(basis.excel_last_order_day)).replace("{from}", dm(basis.app_from)))}</p>`;
 }
 
 const REC_ICON = { high: "⛔", medium: "⚠️", info: "ℹ️" };
@@ -140,6 +151,8 @@ function recommendationText(rec) {
       return t("perf_rec_forecast_miss").replace("{label}", label).replace("{shortfall}", formatAmd(Math.round(rec.value)));
     case "collections_pending":
       return t("perf_rec_collections_pending").replace("{amount}", formatAmd(Math.round(rec.value)));
+    case "payments_waiting":
+      return t("perf_rec_payments_waiting").replace("{amount}", formatAmd(Math.round(rec.value)));
     default:
       return "";
   }
@@ -219,16 +232,17 @@ function channelCardHtml(row) {
 // exact same mergedBarHtml as each individual channel card below it.
 // plan_id/channel_id are left null so mergedBarHtml doesn't try to wire a
 // per-channel drilldown on the aggregate's own pending hint.
-function aggregateBarHtml(channels, outsidePlan = []) {
+function aggregateBarHtml(channels, outsidePlan = [], basis = null) {
   const totals = channels.reduce(
     (acc, row) => {
       acc.salesActual += Number(row.sales.actual) || 0;
       acc.salesTarget += Number(row.sales.target) || 0;
       acc.collectionsActual += Number(row.collections.actual) || 0;
       acc.collectionsPending += Number(row.collections.pending_amd) || 0;
+      acc.salesPending += Number(row.sales.pending_amd) || 0;
       return acc;
     },
-    { salesActual: 0, salesTarget: 0, collectionsActual: 0, collectionsPending: 0 }
+    { salesActual: 0, salesTarget: 0, collectionsActual: 0, collectionsPending: 0, salesPending: 0 }
   );
   const aggRow = {
     plan_id: null,
@@ -240,30 +254,37 @@ function aggregateBarHtml(channels, outsidePlan = []) {
       status: null,
       forecast: null,
       required_daily_rate: null,
+      pending_amd: totals.salesPending,
     },
     collections: { actual: totals.collectionsActual, pending_amd: totals.collectionsPending },
+    basis: basis ?? channels[0]?.basis ?? null,
   };
   return `
     <div class="card perf-channel-card perf-aggregate-card">
       <div class="perf-channel-head"><strong>${t("perf_total_all_channels")}</strong></div>
       ${mergedBarHtml(aggRow)}
-      ${outsidePlanHtml(outsidePlan)}
+      ${outsidePlanHtml(outsidePlan, aggRow.basis)}
     </div>
   `;
 }
 
 // Directions Excel has numbers for that are not in this plan: in no card, so not in the total above (the server lists them).
-function outsidePlanHtml(rows) {
+function outsidePlanHtml(rows, basis = null) {
   if (!rows?.length) return "";
   return `
     <div class="perf-recommendations perf-outside-plan" id="perf-outside-plan">
-      <p class="perf-recommendation perf-recommendation-medium">${REC_ICON.medium} ${escapeHtml(t("perf_outside_plan"))}</p>
+      <p class="perf-recommendation perf-recommendation-medium">${REC_ICON.medium} ${escapeHtml(t(basis ? "perf_outside_plan_app" : "perf_outside_plan"))}</p>
       ${rows
         .map(
           (r) =>
-            `<p class="perf-recommendation perf-outside-row">• <strong>${escapeHtml(r.rep_name)}</strong>${labelColon()}${[["perf_sales", r.sales_amd], ["perf_collections", r.collected_amd]]
-              .filter(([, v]) => Math.round(v))
-              .map(([k, v]) => `${t(k)} ${formatAmd(Math.round(v))}`)
+            `<p class="perf-recommendation perf-outside-row">• <strong>${escapeHtml(r.rep_name)}</strong>${labelColon()}${[
+              [t("perf_sales"), r.sales_amd],
+              [t("perf_collections"), r.collected_amd],
+              [t("perf_pending_sales"), r.pending_sales_amd],
+              [t("perf_pending_approval"), r.pending_collected_amd],
+            ]
+              .filter(([, v]) => Math.round(Number(v) || 0))
+              .map(([k, v]) => `${escapeHtml(k)} ${formatAmd(Math.round(v))}`)
               .join(" · ")}</p>`
         )
         .join("")}
@@ -274,21 +295,21 @@ function outsidePlanHtml(rows) {
 function wireDrilldowns(container) {
   container.querySelectorAll("[data-drill-kpi]").forEach((el) => {
     el.addEventListener("click", () => {
-      openDrilldownSheet(Number(el.dataset.drillPlan), Number(el.dataset.drillChannel), el.dataset.drillKpi);
+      openDrilldownSheet(Number(el.dataset.drillPlan), Number(el.dataset.drillChannel), el.dataset.drillKpi, el.dataset.drillTitle);
     });
   });
 }
 
-// collections_pending is the only drill-down left (see the matching
+// collections_pending (and, once the Excel stopped, sales_pending: the delivered orders not recorded yet) are the drill-downs (see the matching
 // simplification server-side) -- Sales/Collections themselves come only
 // from the Excel-authoritative aggregate, so there's no transaction list to
 // show for those.
-async function openDrilldownSheet(planId, channelId, kpi) {
+async function openDrilldownSheet(planId, channelId, kpi, title = "") {
   const overlay = document.createElement("div");
   overlay.className = "sheet-overlay";
   overlay.innerHTML = `
     <div class="sheet">
-      <h2>${t("perf_pending_not_recorded")}</h2>
+      <h2>${escapeHtml(title || t(kpi === "sales_pending" ? "perf_pending_sales" : "perf_pending_not_recorded"))}</h2>
       <div id="perf-drill-body"><p class="loading-state" role="status">${t("loading")}</p></div>
       <div class="sheet-actions"><button type="button" class="btn" id="close-perf-drill">${t("cancel")}</button></div>
     </div>
@@ -308,7 +329,7 @@ async function openDrilldownSheet(planId, channelId, kpi) {
     bodyEl.innerHTML = `<div class="card-list">${rows
       .map(
         (r) =>
-          `<div class="card"><strong>${formatAmd(Number(r.amount_collected_amd))}</strong><div class="muted">${escapeHtml(r.customer_name ?? "")} · ${escapeHtml(r.logged_by)} · ${new Date(r.timestamp).toLocaleDateString()}</div></div>`
+          `<div class="card"><strong>${formatAmd(Number(r.amount_collected_amd))}</strong><div class="muted">${[r.order_code, r.customer_name, r.logged_by].filter(Boolean).map(escapeHtml).join(" · ")} · ${new Date(r.timestamp).toLocaleDateString()}</div></div>`
       )
       .join("")}</div>`;
   } catch (err) {
@@ -359,7 +380,7 @@ async function renderMyPerformanceView(root, navigate) {
       // the first/only one.
       const rows = await api.getMyPerformance(month);
       bodyEl.innerHTML = rows.length
-        ? `<p class="muted" style="margin:0 4px 10px;">${t("perf_working_day_progress").replace("{elapsed}", rows[0].working_days.elapsed).replace("{total}", rows[0].working_days.total)}</p>${rows.map(channelCardHtml).join("")}`
+        ? `<p class="muted" style="margin:0 4px 10px;">${t("perf_working_day_progress").replace("{elapsed}", rows[0].working_days.elapsed).replace("{total}", rows[0].working_days.total)}</p>${basisNoteHtml(rows.find((r) => r.basis)?.basis)}${rows.map(channelCardHtml).join("")}`
         : `<p class="empty-state">${t("perf_no_plan_yet")}</p>`;
       wireDrilldowns(bodyEl);
     } catch (err) {
@@ -485,7 +506,8 @@ async function renderManagementView(root, navigate, managerId, initialTab = null
         ${managerId == null ? needsAttentionHtml(dashboard.needs_attention) : ""}
       </div>
       ${scopedNote}
-      ${managerId == null && channels.length ? aggregateBarHtml(channels, dashboard.outside_plan) : ""}
+      ${basisNoteHtml(dashboard.basis)}
+      ${managerId == null && channels.length ? aggregateBarHtml(channels, dashboard.outside_plan, dashboard.basis) : ""}
       <div class="perf-channel-grid">${channels.map(channelCardHtml).join("")}</div>
     `;
     wireDrilldowns(bodyEl);

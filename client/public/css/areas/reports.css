@@ -108,6 +108,23 @@
   font-size: 0.8rem;
   margin: -6px 0 0;
 }
+button.perf-pending-hint {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  margin: -6px 0 0;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.8rem;
+  text-align: start;
+}
+.perf-basis-note {
+  margin: 0 4px 10px;
+  font-size: 0.8rem;
+}
 .perf-drill-link {
   cursor: pointer;
   border-radius: 8px;

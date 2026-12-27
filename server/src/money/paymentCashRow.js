@@ -59,6 +59,15 @@ const CANDIDATES_SQL = `${ROWS_NEAR_SQL}
      AND round(e.amount_amd) > round(COALESCE((SELECT SUM(l.amount_amd) FROM payment_cash_links l WHERE l.cash_entry_id = e.id), 0))`;
 // whole AMD everywhere the free part is decided (third review 2: 150,000.40 holding 100,000 + 50,000 is full)
 
+/** A payment (alias p, its customer c) held on the "Check with Cashflow" list: approved, her answer still open, no row linked yet. */
+export const HELD_FOR_CASHFLOW_CHECK_SQL = `(p.status = 'approved'
+    AND EXISTS (SELECT 1 FROM payment_cash_checks k WHERE k.payment_id = p.id AND k.decision IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM payment_cash_links l WHERE l.payment_id = p.id))`;
+/** A payment (alias p, its customer c) whose money one of the customer's Cashflow rows around the day already holds: a candidate row
+ *  (the list above) with exactly the payment's amount still free -- the row adoption or her answer would link. Its money is counted
+ *  through that row (plan X5a: team results' "pending collected" leaves such a payment out, so it is never counted twice). */
+export const FREE_ROW_FOR_PAYMENT_SQL = `EXISTS (SELECT 1 FROM (${CANDIDATES_SQL}) fr WHERE round(fr.free) = round(p.amount_amd))`;
+
 // For a payment approved before the stop (reason before_stop): what the Excel itself holds for the customer around the day, shown to her as
 // information only -- its Cash table rows and its cashflow lines (by the customer's ERP id or the payment's snapshot).
 const EXCEL_NEAR_SQL = `

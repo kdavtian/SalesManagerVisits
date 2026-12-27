@@ -6,7 +6,8 @@ import { pool } from "../db/pool.js";
 import { liveDebtors } from "../money/liveDebt.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { IN_EXCEL_SQL, DAYS_OLD_SQL, EXCEL_GRACE_DAYS } from "../money/paymentExcelMatch.js";
-import { PAYMENT_AFTER_EXCEL_STOP_SQL } from "../erp/excelStopped.js";
+import { PAYMENT_AFTER_EXCEL_STOP_SQL, excelStopped } from "../erp/excelStopped.js";
+import { PAY_COLLECTED_SOURCE_SQL } from "../money/paySales.js";
 import { appSales } from "./appSales.js";
 import { rolesWhere, seesHomeKpis } from "../shared/roles.js";
 
@@ -34,12 +35,17 @@ async function salesFigures(today) {
   const prevMonthEnd = new Date(Date.UTC(y, m - 1, 0)).toISOString().slice(0, 10);
   const [now, prevAll] = await Promise.all([appSales({ from: monthStart, to: today }), appSales({ from: prevStart, to: prevMonthEnd })]);
   const prevSameDays = prevAll.counted.reduce((n, o) => n + (o.date <= prevEnd ? o.amount : 0), 0);
+  // collected this month (plan X5a): the Cashflow "Oil order" rows, the same rows pay counts (money/paySales.js)
+  // while the Excel is stopped only; live mode answers as before
+  const stopped = !!(await excelStopped(pool));
+  const cash = stopped ? (await pool.query(`SELECT COALESCE(SUM(s.amount), 0)::float8 AS amd FROM ${PAY_COLLECTED_SOURCE_SQL} s`, [monthStart, today])).rows : null;
   return {
     mtd_amd: Math.round(num(rows[0].mtd)) + now.amount,
     prev_mtd_amd: Math.round(num(rows[0].prev_mtd)) + prevSameDays,
     prev_month_amd: Math.round(num(rows[0].prev_month)) + prevAll.amount,
     app_only_amd: now.amount,
     app_only_count: now.counted.length,
+    ...(cash ? { collected_mtd_amd: Math.round(num(cash[0].amd)) } : {}),
     day: d,
     days_in_month: new Date(Date.UTC(y, m, 0)).getUTCDate(),
   };
@@ -64,7 +70,7 @@ async function debtFigures(today) {
 
 export async function computeKpis(now = new Date()) {
   const today = yerevanToday(now);
-  const [sales, debt, notInExcel, pending, orders, tasks] = await Promise.all([
+  const [sales, debt, notInExcel, pending, orders, tasks, stopped] = await Promise.all([
     salesFigures(today),
     debtFigures(today),
     pool.query(
@@ -74,7 +80,7 @@ export async function computeKpis(now = new Date()) {
           AND ${DAYS_OLD_SQL} >= ${EXCEL_GRACE_DAYS} AND NOT ${IN_EXCEL_SQL} AND p.payment_date > now() - interval '120 days'
           AND NOT ${PAYMENT_AFTER_EXCEL_STOP_SQL}`
     ),
-    pool.query("SELECT count(*)::int AS n FROM payments WHERE status = 'pending'"),
+    pool.query("SELECT count(*)::int AS n, COALESCE(sum(amount_amd), 0) AS amd FROM payments WHERE status = 'pending'"),
     pool.query(
       `SELECT count(*) FILTER (WHERE status = 'submitted')::int AS to_confirm,
               count(*) FILTER (WHERE status = 'confirmed')::int AS to_pack,
@@ -85,12 +91,19 @@ export async function computeKpis(now = new Date()) {
       `SELECT count(*)::int AS open, count(*) FILTER (WHERE due_date < $1::date)::int AS overdue FROM tasks WHERE status = 'open'`,
       [today]
     ),
+    excelStopped(pool),
   ]);
   return {
     as_of: today,
     sales,
     debt,
-    payments: { not_in_excel_count: notInExcel.rows[0].n, not_in_excel_amd: Math.round(num(notInExcel.rows[0].amd)), pending_approval: pending.rows[0].n },
+    // while the Excel is stopped the "not in Excel" tile is the rep payments waiting for approval (plan X5a): nothing new is "missing from Excel"
+    payments: {
+      not_in_excel_count: notInExcel.rows[0].n,
+      not_in_excel_amd: Math.round(num(notInExcel.rows[0].amd)),
+      pending_approval: pending.rows[0].n,
+      ...(stopped ? { excel_stopped: true, pending_approval_amd: Math.round(num(pending.rows[0].amd)) } : {}),
+    },
     orders: orders.rows[0],
     tasks: tasks.rows[0],
   };

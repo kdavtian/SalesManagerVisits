@@ -30,6 +30,15 @@ function html(k) {
   const lastMonth = fill(t("kpi_last_month"), { amount: formatAmd(s.prev_month_amd) });
   const inclApp = s.app_only_amd > 0 ? `<span class="muted">${escapeHtml(fill(t("sales_incl_app"), { amount: formatAmd(s.app_only_amd), n: fmt(s.app_only_count) }))}</span>` : "";
   const bar = s.prev_month_amd > 0 ? Math.min(100, Math.round((s.mtd_amd / s.prev_month_amd) * 100)) : 0;
+  // collected this month from the Cashflow (plan X5a: sent while the Excel is stopped), against the month's sales
+  const collected =
+    s.collected_mtd_amd != null
+      ? `<span class="muted">${escapeHtml(fill(t("kpi_collected"), { amount: formatAmd(s.collected_mtd_amd), pct: s.mtd_amd > 0 ? Math.round((s.collected_mtd_amd / s.mtd_amd) * 100) : 0 }))}</span>`
+      : "";
+  const p = k.payments;
+  const payTile = p.excel_stopped
+    ? { label: t("kpi_unrec_stopped"), amd: p.pending_approval_amd, sub: fill(t("kpi_unrec_stopped_sub"), { n: fmt(p.pending_approval) }), warn: p.pending_approval > 0 }
+    : { label: t("kpi_unrec"), amd: p.not_in_excel_amd, sub: fill(t("kpi_unrec_sub"), { n: fmt(p.not_in_excel_count), p: fmt(p.pending_approval) }), warn: p.not_in_excel_count > 0 };
   const o = k.orders;
   const waiting = o.to_confirm + o.to_pack + o.to_deliver;
   return `
@@ -39,7 +48,7 @@ function html(k) {
         href: "#/sales",
         label: t("kpi_sales"),
         value: escapeHtml(formatAmd(s.mtd_amd)),
-        sub: `${trend}<span class="muted">${escapeHtml(lastMonth)}</span>${inclApp}`,
+        sub: `${trend}<span class="muted">${escapeHtml(lastMonth)}</span>${inclApp}${collected}`,
         extra: `<span class="home-kpi-bar" aria-hidden="true"><span style="width:${bar}%"></span></span>`,
       })}
       ${tile({
@@ -50,11 +59,11 @@ function html(k) {
         tone: k.debt.overdue_amd > 0 ? "warn" : "",
       })}
       ${tile({
-        href: "#/payments",
-        label: t("kpi_unrec"),
-        value: escapeHtml(formatAmd(k.payments.not_in_excel_amd)),
-        sub: `<span class="${k.payments.not_in_excel_count ? "trend-down" : "muted"}">${escapeHtml(fill(t("kpi_unrec_sub"), { n: fmt(k.payments.not_in_excel_count), p: fmt(k.payments.pending_approval) }))}</span>`,
-        tone: k.payments.not_in_excel_count ? "warn" : "",
+        href: p.excel_stopped ? "#/payments?status=pending" : "#/payments",
+        label: payTile.label,
+        value: escapeHtml(formatAmd(payTile.amd)),
+        sub: `<span class="${payTile.warn ? "trend-down" : "muted"}">${escapeHtml(payTile.sub)}</span>`,
+        tone: payTile.warn ? "warn" : "",
       })}
       ${tile({
         href: "#/orders",

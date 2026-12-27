@@ -7,6 +7,7 @@ import { liveDebtors } from "../../money/liveDebt.js";
 import { customerCode, repCode } from "./anonymize.js";
 import { repVisitSql } from "../../field/visitCount.js";
 import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
+import { monthActuals, monthBasis } from "../../reports/teamActuals.js";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_DAYS = 366 * 5;
@@ -289,13 +290,25 @@ const RUNNERS = {
         ORDER BY sc.display_order`,
       [first]
     );
-    const { rows: actual } = await db.query(
-      `SELECT upper(trim(sales_rep)) AS channel, sum(revenue_amd) AS revenue
-         FROM erp_order_lines
-        WHERE order_date >= $1::date AND order_date < ($1::date + interval '1 month') AND erp_customer_id <> '10000'
-        GROUP BY 1`,
-      [first]
-    );
+    // from the Excel stop month on (while stopped) the team results' numbers (plan X5a, reports/teamActuals.js): recorded sales as pay,
+    // with the delivered-not-recorded orders apart; earlier months and live mode: the Excel's order lines as before
+    const basis = await monthBasis(db, first);
+    const extra = new Map();
+    let actual;
+    if (basis.stopped) {
+      actual = [...(await monthActuals(db, first))].map(([k, v]) => {
+        extra.set(k.toUpperCase(), v);
+        return { channel: k.toUpperCase(), revenue: v.sales };
+      });
+    } else {
+      ({ rows: actual } = await db.query(
+        `SELECT upper(trim(sales_rep)) AS channel, sum(revenue_amd) AS revenue
+           FROM erp_order_lines
+          WHERE order_date >= $1::date AND order_date < ($1::date + interval '1 month') AND erp_customer_id <> '10000'
+          GROUP BY 1`,
+        [first]
+      ));
+    }
     const byChannel = new Map(actual.map((a) => [a.channel, num(a.revenue)]));
     const used = new Set();
     const channels = plan.map((p) => {
@@ -312,6 +325,9 @@ const RUNNERS = {
         percent_of_plan: target > 0 ? Math.round((revenue / target) * 100) : null,
         collection_target_amd: Math.round(num(p.collection_target_amd)),
         new_customers_target: p.new_customers_target,
+        ...(basis.stopped
+          ? { pending_sales_amd: extra.get(k)?.pending_sales ?? 0, collected_so_far_amd: extra.get(k)?.collected ?? 0, pending_collected_amd: extra.get(k)?.pending_collected ?? 0 }
+          : {}),
       };
     });
     return {
@@ -320,6 +336,13 @@ const RUNNERS = {
       plan_found: plan.length > 0,
       channels,
       revenue_in_channels_without_a_plan_amd: Math.round([...byChannel].filter(([k]) => !used.has(k)).reduce((s, [, v]) => s + v, 0)),
+      ...(basis.stopped
+        ? {
+            sales_basis: basis.mixed
+              ? `recorded sales: Excel to ${basis.excel_last_order_day} + app orders recorded from ${basis.app_from}; delivered but not recorded = pending_sales_amd`
+              : "recorded app orders (as pay); delivered but not recorded = pending_sales_amd",
+          }
+        : {}),
     };
   },
 };

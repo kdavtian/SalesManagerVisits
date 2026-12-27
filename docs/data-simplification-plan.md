@@ -425,7 +425,27 @@ Owner decisions (2026-12-24):
       purchase chaser is silent for invoices dated after the stop; Vaghinak's "similar shops buy this" uses free stock (owner's wish; this one also changes live mode). A recount may
       also be made in the first 7 days of the next month (saved on the opening month's row); after that it stays "recount needed",
       report-only, never applied.
-- [ ] **X5** Reports and team KPIs from app data.
+- **X5** Reports and team KPIs from app data, in three steps:
+  - [x] **X5a** Team results (owner decisions 2026-12-27): plan vs actual, the month close, a rep's "my progress" (`/me`, My
+        performance) and Ask KAD `plan_vs_actual` count sales on the RECORDED basis exactly as pay (`money/paySales.js`: the Excel's
+        lines up to its last order day + recorded app orders on the delivery day by the customer's channel that day, returns in the
+        return's month, the replacement rule); collected = the Cashflow "Oil order" rows. Delivered-not-recorded orders show apart as
+        "pending sales", rep payments no Cashflow row holds yet (waiting for approval, or held on "Check with Cashflow"; never one a free
+        Cashflow row of its amount already holds) as "pending collected" (both with a drill-down list). One Map per month
+        and request (`reports/teamActuals.js`, five grouped queries, never one per channel). Only months from the Excel stop month on,
+        while stopped; earlier months and live mode read `sales_performance` as before. The stop month says "Excel to {last day} + app
+        from {next day}". The month close stores the Map's sales / collected, the Excel and app parts and the "Not in this total" directions
+        (migration 270, with an index on the trimmed customer ERP id). A rep's `/me` year reads one set of directions (My performance's). Home keeps
+        the delivered sales and adds collected this month (Cashflow); its "payments not in Excel" tile becomes "rep payments waiting for
+        approval"; the company dashboard keeps the delivered sales, its collected is the Cashflow's for stopped months (the preview
+        card's % against all sales). Data quality: no 45-day "no Excel sync" alarm while stopped. No close guard (owner waits to
+        close December until this ships).
+  - [ ] **X5b** Volume, opsFeed KPI, sales budget / brand volume, Today / Week, overhead before the 1 Jan run, expenseWatch, opsReports,
+        Ask KAD sales / lapsed. Also check on production data (review of X5a): the "Sales Director" exclusion (outside-plan list,
+        leaderboard) and the director's `/me` = every direction the sales director owns -- what the Excel's "Sales Director" block
+        really summed (the owner does not know).
+  - [ ] **X5c** Usual order, sales history sheet, credit-limit suggestion, Vaghinak funnel / next steps, opsControl, product card
+        monthly quantity, volumeActuals, debt as-of after the stop, ERP payments report, pivot.
 
 ## Phase E. Remove what nothing uses
 
@@ -474,3 +494,4 @@ Owner decisions (2026-12-24):
 - 2026-12-25 X3 debt chasing, payment history and the customer card from the app (overdue by the order's own term, one payment history, KAD OS not confirmed = unrecorded deliveries + pending payments), PR #829, 1.696.0
 - 2026-12-26 X3b ERP code required: no Submit or Confirm without a code (409 erp_id_required, the reason and "Give a code" next to the button); while the Excel is stopped the next free 5-digit code is offered after an order (give / type another / later), while it runs the Excel's code is typed; codes are 5 digits or known to the Excel (create, edit, give); giving a code submits the waiting drafts the giver could submit by hand (credit never self-approved; other placers told), the office is told once a day when a rep cannot give one; "No Excel code" on the card; every code given or changed logged (migration 268), PR #830, 1.697.0
 - 2026-12-26 X4 the opening stock count sets the stock (Apply by admin / CEO / accountant, recount above the limits, logged; migration 269) and demand from app deliveries while Excel is stopped, PR #831, 1.698.0
+- 2026-12-27 X5a team results from app data (plan vs actual, month close with Excel / app parts, my progress, Ask KAD plan_vs_actual on the recorded basis as pay; pending sales and pending rep payments apart; Home collected from the Cashflow; migration 270), PR #NEW, 1.700.0

@@ -103,7 +103,9 @@ function companyDashboardPreviewHtml(planPreview) {
   // distinct from pct above (sales/plan), which says nothing about how
   // much of that sales figure was ever paid for. Omitted when there's no
   // sales to divide by. Collected is the Excel's, so it is compared with the Excel's sales: without the app's part.
-  const excelSales = totals.sales - totals.app;
+  // Once the Excel stopped (plan X5a) collected is the Cashflow's, all the money: compared with all the sales.
+  const fromCashflow = planPreview.some((r) => r.collected_from_cashflow);
+  const excelSales = fromCashflow ? totals.sales : totals.sales - totals.app;
   const collectedPct = excelSales > 0 ? Math.round((totals.collected / excelSales) * 100) : null;
   return `
     <button type="button" class="card report-drill-card" id="company-dashboard-preview-card">
