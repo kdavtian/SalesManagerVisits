@@ -213,6 +213,13 @@ cashHandoffsRouter.post("/", async (req, res) => {
   const onBehalfError = checkOnBehalf(req.user, sender, recipient);
   if (onBehalfError) return res.status(403).json({ error: onBehalfError });
 
+  // The receiver records the cash he is taking himself (owner, 2026-12-27: hand-overs piled up because the same person had to come back and
+  // confirm them): what he counted comes with it and it is confirmed in the same step. An older app sends no count: it waits, as before.
+  const receivedNow = recipient.id === req.user.id && sender.id !== req.user.id && req.body?.counted_amd !== undefined && req.body.counted_amd !== null && req.body.counted_amd !== "";
+  const counted = receivedNow ? Number(req.body.counted_amd) : null;
+  if (receivedNow && (!Number.isFinite(counted) || counted < 0 || counted >= 100000000000)) return res.status(400).json({ error: "counted_amd must be an amount" });
+  const discrepancyNote = String(req.body?.discrepancy_note ?? "").trim().slice(0, 500) || null;
+
   const allowedRoles = validHandoffRecipientRoles(sender.role);
   if (!allowedRoles.length) {
     return res.status(403).json({ error: "This role cannot hand cash onward" });
@@ -259,7 +266,7 @@ cashHandoffsRouter.post("/", async (req, res) => {
     const { rows: created } = await client.query(
       `INSERT INTO cash_handoffs (from_user_id, to_user_id, amount_amd, status, submitted_by, note)
        VALUES ($1, $2, $3, 'pending', $4, $5)
-       RETURNING id`,
+       RETURNING *`,
       [sender.id, recipient.id, total, req.user.id, note?.trim() || null]
     );
     const handoffId = created[0].id;
@@ -271,6 +278,19 @@ cashHandoffsRouter.post("/", async (req, res) => {
       [handoffId, ids]
     );
     await client.query("UPDATE payments SET pending_handoff_id = $1 WHERE id = ANY($2::int[])", [handoffId, ids]);
+
+    if (receivedNow) {
+      const expected = Math.round(total);
+      const discrepancy = Math.round(counted) !== expected;
+      if (discrepancy && !discrepancyNote) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "The counted amount differs: write what happened", code: "discrepancy_note_required" });
+      }
+      const { shortBy } = await confirmHandoffInTx(client, created[0], { confirmerId: req.user.id, counted, discrepancyNote });
+      await client.query("COMMIT");
+      tellConfirmed(req.user, created[0], { recipient, sender, shortBy, expected, counted, discrepancy, discrepancyNote });
+      return res.status(201).json(await loadHandoff(handoffId));
+    }
 
     await client.query("COMMIT");
 
@@ -385,6 +405,45 @@ cashHandoffsRouter.get("/:id", async (req, res) => {
   res.json(handoff);
 });
 
+// After a confirmation is saved: the books track looks again, and everybody it concerns is told (the confirm button and the receiver who
+// records and counts in one step, POST /).
+function tellConfirmed(user, handoff, { recipient, sender, shortBy, expected, counted, discrepancy, discrepancyNote, ownNote = null }) {
+  afterLedgerChange(); // plan X2: the books track sees the payments' Cashflow rows at once
+
+  if (shortBy > 0) {
+    notifyHandoff(handoff.from_user_id, "cash_handoff_reviewed", {
+      title: "Կանխիկի պակասորդ",
+      body: `${Number(shortBy).toLocaleString()} AMD · ${recipient.name}`,
+      url: "/#/cash-handoffs",
+    });
+  }
+  if (discrepancy) {
+    reportDiscrepancy({ handoffId: handoff.id, repName: sender?.name ?? "—", directorName: recipient.name, expected, counted, note: discrepancyNote }).catch((err) =>
+      console.error("Discrepancy report failed:", err.message)
+    );
+  }
+  notifyHandoff(handoff.from_user_id, "cash_handoff_reviewed", {
+    title: "Կանխիկի հանձնումը հաստատվեց",
+    body: `${recipient.name} · ${Number(handoff.amount_amd).toLocaleString()} AMD`,
+    url: `/#/cash-handoffs/${handoff.id}`,
+  });
+  // somebody else said "received" in the receiver's name: they are told, the cash now stands on them
+  if (handoff.to_user_id !== user.id) {
+    notifyHandoff(handoff.to_user_id, "cash_handoff_reviewed", {
+      title: "Քո փոխարեն հաստատվեց կանխիկի ստացումը",
+      body: [`${sender?.name ?? "—"} · ${Number(handoff.amount_amd).toLocaleString()} AMD`, ownNote].filter(Boolean).join("\n"),
+      url: `/#/cash-handoffs/${handoff.id}`,
+    });
+  }
+  if (handoff.submitted_by !== handoff.from_user_id && handoff.submitted_by !== user.id) {
+    notifyHandoff(handoff.submitted_by, "cash_handoff_reviewed", {
+      title: "Կանխիկի հանձնումը հաստատվեց",
+      body: `${recipient.name} · ${Number(handoff.amount_amd).toLocaleString()} AMD`,
+      url: `/#/cash-handoffs/${handoff.id}`,
+    });
+  }
+}
+
 // Body (optional): counted_amd = what the receiver counted on the table; a different amount than the hand-off is a DISCREPANCY and needs a
 // note (document flow 2026-10-28). The custody still moves (the money is in the receiver's hands); the owner's side is told at once.
 cashHandoffsRouter.post("/:id/confirm", async (req, res) => {
@@ -439,40 +498,7 @@ cashHandoffsRouter.post("/:id/confirm", async (req, res) => {
     if (bothSides) await client.query("UPDATE cash_handoffs SET confirm_note = $2 WHERE id = $1", [handoff.id, confirmNote]);
 
     await client.query("COMMIT");
-    afterLedgerChange(); // plan X2: the books track sees the payments' Cashflow rows at once
-
-    if (shortBy > 0) {
-      notifyHandoff(handoff.from_user_id, "cash_handoff_reviewed", {
-        title: "Կանխիկի պակասորդ",
-        body: `${Number(shortBy).toLocaleString()} AMD · ${recipient.name}`,
-        url: "/#/cash-handoffs",
-      });
-    }
-    if (discrepancy) {
-      reportDiscrepancy({ handoffId: handoff.id, repName: sender?.name ?? "—", directorName: recipient.name, expected, counted, note: discrepancyNote }).catch((err) =>
-        console.error("Discrepancy report failed:", err.message)
-      );
-    }
-    notifyHandoff(handoff.from_user_id, "cash_handoff_reviewed", {
-      title: "Կանխիկի հանձնումը հաստատվեց",
-      body: `${recipient.name} · ${Number(handoff.amount_amd).toLocaleString()} AMD`,
-      url: `/#/cash-handoffs/${handoff.id}`,
-    });
-    // somebody else said "received" in the receiver's name: they are told, the cash now stands on them
-    if (handoff.to_user_id !== req.user.id) {
-      notifyHandoff(handoff.to_user_id, "cash_handoff_reviewed", {
-        title: "Քո փոխարեն հաստատվեց կանխիկի ստացումը",
-        body: [`${sender?.name ?? "—"} · ${Number(handoff.amount_amd).toLocaleString()} AMD`, bothSides ? confirmNote : null].filter(Boolean).join("\n"),
-        url: `/#/cash-handoffs/${handoff.id}`,
-      });
-    }
-    if (handoff.submitted_by !== handoff.from_user_id && handoff.submitted_by !== req.user.id) {
-      notifyHandoff(handoff.submitted_by, "cash_handoff_reviewed", {
-        title: "Կանխիկի հանձնումը հաստատվեց",
-        body: `${recipient.name} · ${Number(handoff.amount_amd).toLocaleString()} AMD`,
-        url: `/#/cash-handoffs/${handoff.id}`,
-      });
-    }
+    tellConfirmed(req.user, handoff, { recipient, sender, shortBy, expected, counted, discrepancy, discrepancyNote, ownNote: bothSides ? confirmNote : null });
 
     res.json(await loadHandoff(handoff.id));
   } catch (err) {

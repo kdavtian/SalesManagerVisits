@@ -372,3 +372,24 @@ test("a returned payment the Excel holds: nobody is told to correct the Excel (t
     c1.release();
   }
 });
+
+test("the receiver records the cash he takes and its count in one step: confirmed at once; a difference needs a note; somebody else's or an old app's still waits", async () => {
+  const take = (who, to, body) => post(who, "", { on_behalf_of_user_id: rep.id, to_user_id: to.id, ...body });
+  const [a, b, c, d] = [await pay(4000), await pay(5000), await pay(6000), await pay(7000)];
+  const one = await take("director", director, { payment_ids: [a], counted_amd: 4000 });
+  assert.deepEqual([one.status, one.data.status, one.data.confirmed_by, one.data.counted_amd], [201, "confirmed", director.id, 4000]);
+  assert.deepEqual(await payment(a), { status: "pending", amd: 4000, holder: director.id, inside: null, approved_by: null });
+  assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM cash_sheets WHERE handoff_id = $1", [one.data.id])).rows[0].n, 1);
+
+  const short = await take("accountant", accountant, { payment_ids: [b], counted_amd: 4500 });
+  assert.deepEqual([short.status, short.data.code], [400, "discrepancy_note_required"]);
+  assert.deepEqual([(await payment(b)).inside, (await payment(b)).holder], [null, rep.id], "nothing saved");
+  const noted = await take("accountant", accountant, { payment_ids: [b], counted_amd: 4500, discrepancy_note: "500 missing" });
+  assert.equal(noted.data.status, "confirmed");
+  assert.equal((await payment(b)).status, "approved");
+  assert.deepEqual(await shortfall(noted.data.id), { status: "open", amd: 500 });
+
+  assert.equal((await take("director", director, { payment_ids: [c] })).data.status, "pending", "no count sent (an older app): it waits");
+  assert.equal((await take("admin", accountant, { payment_ids: [d], counted_amd: 7000 })).data.status, "pending", "not his own receipt: the count is not his to give");
+  assert.equal((await take("director", director, { payment_ids: [await pay(1)], counted_amd: "x" })).status, 400);
+});

@@ -185,6 +185,8 @@ export class Fixtures {
   }
 
   async cleanup() {
+    // the books track (payments2/bridge.js, started by any confirmed hand-over) may have copied a test payment meanwhile
+    await pool.query("DELETE FROM customer_payments WHERE customer_id = ANY($1) OR legacy_payment_id = ANY($2)", [[...this.created.get("customers")], [...this.created.get("payments")]]);
     for (const table of CLEANUP_ORDER) {
       const ids = this.created.get(table);
       if (!ids.size) continue;
