@@ -92,6 +92,7 @@ export const moneyApi = {
   // body: { counted_amd, note } -- what the receiver counted; a different amount needs a note (document flow, 1.453.0)
   confirmCashHandoff: (id, body = {}) => json(`/cash-handoffs/${id}/confirm`, "POST", body),
   correctHandoffPayment: (id, paymentId, data) => json(`/cash-handoffs/${id}/payments/${paymentId}/correct`, "POST", data),
+  returnHandoffPayments: (id, paymentIds, reason) => json(`/cash-handoffs/${id}/return-payments`, "POST", { payment_ids: paymentIds, reason }),
   undoHandoffConfirm: (id, reason) => json(`/cash-handoffs/${id}/undo-confirm`, "POST", { reason }),
   listCashSheets: () => request("/cash-sheets"),
   markCashSheetRecorded: (id, recorded = true) => json(`/cash-sheets/${id}/recorded`, "POST", { recorded }),

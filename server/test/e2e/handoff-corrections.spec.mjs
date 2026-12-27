@@ -87,3 +87,44 @@ test("hand-over: admin confirms one he declared himself, with a note; the CEO is
   await expect(sheet.locator("#handoff-reject-btn")).toBeVisible();
   if (process.env.GB_SHOTS) await page.screenshot({ path: `${process.env.GB_SHOTS}/own-blocked.png` });
 });
+
+test("hand-over: admin returns several payments of another group at once, with one note", async ({ page, fixtures }) => {
+  const rep = await fixtures.createUser("sales_manager", { name: "Davit" });
+  const accountant = await fixtures.createUser("accountant", { name: "Lilit" });
+  const admin = await fixtures.createUser("admin", { name: "KAD" });
+  const ids = [];
+  for (const [name, amount_amd] of [["10153 Bgo Qanaqer", 50000], ["10246 Hrazdan Garik", 50000], ["10127 Balahovit / Auto Parts / Martun", 18000]]) {
+    const c = await fixtures.createCustomer({ created_by: rep.id, name });
+    ids.push((await fixtures.createPayment({ customer_id: c.id, customer_name_snapshot: name, sales_manager_id: rep.id, sales_manager_name_snapshot: rep.name, amount_amd })).id);
+  }
+  const { rows: [h] } = await pool.query("INSERT INTO cash_handoffs (from_user_id, to_user_id, amount_amd, status, submitted_by) VALUES ($1, $2, 118000, 'pending', $1) RETURNING id", [rep.id, accountant.id]);
+  fixtures.track("cash_handoffs", h.id);
+  await pool.query("INSERT INTO cash_handoff_items (handoff_id, payment_id) SELECT $1, unnest($2::int[])", [h.id, ids]);
+  await pool.query("UPDATE payments SET pending_handoff_id = $1 WHERE id = ANY($2)", [h.id, ids]);
+  await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loginViaUi(page, admin.email);
+  await page.goto(`/#/cash-handoffs/${h.id}`);
+  const sheet = page.locator("#handoff-detail-overlay .sheet");
+  await sheet.locator("#handoff-return-many").click();
+  await sheet.locator('.hc-pick input[aria-label^="10246"]').check();
+  await sheet.locator('.hc-pick input[aria-label^="10127"]').check();
+  await expect(sheet.locator(".hc-picked")).toContainText("68,000");
+  await expect(sheet.locator(".hc-picked")).toContainText("50,000");
+  await sheet.locator(".hc-reason").fill("Ուրիշ խմբից են");
+  // a second tap on the button keeps what was ticked and written
+  await sheet.locator("#handoff-return-many").click();
+  await expect(sheet.locator(".hc-picked")).toContainText("68,000");
+  await expect(sheet.locator(".hc-reason")).toHaveValue("Ուրիշ խմբից են");
+  await expect(sheet.locator("#handoff-return-many")).toHaveAttribute("aria-expanded", "true");
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await sheet.evaluate((el) => el.scrollWidth <= el.clientWidth), `no sideways scroll at ${width}`).toBe(true);
+  }
+  if (process.env.GB_SHOTS) await page.screenshot({ path: `${process.env.GB_SHOTS}/return-many.png` });
+  await sheet.locator('.hc-form [type="submit"]').click();
+  await expect(sheet.locator(".hc-history")).toContainText("Ուրիշ խմբից են", { timeout: 10000 });
+  const { rows } = await pool.query("SELECT pending_handoff_id AS inside, current_holder_id AS holder, status FROM payments WHERE id = ANY($1) ORDER BY id", [ids]);
+  expect(rows).toEqual([{ inside: h.id, holder: rep.id, status: "pending" }, { inside: null, holder: rep.id, status: "pending" }, { inside: null, holder: rep.id, status: "pending" }]);
+  expect((await pool.query("SELECT amount_amd::int AS amd FROM cash_handoffs WHERE id = $1", [h.id])).rows[0].amd).toBe(50000);
+});

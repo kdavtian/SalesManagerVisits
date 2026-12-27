@@ -173,6 +173,22 @@ export async function correctPayment(db, { handoffId, paymentId, action, amount,
   return { payment, handoffs, inExcel, leftApproved: payment.status === "approved" && status !== "approved" ? [paymentId] : [] };
 }
 
+/** Several payments that do not belong to this hand-over, in one go with one note: all of them go back, or none. -> the same shape */
+export async function returnPayments(db, { handoffId, paymentIds, reason, userId }) {
+  const ids = [...new Set((Array.isArray(paymentIds) ? paymentIds : []).map(Number))].sort((a, b) => a - b);
+  if (!ids.length || ids.length > 500 || ids.some((id) => !Number.isInteger(id))) throw new CorrectionError(400, "Choose the payments to return");
+  const out = { payment: null, returned: 0, returnedAmd: 0, collectors: [], handoffs: [], inExcel: false, leftApproved: [] };
+  for (const paymentId of ids) {
+    const one = await correctPayment(db, { handoffId, paymentId, action: "not_handed", reason, userId });
+    out.returned += 1;
+    out.returnedAmd += Number(one.payment.amount_amd);
+    out.collectors.push(one.payment.sales_manager_id);
+    out.handoffs.push(...one.handoffs);
+    out.leftApproved.push(...one.leftApproved);
+  }
+  return out;
+}
+
 /** The confirmation was a mistake: the hand-over waits for its receiver again, the cash is back with its sender. -> the same shape */
 export async function undoConfirmation(db, { handoffId, reason, userId }) {
   const { rows: [h] } = await db.query("SELECT * FROM cash_handoffs WHERE id = $1 FOR UPDATE", [handoffId]);

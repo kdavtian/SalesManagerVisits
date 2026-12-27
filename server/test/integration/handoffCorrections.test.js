@@ -331,3 +331,22 @@ test("admin confirms a hand-over he declared for somebody else only with a note,
   const theirs = await declared("accountant");
   assert.equal((await post("admin", `/${theirs.h}/confirm`)).status, 200);
 });
+
+test("several payments returned at once: all or none, one note; the rep hands them over again in the right group", async () => {
+  const [a, b, c] = [await pay(1000), await pay(2000), await pay(3000)];
+  const h = await hand("rep", accountant, [a, b, c]);
+  await confirm("accountant", h);
+  const back = (who, body) => post(who, `/${h}/return-payments`, body);
+  assert.equal((await back("ceo", { payment_ids: [a], reason: "wrong group" })).status, 403);
+  assert.equal((await back("admin", { payment_ids: [a] })).data.code, "reason_required");
+  assert.equal((await back("admin", { payment_ids: [], reason: "wrong group" })).status, 400);
+  assert.equal((await back("admin", { payment_ids: [a, await pay(9)], reason: "wrong group" })).status, 404);
+  assert.equal((await payment(a)).status, "approved", "one that is not in it: none goes back");
+  const r = await back("admin", { payment_ids: [b, a, a], reason: "wrong group" });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  for (const id of [a, b]) assert.deepEqual([(await payment(id)).status, (await payment(id)).holder, (await payment(id)).inside], ["pending", rep.id, null]);
+  assert.deepEqual(await handoff(h), { status: "confirmed", amd: 3000, counted: 3000 });
+  assert.equal(r.data.corrections.length, 2);
+  const again = await hand("rep", accountant, [a, b]);
+  assert.deepEqual(await handoff(again), { status: "pending", amd: 3000, counted: null });
+});

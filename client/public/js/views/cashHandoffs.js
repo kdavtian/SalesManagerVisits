@@ -621,6 +621,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
       ${onlyReject ? `<p class="handoff-diff-note">${t("handoff_own_blocked").replace("{name}", () => escapeHtml(handoff.to_user_name))}</p>` : ""}
       ${handoff.confirm_note ? `<p class="handoff-diff-note">${t("handoff_confirmed_own").replace("{name}", () => escapeHtml(handoff.confirmed_by_name ?? "—"))}: ${escapeHtml(handoff.confirm_note)}</p>` : ""}
       <h3 class="list-group-heading">${t("handoff_items_title")}</h3>
+      ${canCorrect && handoff.payments.length > 1 ? `<button type="button" class="link-btn hc-many-btn" id="handoff-return-many" aria-expanded="false">${t("hc_many")}</button>` : ""}
       <div class="card-list handoff-items" id="handoff-item-list" style="margin:8px 0 12px;">
         ${handoff.payments
           .map(
@@ -705,7 +706,9 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
       </form>`;
     function openFix(host, choices, send, opener) {
       overlay.querySelector(".hc-form")?.remove();
-      overlay.querySelectorAll(".hc-open").forEach((b) => b.setAttribute("aria-expanded", String(b === opener)));
+      overlay.querySelector(".hc-picking")?.classList.remove("hc-picking");
+      overlay.querySelectorAll(".hc-pick").forEach((el) => el.remove());
+      overlay.querySelectorAll(".hc-open, .hc-many-btn").forEach((b) => b.setAttribute("aria-expanded", String(b === opener)));
       host.insertAdjacentHTML("beforeend", fixForm(choices));
       const form = host.querySelector(".hc-form");
       const err = form.querySelector(".hc-error");
@@ -766,6 +769,48 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
         });
       })
     );
+    // several at once: tick the ones that are not of this hand-over, one note (owner, 2026-12-27: the groups must be as they were)
+    overlay.querySelector("#handoff-return-many")?.addEventListener("click", (e) => {
+      // open already: the ticks and the note stay
+      if (e.currentTarget.getAttribute("aria-expanded") === "true") return overlay.querySelector(".hc-form")?.scrollIntoView({ block: "center" });
+      const list = overlay.querySelector("#handoff-item-list");
+      const rows = [...list.querySelectorAll("[data-correct]")].map((b) => ({ row: b.closest(".order-line-row"), p: handoff.payments.find((x) => x.id === Number(b.dataset.correct)) }));
+      const host = document.createElement("div");
+      list.after(host);
+      const picked = () => rows.filter((r) => r.box.checked).map((r) => r.p);
+      const form = openFix(
+        host,
+        `<p class="hc-picked" role="status"></p><p class="muted">${t("hc_many_hint").replace("{name}", () => escapeHtml(handoff.from_user_name))}</p>`,
+        async (_f, reason, say) => {
+          if (!picked().length) return say(t("hc_many_choose")), false;
+          await api.returnHandoffPayments(handoff.id, picked().map((p) => p.id), reason);
+        },
+        e.currentTarget
+      );
+      list.classList.add("hc-picking");
+      const sumEl = form.querySelector(".hc-picked");
+      const paintSum = () => {
+        const total = (ps) => ps.reduce((n, p) => n + Number(p.amount_amd), 0);
+        const left = handoff.payments.filter((p) => !picked().includes(p));
+        sumEl.textContent = t("hc_many_sum").replace("{n}", picked().length).replace("{amount}", formatAmd(total(picked()))).replace("{m}", left.length).replace("{left}", formatAmd(total(left)));
+      };
+      for (const r of rows) {
+        const label = document.createElement("label");
+        label.className = "hc-pick";
+        r.box = Object.assign(document.createElement("input"), { type: "checkbox" });
+        r.box.setAttribute("aria-label", `${r.p.customer_name_snapshot} · ${formatAmd(Number(r.p.amount_amd))}`);
+        r.box.addEventListener("change", paintSum);
+        label.append(r.box, t("hc_many_pick"));
+        r.row.append(label);
+      }
+      paintSum();
+      form.querySelector(".hc-cancel").addEventListener("click", () => {
+        list.classList.remove("hc-picking");
+        list.querySelectorAll(".hc-pick").forEach((el) => el.remove());
+        host.remove();
+      });
+      rows[0]?.row.scrollIntoView({ block: "center" });
+    });
     overlay.querySelector("#handoff-undo-btn")?.addEventListener("click", (e) =>
       openFix(
         overlay.querySelector("#handoff-item-list").parentElement,
