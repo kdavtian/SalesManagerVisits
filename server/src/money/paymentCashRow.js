@@ -20,9 +20,9 @@ export async function ensurePaymentCashRow(db, paymentId, actorId = null, { forc
 
 /**
  * Inside the transaction that takes a payment back: the row the app made for it is deleted, her own rows are unlinked (they stay hers),
- * a waiting "check" goes. Returns { deleted, unlinked }.
+ * a waiting "check" goes (keepInExcel: her answer "already in Excel" stays, the money is the same, only its way is corrected). Returns { deleted, unlinked }.
  */
-export async function dropPaymentCashRow(db, paymentId, actorId = null, reason = null) {
+export async function dropPaymentCashRow(db, paymentId, actorId = null, reason = null, { keepInExcel = false } = {}) {
   const { rows: links } = await db.query(
     "SELECT l.cash_entry_id AS id, l.how FROM payment_cash_links l WHERE l.payment_id = $1 ORDER BY l.cash_entry_id FOR UPDATE",
     [paymentId]
@@ -41,7 +41,7 @@ export async function dropPaymentCashRow(db, paymentId, actorId = null, reason =
       unlinked += 1;
     }
   }
-  await db.query("DELETE FROM payment_cash_checks WHERE payment_id = $1", [paymentId]);
+  await db.query("DELETE FROM payment_cash_checks WHERE payment_id = $1 AND NOT ($2 AND decision IS NOT DISTINCT FROM 'in_excel')", [paymentId, keepInExcel]);
   return { deleted, unlinked };
 }
 

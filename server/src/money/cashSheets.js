@@ -8,7 +8,7 @@ import { cashSourceOf } from "../shared/salesChannelRules.js";
 import ExcelJS from "exceljs";
 import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
-import { IN_EXCEL_SQL } from "./paymentExcelMatch.js";
+import { IN_EXCEL_SQL, WORKBOOK_OLD_AMOUNT_SQL } from "./paymentExcelMatch.js";
 import { createOpsTask, closeOpsTasks, usersWithRole } from "../team/opsTasks.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { isWorkingDay, minuteOfDay } from "../team/vaghinak/engine.js";
@@ -51,6 +51,7 @@ export async function loadCashSheet(id, db = pool) {
   );
   const sheet = rows[0];
   if (!sheet) return null;
+  const { rows: [fix] } = await db.query("SELECT reason FROM cash_handoff_corrections WHERE handoff_id = $1 AND action <> 'undo' ORDER BY id DESC LIMIT 1", [sheet.handoff_id]);
   const { rows: payments } = await db.query(
     `SELECT p.id, p.payment_date, p.amount_amd, p.erp_customer_id_snapshot AS erp_id, COALESCE(c.name, p.customer_name_snapshot) AS customer_name,
             p.sales_channel, ${IN_EXCEL_SQL} AS in_excel
@@ -67,7 +68,7 @@ export async function loadCashSheet(id, db = pool) {
      ORDER BY pod.delivered_at, o.id, oi.id`,
     [sheet.rep_id, sheet.sheet_date]
   );
-  return { sheet: { ...sheet, sheet_date: yerevanDay(sheet.sheet_date) }, payments, sales };
+  return { sheet: { ...sheet, sheet_date: yerevanDay(sheet.sheet_date), corrected: fix?.reason ?? null }, payments, sales };
 }
 
 // The Telegram message (Armenian, the accounting group's language): one line per payment, then the total and the count.
@@ -77,6 +78,7 @@ export function cashSheetText({ sheet, payments, sales }) {
   const orders = new Set(sales.map((s) => s.order_id)).size;
   return [
     `💵 Կանխիկի օրաթերթ №${sheet.id} — ${dmy(sheet.sheet_date)}`,
+    sheet.corrected ? `✏️ Ուղղված է, նախորդը մի օգտագործեք — ${sheet.corrected}` : null,
     `Գործակալ՝ ${sheet.rep_name ?? "—"}${sheet.channel ? ` (${sheet.channel})` : ""}`,
     `Ընդունեց՝ ${(sheet.not_counted ? sheet.receiver_name : sheet.director_name) ?? "—"}`,
     "",
@@ -168,8 +170,9 @@ export async function cashSheetXlsx({ sheet, payments, sales }) {
 
 // A payment of a sheet is "in the Excel" by the exact rule (customer, amount, 3 days) OR by the books rule, which also accepts sums
 // (several payments = one Excel row, one payment = several rows, payments2/matching.js). Since 2026-11-23 the sheets close only by
-// themselves, so a day the accountant booked as one row must close too. `p` = payments.
-export const SHEET_PAYMENT_IN_EXCEL_SQL = `(${IN_EXCEL_SQL} OR EXISTS (SELECT 1 FROM customer_payments cp
+// themselves, so a day the accountant booked as one row must close too. A corrected
+// payment counts only once the Excel shows its new amount. `p` = payments.
+export const SHEET_PAYMENT_IN_EXCEL_SQL = `((${IN_EXCEL_SQL} AND NOT ${WORKBOOK_OLD_AMOUNT_SQL}) OR EXISTS (SELECT 1 FROM customer_payments cp
   WHERE cp.legacy_payment_id = p.id AND cp.voided_at IS NULL AND cp.books_state IN ('matched', 'linked')))`;
 
 // After an Excel sync (and with every books run): a sheet whose payments are all in the Excel is recorded (by the sync). Returns the closed sheet ids.

@@ -443,6 +443,11 @@ export function canSubmitPaymentsForOthers(role) {
 export function canDeletePayments(role) {
   return role === "admin";
 }
+// Correct a cash hand-over after a mistake: a payment's amount, a payment not collected or not handed over, a confirmation undone -- always
+// with a note (owner, 2026-12-27: admin; money/handoffCorrections.js).
+export function correctsCashHandoffs(role) {
+  return role === "admin";
+}
 
 // Who sees every payment, hand-over and shortfall company-wide: the money roles, named one by one (improvement plan 0.13, 2026-11-28).
 // Everyone else -- a sales manager, and the warehouse and the drivers, who do not collect money (seesPaymentsOnMoney) -- sees only their own.

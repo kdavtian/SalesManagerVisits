@@ -24,6 +24,7 @@ import {
   closesCashShortfall,
   seesExcelBalance,
   setsExcelBalanceMode,
+  correctsCashHandoffs,
   seesAllPayments,
   collectsCashInField,
   rolesWhere,
@@ -31,6 +32,9 @@ import {
 import { excelBalanceOverview, setExcelBalanceMode } from "../excelBalanceHandoffs.js";
 import { notifyUser } from "../../shared/notifications.js";
 import { confirmHandoffInTx } from "../handoffConfirm.js";
+import { correctPayment, undoConfirmation, CorrectionError } from "../handoffCorrections.js";
+import { WORKBOOK_HAS_SQL } from "../paymentExcelMatch.js";
+import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
 import { afterLedgerChange } from "../ledgerIncome.js";
 import { reportDiscrepancy } from "../cashSheets.js";
 import { CASH_IN_HAND_SQL } from "../cashCustody.js";
@@ -516,6 +520,49 @@ cashHandoffsRouter.post("/:id/reject", async (req, res) => {
   }
 });
 
+// ---- Corrections after a mistake (owner, 2026-12-27): admin only, always with a note (money/handoffCorrections.js) ----
+async function runCorrection(req, res, fix) {
+  if (!correctsCashHandoffs(req.user.role)) return res.status(403).json({ error: "Only an admin can correct a hand-over" });
+  const reason = String(req.body?.reason ?? "").trim().slice(0, 300);
+  if (reason.length < 3) return res.status(400).json({ error: "Write why it is corrected", code: "reason_required" });
+  const handoffId = Number(req.params.id);
+  let done;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    done = await fix(client, { handoffId, reason, userId: req.user.id });
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (err instanceof CorrectionError) return res.status(err.status).json({ error: err.message, code: err.code, ...err.extra });
+    throw err;
+  } finally {
+    client.release();
+  }
+  // payments no longer approved keep no bonus point (never fails the request)
+  for (const id of done.leftApproved) await takeBackSourcePoints("payment", id, { reason: `Hand-over #${handoffId} corrected: ${reason}`.slice(0, 300), actorId: req.user.id });
+  afterLedgerChange();
+  await tellCorrection(req.user, handoffId, reason, done).catch((err) => console.error("Correction notice failed:", err.message));
+  res.json(await loadHandoff(handoffId));
+}
+
+// Everybody whose numbers changed: both ends of every hand-over touched, the collector, and the accountants when the Excel holds the old one.
+async function tellCorrection(user, handoffId, reason, { payment, handoffs, inExcel }) {
+  const to = new Set(handoffs.flatMap((h) => [h.from_user_id, h.to_user_id]));
+  if (payment?.sales_manager_id) to.add(payment.sales_manager_id);
+  if (inExcel) for (const r of (await pool.query("SELECT id FROM users WHERE role = 'accountant' AND status = 'active'")).rows) to.add(r.id);
+  to.delete(user.id);
+  const body = [payment?.customer_name_snapshot, reason, inExcel ? "Excel-ում էլ է պետք ուղղել" : null].filter(Boolean).join("\n");
+  for (const id of to) notifyHandoff(id, "cash_handoff_reviewed", { title: "Կանխիկի հանձնումը ուղղվեց", body, url: `/#/cash-handoffs/${handoffId}` });
+}
+
+// Body: { action: 'amount' | 'not_collected' | 'not_handed', amount?, reason }
+cashHandoffsRouter.post("/:id/payments/:paymentId/correct", (req, res) =>
+  runCorrection(req, res, (client, base) => correctPayment(client, { ...base, paymentId: Number(req.params.paymentId), action: req.body?.action, amount: Number(req.body?.amount) }))
+);
+// Body: { reason } -- confirmed by mistake: it waits for its receiver again
+cashHandoffsRouter.post("/:id/undo-confirm", (req, res) => runCorrection(req, res, undoConfirmation));
+
 const HANDOFF_SELECT = `
   SELECT h.*, fu.name AS from_user_name, COALESCE(fu.role_title, fu.role) AS from_user_role,
          tu.name AS to_user_name, COALESCE(tu.role_title, tu.role) AS to_user_role,
@@ -535,12 +582,17 @@ async function loadHandoff(id) {
   if (!handoff) return null;
   const { rows: items } = await pool.query(
     `SELECT p.id, p.amount_amd, p.sales_channel, c.id AS customer_id, COALESCE(c.name, p.customer_name_snapshot) AS customer_name_snapshot,
-            p.erp_customer_id_snapshot, p.sales_manager_name_snapshot, p.payment_date, p.status
+            p.erp_customer_id_snapshot, p.sales_manager_name_snapshot, p.payment_date, p.status, ${WORKBOOK_HAS_SQL} AS in_excel
      FROM cash_handoff_items i
      JOIN payments p ON p.id = i.payment_id
      LEFT JOIN customers c ON c.id = p.customer_id
      WHERE i.handoff_id = $1
      ORDER BY p.sales_channel NULLS LAST, p.payment_date DESC`,
+    [id]
+  );
+  const { rows: corrections } = await pool.query(
+    `SELECT k.id, k.payment_id, k.action, k.old_amd::float8 AS old_amd, k.new_amd::float8 AS new_amd, k.customer_name, k.reason, k.created_at, u.name AS by_name
+     FROM cash_handoff_corrections k LEFT JOIN users u ON u.id = k.created_by WHERE k.handoff_id = $1 ORDER BY k.id`,
     [id]
   );
   const { rows: sheet } = await pool.query("SELECT id, posted_at, recorded_at FROM cash_sheets WHERE handoff_id = $1", [id]);
@@ -549,6 +601,7 @@ async function loadHandoff(id) {
     amount_amd: Number(handoff.amount_amd),
     counted_amd: handoff.counted_amd === null ? null : Number(handoff.counted_amd),
     cash_sheet: sheet[0] ?? null,
+    corrections,
     payments: items,
     ...summarize(items),
   };
