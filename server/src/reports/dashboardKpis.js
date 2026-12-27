@@ -40,7 +40,7 @@ async function salesFigures(today) {
   // while the Excel is stopped only; live mode answers as before
   const stopped = !!(await excelStopped(pool));
   const cash = stopped ? (await pool.query(`SELECT COALESCE(SUM(s.amount), 0)::float8 AS amd FROM ${PAY_COLLECTED_SOURCE_SQL} s`, [monthStart, today])).rows : null;
-  // the month's whole approved plan, every direction, those with no sale yet included (the leaderboard lists only directions with money);
+  // the month's whole approved plan, every direction, those with no sale yet included, as on the Company dashboard (salesPerformance.js);
   // the same version rule as there: the newest approved or closed one
   const plan = await pool.query(
     `SELECT COALESCE(SUM(pt.sales_target_amd), 0)::float8 AS amd FROM perf_plan_targets pt

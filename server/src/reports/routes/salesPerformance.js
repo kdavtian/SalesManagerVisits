@@ -211,8 +211,6 @@ salesPerformanceRouter.get("/", async (req, res) => {
        SELECT * FROM unnest($4::text[], $9::text[], $5::numeric[]) AS a(k, shown, amd)
      ), cash AS (
        SELECT * FROM unnest($7::text[], $10::text[], $8::numeric[]) AS a(k, shown, amd)
-     ), reps AS (
-       SELECT k FROM sales UNION SELECT k FROM app UNION SELECT k FROM cash
      ), plans AS (
        SELECT lower(trim(sc.code)) AS k, sum(pt.sales_target_amd) AS plan_amd
        FROM perf_plan_targets pt
@@ -220,8 +218,12 @@ salesPerformanceRouter.get("/", async (req, res) => {
        JOIN perf_plans pp ON pp.id = pt.plan_id AND pp.status IN ('approved', 'closed')
          AND pp.version = (SELECT max(x.version) FROM perf_plans x WHERE x.month = pp.month AND x.status IN ('approved', 'closed'))
        JOIN sales_channels sc ON sc.id = pt.channel_id
-       WHERE pp.month >= $2::date AND pp.month <= $3::date
+       WHERE pp.month >= $2::date AND pp.month <= $3::date AND lower(trim(sc.code)) <> lower($1)
        GROUP BY 1
+     ), reps AS (
+       -- a direction with a plan and no sale yet has its row too (0 of its plan): without it the total plan was too small and the % too high
+       -- (owner, 2026-12-27)
+       SELECT k FROM sales UNION SELECT k FROM app UNION SELECT k FROM cash UNION SELECT k FROM plans
      )
      SELECT COALESCE((SELECT sc.code FROM sales_channels sc WHERE lower(trim(sc.code)) = reps.k AND reps.k <> '' ORDER BY sc.id LIMIT 1),
                      sales.shown, app.shown, cash.shown) AS rep_name,
@@ -229,7 +231,7 @@ salesPerformanceRouter.get("/", async (req, res) => {
        (COALESCE(sales.collected_amd, 0) + COALESCE(cash.amd, 0))::numeric AS collected_amd, COALESCE(plans.plan_amd, 0)::numeric AS plan_amd,
        COALESCE(app.amd, 0)::numeric AS app_only_amd, $6::date IS NOT NULL AS collected_from_cashflow
      FROM reps LEFT JOIN sales USING (k) LEFT JOIN app USING (k) LEFT JOIN cash USING (k) LEFT JOIN plans USING (k)
-     WHERE sales.k IS NOT NULL OR app.amd <> 0 OR cash.amd <> 0
+     WHERE sales.k IS NOT NULL OR app.amd <> 0 OR cash.amd <> 0 OR plans.plan_amd <> 0
      ORDER BY 2 DESC, 1`,
     [SALES_DIRECTOR_REP_NAME, ...monthParams, appK, appAmd, stopMonth, cashK, cashAmd, appShown, cashShown]
   );
