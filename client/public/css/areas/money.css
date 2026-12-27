@@ -2031,3 +2031,9 @@ button.cash-row:active { background: var(--bg-card-pressed); }
 .handoff-revise { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 12px; margin-bottom: 10px; border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 10%, var(--bg-card)); overflow-wrap: anywhere; }
 .handover-events { margin: 0 0 12px; }
 .handover-events > summary { min-height: 44px; display: flex; align-items: center; font-weight: 600; cursor: pointer; }
+
+/* Correct a payment's amount, inside its sheet */
+.pay-fix { width: 100%; display: flex; flex-direction: column; gap: 10px; }
+.pay-fix label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; }
+.pay-fix input { width: 100%; }
+.pay-fix .muted { margin: 0; font-size: 0.85rem; }

@@ -111,12 +111,13 @@ const CF_KEY_SQL = "cf.erp_customer_id || '|' || cf.cashflow_date::text || '|' |
 
 export async function autoApprovePaymentsFromErp(client) {
   const approved = [];
-  async function approve(paymentId, key) {
+  // `amount`: what the row was matched by. Corrected in the app at this very moment = not this row's payment any more: a person looks
+  async function approve(paymentId, key, amount) {
     const { rowCount } = await client.query(
       `UPDATE payments SET status = 'approved', approved_at = now(), approved_by = NULL, approved_from_erp = true, erp_match_key = $2,
               rejected_by = NULL, rejected_at = NULL, rejection_reason = NULL
-       WHERE id = $1 AND status = 'pending'`,
-      [paymentId, key]
+       WHERE id = $1 AND status = 'pending' AND amount_amd = $3`,
+      [paymentId, key, amount]
     );
     if (!rowCount) return false;
     await client.query(
@@ -152,15 +153,15 @@ export async function autoApprovePaymentsFromErp(client) {
   );
   const { rows: linked } = await client.query(
     `WITH cand AS (
-       SELECT p.id, p.erp_match_key, ROW_NUMBER() OVER (PARTITION BY p.erp_match_key ORDER BY p.payment_date, p.id) AS rn
+       SELECT p.id, p.amount_amd, p.erp_match_key, ROW_NUMBER() OVER (PARTITION BY p.erp_match_key ORDER BY p.payment_date, p.id) AS rn
        FROM payments p WHERE ${AUTO_APPROVE_OK_SQL} AND p.erp_match_key IS NOT NULL
      )
-     SELECT cand.id, cand.erp_match_key FROM cand
+     SELECT cand.id, cand.amount_amd, cand.erp_match_key FROM cand
      WHERE cand.rn + (SELECT COUNT(*) FROM payments u WHERE u.erp_match_key = cand.erp_match_key AND u.status = 'approved')
            <= (SELECT COUNT(*) FROM erp_cashflow_lines cf WHERE cf.amount_amd > 0 AND ${CF_KEY_SQL} = cand.erp_match_key)
      ORDER BY cand.id`
   );
-  for (const r of linked) await approve(r.id, r.erp_match_key);
+  for (const r of linked) await approve(r.id, r.erp_match_key, r.amount_amd);
 
   // (b) ERP payment rows still unused: how many rows per key, minus those already used by a payment matched to them earlier.
   const { rows } = await client.query(
@@ -172,7 +173,7 @@ export async function autoApprovePaymentsFromErp(client) {
      ), free AS (
        SELECT erp.*, erp.n - (SELECT COUNT(*) FROM payments u WHERE u.erp_match_key = erp.key)::int AS left_n FROM erp
      )
-     SELECT p.id AS payment_id, f.key, ABS(f.d - ${YEREVAN_DAY.replace("%s", "p.payment_date")}) AS gap, f.left_n
+     SELECT p.id AS payment_id, p.amount_amd, f.key, ABS(f.d - ${YEREVAN_DAY.replace("%s", "p.payment_date")}) AS gap, f.left_n
      FROM payments p
      JOIN free f ON f.erp_customer_id = p.erp_customer_id_snapshot
       AND f.amount = ROUND(p.amount_amd)
@@ -196,7 +197,7 @@ export async function autoApprovePaymentsFromErp(client) {
     if (m.gap > 3 && (perPayment.get(m.payment_id) > 1 || perKey.get(m.key) > 1)) continue;
     const remaining = left.has(m.key) ? left.get(m.key) : m.left_n;
     if (remaining <= 0) continue;
-    if (!(await approve(m.payment_id, m.key))) continue;
+    if (!(await approve(m.payment_id, m.key, m.amount_amd))) continue;
     left.set(m.key, remaining - 1);
     done.add(m.payment_id);
   }

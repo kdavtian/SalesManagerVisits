@@ -50,6 +50,7 @@ export async function loadCashSheet(id, db = pool) {
   );
   const sheet = rows[0];
   if (!sheet) return null;
+  // "do not use the one before" only when the group has one before: a payment corrected before the first sheet is no correction of it
   const { rows: [fix] } = await db.query("SELECT reason FROM cash_handoff_corrections WHERE handoff_id = $1 AND action <> 'undo' ORDER BY id DESC LIMIT 1", [sheet.handoff_id]);
   const { rows: payments } = await db.query(
     `SELECT p.id, p.payment_date, p.amount_amd, p.erp_customer_id_snapshot AS erp_id, COALESCE(c.name, p.customer_name_snapshot) AS customer_name,
@@ -67,7 +68,7 @@ export async function loadCashSheet(id, db = pool) {
      ORDER BY pod.delivered_at, o.id, oi.id`,
     [sheet.rep_id, sheet.sheet_date]
   );
-  return { sheet: { ...sheet, sheet_date: yerevanDay(sheet.sheet_date), corrected: fix?.reason ?? null }, payments, sales };
+  return { sheet: { ...sheet, sheet_date: yerevanDay(sheet.sheet_date), corrected: sheet.was_posted ? (fix?.reason ?? null) : null }, payments, sales };
 }
 
 // The Telegram message (Armenian, the accounting group's language): one line per payment, then the total and the count.

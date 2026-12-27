@@ -1,5 +1,5 @@
 import { api, isNoSignal } from "../api.js";
-import { escapeHtml, formatAmd, formatDateTime, activateDialog, channelDisplayLabel, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, labelColon, formatDateDMY, compressImage, showToast, noCustomersFoundText } from "../util.js";
+import { escapeHtml, formatAmd, formatDateTime, activateDialog, channelDisplayLabel, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, labelColon, formatDateDMY, compressImage, showToast, noCustomersFoundText, bindAmdInput } from "../util.js";
 import { openSignaturePad, ensureOwnSignature, clearPendingOwnSignature } from "../signaturePad.js";
 import { customerSignStatement } from "../signStatement.js";
 import { enqueuePayment, paymentForm, fileBytes } from "../offlineQueue.js";
@@ -726,7 +726,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       const errorEl = overlay.querySelector("#payments-approve-error");
       errorEl.hidden = true;
       try {
-        const { approved, failed } = await api.approvePayments(rows.map((p) => p.id));
+        const { approved, failed } = await api.approvePayments(rows);
         close();
         setSelectMode(false);
         notifyPaymentsChanged();
@@ -822,13 +822,15 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     armedTap(btn, async () => {
       btn.disabled = true;
       try {
-        await api.approvePayment(paymentId);
+        await api.approvePayment(paymentId, payments.find((p) => p.id === paymentId)?.amount_amd);
         notifyPaymentsChanged();
         refreshPendingSummary();
         load();
       } catch (err) {
-        showToast(err.message);
+        const changed = err.body?.code === "changed";
+        showToast(changed ? t("pay_amount_changed") : err.message, { ms: 5000 });
         btn.disabled = false;
+        if (changed) load();
       }
     });
   }
@@ -938,6 +940,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         if (p.can_reopen !== false) buttons.push({ label: t("return_to_pending"), action: "return", cls: "btn" });
         else approveHint = `<p class="muted payment-approve-hint">${t("payment_counted_management_only")}</p>`;
       }
+      // the real amount, while the money is still with the person who collected it (admin: also for him)
+      if (p.can_correct_amount) buttons.push({ label: t("pay_fix_amount"), action: "amount", cls: "btn" });
       if (canDeletePayments(state.user.role)) buttons.push({ label: t("delete_payment"), action: "delete", cls: "btn btn-danger" });
 
       // the reason sits above the buttons as its own line (the buttons row lays its children side by side)
@@ -946,6 +950,50 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       actionsEl.innerHTML = buttons
         .map((b) => `<button type="button" class="${b.cls}" data-action="${b.action}">${b.label}</button>`)
         .join("");
+
+      function askAmount() {
+        actionsEl.innerHTML = `<form class="pay-fix" novalidate>
+            <label>${t("hc_real_amount")}<input id="payment-new-amount" value="${Math.round(Number(p.amount_amd))}" /></label>
+            <label>${t("hc_reason")}<input id="payment-amount-reason" maxlength="300" autocomplete="off" /></label>
+            <p class="muted">${t(p.customer_confirmation === "signed" || p.customer_confirmation === "photo" ? "pay_fix_signed" : "pay_fix_hint")}</p>
+            <div class="sheet-actions"><button type="button" class="btn" id="payment-amount-cancel">${t("cancel")}</button><button type="submit" class="btn btn-primary" id="payment-amount-go">${t("hc_save")}</button></div>
+          </form>`;
+        const amountEl = actionsEl.querySelector("#payment-new-amount");
+        const reasonEl = actionsEl.querySelector("#payment-amount-reason");
+        bindAmdInput(amountEl);
+        amountEl.focus();
+        amountEl.select();
+        const say = (key, el) => {
+          errorEl.textContent = t(key);
+          errorEl.hidden = false;
+          el.focus();
+        };
+        actionsEl.querySelector("form").addEventListener("input", () => (errorEl.hidden = true));
+        actionsEl.querySelector("#payment-amount-cancel").addEventListener("click", () => renderDetail(p));
+        actionsEl.querySelector("form").addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          const amount = Number(amountEl.value.replace(/\D/g, ""));
+          if (!amount || amount === Math.round(Number(p.amount_amd))) return say("hc_amount_needed", amountEl);
+          if (reasonEl.value.trim().length < 3) return say("hc_reason_needed", reasonEl);
+          const go = actionsEl.querySelector("#payment-amount-go");
+          if (go.disabled) return;
+          go.disabled = true;
+          try {
+            await api.correctPaymentAmount(p.id, amount, reasonEl.value.trim());
+            notifyPaymentsChanged();
+            refreshPendingSummary();
+            load();
+            payment = await api.getPayment(p.id);
+            renderDetail(payment);
+            showToast(t("hc_saved"));
+          } catch (err) {
+            const known = ["in_stopped_excel", "in_handover", "received", "in_confirmed"].includes(err.body?.code);
+            errorEl.textContent = known ? t(`hc_err_${err.body.code}`) : err.message;
+            errorEl.hidden = false;
+            go.disabled = false;
+          }
+        });
+      }
 
       actionsEl.querySelectorAll("[data-action]").forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -980,11 +1028,12 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
             });
             return;
           }
+          if (action === "amount") return askAmount();
           if (action === "approve") {
             armedTap(btn, async () => {
               actionsEl.querySelectorAll("button").forEach((b) => (b.disabled = true));
               try {
-                await api.approvePayment(p.id);
+                await api.approvePayment(p.id, p.amount_amd);
                 notifyPaymentsChanged();
                 refreshPendingSummary();
                 load();
@@ -1478,11 +1527,13 @@ function enhancePayments(root) {
 // translated, a note that only repeats the step is left out, and a person's own words (why it was rejected or reopened) stay as typed.
 function paymentStepLabel(h) {
   if (!h.old_status && h.new_status === "pending") return t("pay_hist_submitted");
+  if (/^Amount corrected: /.test(h.reason ?? "")) return t("pay_hist_corrected");
   if (h.old_status && h.new_status === "pending") return t("pay_hist_reopened");
   return t(`payment_status_${h.new_status}`);
 }
 const PAY_HISTORY_SAME = new Set(["Submitted", "Approved"]);
 const PAY_HISTORY_PATTERNS = [
+  [/^Amount corrected: (\d+) -> (\d+)\. ([\s\S]*)$/, "pay_hist_amount"],
   [/^From ERP \(payment found in the workbook\)$/, "pay_hist_from_erp"],
   [/^Cash handoff #(\d+) confirmed$/, "pay_hist_handoff_confirmed"],
   [/^Cash handoff #(\d+) recorded in the Excel \(Balance\)$/, "pay_hist_handoff_excel"],
@@ -1492,6 +1543,7 @@ function paymentHistoryNote(reason) {
   if (!text || PAY_HISTORY_SAME.has(text)) return "";
   for (const [re, key] of PAY_HISTORY_PATTERNS) {
     const m = text.match(re);
+    if (m && key === "pay_hist_amount") return t(key).replace("{from}", () => formatAmd(Number(m[1]))).replace("{to}", () => formatAmd(Number(m[2]))).replace("{why}", () => m[3]);
     if (m) return t(key).replace("{n}", () => m[1] ?? "");
   }
   return text;
