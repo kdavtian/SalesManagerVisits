@@ -483,8 +483,17 @@ paymentsRouter.get("/", async (req, res) => {
   const orderBy = sort === "date" ? `p.payment_date ${dateDir}` : `p.sales_channel NULLS LAST, p.payment_date ${dateDir}`;
   const offsetNum = Math.max(0, Number(offset) || 0);
 
+  // How many payments and how much money the WHOLE filtered list holds, by direction: the screen adds up only the rows it has loaded, so
+  // its headings showed the first page's sum as if it were everything (owner, 2026-12-27). First page only; the next pages keep it.
+  const totalsQuery = offsetNum
+    ? null
+    : pool.query(
+        `SELECT p.sales_channel, count(*)::int AS count, COALESCE(sum(p.amount_amd), 0)::float8 AS amd
+         FROM payments p LEFT JOIN customers c ON c.id = p.customer_id ${CASH_PLACE_JOINS} ${where} GROUP BY p.sales_channel`,
+        [...params]
+      );
   params.push(PAGE_SIZE + 1, offsetNum);
-  const { rows } = await pool.query(
+  const rowsQuery = pool.query(
     `SELECT p.*, ch.name AS current_holder_name, ${CASH_PLACE_SELECT}, COALESCE(c.name, p.customer_name_snapshot) AS customer_name_snapshot,
             ${IN_EXCEL_SQL} AS in_excel, ${DAYS_OLD_SQL}::int AS days_old,
             GREATEST(0, (p.created_at AT TIME ZONE 'Asia/Yerevan')::date - (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date)::int AS days_back
@@ -497,13 +506,14 @@ paymentsRouter.get("/", async (req, res) => {
      LIMIT $${params.length - 1} OFFSET $${params.length}`,
     params
   );
+  const [{ rows }, totals] = await Promise.all([rowsQuery, totalsQuery]);
   // can_approve: the screen offers Approve only where the server would accept it (cashRoute.js)
   const accountantDirect = await getAccountantDirectApproval();
   for (const row of rows) {
     row.can_approve = !approvalBlock(row, req.user, { accountantDirect });
     addCashPlace(row); // where the cash is now: the one mark every screen draws
   }
-  res.json({ rows: rows.slice(0, PAGE_SIZE), has_more: rows.length > PAGE_SIZE });
+  res.json({ rows: rows.slice(0, PAGE_SIZE), has_more: rows.length > PAGE_SIZE, ...(totals ? { totals: totals.rows } : {}) });
 });
 
 paymentsRouter.get("/:id", async (req, res) => {

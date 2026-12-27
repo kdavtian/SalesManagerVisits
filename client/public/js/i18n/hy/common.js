@@ -303,7 +303,7 @@ export const hyCommon = {
     payment_channel_label: "Վաճառքի ուղղություն",
     payment_submitted_toast: "Վճարումն ուղարկվել է",
     cash_place_office: "Գրասենյակում",
-    cash_place_on_the_way: "Հանձնված՝ {to} · սպասում է",
+    cash_place_on_the_way: "Դեռ չի հաշվել՝ {to}",
     cash_place_received_by: "Ստացել է՝ {name}",
     cash_place_rejected: "Մերժված",
     cash_place_with_director: "Հաշված · {name}",

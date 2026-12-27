@@ -130,8 +130,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   const canApprove = (p) => p.status === "pending" && canReview && p.can_approve !== false;
 
   root.innerHTML = `
-    <div class="detail-view">
-      <div class="list-header-row">
+    <div class="detail-view pay-view">
+      <div class="list-header-row pay-head">
         <button class="icon-btn" id="payments-back-btn" aria-label="${t("back")}">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
         </button>
@@ -140,15 +140,17 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         <button type="button" class="icon-btn" id="payments-new-btn" aria-label="${t("add_payment")}">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
         </button>
+        <p class="muted" id="payments-pending-summary" hidden></p>
+        <button type="button" class="btn btn-block desk-inline" id="payments-handoffs-btn">${t("cash_handoffs_open")}<span id="payments-handoffs-count"></span></button>
       </div>
-      <p class="muted" id="payments-pending-summary" hidden></p>
-      <button type="button" class="btn btn-block desk-inline" id="payments-handoffs-btn">${t("cash_handoffs_open")}<span id="payments-handoffs-count"></span></button>
+      <div class="pay-tools">
       <div class="order-status-filter-row" id="payment-quick-filters"></div>
-      <div class="order-status-filter-row" id="payment-active-filters" hidden></div>
+      <div class="order-status-filter-row pay-active-filters" id="payment-active-filters" hidden></div>
       <div class="list-toolbar">
         <input type="search" id="payment-search" placeholder="${t("search_payments")}" aria-label="${t("search_payments")}" />
         <button type="button" class="icon-btn" id="payment-filter-btn" aria-label="${t("filter")}" aria-haspopup="menu" aria-expanded="false" aria-controls="payment-filter-menu">${icons.filter}</button>
         <div id="payment-filter-menu" class="dropdown-menu" role="menu" hidden></div>
+      </div>
       </div>
       <div class="card-list" id="payments-list"><p class="loading-state" role="status">${t("loading")}</p></div>
       <div class="orders-select-bar" id="payments-select-bar" hidden>
@@ -207,6 +209,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   const selected = new Map(); // id -> the payment row as it was ticked
   let payments = [];
   let hasMore = false;
+  let totals = null; // [{ sales_channel, count, amd }] of the whole filtered list, not only the loaded pages (an older server sends none)
   let loadingMore = false;
   let searchDebounce = null;
 
@@ -218,9 +221,17 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   // only skips itself for that one specific entry point.
   const arrivedViaDrillDown = Boolean(periodFilter || channelFilter || managerFilter);
 
+  // a narrowed list says its own count and money there instead
+  function paintListTotal() {
+    summaryEl.hidden = !totals?.length;
+    if (totals?.length) summaryEl.textContent = totalText(totals.reduce((n, g) => n + g.count, 0), totals.reduce((n, g) => n + g.amd, 0));
+  }
+  const totalText = (count, amd) => `${t("handoff_items_n").replace("{n}", count)} · ${formatAmd(amd)}`;
+
   async function refreshPendingSummary() {
-    if (arrivedViaDrillDown) {
-      summaryEl.hidden = true;
+    // the same for a list opened from a tile of the Cash screen ("Handed over, not counted yet"), until its chip is cleared
+    if (arrivedViaDrillDown || placeFilter || receivedToday) {
+      paintListTotal();
       return;
     }
     try {
@@ -309,6 +320,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       btn.addEventListener("click", () => {
         chips[Number(btn.dataset.clearFilter)].clear();
         load();
+        refreshPendingSummary();
       });
     });
   }
@@ -327,11 +339,12 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         const result = await api.listPayments(params);
         if (mine !== loadSeq) return;
         lastLoadedAt = Date.now();
-        const sig = JSON.stringify([result.rows, result.has_more]);
+        const sig = JSON.stringify([result.rows, result.has_more, result.totals]);
         if (sig === lastSig && pagesLoaded === 1) return;
         lastSig = sig;
         payments = result.rows;
         hasMore = result.has_more;
+        totals = result.totals ?? null;
         pagesLoaded = 1;
         paintActiveFilters();
         paint();
@@ -350,11 +363,12 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         (result) => {
           if (mine !== loadSeq) return;
           lastLoadedAt = Date.now();
-          const sig = JSON.stringify([result.rows, result.has_more]);
+          const sig = JSON.stringify([result.rows, result.has_more, result.totals]);
           if (painted && sig === lastSig) return;
           lastSig = sig;
           payments = result.rows;
           hasMore = result.has_more;
+          totals = result.totals ?? null;
           paintActiveFilters();
           paint();
           painted = true;
@@ -535,12 +549,14 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     const groups = topGroups();
     listEl.classList.add("dtl-list", "pay-desk-list");
     listEl.classList.toggle("pay-selecting", selectMode);
+    // no row to approve: its column closes and the amounts stand at the right edge
+    listEl.classList.toggle("pay-no-approve", selectMode || !payments.some(canApprove));
     listEl.innerHTML = `${deskHeadHtml("desk-thead-pay", DESK_CELLS)}<div>${groups
       .map(
         (g) =>
-          (g.label === null ? "" : `<div class="dtl-group"><strong>${escapeHtml(g.label)}</strong><span class="muted">${g.rows.length} &middot; ${formatAmd(sumAmd(g.rows))}</span></div>`) +
+          (g.label === null ? "" : `<div class="dtl-group"><strong>${escapeHtml(g.label)}</strong><span class="muted">${groupSumText(g)}</span></div>`) +
           groupByDay(g.rows)
-            .map((d) => `<div class="dtl-group pay-day-group"><span>${escapeHtml(d.label)}</span><span class="muted">${d.rows.length} &middot; ${formatAmd(sumAmd(d.rows))}</span></div>${d.rows.map(deskRowHtml).join("")}`)
+            .map((d) => `<div class="dtl-group pay-day-group"><span>${escapeHtml(d.label)}</span><span class="muted">${groupSumText(d)}</span></div>${d.rows.map(deskRowHtml).join("")}`)
             .join("")
       )
       .join("")}</div>${hasMore ? `<button type="button" class="btn btn-block" id="payments-load-more">${t("load_more")}</button>` : ""}`;
@@ -569,7 +585,13 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   }
 
   // "3 · 1,250,000 AMD" next to a group's name: how many payments and how much money are in it (the desktop table already did this)
-  const groupSumHtml = (rows) => `<span class="muted list-group-sum">${rows.length} &middot; ${formatAmd(rows.reduce((n, r) => n + Number(r.amount_amd || 0), 0))}</span>`;
+  // A direction's numbers are the server's (the whole list); the last day may go on below "Load more": "2+", without a sum that is not final.
+  function groupSumText(group) {
+    if (group.totals) return `${group.totals.count} &middot; ${formatAmd(group.totals.amd)}`;
+    if (hasMore && group.rows.at(-1) === payments.at(-1)) return `${group.rows.length}+`;
+    return `${group.rows.length} &middot; ${formatAmd(sumAmd(group.rows))}`;
+  }
+  const groupSumHtml = (group) => `<span class="muted list-group-sum">${groupSumText(group)}</span>`;
 
   // The top level of the list: the direction (sorted by direction, people who see everyone) or nothing (sorted by date: the days are the
   // groups). label null = no heading.
@@ -578,7 +600,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     const groups = [];
     for (const p of payments) {
       const label = p.sales_channel ? channelDisplayLabel(p.sales_channel) : t("all_channels");
-      if (groups.at(-1)?.label !== label) groups.push({ label, rows: [] });
+      if (groups.at(-1)?.label !== label) groups.push({ label, rows: [], totals: totals?.find((x) => (x.sales_channel || null) === (p.sales_channel || null)) });
       groups.at(-1).rows.push(p);
     }
     return groups;
@@ -739,6 +761,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   }
 
   function paint() {
+    if (arrivedViaDrillDown || placeFilter || receivedToday) paintListTotal();
     // the selection follows the list: a ticked payment no longer shown (another filter, approved meanwhile) is dropped, the others are
     // replaced by their fresh row, so the bar's count, money and buttons are always what is on screen
     if (selected.size) {
@@ -750,23 +773,23 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       if (selectMode) updateSelectBar();
     }
     if (!payments.length) {
-      listEl.classList.remove("dtl-list", "pay-desk-list");
+      listEl.classList.remove("dtl-list", "pay-desk-list", "pay-no-approve");
       listEl.innerHTML = `<p class="empty-state">${
         canReview ? t("no_payments_pending_accountant") : t("no_payments_yet_manager")
       }</p>`;
       return;
     }
     if (deskQuery.matches) return paintDesk();
-    listEl.classList.remove("dtl-list", "pay-desk-list", "pay-selecting");
+    listEl.classList.remove("dtl-list", "pay-desk-list", "pay-selecting", "pay-no-approve");
 
     // Grouped by day (owner, 2026-11-13: "group also by day"): sorted by date, one heading per day; sorted by direction, the direction
     // and under it its days. Every heading has its count and money.
     listEl.innerHTML = topGroups()
       .map(
         (g) =>
-          (g.label === null ? "" : `<h3 class="list-group-heading">${escapeHtml(g.label)} ${groupSumHtml(g.rows)}</h3>`) +
+          (g.label === null ? "" : `<h3 class="list-group-heading">${escapeHtml(g.label)} ${groupSumHtml(g)}</h3>`) +
           groupByDay(g.rows)
-            .map((d) => `<h4 class="pay-day-heading"><span>${escapeHtml(d.label)}</span> ${groupSumHtml(d.rows)}</h4>${d.rows.map(paymentRowHtml).join("")}`)
+            .map((d) => `<h4 class="pay-day-heading"><span>${escapeHtml(d.label)}</span> ${groupSumHtml(d)}</h4>${d.rows.map(paymentRowHtml).join("")}`)
             .join("")
       )
       .join("");
@@ -867,6 +890,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
             p.current_holder_name && p.status !== "rejected" ? ` · ${t("payment_current_holder_label")}${labelColon()}${escapeHtml(p.current_holder_name)}` : ""
           }${p.pending_handoff_to_name && !p.cash_place ? ` · ${t("payment_handoff_pending_to").replace("{name}", escapeHtml(p.pending_handoff_to_name))}` : ""}</p>`
         }
+        ${p.pending_handoff_id ? `<button type="button" class="btn btn-block pay-open-handoff" data-handoff-id="${p.pending_handoff_id}">${t("payment_open_handover")}</button>` : ""}
         ${p.note ? `<p class="muted">${escapeHtml(p.note)}</p>` : ""}
         ${p.rejection_reason ? `<p class="form-error" style="position:static;">${escapeHtml(p.rejection_reason)}</p>` : ""}
         <h3 class="list-group-heading">${t("payment_history_title")}</h3>
@@ -888,6 +912,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       const errorEl = overlay.querySelector("#payment-detail-error");
 
       activateCustomerNameLinks(overlay, (hash) => leaveSheetTo(overlay, navigate, hash));
+      // what it waits for, one tap away: the hand-over its receiver has to count and confirm
+      overlay.querySelector(".pay-open-handoff")?.addEventListener("click", (e) => leaveSheetTo(overlay, navigate, `#/cash-handoffs/${e.currentTarget.dataset.handoffId}`));
 
       const buttons = [];
       let approveHint = "";

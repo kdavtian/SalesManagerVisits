@@ -136,6 +136,7 @@ export const enMoney = {
     cash_sheet_mark: "Recorded in Excel",
     payment_approve_by_handover: "The cash was not handed over yet. The payment is approved when its hand-over is confirmed.",
     payment_counted_management_only: "This cash was already counted or received. Only admin or the CEO can reject or reopen it.",
+    payment_open_handover: "Open the hand-over",
     payment_approve_in_handover: "In a hand-over waiting for its receiver. It is approved when the hand-over is confirmed.",
     cash_sheet_line: "Daily sheet №{id}",
     handoff_counted_label: "Counted on the table",

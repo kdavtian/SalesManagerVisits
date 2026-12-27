@@ -1106,7 +1106,6 @@
 @media (min-width: 1024px) {
   :root {
     --desk-cols-sales: 8px 100px minmax(170px, 2.2fr) 96px 110px 90px 130px 150px 12px;
-    --desk-cols-pay: 8px 100px minmax(170px, 2.2fr) minmax(130px, 1.3fr) 170px 150px 140px 96px 12px;
   }
   #sales-list.dtl-list,
   #payments-list.dtl-list {
@@ -1127,10 +1126,14 @@
   }
   .sales-desk-list > .desk-thead,
   .sales-desk-list .dtl-row { grid-template-columns: var(--desk-cols-sales); }
+  /* every column may shrink, so the amount and Approve are never pushed out of a narrow window (1024 px cut them off) */
+  .pay-desk-list { --desk-cols-pay: var(--pay-lead, 8px) 92px minmax(0, 2.2fr) minmax(0, 1.2fr) minmax(0, 1.9fr) 156px 124px var(--pay-approve, 104px) 0; }
+  .pay-desk-list.pay-no-approve { --pay-approve: 0; }
   .pay-desk-list > .desk-thead,
+  .pay-desk-list .dtl-group,
   .pay-desk-list .dtl-row { grid-template-columns: var(--desk-cols-pay); }
   /* selecting several (2026-11-13): the first column holds the check circle */
-  .pay-desk-list.pay-selecting { --desk-cols-pay: 34px 100px minmax(170px, 2.2fr) minmax(130px, 1.3fr) 170px 150px 140px 96px 12px; }
+  .pay-desk-list.pay-selecting { --pay-lead: 34px; }
   /* the status chips wrap inside their cell, each on one line (they ran into the Excel column) */
   .pay-desk-row .pay-desk-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
   .pay-desk-row .pay-desk-chips .badge { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
