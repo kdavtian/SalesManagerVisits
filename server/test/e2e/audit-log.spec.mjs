@@ -35,6 +35,20 @@ test("audit: from Settings, the lines read as sentences in Armenian, one opens t
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `no sideways scroll at ${width}`).toBe(true);
     if (process.env.GB_SHOTS) await page.screenshot({ path: `${process.env.GB_SHOTS}/aud-${width}.png` });
   }
+  // every record link leads to its record
+  await page.locator("#aud-user").selectOption(String(rep.id));
+  const order = await pool.query("INSERT INTO audit_log (user_id, area, action, entity, entity_id, label) VALUES ($1, 'orders', 'update', 'order', '1', 'x'), ($1, 'products', 'update', 'product', '1', 'x') RETURNING id", [rep.id]);
+  expect(order.rowCount).toBe(2);
+  for (const [area, url] of [["orders", /#\/orders\?open=1$/], ["products", /#\/product\/1$/]]) {
+    await page.goto("/#/audit");
+    await page.locator(`#aud-areas [data-area="${area}"]`).click();
+    await page.locator("#aud-user").selectOption(String(rep.id));
+    await list.locator(".aud-row").first().click();
+    await list.locator("[data-open]").first().click();
+    await expect(page).toHaveURL(url);
+  }
+  await page.goto("/#/audit");
+  await expect(list.locator(".aud-line").first()).toBeVisible();
   // the text has no raw names left
   await expect(page.locator(".aud-view")).not.toContainText(/aud_[a-z]/);
 });

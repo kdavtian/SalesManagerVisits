@@ -2,6 +2,21 @@
 
 export const hySettings = {
     // the audit library (views/auditLog.js)
+    aud_e_customer_file: "հաճախորդի փաստաթուղթ",
+    aud_e_order_document: "պատվերի փաստաթուղթ",
+    aud_e_purchase_draft: "գնման սևագիր",
+    aud_e_tender: "մրցույթ",
+    aud_e_cash_category: "Դրամական հոսքի տեսակ",
+    aud_e_route_plan: "երթուղու պլան",
+    aud_e_report_view: "պահպանված հաշվետվություն",
+    aud_e_promo: "ակցիա",
+    aud_e_kad_os: "KAD OS",
+    aud_e_special_price: "հատուկ գին",
+    aud_e_price_proposal: "առաջարկված գին",
+    aud_f_whose: "Ում",
+    aud_f_spent_at: "Գրանցվել է",
+    aud_f_home_address: "Տան հասցե",
+    aud_f_price: "Գին",
     aud_title: "Աուդիտ",
     aud_area: "Բաժին",
     aud_search: "Անուն, համար կամ նշում",

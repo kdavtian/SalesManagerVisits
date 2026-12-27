@@ -10,7 +10,8 @@ import { yerevanToday } from "../../utils/yerevanDate.js";
 export const auditRouter = Router();
 auditRouter.use(requireAuth, (req, res, next) => (seesAudit(req.user.role) ? next() : res.status(403).json({ error: "Not allowed" })));
 
-const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v ?? "") && !Number.isNaN(Date.parse(v)) ? v : null);
+// a real day only (2026-02-30 is none)
+const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v ?? "") && !Number.isNaN(Date.parse(v)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v) ? v : null);
 function filtersOf(q) {
   const userId = Number(q.user_id);
   return {
@@ -18,7 +19,7 @@ function filtersOf(q) {
     userId: Number.isInteger(userId) && userId > 0 && userId < 2147483647 ? userId : null,
     from: day(q.from),
     to: day(q.to),
-    q: String(q.q ?? "").trim().slice(0, 100) || null,
+    q: String(q.q ?? "").replaceAll("\0", "").trim().slice(0, 100) || null,
     automatic: q.automatic === "1",
   };
 }
@@ -28,7 +29,7 @@ auditRouter.get("/", async (req, res) => {
   if (req.query.cursor) {
     try {
       const c = JSON.parse(String(req.query.cursor));
-      if (Number.isNaN(Date.parse(c.at)) || !/^[a-z_]+$/.test(c.key) || !/^\d{1,18}$/.test(c.id)) throw new Error("bad cursor");
+      if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?[+-]\d{2}(:\d{2})?$/.test(c.at) || !/^[a-z_]+$/.test(c.key) || !/^\d{1,18}$/.test(c.id)) throw new Error("bad cursor");
       cursor = { at: c.at, key: c.key, id: c.id };
     } catch {
       return res.status(400).json({ error: "Invalid cursor" });
@@ -55,6 +56,7 @@ auditRouter.get("/xlsx", async (req, res) => {
     count += page.rows.length;
     cursor = page.next;
   } while (cursor && count < AUDIT_EXPORT_MAX);
+  if (cursor) ws.addRow([`Only the newest ${count} lines are here: choose a shorter period for the rest`]).font = { bold: true };
   // taking the audit out of the app is itself a line of it
   writeAuditQuietly({ user: req.user, area: "security", action: "export", entity: "audit", label: "Audit", after: { rows: count, ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)) } });
   res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");

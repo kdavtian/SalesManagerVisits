@@ -8,7 +8,7 @@ import { refreshOnPull } from "../pullRefresh.js";
 
 const AREAS = ["", "money", "orders", "customers", "products", "team", "security", "settings", "files", "other"];
 // where a line's record opens; the others are only named
-const LINKS = { payment: (id) => `#/payments/${id}`, handover: (id) => `#/cash-handoffs/${id}`, order: (id) => `#/orders/${id}`, customer: (id) => `#/customers/${id}`, product: (id) => `#/products/${id}` };
+const LINKS = { payment: (id) => `#/payments/${id}`, handover: (id) => `#/cash-handoffs/${id}`, order: (id) => `#/orders?open=${id}`, customer: (id) => `#/customers/${id}`, product: (id) => `#/product/${id}` };
 const words = (key, raw) => (hasText(key) ? t(key) : String(raw ?? "").replace(/_/g, " "));
 const clock = (iso) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Yerevan", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
 
@@ -104,7 +104,7 @@ export function renderAuditLog(root, navigate) {
     btn.setAttribute("aria-expanded", String(open));
     box.hidden = !open;
     if (!open || box.innerHTML) return;
-    const link = LINKS[r.entity] && r.entity_id && r.action !== "delete" ? LINKS[r.entity](r.entity_id) : null;
+    const link = LINKS[r.entity] && r.entity_id && !r.gone && r.action !== "delete" ? LINKS[r.entity](r.entity_id) : null;
     box.innerHTML = `${diffHtml(r)}${r.note ? `<p class="aud-note">${escapeHtml(r.note)}</p>` : ""}<p class="muted aud-ref">${escapeHtml(words(`aud_a_${r.area}`, r.area))}${r.entity_id ? ` · № ${escapeHtml(r.entity_id)}` : ""}</p>${link ? `<button type="button" class="link-btn" data-open>${t("aud_open")}</button>` : ""}`;
     box.querySelector("[data-open]")?.addEventListener("click", () => navigate(link));
   }

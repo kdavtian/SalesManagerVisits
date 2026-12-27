@@ -2,6 +2,21 @@
 
 export const enSettings = {
     // the audit library (views/auditLog.js)
+    aud_e_customer_file: "customer file",
+    aud_e_order_document: "order document",
+    aud_e_purchase_draft: "purchase draft",
+    aud_e_tender: "tender",
+    aud_e_cash_category: "Cashflow category",
+    aud_e_route_plan: "route plan",
+    aud_e_report_view: "saved report",
+    aud_e_promo: "promotion",
+    aud_e_kad_os: "KAD OS",
+    aud_e_special_price: "special price",
+    aud_e_price_proposal: "proposed price",
+    aud_f_whose: "Whose",
+    aud_f_spent_at: "Entered",
+    aud_f_home_address: "Home address",
+    aud_f_price: "Price",
     aud_title: "Audit",
     aud_area: "Area",
     aud_search: "Name, number or note",
