@@ -7,6 +7,7 @@
 // Plan step C6 (owner 2026-12-21): each cost says whether it is paid ("Paid · account · date", a tap opens that Cashflow row; else "Not paid
 // yet"); the sheet's "Paid" pays it now from an account (the Cashflow row is made), links an existing app row, or unlinks it; removing a
 // paid cost asks "Delete both" / "Unlink only". Who: roles.js canLinkPurchaseCash (the server checks the same: money/purchaseCashLink.js).
+import { catName } from "../../cashCategoryNames.js";
 import { api } from "../../api.js";
 import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
@@ -316,7 +317,7 @@ function openCostSheet(app, cost, { onSaved }) {
     const amount = r.currency === "USD" ? `${Math.abs(r.amount).toLocaleString("en-US")} USD` : formatAmd(Math.abs(r.amount));
     const on = pickedRow?.id === r.id;
     return `<button type="button" class="pcl-cand" role="radio" aria-checked="${on}" data-cand="${r.id}">
-        <span class="pcl-cand-main"><strong>${escapeHtml(formatDateDMY(r.date))} · ${escapeHtml(r.account ?? "—")}</strong><span class="muted">${escapeHtml([r.category, r.info].filter(Boolean).join(" · "))}</span></span>
+        <span class="pcl-cand-main"><strong>${escapeHtml(formatDateDMY(r.date))} · ${escapeHtml(r.account ?? "—")}</strong><span class="muted">${escapeHtml([catName(r.category), r.info].filter(Boolean).join(" · "))}</span></span>
         <span class="pcl-cand-amt">−${escapeHtml(amount)}</span></button>`;
   };
   let cands = [];

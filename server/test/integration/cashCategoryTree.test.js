@@ -48,6 +48,23 @@ test("admin adds a category and a subcategory; the accountant cannot manage the 
   assert.equal((await apiRequest(`/api/cashflow/categories/${oil.id}`, { method: "DELETE", cookie: adminCookie, body: {} })).data.code, "system_category");
 });
 
+test("a category has an Armenian name beside its key: the app's own ones too, and the key never moves with it", async () => {
+  const m = await meta();
+  const goods = byName(m, "Goods & import");
+  assert.equal(goods.name_hy, "Ապրանք և ներմուծում");
+  assert.equal(m.category_names["running costs"], "Ընթացիկ ծախսեր");
+  const patch = (body) => apiRequest(`/api/cashflow/categories/${goods.id}`, { method: "PATCH", cookie: adminCookie, body });
+  assert.equal((await patch({ name: "Ապրանք" })).data.code, "system_category", "purchase costs are found under it by name");
+  assert.equal((await patch({ name_hy: "Ապրանքներ" })).status, 200);
+  assert.deepEqual([byName(await meta(), "Goods & import").name_hy], ["Ապրանքներ"]);
+  await patch({ name_hy: goods.name_hy });
+  // only an Armenian name typed: it serves both languages
+  const one = await apiRequest("/api/cashflow/categories", { method: "POST", cookie: adminCookie, body: { name: "", name_hy: "ԻԹեստ վարձ", parent_id: byName(m, "Running costs").id } });
+  assert.equal(one.status, 201);
+  assert.equal(byName(await meta(), "ԻԹեստ վարձ").name_hy, "ԻԹեստ վարձ");
+  await pool.query("DELETE FROM cash_categories WHERE id = $1", [one.data.id]);
+});
+
 test("removing a category with rows asks where they go, moves them, and its Excel name lands there afterwards", async () => {
   const m = await meta();
   const target = byName(m, "ITest Office rent");

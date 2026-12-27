@@ -19,6 +19,7 @@ import { excelStopped } from "../erp/excelStopped.js";
 import { appSaleLines, byMonth } from "../reports/appSaleLines.js";
 import { commissionSegmentsOf, commissionSpans, monthBounds, onPayrollOf } from "../money/payroll.js";
 import { rulesOf, ruleOn, ruleFieldsOf } from "../money/payRules.js";
+import { categoryNames } from "../money/cashCategoryNames.js";
 import { getCostModel, setCostModel } from "./costModelStore.js";
 import { commissionByMonth, decideItems, measureOverhead, rejectedKey, windowFor } from "./overheadMeasure.js";
 import { OverheadError, isMapped, lockCostModelRow, overheadRules } from "./overheadState.js";
@@ -492,6 +493,7 @@ export async function overheadStatus({ today = yerevanToday(), db = pool } = {})
     run.breakdown = breakdown;
   }
   return {
+    category_names: await categoryNames(db),
     rules: [...rules.values()].map((r) => ({
       item_id: r.item_id,
       categories: resolved.get(r.item_id) ?? [],

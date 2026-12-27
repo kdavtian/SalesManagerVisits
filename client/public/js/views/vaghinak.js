@@ -1,6 +1,7 @@
 // Vaghinak's page (Home -> Vaghinak). Everybody: his messages and the questions waiting for an answer.
 // Management: Team today (the live pulse of every rep), Questions (what he asked and what was answered), Everything he
 // said (also what he WOULD say in test mode) and Settings (mode, thresholds, how he addresses people).
+import { catName } from "../cashCategoryNames.js";
 import { api } from "../api.js";
 import { state } from "../state.js";
 import { isVaghinakManagement, editsVaghinakSettings, seesFraudAlerts, seesExpenseWatch, seesOpsControl } from "../shared/roles.js";
@@ -425,14 +426,14 @@ export async function renderVaghinak(root, navigate, query) {
   function expenseLine(a) {
     const d = a.details ?? {};
     return fill(t(`exp_d_${a.kind}`), {
-      category: escapeHtml(a.category || ""), amount: a.amount_amd != null ? formatAmd(Number(a.amount_amd)) : "", projected: d.projected != null ? formatAmd(Number(d.projected)) : "",
+      category: escapeHtml(catName(a.category)), amount: a.amount_amd != null ? formatAmd(Number(a.amount_amd)) : "", projected: d.projected != null ? formatAmd(Number(d.projected)) : "",
       avg3: d.avg3 != null ? formatAmd(Number(d.avg3)) : "", pct: d.pct, day: d.day, note: d.note ? ` · ${escapeHtml(d.note)}` : "", rep: escapeHtml(d.rep || ""),
       purpose: escapeHtml(d.purpose || ""), days: d.days, usual: d.usual != null ? formatAmd(Number(d.usual)) : "",
     });
   }
   function expenseAdvice(r) {
     return fill(t(`exp_r_${r.code}`), {
-      category: escapeHtml(r.category || ""), pct: r.pct, projected: r.projected != null ? formatAmd(r.projected) : "", avg3: r.avg3 != null ? formatAmd(r.avg3) : "", avg: r.avg, count: r.count,
+      category: escapeHtml(catName(r.category)), pct: r.pct, projected: r.projected != null ? formatAmd(r.projected) : "", avg3: r.avg3 != null ? formatAmd(r.avg3) : "", avg: r.avg, count: r.count,
     });
   }
   async function paintExpenses(mine) {
@@ -445,7 +446,7 @@ export async function renderVaghinak(root, navigate, query) {
     const catRows = d.categories
       .slice(0, 12)
       .map(
-        (c) => `<div class="health-row"><span class="health-label">${escapeHtml(c.name)}</span><span class="health-value">${formatAmd(c.projected)}${c.change_pct != null ? ` <span class="badge ${c.change_pct >= 30 ? "badge-danger" : c.change_pct <= -20 ? "badge-success" : "badge-neutral"}">${c.change_pct > 0 ? "+" : ""}${c.change_pct}%</span>` : ""}</span></div>`
+        (c) => `<div class="health-row"><span class="health-label">${escapeHtml(catName(c.name))}</span><span class="health-value">${formatAmd(c.projected)}${c.change_pct != null ? ` <span class="badge ${c.change_pct >= 30 ? "badge-danger" : c.change_pct <= -20 ? "badge-success" : "badge-neutral"}">${c.change_pct > 0 ? "+" : ""}${c.change_pct}%</span>` : ""}</span></div>`
       )
       .join("");
     const alertCards = d.alerts

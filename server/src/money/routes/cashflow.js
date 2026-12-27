@@ -1,5 +1,6 @@
 // Cashflow module (owner, 2026-10-23): read the ledger (accounts, categories, entries, summary) and refresh it from an Excel workbook.
 // The bot's own push is POST /api/erp-sync/cashflow-ledger (routes/erpSync.js); both land in ../cashflow.js applyCashLedger.
+import { categoryNames } from "../cashCategoryNames.js";
 import { exactIdOrAmountSql } from "../../shared/searchQuery.js";
 import { syncExcelBalance } from "../excelBalanceHandoffs.js";
 import { Router } from "express";
@@ -47,7 +48,7 @@ cashflowRouter.get("/meta", async (req, res) => {
       [asOf]
     ),
     pool.query(
-      `SELECT c.id, c.name, c.kind, c.sort_order, c.parent_id, c.is_group, c.direction, c.section, c.note, c.active,
+      `SELECT c.id, c.name, c.name_hy, c.kind, c.sort_order, c.parent_id, c.is_group, c.direction, c.section, c.note, c.active,
               (SELECT count(*)::int FROM cash_entries e WHERE e.category_id = c.id) AS n
          FROM cash_categories c ORDER BY c.sort_order, c.name`
     ),
@@ -63,7 +64,7 @@ cashflowRouter.get("/meta", async (req, res) => {
   // "For purchase" (C6): the categories that pay purchase costs, the kind each starts with, and whether this person may link at all
   const purchaseLink = { ...(await linkMeta()), can_link: mayLink(req.user.role) };
   res.json({
-    as_of: asOf, accounts, categories, last_sync: sync ?? null, range, usd_rate: rate?.rate ?? null,
+    as_of: asOf, accounts, categories, category_names: await categoryNames(), last_sync: sync ?? null, range, usd_rate: rate?.rate ?? null,
     excel_twins: twins,
     no_rate: { n: noRate[0]?.total ?? 0, excel_rows: noRate.map((r) => r.excel_row).filter((x) => x != null) }, can_edit: canEditCashflow(req.user.role), excel_stopped: Boolean(await excelStopped(pool)),
     is_management: management, edit_window_days: CASH_EDIT_WINDOW_DAYS, pending_requests: pending.n, can_manage_categories: canManageCashCategories(req.user.role),
@@ -139,7 +140,7 @@ cashflowRouter.get("/entries", async (req, res) => {
       totParams
     ),
   ]);
-  res.json({ entries: rows, total: tot.n, in_amd: sums.in_amd, out_amd: sums.out_amd, n_in: sums.n_in, n_out: sums.n_out, has_more: offset + rows.length < tot.n });
+  res.json({ category_names: await categoryNames(), entries: rows, total: tot.n, in_amd: sums.in_amd, out_amd: sums.out_amd, n_in: sums.n_in, n_out: sums.n_out, has_more: offset + rows.length < tot.n });
 });
 
 // Totals for a period: money in / out (internal moves between our own accounts are NOT counted), per category, per month.
@@ -178,6 +179,7 @@ cashflowRouter.get("/summary", async (req, res) => {
     in_amd: real.reduce((s, r) => s + r.in_amd, 0),
     out_amd: real.reduce((s, r) => s + r.out_amd, 0),
     by_category: byCategory,
+    category_names: await categoryNames(),
     by_month: byMonth,
     oil_by_channel: byChannel,
   });
@@ -517,13 +519,16 @@ const SECTIONS = ["operating", "investing", "financing", "owner", "internal"];
 // a group's direction decides what a new subcategory under it is
 // names the app itself reads (payroll: "Salary"; customer payments, commission, last payment: "Oil order"): they can be moved and noted,
 // not renamed or removed
-const SYSTEM_CATEGORIES = new Set(["oil order", "salary"]);
+// "Goods & import": the purchase costs are found under it by name (money/purchaseCashLink.js)
+const SYSTEM_CATEGORIES = new Set(["oil order", "salary", "goods & import"]);
+const hyName = (v) => String(v ?? "").trim().slice(0, 60) || null;
 const kindFor = (direction, section) => (section === "internal" || direction === "transfer" ? "internal" : section === "owner" ? "owner" : direction === "in" ? "income" : "expense");
 
 // New category: a group (admin / CEO) or a subcategory under a group (anyone who adds cash rows, from the Add form).
 cashflowRouter.post("/categories", async (req, res) => {
   if (!canEditCashflow(req.user.role)) return res.status(403).json({ error: "Not allowed" });
-  const name = String(req.body?.name ?? "").trim().slice(0, 60);
+  const nameHy = hyName(req.body?.name_hy);
+  const name = String(req.body?.name ?? "").trim().slice(0, 60) || nameHy; // one name is enough: it then serves both languages
   if (!name) return res.status(400).json({ error: "Enter the name" });
   const parentId = req.body?.parent_id ? Number(req.body.parent_id) : null;
   let parent = null;
@@ -539,9 +544,9 @@ cashflowRouter.post("/categories", async (req, res) => {
   if (!parent && !direction && !["income", "expense", "owner", "internal"].includes(req.body?.kind)) return res.status(400).json({ error: "Choose what kind of category it is" });
   try {
     const { rows } = await pool.query(
-      `INSERT INTO cash_categories (name, kind, parent_id, is_group, direction, section, note)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-      [name, kind, parent?.id ?? null, Boolean(req.body?.is_group) && !parent, direction ?? (kind === "income" ? "in" : kind === "expense" ? "out" : kind === "internal" ? "transfer" : "both"), section ?? (kind === "internal" ? "internal" : kind === "owner" ? "owner" : "operating"), req.body?.note ? String(req.body.note).slice(0, 500) : null]
+      `INSERT INTO cash_categories (name, kind, parent_id, is_group, direction, section, note, name_hy)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      [name, kind, parent?.id ?? null, Boolean(req.body?.is_group) && !parent, direction ?? (kind === "income" ? "in" : kind === "expense" ? "out" : kind === "internal" ? "transfer" : "both"), section ?? (kind === "internal" ? "internal" : kind === "owner" ? "owner" : "operating"), req.body?.note ? String(req.body.note).slice(0, 500) : null, nameHy]
     );
     res.status(201).json({ id: rows[0].id });
   } catch (err) {
@@ -557,14 +562,15 @@ cashflowRouter.patch("/categories/:id", async (req, res) => {
   const { rows: [cat] } = await pool.query("SELECT * FROM cash_categories WHERE id = $1", [id]);
   if (!cat) return res.status(404).json({ error: "Category not found" });
   const b = req.body ?? {};
-  const next = { name: cat.name, note: cat.note, parent_id: cat.parent_id, direction: cat.direction, section: cat.section, active: cat.active, kind: cat.kind };
+  const next = { name: cat.name, note: cat.note, parent_id: cat.parent_id, direction: cat.direction, section: cat.section, active: cat.active, kind: cat.kind, name_hy: cat.name_hy };
   if (b.name !== undefined && String(b.name).trim().toLowerCase() !== cat.name.toLowerCase() && SYSTEM_CATEGORIES.has(cat.name.toLowerCase())) {
-    return res.status(409).json({ error: "This category is used by the app (payments, payroll): it keeps its name", code: "system_category" });
+    return res.status(409).json({ error: "This category is used by the app: it keeps its English name", code: "system_category" });
   }
   if (b.name !== undefined) {
     next.name = String(b.name).trim().slice(0, 60);
     if (!next.name) return res.status(400).json({ error: "Enter the name" });
   }
+  if (b.name_hy !== undefined) next.name_hy = hyName(b.name_hy);
   if (b.note !== undefined) next.note = b.note ? String(b.note).slice(0, 500) : null;
   if (b.active !== undefined) next.active = Boolean(b.active);
   if (b.parent_id !== undefined && !cat.is_group) {
@@ -586,7 +592,7 @@ cashflowRouter.patch("/categories/:id", async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query("UPDATE cash_categories SET name = $2, note = $3, parent_id = $4, direction = $5, section = $6, active = $7, kind = $8 WHERE id = $1", [id, next.name, next.note, next.parent_id, next.direction, next.section, next.active, next.kind]);
+    await client.query("UPDATE cash_categories SET name = $2, note = $3, parent_id = $4, direction = $5, section = $6, active = $7, kind = $8, name_hy = $9 WHERE id = $1", [id, next.name, next.note, next.parent_id, next.direction, next.section, next.active, next.kind, next.name_hy]);
     // a group's direction / section go down to its subcategories
     if (cat.is_group) await client.query("UPDATE cash_categories SET direction = $2, section = $3, kind = $4 WHERE parent_id = $1", [id, next.direction, next.section, next.kind]);
     // the old name keeps working for the Excel rows that still carry it
@@ -612,7 +618,7 @@ cashflowRouter.delete("/categories/:id", async (req, res) => {
   const moveTo = req.body?.move_to ? Number(req.body.move_to) : req.query.move_to ? Number(req.query.move_to) : null;
   const { rows: [cat] } = await pool.query("SELECT * FROM cash_categories WHERE id = $1", [id]);
   if (!cat) return res.status(404).json({ error: "Category not found" });
-  if (SYSTEM_CATEGORIES.has(cat.name.toLowerCase())) return res.status(409).json({ error: "This category is used by the app (payments, payroll): it stays", code: "system_category" });
+  if (SYSTEM_CATEGORIES.has(cat.name.toLowerCase())) return res.status(409).json({ error: "This category is used by the app: it stays", code: "system_category" });
   const { rows: [{ n }] } = await pool.query("SELECT count(*)::int AS n FROM cash_entries WHERE category_id = $1", [id]);
   const { rows: children } = await pool.query("SELECT id FROM cash_categories WHERE parent_id = $1", [id]);
   if ((n || children.length) && !moveTo) return res.status(400).json({ error: "Choose where its rows go", code: "move_to_required", rows: n, subcategories: children.length });
