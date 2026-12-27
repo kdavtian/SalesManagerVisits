@@ -446,6 +446,8 @@ export const enReports = {
     fn_expected_hint: "All the oil this customer sells or uses in a month, from every brand. Stage 4 measures our share of it.",
     fn_open_customer: "Open customer",
     fn_rules_change_note: "Changing a number moves customers between stages at the next check (every 3 hours); such a change is not counted as a move.",
+    fn_sales_source_app: "Sales counted: the Excel's order lines up to its last day and the orders delivered in the app since (returns taken off).",
+    fn_sales_source_excel: "Sales counted: the Excel's order lines.",
     fn_step_assess_potential: "Assess the potential",
     fn_step_first_order: "Get the first order (trial order, prices, the decision maker)",
     fn_step_reassess: "Reassess the potential",

@@ -2,6 +2,7 @@
 // per-user pricelist PDF, and the pricelist-workbook importer. Mounted on
 // /api/products BEFORE productsRouter (whose router-wide manager gate would
 // otherwise swallow these); numeric-id guards let anything else fall through.
+import { productMonthlyQty } from "../productMonthlySales.js";
 import { sendProductImage } from "../productImageSend.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -57,14 +58,9 @@ productDetailsRouter.get("/:id", async (req, res, next) => {
   if (!product) return res.status(404).json({ error: "Product not found" });
   // Inactive products are only for product managers (same as the catalog list).
   if (!product.active && !canManageProducts(req.user.role)) return res.status(404).json({ error: "Product not found" });
-  // the product card's monthly sales volume (owner 2026-12-10): the Excel's sales of the last 90 days / 3, in pieces and litres
-  const { rows: [sales] } = await pool.query(
-    `SELECT COALESCE(SUM(l.qty), 0)::float8 AS qty_90d
-       FROM erp_order_lines l JOIN products p ON p.erp_product_id = l.product_id
-      WHERE p.id = $1 AND l.order_date > (now() AT TIME ZONE 'Asia/Yerevan')::date - 90`,
-    [product.id]
-  );
-  const monthlyQty = Math.round((sales.qty_90d / 3) * 10) / 10;
+  // the product card's monthly sales volume (owner 2026-12-10): the sales of the last 90 days / 3, in pieces and litres -- the Excel's and,
+  // once it stopped, the app's delivered sales too (plan X5c, products/productMonthlySales.js)
+  const monthlyQty = await productMonthlyQty(product);
   const liters = productLiters(product);
   const extra = { monthly_qty: monthlyQty, monthly_liters: liters > 0 ? Math.round(monthlyQty * liters * 10) / 10 : null };
   // the supplier's name goes with the costs (supplier_id is a cost field)

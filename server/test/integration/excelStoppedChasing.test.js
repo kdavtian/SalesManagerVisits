@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, trackOrder, trackPayment, testBaseUrl } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { forgetExcelStopped } from "../../src/erp/excelStopped.js";
+import { forgetAppSaleLines } from "../../src/reports/appSaleLines.js";
 import { liveDebtMap, liveAdjustments } from "../../src/money/liveDebt.js";
 import { paymentHistory, lastPayments, moneySince } from "../../src/money/customerPayments.js";
 import { visitPriorities } from "../../src/field/visitPriorities.js";
@@ -174,8 +175,13 @@ test("card of a customer with no Excel row shows the live debt; the Excel's 'Dat
   assert.equal((await apiRequest(`/api/customers/${e.id}`, { cookie: cookies.admin })).data.erp_aging_bucket, null);
   // a recorded app order is the card's newest order (it is not "in the Excel" any more)
   const rec = await order(c, shift(today, -1), 1000, { status: "recorded" });
+  forgetAppSaleLines();
   const again = (await apiRequest(`/api/customers/${c.id}`, { cookie: cookies.admin })).data;
-  assert.ok(again.app_orders_not_in_excel.some((o) => o.id === rec));
+  // plan X5c: a delivered / recorded sale is in the order list itself (flagged "app"), so the on-the-way list does not add it a second time
+  assert.equal(String(again.erp_last_order_date).slice(0, 10), shift(today, -1));
+  assert.ok(!again.app_orders_not_in_excel.some((o) => o.id === rec));
+  const list = (await apiRequest(`/api/customers/${c.id}/erp-orders?scope=all`, { cookie: cookies.admin })).data;
+  assert.ok(list.some((o) => o.source === "app" && o.app_order_id === rec && o.total_amd === 1000));
   // the statement: the app's own id names the file when there is no ERP id
   const res = await fetch(`${testBaseUrl()}/api/customers/${c.id}/debt-statement`, { headers: { Cookie: cookies.accountant } });
   assert.equal(res.status, 200);

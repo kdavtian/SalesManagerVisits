@@ -14,7 +14,7 @@ import { openFileReadySheet } from "../../fileReadySheet.js";
 import { loadWithCache } from "../../listCache.js";
 import { allOrdersSource, orderDetailSource, paymentsSource } from "../../customerCardData.js";
 import { dueChipHtml, unpaidChipHtml, unpaidRowClass } from "../../debtChip.js";
-import { mountAppOrders } from "./appOrders.js";
+import { mountAppOrders, excelStoppedFor, appSaleBadge, isAppSaleRow, openAppSaleRow } from "./appOrders.js";
 
 // Long lists (payments, orders, photos) paint this many rows first and the rest on "Show more": 1,000 rows at once froze a phone.
 export const FIRST_ROWS = 40;
@@ -151,7 +151,9 @@ export async function openOrdersSheet(customer, { navigate } = {}) {
   // the app's orders the Excel does not have yet, on top (owner, 2026-12-11): one element, filled once and put back after every repaint
   const appEl = document.createElement("div");
   appEl.className = "orders-sheet-app";
-  const mountApp = () => mountAppOrders(appEl, customer.id, { navigate, detached: true, onChanged: mountApp }); // a status change repaints it
+  // Excel stopped (plan X5c): the delivered app sales are rows of the list below (marked "App"); the block keeps the ones on their way
+  const stopped = excelStoppedFor(customer);
+  const mountApp = () => mountAppOrders(appEl, customer.id, { navigate, detached: true, stopped, onChanged: mountApp }); // a status change repaints it
   mountApp();
 
   let shown = FIRST_ROWS;
@@ -174,7 +176,7 @@ export async function openOrdersSheet(customer, { navigate } = {}) {
                 (o) => o.total_amd,
                 (o, i) => `<button type="button" class="orders-sheet-row ${unpaidRowClass(o)}" data-order-index="${i}">
                     <span class="payments-received-date">${escapeHtml(formatDateDMY(o.order_date))}</span>
-                    <span class="orders-sheet-code">${escapeHtml(o.order_id)}</span>
+                    <span class="orders-sheet-code">${escapeHtml(o.order_id)}${appSaleBadge(o)}</span>
                     <strong class="text-amount">${formatAmd(o.total_amd)}</strong>
                     ${Number(o.unpaid_amd) > 0 ? `<span class="orders-sheet-chips">${unpaidChipHtml(o)} ${dueChipHtml(o.due_days)}</span>` : ""}
                   </button>`
@@ -194,7 +196,8 @@ export async function openOrdersSheet(customer, { navigate } = {}) {
     sheet.querySelectorAll("[data-order-index]").forEach((row) =>
       row.addEventListener("click", () => {
         const order = orders[Number(row.dataset.orderIndex)];
-        openOrderDetailSheet(customer.id, order.order_id, order);
+        if (isAppSaleRow(order)) openAppSaleRow(order, { navigate });
+        else openOrderDetailSheet(customer.id, order.order_id, order);
       })
     );
   };

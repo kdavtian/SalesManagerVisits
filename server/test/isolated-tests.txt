@@ -97,3 +97,5 @@ test/integration/handoffCorrections.test.js
 test/integration/staff.test.js
 # plan step X5b: stops / restarts the Excel (one company-wide setting) and sums company-wide report figures
 test/integration/reportsFromApp.test.js
+# plan step X5c-B: stops / restarts the Excel (one company-wide setting), runs the funnel job over the whole database and sums company-wide report figures
+test/integration/displayFromApp.test.js

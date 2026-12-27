@@ -10,6 +10,8 @@ import { yerevanToday } from "../../utils/yerevanDate.js";
 import { NAME_SHOWN_JOIN } from "../../products/nameKeySql.js";
 import { shownNetCost } from "../../orders/discountPolicy.js";
 import { getCostModel } from "../../products/costModelStore.js";
+import { appSaleLines } from "../appSaleLines.js";
+import { APP_SALES_FROM } from "../appSales.js";
 
 const L = (en, hy) => ({ en, hy });
 const day = (col) => `((${col} AT TIME ZONE 'Asia/Yerevan')::date)`;
@@ -63,6 +65,19 @@ export async function productNetCostParams(db) {
     nets.push(net);
   }
   return [ids, nets];
+}
+
+// The app's delivered sales for the "sales" source (Excel stopped; [] while live), in the Excel lines' columns: the order code, the
+// product's ERP id and name, the pack, the piece's share of the order (revenue, unit price), the customer's channel on the delivery day.
+async function pivotAppSales(db) {
+  const app = await appSaleLines({ from: APP_SALES_FROM, to: yerevanToday() }, db);
+  if (!app) return [];
+  const codeOf = new Map(app.orders.map((o) => [o.id, o.order_code]));
+  return app.lines.map((l) => ({
+    erp_customer_id: l.erp_customer_id, order_id: codeOf.get(l.order_id) || `#${l.order_id}`, order_date: l.date, product_id: l.erp_product_id,
+    brand: l.brand, product_name: l.name, size_l: l.unit, qty: l.qty, revenue_amd: Math.round(l.amount * 100) / 100,
+    unit_price_amd: l.qty > 0 ? Math.round((l.amount / l.qty) * 100) / 100 : null, sales_rep: l.channel, customer_id: l.customer_id, liters: l.liters,
+  }));
 }
 
 export const SOURCES = [
@@ -120,9 +135,21 @@ export const SOURCES = [
   },
   {
     key: "sales",
-    label: L("Sales (Excel order lines)", "Վաճառք (Excel-ի պատվերի տողեր)"),
-    from: `FROM erp_order_lines l LEFT JOIN customers c ON c.erp_customer_id = l.erp_customer_id ${CUSTOMER_JOIN}
+    label: L("Sales (Excel order lines + app deliveries)", "Վաճառք (Excel-ի պատվերի տողեր + հավելվածի առաքումներ)"),
+    // Excel stopped (plan X5c): + the app's delivered sales (reports/appSaleLines.js, the delivered basis; one row per piece kept, its share
+    // of the order's amount, by the customer's channel on the delivery day), passed in :p0 as JSON. Each Excel line keeps its customer(s)
+    // by Customer ID as before; an app line its own customer (also one without an ID). Live: no app rows.
+    from: `FROM (SELECT x.erp_customer_id, x.order_id, x.order_date, x.product_id, x.brand, x.product_name, x.size_l, x.qty, x.revenue_amd,
+                        x.discount_amd, x.unit_price_amd, x.sales_rep, xc.id AS cust_id, NULL::float8 AS app_liters, 'excel' AS origin
+                   FROM erp_order_lines x LEFT JOIN customers xc ON xc.erp_customer_id = x.erp_customer_id
+                 UNION ALL
+                 SELECT a.erp_customer_id, a.order_id, a.order_date, a.product_id, a.brand, a.product_name, a.size_l, a.qty, a.revenue_amd,
+                        NULL, a.unit_price_amd, a.sales_rep, a.customer_id, a.liters, 'app'
+                   FROM jsonb_to_recordset(:p0::jsonb) AS a(erp_customer_id text, order_id text, order_date date, product_id text, brand text,
+                        product_name text, size_l text, qty numeric, revenue_amd numeric, unit_price_amd numeric, sales_rep text, customer_id int, liters float8)) l
+           LEFT JOIN customers c ON c.id = l.cust_id ${CUSTOMER_JOIN}
            LEFT JOIN LATERAL (SELECT p.family, p.size_l, p.unit FROM products p WHERE p.erp_product_id = l.product_id ORDER BY p.id LIMIT 1) pp ON true`,
+    prepare: async (db) => [JSON.stringify(await pivotAppSales(db))],
     // brand and product line as one spelling each: "Castrol" and "CASTROL" are one row (owner, 2026-12-11)
     joins: {
       brandName: NAME_SHOWN_JOIN("lbn", "brand", "l.brand"),
@@ -141,7 +168,8 @@ export const SOURCES = [
         key: "liters",
         type: "number",
         // the one litre rule (migration 255): the product's litres, else the line's own size text
-        expr: "l.qty * COALESCE(NULLIF(product_liters(pp.size_l, pp.unit), 0), line_liters(l.size_l))",
+        // (an app line: the litres of its own product, reports/appSaleLines.js)
+        expr: "COALESCE(l.app_liters, l.qty * COALESCE(NULLIF(product_liters(pp.size_l, pp.unit), 0), line_liters(l.size_l)))",
         label: L("Liters", "Լիտր"),
       },
       { key: "revenue", type: "number", expr: "l.revenue_amd", label: L("Revenue (AMD)", "Հասույթ (դր)") },
@@ -149,6 +177,7 @@ export const SOURCES = [
       { key: "unit_price", type: "number", expr: "l.unit_price_amd", label: L("Unit price", "Միավորի գին"), agg: "avg" },
       { key: "excel_rep", type: "text", expr: "l.sales_rep", label: L("Excel channel / rep", "Excel-ի ուղղություն / մենեջեր") },
       { key: "erp_customer", type: "text", expr: "l.erp_customer_id", label: L("Excel customer ID", "Excel-ի հաճախորդի ID") },
+      { key: "origin", type: "text", expr: "l.origin", label: L("Source (Excel / app)", "Աղբյուր (Excel / հավելված)") },
       ...customerFields(),
     ],
   },

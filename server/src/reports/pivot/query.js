@@ -127,9 +127,10 @@ export async function compile(db, spec, extra = null) {
     params.push(value);
     return `$${params.length}`;
   };
-  const joinSql = [...joins].map((j) => source.joins[j].replace(/:p(\d+)/g, (_, i) => `$${Number(i) + 1}`)).join("\n");
+  const prepared = (sql) => sql.replace(/:p(\d+)/g, (_, i) => `$${Number(i) + 1}`); // source.prepare's params (a join's, or the FROM's own)
+  const joinSql = [...joins].map((j) => prepared(source.joins[j])).join("\n");
   const conds = [source.where, ...filters.map((f) => filterSql(source, f, param))].filter(Boolean);
-  const base = `${source.from}\n${joinSql}${conds.length ? `\nWHERE ${conds.join("\n  AND ")}` : ""}`;
+  const base = `${prepared(source.from)}\n${joinSql}${conds.length ? `\nWHERE ${conds.join("\n  AND ")}` : ""}`;
 
   if (mode === "values") {
     const f = fieldOf(source, extra.field);

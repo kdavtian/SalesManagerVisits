@@ -11,6 +11,7 @@ import { NAME_KEY_SQL } from "../products/nameKeySql.js";
 import { excelStopped, presentExcelStopped } from "../erp/excelStopped.js";
 import { appDemandLines, demandArrays } from "../products/appDemandLines.js";
 import { appOrderDaysSql } from "../orders/orderRhythm.js";
+import { appSaleLines } from "./appSaleLines.js";
 
 // "Merch", "MERCH" or "merch " are all the Merch line (owner, 2026-12-11: names are not case sensitive)
 const NOT_MERCH_SQL = `${NAME_KEY_SQL("COALESCE(family, '')")} <> 'merch'`;
@@ -36,6 +37,32 @@ export async function priceRealization(db = pool, days = 90) {
      ${base} GROUP BY 1 ORDER BY revenue DESC`,
     [today, days]
   );
+  // Excel stopped (plan X5c): + the app's delivered pieces of the same days (reports/appSaleLines.js, the delivered basis): each piece's share
+  // of its order's amount against its product's Silver price and landing cost, by the customer's channel on the delivery day. Live: none.
+  const shift = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+  const app = await appSaleLines({ from: shift(today, -days), to: today }, db);
+  const appLines = (app?.lines ?? []).filter((l) => l.qty > 0 && l.amount > 0);
+  const belowLanding = (l) => l.landing_cost > 0 && l.amount / l.qty < l.landing_cost - 0.5;
+  if (appLines.length) {
+    const byChannel = new Map(rows.map((r) => [r.channel, r]));
+    for (const l of appLines) {
+      const key = l.channel || "-";
+      const r = byChannel.get(key) ?? byChannel.set(key, { channel: key, lines: 0, revenue: 0, liters: 0, silver_value: null, revenue_vs_silver: null, cost: null, revenue_vs_cost: null, below_landing_lines: 0 }).get(key);
+      r.lines += 1;
+      r.revenue += l.amount;
+      r.liters = (r.liters ?? 0) + l.liters;
+      if (l.silver_price > 0) {
+        r.silver_value = (r.silver_value ?? 0) + l.qty * l.silver_price;
+        r.revenue_vs_silver = (r.revenue_vs_silver ?? 0) + l.amount;
+      }
+      if (l.landing_cost > 0) {
+        r.cost = (r.cost ?? 0) + l.qty * l.landing_cost;
+        r.revenue_vs_cost = (r.revenue_vs_cost ?? 0) + l.amount;
+      }
+      if (belowLanding(l)) r.below_landing_lines += 1;
+    }
+    rows.splice(0, rows.length, ...[...byChannel.values()].sort((a, b) => b.revenue - a.revenue));
+  }
   const channels = rows.map((r) => ({
     channel: r.channel,
     lines: r.lines,
@@ -60,6 +87,17 @@ export async function priceRealization(db = pool, days = 90) {
      ORDER BY loss DESC LIMIT 25`,
     [today, days]
   );
+  if (appLines.some(belowLanding)) {
+    const orderOf = new Map(app.orders.map((o) => [o.id, o]));
+    for (const l of appLines.filter(belowLanding)) {
+      const price = l.amount / l.qty;
+      worst.push({
+        order_date: l.date, order_id: orderOf.get(l.order_id)?.order_code ?? `#${l.order_id}`, customer: orderOf.get(l.order_id)?.customer_name ?? null,
+        product: l.name, qty: l.qty, price, landing: l.landing_cost, loss: (l.landing_cost - price) * l.qty, channel: l.channel || "-",
+      });
+    }
+    worst.sort((a, b) => b.loss - a.loss).splice(25);
+  }
   return {
     days,
     total: {

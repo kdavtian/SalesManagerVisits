@@ -4,7 +4,7 @@ import { t } from "../i18n.js";
 import { dueChipHtml, unpaidRowClass, unpaidChipHtml } from "../debtChip.js";
 import { loadWithCache } from "../listCache.js";
 import { allOrdersSource } from "../customerCardData.js";
-import { mountAppOrders } from "./customer/appOrders.js";
+import { mountAppOrders, excelStoppedFor, appSaleBadge, isAppSaleRow, openAppSaleRow } from "./customer/appOrders.js";
 
 // The first rows painted before "Show more": a customer can have 1,000+ orders and drawing them all at once froze the page.
 const FIRST_ROWS = 60;
@@ -39,7 +39,10 @@ export async function renderCustomerOrders(root, navigate, customerId) {
   const listEl = container.querySelector("#orders-list");
 
   // Orders placed in the app that Excel does not have yet, on top (views/customer/appOrders.js, shared with the card's orders sheet).
-  mountAppOrders(container.querySelector("#app-orders"), customerId, { navigate });
+  // Excel stopped (plan X5c): only the orders not delivered yet; the delivered ones are rows of the list, marked "App"
+  customerPromise
+    .then((customer) => mountAppOrders(container.querySelector("#app-orders"), customerId, { navigate, stopped: excelStoppedFor(customer) }))
+    .catch(() => mountAppOrders(container.querySelector("#app-orders"), customerId, { navigate }));
   const nameEl = container.querySelector("#orders-customer-name");
   customerPromise.then((customer) => {
     nameEl.textContent = customer.name;
@@ -90,7 +93,7 @@ export async function renderCustomerOrders(root, navigate, customerId) {
       return `
           <div class="erp-order-row co-row ${unpaidRowClass(o)}" data-order-index="${i}" data-order-id="${escapeHtml(o.order_id)}" role="button" tabindex="0">
             <span class="co-date">${escapeHtml(formatDateDMY(o.order_date))}</span>
-            <span class="co-id erp-order-id">${escapeHtml(o.order_id)}</span>
+            <span class="co-id erp-order-id">${escapeHtml(o.order_id)}${appSaleBadge(o)}</span>
             <span class="co-items">${num(o.items_qty)} ${t("co_pcs")}</span>
             <span class="co-liters">${liters(o.liters)}</span>
             <span class="co-brands">${brandsHtml(o.brands)}</span>
@@ -139,7 +142,11 @@ export async function renderCustomerOrders(root, navigate, customerId) {
     });
     const { openOrderDetailSheet } = await import("./customerDetail.js");
     listEl.querySelectorAll(".erp-order-row[data-order-index]").forEach((row) => {
-      row.addEventListener("click", () => openOrderDetailSheet(customerId, row.dataset.orderId, orders[Number(row.dataset.orderIndex)]));
+      row.addEventListener("click", () => {
+        const order = orders[Number(row.dataset.orderIndex)];
+        if (isAppSaleRow(order)) openAppSaleRow(order, { navigate });
+        else openOrderDetailSheet(customerId, row.dataset.orderId, order);
+      });
       row.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();

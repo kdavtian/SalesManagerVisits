@@ -10,6 +10,7 @@ import { escapeHtml, formatAmd, formatDateDMY, formatDayMonth, parseDateOnly } f
 import { loadWithCache } from "./listCache.js";
 import { allOrdersSource, paymentsSource, photosSource } from "./customerCardData.js";
 import { isWide } from "./deskTable.js";
+import { appOrdersNotInExcel, excelStoppedFor, isAppSaleRow, appSaleBadge } from "./views/customer/appOrders.js";
 
 const ORDER_ROWS = 5;
 const PAYMENT_ROWS = 5;
@@ -115,7 +116,13 @@ function ordersPanel({ customer, erpOrders, navigate, openErpOrder, openAppOrder
   const el = panelShell("cd-panel-orders", t("all_orders"), t("view_all"));
   el.querySelector("[data-panel-all]").addEventListener("click", () => navigate(`#/customers/${customer.id}/orders`));
   const body = el.querySelector(".cd-panel-body");
-  const toRow = (o) => ({ kind: "erp", date: o.order_date, code: o.order_id, amount: o.total_amd, row: o });
+  // Excel stopped (plan X5c): the delivered app sales are rows of the order list (marked "App", open the app order); the app rows added
+  // below are only the orders not delivered yet, never in the year's total (owner 2026-12-27: sales are delivered orders)
+  const stopped = excelStoppedFor(customer);
+  const toRow = (o) =>
+    isAppSaleRow(o)
+      ? { kind: "app", id: Number(o.app_order_id), date: o.order_date, code: o.order_id, amount: o.total_amd, badge: appSaleBadge(o), row: o }
+      : { kind: "erp", date: o.order_date, code: o.order_id, amount: o.total_amd, row: o };
   let excel = (Array.isArray(erpOrders) ? erpOrders : []).map(toRow);
   const thisYear = new Date().getFullYear();
   let yearExcelTotal = null;
@@ -132,7 +139,7 @@ function ordersPanel({ customer, erpOrders, navigate, openErpOrder, openAppOrder
     }
     // this calendar year's orders (owner, 2026-11-07; it was the last 3 months): the Excel orders of the year + the app orders the Excel
     // does not have yet, dated this year
-    const appYear = appRows.filter((r) => String(r.date || "").startsWith(String(thisYear)));
+    const appYear = stopped ? [] : appRows.filter((r) => String(r.date || "").startsWith(String(thisYear)));
     const total = (yearExcelTotal ?? excel.filter((r) => String(r.date || "").startsWith(String(thisYear))).reduce((sum, r) => sum + (Number(r.amount) || 0), 0)) + appYear.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
     body.innerHTML = rows
       .map(
@@ -169,7 +176,7 @@ function ordersPanel({ customer, erpOrders, navigate, openErpOrder, openAppOrder
   api
     .listOrders({ customer_id: customer.id }, { fresh: true })
     .then(async (result) => {
-      const open = (result.rows ?? []).filter((o) => !o.erp_matched_order_id && !o.cancelled_at && !o.delivered_from_erp);
+      const open = appOrdersNotInExcel(result.rows, { stopped });
       // A customer with no app orders (all of theirs are in the Excel -- like the shop 10001) must still get its list: the first paint
       // below happens before the panel is on the page and draws nothing, so this is the one that fills it (owner, 2026-11-03: the
       // order history "loaded for ever" for exactly such a customer).

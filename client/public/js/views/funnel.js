@@ -337,6 +337,7 @@ export async function renderFunnel(root, navigate) {
     overlay.className = "sheet-overlay";
     overlay.innerHTML = `<div class="sheet">
       <h2>${escapeHtml(t("fn_how"))}</h2>
+      <p class="muted">${escapeHtml(t(data.app_sales ? "fn_sales_source_app" : "fn_sales_source_excel"))}</p>
       <p class="muted">${escapeHtml(t("fn_rules_change_note"))}</p>
       <ol class="fn-rules">${STAGES.map((n) => `<li><strong>${escapeHtml(t(`fn_stage_${n}`))}</strong> ${escapeHtml(t(`fn_rule_${n}`))}</li>`).join("")}</ol>
       <div class="fn-sets">

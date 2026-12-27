@@ -1,4 +1,5 @@
-// The customer's orders placed in the app that the Excel does not have yet (drafts too, owner 2026-10-27), with their status: on top of
+// The customer's orders placed in the app that the Excel does not have yet (drafts too, owner 2026-10-27; once the Excel stopped: the ones
+// not delivered yet, plan X5c), with their status: on top of
 // every orders list of the customer (the "All orders" page AND the sheet the card's tiles open, owner 2026-12-11: "everything related
 // to a customer is visible on his card"). Once the accountant enters an order in the Excel it is matched and shows only once, in the
 // Excel list. One module, so the page and the sheet never drift apart.
@@ -8,17 +9,35 @@ import { t } from "../../i18n.js";
 import { dueChipHtml } from "../../debtChip.js";
 
 // The app orders still waiting for the Excel: not linked to an Excel order, not cancelled, not created from the Excel itself.
-export function appOrdersNotInExcel(rows) {
-  return (rows ?? []).filter((o) => !o.erp_matched_order_id && !o.cancelled_at && !o.delivered_from_erp);
+// Excel stopped (plan X5c): a delivered / recorded order is in the customer's order list itself (server customerAppSales.js, marked "App"),
+// so only the orders not delivered yet stay here.
+export function appOrdersNotInExcel(rows, { stopped = false } = {}) {
+  return (rows ?? []).filter((o) => !o.erp_matched_order_id && !o.cancelled_at && !o.delivered_from_erp && !(stopped && ["delivered", "recorded"].includes(o.status)));
+}
+
+/** The Excel is stopped for this customer card (GET /customers/:id: live_debt.excel_stopped_day). */
+export const excelStoppedFor = (customer) => Boolean(customer?.live_debt?.excel_stopped_day);
+
+/** A row of the customer's order list (GET /customers/:id/erp-orders) that is an app sale (Excel stopped, plan X5c). */
+export const isAppSaleRow = (row) => row?.source === "app" && Number.isInteger(Number(row.app_order_id));
+
+/** The small "App" mark of such a row. */
+export const appSaleBadge = (row) => (isAppSaleRow(row) ? ` <span class="badge badge-neutral">${t("order_source_app")}</span>` : "");
+
+/** Opens an app sale row of the order list: the app order's own sheet (an Excel row opens the Excel order). */
+export async function openAppSaleRow(row, { navigate, onChanged } = {}) {
+  const { openOrderDetailSheet } = await import("../../orderDetailSheet.js");
+  openOrderDetailSheet(Number(row.app_order_id), { navigate, onChanged });
 }
 
 // Fills `appEl` with the block (or leaves it empty when there is none). `navigate` is the router's, for the order sheet's links.
 // `detached`: the element is put on screen later (a sheet that repaints its body re-inserts it), so fill it even while it is off the page.
-export function mountAppOrders(appEl, customerId, { navigate, onChanged, detached = false } = {}) {
+// `stopped`: the Excel is stopped (excelStoppedFor): only the orders not delivered yet, with their own title.
+export function mountAppOrders(appEl, customerId, { navigate, onChanged, detached = false, stopped = false } = {}) {
   return api
     .listOrders({ customer_id: customerId }, { fresh: true })
     .then(async (r) => {
-      const open = appOrdersNotInExcel(r.rows);
+      const open = appOrdersNotInExcel(r.rows, { stopped });
       if (!appEl.isConnected && !detached) return;
       if (!open.length) {
         appEl.innerHTML = ""; // a repaint after the last one was linked or cancelled
@@ -45,10 +64,10 @@ export function mountAppOrders(appEl, customerId, { navigate, onChanged, detache
         .catch(() => {});
       appEl.innerHTML = `
         <div class="sales-heading-with-hint">
-          <h2 class="section-title section-title-tight">${t("app_orders_title")}</h2>
+          <h2 class="section-title section-title-tight">${t(stopped ? "app_orders_title_stopped" : "app_orders_title")}</h2>
           <button type="button" class="settings-hint-icon" data-app-orders-hint aria-label="${t("more_info")}" aria-expanded="false">!</button>
         </div>
-        <p class="muted app-orders-hint" data-app-orders-hint-text hidden>${t("app_orders_hint")}</p>
+        <p class="muted app-orders-hint" data-app-orders-hint-text hidden>${t(stopped ? "app_orders_hint_stopped" : "app_orders_hint")}</p>
         <div class="card erp-card">
           ${open
             .map((o) => {

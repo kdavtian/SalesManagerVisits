@@ -460,6 +460,8 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
       if (appNewest) return void (await import("../orderDetailSheet.js")).openOrderDetailSheet(appNewest.id, { navigate, onChanged: reload });
       // The inline list only covers the last 3 months; the last order can be older.
       const list = erpOrders?.length ? erpOrders : await api.getErpOrders(customerId, "all");
+      // Excel stopped (plan X5c): the newest sale can be an app sale of the list: its own order sheet
+      if (list[0]?.source === "app") return void (await import("../orderDetailSheet.js")).openOrderDetailSheet(Number(list[0].app_order_id), { navigate, onChanged: reload });
       if (list[0]) openOrderDetailSheet(customerId, list[0].order_id, list[0]);
     } catch (err) {
       alert(err.message);
@@ -471,7 +473,7 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
   const warmFor = (stat) => {
     if (stat === "debt" || stat === "last-payment") warmCache(paymentsSource(customerId).key, paymentsSource(customerId).fetch);
     else if (stat === "sales") warmCache(allOrdersSource(customerId).key, allOrdersSource(customerId).fetch);
-    else if (stat === "last-order" && erpOrders?.[0]) warmCache(orderDetailSource(customerId, erpOrders[0].order_id).key, orderDetailSource(customerId, erpOrders[0].order_id).fetch);
+    else if (stat === "last-order" && erpOrders?.[0] && erpOrders[0].source !== "app") warmCache(orderDetailSource(customerId, erpOrders[0].order_id).key, orderDetailSource(customerId, erpOrders[0].order_id).fetch);
   };
   container.querySelectorAll("[data-stat]").forEach((tile) => {
     const stat = tile.dataset.stat;
@@ -496,7 +498,7 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
     }
   });
   // Quiet warm-up of the one small thing a tap would otherwise wait for: the last order's lines (about 1 KB).
-  if (erpOrders?.[0]) {
+  if (erpOrders?.[0] && erpOrders[0].source !== "app") {
     const warmLast = () => warmCache(orderDetailSource(customerId, erpOrders[0].order_id).key, orderDetailSource(customerId, erpOrders[0].order_id).fetch);
     (window.requestIdleCallback || ((fn) => setTimeout(fn, 800)))(warmLast);
   }
