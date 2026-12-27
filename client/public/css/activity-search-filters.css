@@ -219,6 +219,11 @@
     margin-right: 12px;
     padding-left: 11px;
   }
+  .payments-search-combined,
+  .pricelist-search-combined {
+    margin-left: 0;
+    margin-right: 0;
+  }
 
   .activity-search-actions {
     gap: 0;

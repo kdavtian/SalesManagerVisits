@@ -136,6 +136,7 @@ export const hyMoney = {
     cash_sheet_mark: "Գրանցեցի Excel-ում",
     payment_approve_by_handover: "Կանխիկը դեռ չի հանձնվել։ Վճարումը հաստատվում է, երբ հանձնումը հաստատվի։",
     payment_counted_management_only: "Այս կանխիկն արդեն հաշվվել կամ ստացվել է։ Մերժել կամ վերաբացել կարող են միայն ադմինը կամ գործադիր տնօրենը։",
+    payment_open_handover: "Բացել հանձնումը",
     payment_approve_in_handover: "Հանձնման մեջ է, սպասում է ստացողին։ Կհաստատվի հանձնումը հաստատելիս։",
     cash_sheet_line: "Օրաթերթ №{id}",
     handoff_counted_label: "Հաշվված գումարը",
