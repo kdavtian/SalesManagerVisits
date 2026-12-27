@@ -14,10 +14,12 @@
 //   blocked          nothing in the app, but added with the Excel's date it would NOT lower the debt: dated before the Excel stopped, the live
 //                    debt takes it for a line of the last upload, or for an app payment settled as "in the Excel" (liveDebt.js
 //                    settleLedger). Somebody told to add it would add it twice. how: 'add_on' (the day it counts on), 'move' (it is already on
-//                    Cashflow without lowering the debt: give that row this day), 'by_hand' (`day` null)
+//                    Cashflow without lowering the debt: give that row this day), 'approve' (the debt would take it for a rep's payment of
+//                    the same amount that waits for approval: approve that one first), 'by_hand'. add_on and move are tried before they are said
 //   unknown          the customer's ID is on no card: no debt to lower until there is one
 //   missing_in_excel nothing in the Excel
 //   reversed         taken back in the Excel itself (the same amount below zero within MATCH_DAYS): no money (only counted)
+// Payments dated before the payments cutover are not compared (`from` of the answer): the live debt counts no Cashflow row from before it.
 //   refunds          the other Excel rows below zero: counted apart, the history holds money received only
 import { pool } from "../db/pool.js";
 import { fillMissingRates, normalizeCashRow, readCashSheet, ymd } from "../money/cashflow.js";
@@ -75,7 +77,7 @@ async function appPayments(db, excel, from, to, stopDay) {
     [erpIds, first, last]
   );
   const history = await paymentHistory(db, customers.map((c) => c.id));
-  const counted = { rows: new Set(), payments: new Set() }; // cash_entries / payments ids the history holds
+  const counted = { rows: new Set(), payments: new Set(), bank: new Map() }; // what the history holds: cash_entries / payments ids, the rest by day
   const out = [];
   for (const c of customers) {
     for (const [i, p] of (history.get(c.id) ?? []).entries()) {
@@ -83,6 +85,11 @@ async function appPayments(db, excel, from, to, stopDay) {
       out.push({ key: `${c.id}-${i}`, customer: `c${c.id}`, erp: c.erp, name: c.name, date: p.date, amount: p.amount, source: p.source, confirmed: p.confirmed });
       for (const id of p.row_ids) counted.rows.add(id);
       for (const id of p.payment_ids) counted.payments.add(id);
+      for (const x of p.parts) {
+        if (x.payment_id != null) continue;
+        const k = `${c.id}|${x.day}|${x.amount}`;
+        counted.bank.set(k, (counted.bank.get(k) ?? 0) + 1);
+      }
     }
   }
   // the last upload's lines the history does not list: of customers the app does not know (no card), and any dated after the stop's day (typed
@@ -132,7 +139,16 @@ async function silentRecords(db, customerIds, first, last, counted) {
       WHERE cp.customer_id = ANY($1::int[]) AND cp.legacy_payment_id IS NULL AND cp.voided_at IS NULL AND cp.method IN ('bank', 'card') AND cp.pay_day BETWEEN $2::date AND $3::date`,
     [customerIds, first, last]
   );
-  return rows.filter((r) => !(r.source === "cashflow" ? counted.rows : r.source === "rep" ? counted.payments : new Set()).has(r.id));
+  // (a bank / card payment has no id in the history: known by its customer, day and amount)
+  const bank = new Map(counted.bank);
+  return rows.filter((r) => {
+    if (r.source === "cashflow") return !counted.rows.has(r.id);
+    if (r.source === "rep") return !counted.payments.has(r.id);
+    const k = `${r.customer_id}|${r.date}|${r.amount}`;
+    if (!bank.get(k)) return true;
+    bank.set(k, bank.get(k) - 1);
+    return false;
+  });
 }
 
 // Would each payment, added on the Cashflow screen dated `day`, lower the debt? Tried for real and rolled back: the rows go in as that screen
@@ -160,6 +176,26 @@ async function wouldCount(tries) {
     const live = await liveAdjustments(client, [...new Set(tries.map((x) => x.customer_id))]);
     for (const adj of live.values()) for (const item of adj.ledger_items ?? []) if (item.kind === "ledger" && byRow.get(item.id)?.amount === item.amount) counted.add(byRow.get(item.id));
     return counted;
+  } catch (err) {
+    broken = err;
+    throw err;
+  } finally {
+    await client.query("ROLLBACK").catch((err) => (broken = err));
+    client.release(broken);
+  }
+}
+
+// Would the debt drop by the row's amount if this Cashflow row carried `day`? The same way: changed, read, rolled back.
+async function moveCounts({ id, customer_id, amount }, day) {
+  const client = await pool.connect();
+  let broken;
+  try {
+    await client.query("BEGIN");
+    const off = async () => (await liveAdjustments(client, [customer_id])).get(customer_id)?.payments_amd ?? 0;
+    const before = await off();
+    // a row that records an app payment is read-only on the Cashflow screen
+    const { rowCount } = await client.query("UPDATE cash_entries e SET entry_date = $2 WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM payment_cash_links l WHERE l.cash_entry_id = e.id)", [id, day]);
+    return rowCount > 0 && Math.abs((await off()) - before - amount) <= 1;
   } catch (err) {
     broken = err;
     throw err;
@@ -229,9 +265,11 @@ export function pairPayments(excel, app) {
 }
 
 /** The lists described above for from..to (YYYY-MM-DD, both included), or null while the Excel is live. `sheet` = parsePaymentsSheet's result. */
-export async function comparePayments(sheet, { from, to }, db = pool) {
+export async function comparePayments(sheet, { from: asked, to }, db = pool) {
   const stop = await excelStopped(db);
   if (!stop) return null;
+  const { rows: [{ cutover }] } = await db.query("SELECT to_char(COALESCE((SELECT payments_cutover FROM app_settings WHERE id = 1), DATE '2026-11-01'), 'YYYY-MM-DD') AS cutover");
+  const from = asked < cutover ? cutover : asked;
   // the rows around the period too: a payment dated on both sides of its edge still finds its pair
   const first = shiftDay(from, -LATE_DAYS);
   const last = shiftDay(to, LATE_DAYS);
@@ -244,17 +282,34 @@ export async function comparePayments(sheet, { from, to }, db = pool) {
   const inPeriod = (x) => x.date >= from && x.date <= to;
   const out = { missing_in_app: [], blocked: [], unknown: [], perhaps: [], not_approved: [], missing_in_excel: [], same: { count: 0, amount: 0 }, in_copy: { count: 0, amount: 0 }, reversed: { count: 0, amount: 0 } };
   const groups = pairPayments(excel, app);
-  // taken back in the Excel itself: no money came
-  const refunds = [...sheet.refunds];
+  // taken back in the Excel itself: no money came. A refund the last upload holds is in the Excel's debt already; each other one takes back the
+  // nearest payment of its amount, an earlier one first -- which may well be one the app has: then nothing here is reversed
+  const { rows: heldRefunds } = await db.query(
+    `SELECT btrim(erp_customer_id) AS erp, to_char(cashflow_date, 'YYYY-MM-DD') AS date, round(-amount_amd)::float8 AS amount FROM erp_cashflow_lines
+      WHERE amount_amd < 0 AND cashflow_date BETWEEN $1::date AND $2::date`,
+    [first, last]
+  );
+  const refunds = sheet.refunds.filter((r) => {
+    const i = heldRefunds.findIndex((h) => h.erp === r.erp_customer_id && h.date === r.date && Math.abs(h.amount - r.amount) <= 1);
+    if (i >= 0) heldRefunds.splice(i, 1);
+    return i < 0;
+  });
+  const takenBack = new Set();
+  const spent = new Set();
+  for (const r of refunds) {
+    const e = excel
+      .filter((x) => !takenBack.has(x) && x.erp_customer_id === r.erp_customer_id && Math.abs(x.amount - r.amount) <= 1 && days(x.date, r.date) <= MATCH_DAYS)
+      .sort((a, b) => Number(a.date > r.date) - Number(b.date > r.date) || days(a.date, r.date) - days(b.date, r.date))[0];
+    if (!e) continue;
+    takenBack.add(e);
+    spent.add(r);
+  }
   const missing = [];
   for (const g of groups) {
     if (g.kind !== "missing_in_app") continue;
     const e = g.excel[0];
-    const i = refunds.findIndex((r) => r.erp_customer_id === e.erp_customer_id && Math.abs(r.amount - e.amount) <= 1 && days(r.date, e.date) <= MATCH_DAYS);
-    if (i >= 0) {
-      refunds.splice(i, 1);
-      g.kind = "reversed";
-    } else if (!e.customer_id) g.kind = "unknown";
+    if (takenBack.has(e)) g.kind = "reversed";
+    else if (!e.customer_id) g.kind = "unknown";
     else if (inPeriod(e)) missing.push({ g, customer_id: e.customer_id, erp_customer_id: e.erp_customer_id, day: e.date, amount: e.amount });
   }
   // a record of exactly this money the debt does not count: this payment's own when it is nearer to it than to a line of the last upload
@@ -273,13 +328,19 @@ export async function comparePayments(sheet, { from, to }, db = pool) {
       continue;
     }
     used.add(own);
-    const movable = own.source === "cashflow" && own.date <= stop.day;
+    const movable = own.source === "cashflow" && own.date <= stop.day && (await moveCounts(own, nextDay));
     Object.assign(x.g, { kind: "blocked", how: movable ? "move" : "by_hand", day: movable ? nextDay : null, app: [{ ...own, customer: `c${x.customer_id}`, confirmed: true }] });
   }
   const counts = await wouldCount(fresh);
   const later = fresh.filter((x) => !counts.has(x)).map((x) => ({ ...x, day: nextDay }));
   const countsLater = await wouldCount(later);
-  for (const x of later) Object.assign(x.g, { kind: "blocked", ...(countsLater.has(x) ? { how: "add_on", day: x.day } : { how: "by_hand", day: null }) });
+  const waiting = groups.filter((g) => g.kind === "not_approved").flatMap((g) => g.app).concat(groups.filter((g) => g.kind === "missing_in_excel" && !g.app[0].confirmed).map((g) => g.app[0]));
+  for (const x of later) {
+    const rep = waiting.find((a) => a.customer === `c${x.customer_id}` && Math.abs(a.amount - x.amount) <= 1);
+    const own = missing.find((m) => m.g === x.g);
+    if (rep && days(rep.date, own.day) <= MATCH_DAYS) Object.assign(x.g, { kind: "blocked", how: "approve", day: null });
+    else Object.assign(x.g, { kind: "blocked", ...(countsLater.has(x) ? { how: "add_on", day: x.day } : { how: "by_hand", day: null }) });
+  }
   for (const g of groups) {
     const held = g.excel.filter(inPeriod);
     if (["same", "in_copy", "reversed"].includes(g.kind)) {
@@ -300,7 +361,7 @@ export async function comparePayments(sheet, { from, to }, db = pool) {
   for (const k of ["missing_in_app", "blocked", "unknown", "perhaps", "not_approved", "missing_in_excel"]) out[k].sort((a, b) => newest(b).localeCompare(newest(a)));
   const total = (list) => ({ count: list.length, amount: list.reduce((n, p) => n + p.amount, 0) });
   return {
-    ...out, skipped: sheet.skipped.filter((d) => d == null || (d >= from && d <= to)).length, refunds: total(refunds.filter(inPeriod)),
+    ...out, from, skipped: sheet.skipped.filter((d) => d == null || (d >= from && d <= to)).length, refunds: total(sheet.refunds.filter((r) => inPeriod(r) && !spent.has(r))),
     excel: { ...total(sheet.payments.filter(inPeriod)), last_day: sheet.payments.reduce((d, p) => (p.date > d ? p.date : d), "") || null },
   };
 }

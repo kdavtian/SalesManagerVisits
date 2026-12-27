@@ -812,6 +812,8 @@ export const enProducts = {
     sales_pay_blocked_hint: "These payments do not lower the debt yet, and adding them with the Excel's date would not change it: before the Excel stopped, the app takes them for the last Excel's own. Do what each line says, once.",
     sales_pay_add_on: "Add it on Cashflow dated {d} and write the real date in Info",
     sales_pay_move: "It is on Cashflow but does not lower the debt: change that row's date to {d} and write the real date in Info",
+    sales_pay_approve: "First approve the rep's waiting payment of the same amount, then compare again",
+    sales_pay_from: "Payments are compared from {d}: earlier ones are closed in the app.",
     sales_pay_by_hand: "Do not add it: the app has it or cannot count it. Check this customer's payments by hand",
     sales_pay_unknown: "Customer not in the app",
     sales_pay_unknown_hint: "No customer card has this ID. Create the customer with the ID or correct it, then compare again.",

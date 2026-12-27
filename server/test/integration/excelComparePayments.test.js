@@ -143,6 +143,55 @@ test("only what lowers the debt when it is added is called missing; the others s
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM cash_entries")).rows[0].n, before + 2, "trying leaves nothing behind");
 });
 
+test("second review: a kept refund, a counted bank payment, a waiting rep payment, a row whose move would not help, before the cutover", async () => {
+  const debtOff = async (c) => (await liveAdjustments(pool, [c.id])).get(c.id)?.payments_amd ?? 0;
+  // the refund is the 8th's, and the last upload holds both: the 10th's payment is really missing
+  const a = await customer();
+  await copy(a, "2026-12-08", 50051);
+  await copy(a, "2026-12-09", -50051);
+  const r1 = await compare([x(a, "2026-12-08", 50051), x(a, "2026-12-09", -50051), x(a, "2026-12-10", 50051)], a);
+  assert.deepEqual([r1.missing.length + r1.blocked.length, r1.r.reversed.count], [1, 0]);
+  // a refund not in the upload takes back the payment before it, one the app has: the other stays missing
+  const a2 = await customer();
+  await row(a2, "2026-12-14", 50052);
+  const r2 = await compare([x(a2, "2026-12-14", 50052), x(a2, "2026-12-15", -50052), x(a2, "2026-12-17", 50052)], a2);
+  assert.deepEqual([r2.missing, r2.r.reversed.count, r2.r.refunds.count], [[["50052", ""]], 0, 0]);
+  // a bank payment that lowers the debt already, and a second one of the same amount
+  const b = await customer();
+  await pool.query(
+    `INSERT INTO customer_payments (customer_id, customer_name_snapshot, amount_amd, paid_at, pay_day, method, collected_by, source, created_by)
+     VALUES ($1, 'x', 66001, $2, '2026-12-15', 'bank', $3, 'app', $3)`,
+    [b.id, noon("2026-12-15"), admin.id]
+  );
+  const r3 = await compare([x(b, "2026-12-15", 66001), x(b, "2026-12-17", 66001)], b);
+  // (the debt takes a Cashflow row near an unrecorded bank payment of its amount for that one: added alone it would change nothing)
+  assert.deepEqual([r3.same, r3.missing, r3.blocked], [1, [], [[66001, "by_hand", null]]]);
+  await row(b, "2026-12-17", 66001);
+  assert.equal(await debtOff(b), 66001, "added alone: no change, as said");
+  await pool.query("DELETE FROM cash_entries WHERE erp_customer_id = $1", [b.erp_customer_id]);
+  // further from it than the books' days, it counts
+  assert.deepEqual((await compare([x(b, "2026-12-15", 66001), x(b, "2026-12-22", 66001)], b)).missing, [["66001", ""]]);
+  // the debt would take the new row for the rep's waiting payment
+  const d = await customer();
+  await pay(d, "2026-12-15", 61001);
+  const r4 = await compare([x(d, "2026-12-13", 61001), x(d, "2026-12-15", 61001)], d);
+  assert.deepEqual([r4.waiting.length, r4.missing, r4.blocked], [1, [], [[61001, "approve", null]]]);
+  // moving the row would change nothing (it stands for the rep's payment): not advised
+  const e = await customer();
+  await copy(e, "2026-12-08", 62001);
+  await pay(e, "2026-12-10", 62001, "approved");
+  await row(e, "2026-12-10", 62001);
+  const r5 = await compare([x(e, "2026-12-08", 62001), x(e, "2026-12-10", 62001)], e);
+  assert.deepEqual([r5.missing, r5.blocked], [[], [[62001, "by_hand", null]]]);
+  assert.equal(await debtOff(e), 0);
+  assert.equal((await pool.query("SELECT entry_date::text AS d FROM cash_entries WHERE erp_customer_id = $1", [e.erp_customer_id])).rows[0].d, "2026-12-10", "trying leaves the row as it was");
+  // before the payments cutover nothing is compared
+  const f = await customer();
+  const early = await comparePayments({ payments: [x(f, "2026-10-05", 50031)], refunds: [], skipped: [] }, { from: "2026-09-01", to: "2026-12-31" });
+  assert.equal(early.excel.count, 0);
+  assert.ok(early.from >= "2026-10-06");
+});
+
 test("four parts, a payment taken back, a line of the last upload dated after the stop: none is missing", async () => {
   const [a, b, c, d] = await Promise.all(Array.from({ length: 4 }, customer));
   for (const day of ["14", "15", "16", "17"]) await row(a, `2026-12-${day}`, 25100);

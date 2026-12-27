@@ -104,6 +104,7 @@ export function openCompareSheet({ from, to, navigate }) {
     if (p.error) return `<p class="form-error">${escapeHtml(p.error)}</p>`;
     return `
       <p class="sales-cmp-same">${escapeHtml(t("sales_pay_same").replace("{n}", p.same.count).replace("{total}", p.excel.count).replace("{amount}", formatAmd(p.same.amount)))}</p>
+      ${p.from > from ? note(t("sales_pay_from").replace("{d}", formatDateDMY(p.from))) : ""}
       ${lastDayNote(p.excel.last_day)}${countNote("sales_cmp_in_copy", p.in_copy)}${countNote("sales_pay_reversed", p.reversed)}${countNote("sales_pay_refunds", p.refunds)}
       ${p.skipped ? note(t("sales_pay_skipped").replace("{n}", p.skipped)) : ""}
       ${PAY_LISTS.filter((k) => p[k].length).map((k) => listHtml(`sales_pay_${k}`, p[k], sum(p[k], k === "missing_in_excel" ? "app" : "excel"), payRowHtml)).join("")}
