@@ -52,7 +52,13 @@ test("desktop: Payments cells never overlap, totals stand in the Amount column, 
   await page.locator(".pay-open-handoff").click();
   await expect(page).toHaveURL(new RegExp(`#/cash-handoffs/${h.id}$`));
   await expect(page.locator("#handoff-detail-overlay")).toContainText("5,511,850");
-  if (process.env.GB_SHOTS) await page.screenshot({ path: `${process.env.GB_SHOTS}/handoff-sheet.png` });
+  // counted there, then Back: the sheet says what is true now
+  await page.locator("#handoff-detail-overlay .btn-primary").click();
+  await expect(page.locator("#handoff-detail-overlay")).toHaveCount(0);
+  await page.goBack();
+  const sheet = page.locator("body > .sheet-overlay .sheet");
+  await expect(sheet.locator(".cash-place-chip")).toHaveAttribute("data-cash-place", "with_director", { timeout: 10000 });
+  await expect(sheet.locator(".pay-open-handoff")).toHaveCount(0);
 });
 
 // 30 payments load at a time; the headings added up only the loaded ones as if they were everything.
@@ -76,4 +82,43 @@ test("Payments: a direction's count and money are the whole list's, before Load 
   await expect(page.locator(".pay-desk-row")).toHaveCount(33);
   await expect(heads.first()).toHaveText(/^33 · 33,000/);
   await expect(heads.last()).toHaveText(/^33 · 33,000/);
+});
+
+test("payment sheet: the rep opens his own hand-over, not the one from the director to the accountant", async ({ page, fixtures }) => {
+  const rep = await fixtures.createUser("sales_manager");
+  const director = await fixtures.createUser("sales_director");
+  const accountant = await fixtures.createUser("accountant");
+  const customer = await fixtures.createCustomer({ created_by: rep.id, name: `Seen ${Date.now()}` });
+  const handed = async (from, to) => {
+    const p = await fixtures.createPayment({ customer_id: customer.id, customer_name_snapshot: customer.name, sales_manager_id: rep.id, sales_manager_name_snapshot: rep.name, amount_amd: 1000, current_holder_id: from.id });
+    const { rows: [h] } = await pool.query("INSERT INTO cash_handoffs (from_user_id, to_user_id, amount_amd, status, submitted_by) VALUES ($1, $2, 1000, 'pending', $1) RETURNING id", [from.id, to.id]);
+    fixtures.track("cash_handoffs", h.id);
+    await pool.query("INSERT INTO cash_handoff_items (handoff_id, payment_id) VALUES ($1, $2)", [h.id, p.id]);
+    await pool.query("UPDATE payments SET pending_handoff_id = $1 WHERE id = $2", [h.id, p.id]);
+    return p.id;
+  };
+  const own = await handed(rep, director);
+  const onward = await handed(director, accountant);
+  await loginViaUi(page, rep.email);
+  const flags = await page.evaluate(async (ids) => {
+    const { api } = await import("/js/api.js");
+    return Promise.all(ids.map((id) => api.getPayment(id).then((p) => p.can_open_handoff)));
+  }, [own, onward]);
+  expect(flags).toEqual([true, false]);
+});
+
+// Sales shares the table's cells: its chip and amount stand on one line and must stay inside the table.
+test("desktop: Sales amounts next to a long chip are not cut off", async ({ page, fixtures }) => {
+  const admin = await fixtures.createUser("admin");
+  await page.setViewportSize({ width: 1470, height: 860 });
+  await loginViaUi(page, admin.email);
+  await page.goto("/#/sales");
+  await expect(page.locator("#sales-list")).toBeAttached({ timeout: 15000 });
+  const gap = await page.evaluate(() => {
+    const list = document.querySelector("#sales-list");
+    list.className = "card-list dtl-list sales-desk-list";
+    list.innerHTML = `<div class="list-row dtl-row sales-desk-row">${"<span></span>".repeat(7)}<div class="dtl-cell dtl-end"><span class="dtl-main"><span class="badge badge-warning">App · Excel-ում չկա</span> <strong class="text-amount">1,250,000 դր</strong></span></div><span></span></div>`;
+    return list.getBoundingClientRect().right - list.querySelector(".text-amount").getBoundingClientRect().right;
+  });
+  expect(gap).toBeGreaterThanOrEqual(0);
 });

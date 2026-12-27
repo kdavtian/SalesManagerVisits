@@ -1638,7 +1638,7 @@ label.cf-f-row { flex-direction: column; align-items: stretch; gap: 4px; font-si
   .dtl-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .dtl-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; align-items: flex-start; text-align: left; }
   .dtl-end { align-items: flex-end; text-align: right; }
-  .dtl-main { font-size: 0.9rem; overflow-wrap: anywhere; max-width: 100%; } /* a long badge is cut inside its column, never drawn over the next one */
+  .dtl-main { font-size: 0.9rem; overflow-wrap: anywhere; }
   .dtl-sub { font-size: 0.76rem; overflow-wrap: anywhere; }
   .dtl-name .dtl-main strong { font-weight: 600; }
   .dtl-group { display: flex; justify-content: space-between; padding: 7px 16px; background: var(--bg); border-bottom: 1px solid var(--border); }
@@ -1945,6 +1945,8 @@ button.bk-line { display: block; width: 100%; text-align: left; font: inherit; c
   .pay-tools { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
   .pay-tools > .list-toolbar { order: -1; flex: 1 1 300px; max-width: 460px; min-height: 44px; }
   .pay-tools > .order-status-filter-row { flex: 0 1 auto; flex-wrap: wrap; overflow: visible; -webkit-mask-image: none; mask-image: none; }
+  /* a long badge is cut inside its column, never drawn over the next one (this table only: Sales keeps chip + amount on one line) */
+  .pay-desk-list .dtl-main { max-width: 100%; }
   /* a group's count and money stand in the Amount column, its name where the rows start */
   .pay-desk-list .dtl-group { display: grid; column-gap: 12px; align-items: baseline; }
   .pay-desk-list .dtl-group > :first-child { grid-column: 2 / -5; }

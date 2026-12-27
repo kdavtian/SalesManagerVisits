@@ -855,6 +855,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     }
   })();
 
+  let reopenPaymentId = null;
   async function openPaymentDetail(paymentId) {
     const overlay = document.createElement("div");
     overlay.className = "sheet-overlay";
@@ -890,7 +891,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
             p.current_holder_name && p.status !== "rejected" ? ` · ${t("payment_current_holder_label")}${labelColon()}${escapeHtml(p.current_holder_name)}` : ""
           }${p.pending_handoff_to_name && !p.cash_place ? ` · ${t("payment_handoff_pending_to").replace("{name}", escapeHtml(p.pending_handoff_to_name))}` : ""}</p>`
         }
-        ${p.pending_handoff_id ? `<button type="button" class="btn btn-block pay-open-handoff" data-handoff-id="${p.pending_handoff_id}">${t("payment_open_handover")}</button>` : ""}
+        ${p.pending_handoff_id && p.can_open_handoff ? `<button type="button" class="btn btn-block pay-open-handoff">${t("payment_open_handover")}</button>` : ""}
         ${p.note ? `<p class="muted">${escapeHtml(p.note)}</p>` : ""}
         ${p.rejection_reason ? `<p class="form-error" style="position:static;">${escapeHtml(p.rejection_reason)}</p>` : ""}
         <h3 class="list-group-heading">${t("payment_history_title")}</h3>
@@ -913,7 +914,11 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
 
       activateCustomerNameLinks(overlay, (hash) => leaveSheetTo(overlay, navigate, hash));
       // what it waits for, one tap away: the hand-over its receiver has to count and confirm
-      overlay.querySelector(".pay-open-handoff")?.addEventListener("click", (e) => leaveSheetTo(overlay, navigate, `#/cash-handoffs/${e.currentTarget.dataset.handoffId}`));
+      overlay.querySelector(".pay-open-handoff")?.addEventListener("click", () => {
+        reopenPaymentId = p.id; // Back opens the sheet again with fresh data: the hand-over may have been confirmed there
+        overlay.remove();
+        navigate(`#/cash-handoffs/${p.pending_handoff_id}`);
+      });
 
       const buttons = [];
       let approveHint = "";
@@ -1417,7 +1422,11 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     deskQuery.removeEventListener("change", onDeskChange);
     clearTimeout(searchDebounce);
   };
-  cleanup.onRestore = () => refreshIfStale(0);
+  cleanup.onRestore = () => {
+    refreshIfStale(0);
+    if (reopenPaymentId) openPaymentDetail(reopenPaymentId);
+    reopenPaymentId = null;
+  };
   return cleanup;
 }
 

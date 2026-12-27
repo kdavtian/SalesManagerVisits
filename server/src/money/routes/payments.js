@@ -26,6 +26,7 @@ import { createPaymentSlip, saveOwnSignature } from "../../orders/signedActs.js"
 import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
 import { ensurePaymentCashRow, dropPaymentCashRow } from "../paymentCashRow.js";
 import { afterLedgerChange } from "../ledgerIncome.js";
+import { canSeeHandoff } from "./cashHandoffs.js";
 
 export const paymentsRouter = Router();
 paymentsRouter.use(requireAuth);
@@ -530,8 +531,14 @@ paymentsRouter.get("/:id", async (req, res) => {
     [req.params.id]
   );
   const can_approve = !approvalBlock(payment, req.user, { accountantDirect: await getAccountantDirectApproval() });
+  // "Open the hand-over" only for the people who may see it: a rep's cash going on from the director to the accountant is not his hand-over
+  let can_open_handoff = false;
+  if (payment.pending_handoff_id) {
+    const { rows: [handoff] } = await pool.query("SELECT from_user_id, to_user_id, submitted_by FROM cash_handoffs WHERE id = $1", [payment.pending_handoff_id]);
+    can_open_handoff = Boolean(handoff) && canSeeHandoff(req.user, handoff);
+  }
   // Reject / Reopen are offered only where the server accepts them (cashRoute.js cashDecisionBlock: counted cash -> admin / CEO)
-  res.json({ ...payment, history, can_approve, can_reject: mayRejectPayment(payment, req.user), can_reopen: mayReopenPayment(payment, req.user) });
+  res.json({ ...payment, history, can_open_handoff, can_approve, can_reject: mayRejectPayment(payment, req.user), can_reopen: mayReopenPayment(payment, req.user) });
 });
 
 // --- The Approve button and the cash route ---
