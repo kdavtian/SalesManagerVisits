@@ -313,6 +313,8 @@ test("admin confirms a hand-over he declared for somebody else only with a note,
     return { h: r.data.id, p };
   };
   const mine = await declared("admin");
+  const turn = async (who) => (await apiRequest("/api/cash/overview", { cookie: cookies[who] })).data.to_confirm.map((x) => x.id);
+  assert.ok((await turn("admin")).includes(mine.h), "it stands in his \"Your turn\"");
   assert.equal((await post("admin", `/${mine.h}/confirm`)).data.code, "confirm_note_required");
   assert.equal((await payment(mine.p)).status, "pending");
   const done = await post("admin", `/${mine.h}/confirm`, { confirm_note: "Lilit counted it, checked with her" });
@@ -322,6 +324,7 @@ test("admin confirms a hand-over he declared for somebody else only with a note,
   assert.equal((await post("admin", `/${mine.h}/undo-confirm`, { reason: "too early" })).data.confirm_note, null);
 
   const ceos = await declared("ceo");
+  assert.ok(!(await turn("ceo")).includes(ceos.h));
   assert.equal((await post("ceo", `/${ceos.h}/confirm`, { confirm_note: "me too" })).status, 403);
   assert.equal((await post("ceo", `/${ceos.h}/reject`, { reason: "wrong one" })).status, 200, "refusing it stays possible");
   // somebody else's declaration: admin confirms it as before, no note
