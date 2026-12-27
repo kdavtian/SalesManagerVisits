@@ -100,6 +100,11 @@ async function bootRealApp() {
   // app.js sets data-fv-booted on <html> once its first screen is drawn
   setTimeout(() => bootFailed(`no first screen after ${BOOT_WAIT_MS / 1000}s`), BOOT_WAIT_MS);
   try {
+    // The texts of the first screen, before any other part of the app: a file that draws a text finds it. (i18n.js used to wait for them itself
+    // with a top-level await, which made every file of the app a waiting one; Safari does not keep the order of such files when a screen is
+    // asked for twice at once -- the start-up's two renders, a tap during the warm-up -- and ran Orders before its code was ready: "undefined
+    // is not an object (evaluating 'er.map')", every time on an iPhone; owner's check, 2026-12-27.)
+    await (await import("./i18n.js")).firstTexts;
     // After a failed start the retry asks for app.js under a new address: Safari answers the old one from its memory, without asking the
     // server, even on a fresh page (seen in the browser tests; the app's other files are asked for as usual).
     const retry = location.search.match(/fv_retry=\d+/)?.[0];
