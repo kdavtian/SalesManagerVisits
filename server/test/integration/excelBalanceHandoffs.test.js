@@ -186,6 +186,83 @@ test("payments with fractions: a hand-over is created only when they add up exac
   }
 });
 
+// Owner, 2026-12-27: "close the hand-over when the Excel Balance matches exactly".
+test("a hand-over waiting for a director: closed by the exact Balance pair and on to the accountant, also from before the switch; not by another amount, not when two fit", async () => {
+  const rep5 = await createUser("sales_manager", { name: `Rep5 ${tag}` });
+  const cookie5 = await loginAs(rep5.email);
+  const name5 = `Cash R5 ${tag}`;
+  const box5 = (await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'cash') RETURNING id", [name5])).rows[0].id;
+  await pool.query("INSERT INTO cash_desk_holders (account_id, user_id) VALUES ($1, $2)", [box5, rep5.id]);
+  const hand = async (amounts, daysAgo) => {
+    const ids = [];
+    for (const a of amounts) ids.push(await pay(rep5.id, a, daysAgo));
+    const h = await apiRequest("/api/cash-handoffs", { method: "POST", cookie: cookie5, body: { to_user_id: director.id, payment_ids: ids } });
+    assert.equal(h.status, 201, JSON.stringify(h.data));
+    await pool.query("UPDATE cash_handoffs SET submitted_at = now() - $2::int * interval '1 day' WHERE id = $1", [h.data.id, daysAgo]);
+    return { id: h.data.id, ids };
+  };
+  const handoff = async (id) => (await pool.query("SELECT status, from_excel, confirmed_by FROM cash_handoffs WHERE id = $1", [id])).rows[0];
+  const link = async (mode, amount) => (await pool.query("SELECT outcome, detail, handoff_id FROM excel_balance_links WHERE from_account = $1 AND mode = $2 AND amount_amd = $3 ORDER BY id DESC LIMIT 1", [name5, mode, amount])).rows[0];
+  const openLines = async () => (await pool.query("SELECT i.text FROM task_items i JOIN tasks t ON t.id = i.task_id WHERE t.auto_kind = 'cash_balance_check' AND t.assignee_id = $1 AND NOT i.done AND i.text LIKE $2", [accountant.id, `%${name5}%`])).rows.length;
+  try {
+    await pool.query("UPDATE app_settings SET excel_balance_mode = 'shadow', excel_balance_live_since = NULL WHERE id = 1");
+    const a = await hand([60000, 40000], 6);
+    const other = await hand([33000], 6);
+    await pairRow(box5, 100000, day(-5)); // exactly hand-over a
+    await pairRow(box5, 33001, day(-5)); // 1 AMD off: not `other`
+
+    // test mode: says what it would do, changes nothing
+    await syncExcelBalance();
+    assert.equal((await link("shadow", 100000)).outcome, "confirmed_existing");
+    assert.equal((await handoff(a.id)).status, "pending");
+
+    // live from TODAY: the pair is from before, the hand-over still waits -> closed; the other old pair stays untouched
+    assert.equal((await apiRequest("/api/cash-handoffs/excel-balance/mode", { method: "PUT", cookie: cookies.admin, body: { mode: "live" } })).status, 200);
+    await syncExcelBalance();
+    assert.deepEqual(await handoff(a.id), { status: "confirmed", from_excel: true, confirmed_by: accountant.id }, "not in the director's name");
+    assert.match((await link("live", 100000)).detail, /"director":/);
+    assert.equal(await link("live", 33001), undefined);
+    assert.equal((await handoff(other.id)).status, "pending");
+    const paid = (await pool.query("SELECT status, current_holder_id, pending_handoff_id, approved_by FROM payments WHERE id = ANY($1::int[])", [a.ids])).rows;
+    for (const p of paid) assert.deepEqual(p, { status: "approved", current_holder_id: accountant.id, pending_handoff_id: null, approved_by: accountant.id });
+    const onward = (await pool.query("SELECT amount_amd::float8 AS amd, status, from_excel FROM cash_handoffs WHERE from_user_id = $1 AND to_user_id = $2 AND id IN (SELECT handoff_id FROM cash_handoff_items WHERE payment_id = ANY($3::int[]))", [director.id, accountant.id, a.ids])).rows;
+    assert.deepEqual(onward, [{ amd: 100000, status: "confirmed", from_excel: true }]);
+
+    // a second run changes nothing
+    const count = async () => (await pool.query("SELECT COUNT(*)::int AS n FROM cash_handoff_items WHERE payment_id = ANY($1::int[])", [a.ids])).rows[0].n;
+    const before = await count();
+    await syncExcelBalance();
+    assert.equal(await count(), before);
+
+    // two waiting hand-overs of the same amount: nobody guesses -> a task; one decided by a person -> the pair is that one's, its line ticked
+    const b1 = await hand([25000], 1);
+    const b2 = await hand([25000], 1);
+    await pairRow(box5, 25000, day(0));
+    await syncExcelBalance();
+    assert.equal((await link("live", 25000)).outcome, "task");
+    assert.equal(await openLines(), 1);
+    assert.equal((await apiRequest(`/api/cash-handoffs/${b1.id}/confirm`, { method: "POST", cookie: cookies.director, body: {} })).status, 200);
+    await syncExcelBalance();
+    assert.deepEqual([(await link("live", 25000)).outcome, (await link("live", 25000)).handoff_id], ["already", b1.id]);
+    assert.equal((await handoff(b2.id)).status, "pending", "the other one still waits for its count");
+    assert.equal(await openLines(), 0);
+  } finally {
+    const mine = "(SELECT handoff_id FROM cash_handoff_items WHERE payment_id IN (SELECT id FROM payments WHERE sales_manager_id = $1))";
+    await pool.query("UPDATE app_settings SET excel_balance_mode = 'shadow', excel_balance_live_since = NULL WHERE id = 1");
+    await pool.query("DELETE FROM excel_balance_links WHERE from_account = $1", [name5]);
+    await pool.query("DELETE FROM cash_entries WHERE account_id = $1", [box5]);
+    await pool.query("DELETE FROM cash_sheets WHERE rep_id = $1", [rep5.id]);
+    await pool.query("DELETE FROM payment_status_history WHERE payment_id IN (SELECT id FROM payments WHERE sales_manager_id = $1)", [rep5.id]);
+    await pool.query("UPDATE payments SET pending_handoff_id = NULL WHERE sales_manager_id = $1", [rep5.id]);
+    const { rows: hs } = await pool.query(`SELECT DISTINCT handoff_id AS id FROM cash_handoff_items WHERE handoff_id IN ${mine}`, [rep5.id]);
+    await pool.query("DELETE FROM cash_handoff_items WHERE handoff_id = ANY($1::int[])", [hs.map((h) => h.id)]);
+    await pool.query("DELETE FROM cash_handoffs WHERE id = ANY($1::int[])", [hs.map((h) => h.id)]);
+    await pool.query("DELETE FROM payments WHERE sales_manager_id = $1", [rep5.id]);
+    await pool.query("DELETE FROM cash_desk_holders WHERE account_id = $1", [box5]);
+    await pool.query("DELETE FROM cash_accounts WHERE id = $1", [box5]);
+  }
+});
+
 test("off: nothing is read", async () => {
   await pool.query("UPDATE app_settings SET excel_balance_mode = 'off' WHERE id = 1");
   assert.deepEqual(await syncExcelBalance(), { mode: "off", pairs: 0 });
