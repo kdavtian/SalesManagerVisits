@@ -27,7 +27,8 @@ const fail = (code, message, status) => {
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 const text = (v, max) => String(v ?? "").trim().slice(0, max) || null;
-const dayOr = (v, fallback) => (v == null || v === "" ? fallback : DAY.test(v) ? v : fail("date", "Choose the date"));
+const isDay = (v) => DAY.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && addDays(v, 0) === v; // 31 February is no day
+const dayOr = (v, fallback) => (v == null || v === "" ? fallback : isDay(v) ? v : fail("date", "Choose the date"));
 const amountOf = (v) => {
   const n = Math.round(Number(v));
   return n > 0 && n <= 1e12 ? n : fail("amount", "Enter the amount");
@@ -35,11 +36,11 @@ const amountOf = (v) => {
 
 const LIST_SQL = `
   SELECT t.id, t.code, t.holder, t.status, t.due_date::text AS due_date, t.guarantee_amd::float8 AS guarantee_amd, t.guarantee_until::text AS guarantee_until, t.note,
-         COALESCE(m.paid, 0)::float8 AS paid_amd, COALESCE(m.back, 0)::float8 AS returned_amd, COALESCE(m.paid - m.back - m.lost, 0)::float8 AS owed_amd,
-         COALESCE(m.lost, 0)::float8 AS lost_amd, COALESCE(m.n, 0)::int AS n
+         COALESCE(m.paid, 0)::float8 AS paid_amd, COALESCE(m.back, 0)::float8 AS returned_amd, ROUND(COALESCE(m.paid - m.back - m.lost, 0))::float8 AS owed_amd,
+         COALESCE(m.lost, 0)::float8 AS lost_amd, COALESCE(m.n, 0)::int AS n, COALESCE(m.kept, false) AS kept
     FROM tenders t LEFT JOIN (
-      -- a deposit that was kept leaves this category by a plus row of the same day as its expense row (keep() below): it is not "returned"
-      SELECT e.tender_id, count(*) AS n,
+      -- a deposit that is not coming back leaves this category by a plus row beside its expense row (tender_kept): it is not "returned"
+      SELECT e.tender_id, count(*) AS n, bool_or(e.tender_kept) AS kept,
              COALESCE(-SUM(e.amount_amd) FILTER (WHERE lower(c.name) = '${DEPOSITS}' AND e.amount < 0), 0) AS paid,
              COALESCE(SUM(e.amount_amd) FILTER (WHERE lower(c.name) = '${DEPOSITS}' AND e.amount > 0), 0) - COALESCE(-SUM(e.amount_amd) FILTER (WHERE lower(c.name) = '${LOST}'), 0) AS back,
              COALESCE(-SUM(e.amount_amd) FILTER (WHERE lower(c.name) = '${LOST}'), 0) AS lost
@@ -48,7 +49,7 @@ const LIST_SQL = `
 
 /** Every tender with its sums; the ones with money still to get back first, by due date. */
 export async function listTenders(db = pool) {
-  const { rows } = await db.query(`${LIST_SQL} ORDER BY (COALESCE(m.paid - m.back - m.lost, 0) > 0) DESC, t.due_date NULLS LAST, t.id DESC LIMIT 500`);
+  const { rows } = await db.query(`${LIST_SQL} ORDER BY (ROUND(COALESCE(m.paid - m.back - m.lost, 0)) > 0) DESC, t.due_date NULLS LAST, t.id DESC LIMIT 500`);
   return { tenders: rows, owed_amd: rows.reduce((n, r) => n + Math.max(0, r.owed_amd), 0) };
 }
 
@@ -70,18 +71,17 @@ async function categoryId(db, name) {
 }
 
 // One Cashflow row of a tender. The same client_ref sent again returns the row it made.
-async function row(db, tender, { category, signed, accountId, date, ref }, userId) {
+async function row(db, tender, { category, signed, accountId, date, ref, kept = false }, userId) {
   if (ref) {
     const { rows: [had] } = await db.query("SELECT id FROM cash_entries WHERE client_ref = $1", [ref]);
     if (had) return had.id;
   }
-  const { rowCount } = await db.query("SELECT 1 FROM cash_accounts WHERE id = $1", [Number(accountId) || 0]);
-  if (!rowCount) fail("account", "Choose the account");
+  if (!kept && !(await db.query("SELECT 1 FROM cash_accounts WHERE id = $1", [Number(accountId) || 0])).rowCount) fail("account", "Choose the account");
   const id = await insertEntry(db, {
-    entry_date: date, amount: signed, currency: "AMD", amount_amd: signed, category_id: await categoryId(db, category), account_id: Number(accountId),
+    entry_date: date, amount: signed, currency: "AMD", amount_amd: signed, category_id: await categoryId(db, category), account_id: kept ? null : Number(accountId),
     ref: tender.code.slice(0, 100), info: [tender.code, tender.holder].filter(Boolean).join(" · ").slice(0, 300),
   }, userId);
-  await db.query("UPDATE cash_entries SET tender_id = $2, client_ref = $3 WHERE id = $1", [id, tender.id, ref || null]);
+  await db.query("UPDATE cash_entries SET tender_id = $2, client_ref = $3, tender_kept = $4 WHERE id = $1", [id, tender.id, ref || null, kept]);
   return id;
 }
 
@@ -90,7 +90,7 @@ async function lockTender(db, id) {
   return t ?? fail("not_found", "Tender not found", 404);
 }
 
-/** pay | return | kept | guarantee | guarantee_off on a tender, inside the caller's transaction. */
+/** pay | return | kept | kept_undo | guarantee | guarantee_off on a tender, inside the caller's transaction. */
 export async function moveMoney(db, tenderId, b, userId, today = yerevanToday()) {
   const t = await lockTender(db, tenderId);
   const ref = text(b.client_ref, 80);
@@ -106,15 +106,14 @@ export async function moveMoney(db, tenderId, b, userId, today = yerevanToday())
     if (b.action === "return") {
       await row(db, t, { category: DEPOSITS, signed: amount, accountId: b.account_id, date, ref }, userId);
     } else {
-      // the customer keeps it: the money leaves "to get back" and becomes an expense; the account's balance does not move
-      const { rows: [last] } = await db.query(
-        `SELECT e.account_id FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id
-          WHERE e.tender_id = $1 AND lower(c.name) = $2 AND e.amount < 0 AND e.account_id IS NOT NULL ORDER BY e.entry_date DESC, e.id DESC LIMIT 1`,
-        [t.id, DEPOSITS]
-      );
-      await row(db, t, { category: DEPOSITS, signed: amount, accountId: last?.account_id, date, ref }, userId);
-      await row(db, t, { category: LOST, signed: -amount, accountId: last?.account_id, date }, userId);
+      // the customer keeps it: the money leaves "to get back" and becomes an expense. No account: nothing moved in a bank or a cash box
+      await row(db, t, { category: DEPOSITS, signed: amount, date, ref, kept: true }, userId);
+      await row(db, t, { category: LOST, signed: -amount, date, kept: true }, userId);
     }
+  } else if (b.action === "kept_undo") {
+    const { rows } = await db.query("SELECT id FROM cash_entries WHERE tender_id = $1 AND tender_kept", [t.id]);
+    for (const { id } of rows) await logEntry(db, id, "delete", userId, { before: await rowOf(db, id), note: `Tender ${t.code}` });
+    await db.query("DELETE FROM cash_entries WHERE tender_id = $1 AND tender_kept", [t.id]);
   } else if (b.action === "guarantee") {
     await db.query("UPDATE tenders SET guarantee_amd = $2, guarantee_until = $3, updated_at = now() WHERE id = $1", [t.id, amountOf(b.amount), dayOr(b.until, null)]);
     if (Number(b.fee) > 0) await row(db, t, { category: FEE, signed: -amountOf(b.fee), accountId: b.account_id, date, ref }, userId);
@@ -130,15 +129,16 @@ const cleanStatus = (s) => (["waiting", "won", "lost"].includes(s) ? s : fail("s
 export async function createTender(db, b, userId) {
   const code = text(b.code, 80) ?? fail("code", "Enter the tender ID");
   const ref = text(b.money?.client_ref, 80);
-  if (ref) {
-    const { rows: [had] } = await db.query("SELECT tender_id FROM cash_entries WHERE client_ref = $1 AND tender_id IS NOT NULL", [ref]);
-    if (had) return had.tender_id;
-  }
   const { rows: [t] } = await db.query(
-    "INSERT INTO tenders (code, holder, due_date, created_by) VALUES ($1, $2, $3, $4) ON CONFLICT (lower(code)) DO NOTHING RETURNING id",
-    [code, text(b.holder, 120), dayOr(b.due_date, null), userId]
+    "INSERT INTO tenders (code, holder, due_date, created_by, client_ref) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING id",
+    [code, text(b.holder, 120), dayOr(b.due_date, null), userId, ref]
   );
-  if (!t) fail("exists", "This tender is already in the list", 409);
+  if (!t) {
+    // the same tap sent again (also while the first one was still being saved): the tender it made
+    const { rows: [had] } = ref ? await db.query("SELECT id FROM tenders WHERE client_ref = $1", [ref]) : { rows: [] };
+    if (had) return had.id;
+    fail("exists", "This tender is already in the list", 409);
+  }
   if (b.money) await moveMoney(db, t.id, b.money, userId);
   return t.id;
 }
@@ -167,6 +167,7 @@ export async function linkRow(db, entryId, tenderId, userId) {
   const t = await lockTender(db, tenderId);
   const before = await rowOf(db, Number(entryId) || 0, { lock: true });
   if (!before) fail("not_found", "Not found", 404);
+  if (before.currency !== "AMD" || before.tender_kept) fail("fixed_row", "This row cannot be moved to a tender", 409);
   await db.query("UPDATE cash_entries SET category_id = $2, tender_id = $3, updated_at = now() WHERE id = $1", [before.id, await categoryId(db, DEPOSITS), t.id]);
   await logEntry(db, before.id, "update", userId, { before, after: await rowOf(db, before.id), note: `Tender ${t.code}` });
 }

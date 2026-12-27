@@ -222,6 +222,8 @@ cashflowRouter.post("/import", (req, res, next) => {
 // never touched by a refresh. The form sends a direction (in / out) and a positive amount; the ledger stores the signed amount.
 // a row an app payment made or adopted (plan X2, paymentCashRow.js): it changes through the payment only
 const fromPayment = (res) => res.status(409).json({ error: FROM_PAYMENT_REFUSAL, code: "from_payment" });
+// one of the two rows of a tender deposit that is not coming back: undone on the tender, both together (tenders.js)
+const ofTender = (res) => res.status(409).json({ error: "This row belongs to a tender: undo it there", code: "tender_kept" });
 const tooOld = (res) =>
   res.status(409).json({ error: `Rows older than ${CASH_EDIT_WINDOW_DAYS} days change only through a request to management`, needs_request: true });
 
@@ -328,8 +330,9 @@ cashflowRouter.put("/entries/:id", async (req, res) => {
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
   if (isPaymentRow(row)) return fromPayment(res);
+  if (row.tender_kept) return ofTender(res);
   if (changeRight(req.user, row) !== "now") return tooOld(res);
-  const c = await cleanEntry(req.body ?? {});
+  const c = await cleanEntry(req.body ?? {}, { tenderId: row.tender_id });
   if (c.error) return res.status(400).json({ error: c.error });
   // asked only when the money itself changes (customer, amount, day or category), not on an edit of the note or the account
   const moneyChanged = String(c.value.erp_customer_id ?? "").trim() !== String(row.erp_customer_id ?? "").trim()
@@ -354,6 +357,7 @@ cashflowRouter.delete("/entries/:id", async (req, res) => {
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
   if (isPaymentRow(row)) return fromPayment(res);
+  if (row.tender_kept) return ofTender(res);
   if (changeRight(req.user, row) !== "now") return tooOld(res);
   try {
     // ?partner=delete removes the purchase cost it paid too; anything else (an older app sends nothing) leaves the cost, unpaid (C6)
@@ -386,13 +390,14 @@ cashflowRouter.post("/entries/:id/requests", async (req, res) => {
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
   if (isPaymentRow(row)) return fromPayment(res);
+  if (row.tender_kept) return ofTender(res);
   const action = req.body?.action === "delete" ? "delete" : "update";
   // a row that paid a purchase cost: only who may change the cost asks (C6); a delete keeps the screen's choice for its cost
   const linked = await linkOfEntry(pool, id);
   if (linked && !mayLink(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   let payload = null;
   if (action === "update") {
-    const c = await cleanEntry(req.body?.data ?? {});
+    const c = await cleanEntry(req.body?.data ?? {}, { tenderId: row.tender_id });
     if (c.error) return res.status(400).json({ error: c.error });
     payload = c.value;
   } else if (linked) payload = { partner: req.body?.partner === "delete" ? "delete" : "unlink" };
@@ -633,6 +638,7 @@ cashflowRouter.delete("/categories/:id", async (req, res) => {
     if (moveTo === id) return res.status(400).json({ error: "Choose another category" });
     target = (await pool.query("SELECT * FROM cash_categories WHERE id = $1", [moveTo])).rows[0];
     if (!target) return res.status(400).json({ error: "Choose where its rows go" });
+    if (target.name.toLowerCase() === "tender deposits") return res.status(400).json({ error: "Tender deposits need their tender: choose another category" });
     if (children.length && !target.is_group) return res.status(400).json({ error: "The subcategories need a category to move to", code: "group_required" });
     if (!cat.is_group && target.parent_id === id) return res.status(400).json({ error: "Choose another category" });
   }

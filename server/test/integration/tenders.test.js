@@ -83,6 +83,47 @@ test("a deposit the customer keeps becomes an expense, and the account's balance
   assert.equal((await month()).out_amd - was.out_amd, 300000);
 });
 
+test("a kept deposit is undone on the tender, both rows together; Cashflow refuses to change one of them alone", async () => {
+  const { data } = await acc("POST", "/tenders", { code: `${S}-8`, money: money({ amount: 500000 }) });
+  const id = data.tender.id;
+  const [before, was] = [await balance(), await month()];
+  const kept = (await acc("POST", `/tenders/${id}/money`, { action: "kept", date: DAY })).data.tender;
+  const pair = kept.rows.filter((r) => r.account === null);
+  assert.equal(pair.length, 2, "on no account: a bank statement never meets them");
+  for (const r of pair) {
+    assert.equal((await adm("DELETE", `/entries/${r.id}`)).data.code, "tender_kept");
+    assert.equal((await adm("PUT", `/entries/${r.id}`, {})).data.code, "tender_kept");
+  }
+  const undone = (await acc("POST", `/tenders/${id}/money`, { action: "kept_undo" })).data.tender;
+  assert.deepEqual([undone.owed_amd, undone.lost_amd, undone.kept, undone.rows.length], [500000, 0, false, 1]);
+  assert.equal(await balance(), before);
+  assert.equal((await month()).out_amd, was.out_amd);
+});
+
+test("money to get back always names its tender; a row moved to an ordinary category leaves it", async () => {
+  const { rows: cats } = await pool.query("SELECT id, lower(name) AS name FROM cash_categories WHERE lower(name) IN ('tender deposits', 'office')");
+  const cat = (n) => cats.find((c) => c.name === n).id;
+  const entry = (category) => ({ date: DAY, direction: "out", amount: 900, account_id: account, category_id: cat(category) });
+  assert.equal((await acc("POST", "/entries", entry("tender deposits"))).status, 400);
+  const { data } = await acc("POST", "/tenders", { code: `${S}-9`, money: money({ amount: 1000 }) });
+  const row = data.tender.rows[0].id;
+  assert.equal((await acc("PUT", `/entries/${row}`, entry("tender deposits"))).status, 200, "its amount can be corrected");
+  assert.equal((await acc("GET", `/tenders/${data.tender.id}`)).data.tender.owed_amd, 900);
+  assert.equal((await acc("PUT", `/entries/${row}`, entry("office"))).status, 200);
+  assert.equal((await acc("GET", `/entries/${row}`)).data.tender, null);
+  assert.equal((await acc("DELETE", `/tenders/${data.tender.id}`)).status, 200);
+});
+
+test("the same new tender sent twice at once is one tender, a guarantee without a fee too; no such day is refused", async () => {
+  for (const [n, m] of [["10", money({ amount: 5000 })], ["11", money({ action: "guarantee", amount: 7000 })]]) {
+    const body = { code: `${S}-${n}`, money: m };
+    const answers = await Promise.all([1, 2, 3].map(() => acc("POST", "/tenders", body)));
+    assert.deepEqual(answers.map((r) => r.status), [200, 200, 200]);
+    assert.equal(new Set(answers.map((r) => r.data.tender.id)).size, 1);
+  }
+  assert.equal((await acc("POST", "/tenders", { code: `${S}-12`, due_date: "2034-02-31" })).data.code, "date");
+});
+
 test("a bank guarantee moves no money: only its fee is an expense", async () => {
   const [before, was] = [await balance(), await month()];
   const { data } = await acc("POST", "/tenders", { code: `${S}-4`, money: money({ action: "guarantee", amount: 9000000, fee: 45000, until: "2035-05-10" }) });

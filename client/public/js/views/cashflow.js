@@ -642,7 +642,7 @@ export async function renderCashflow(root, navigate) {
       date: e?.date ?? localToday(),
       account: String(e?.account_id ?? cash?.id ?? ""),
       currency: e?.currency ?? (/usd/i.test(cash?.name ?? "") ? "USD" : "AMD"),
-      dir: startGroup?.direction === "transfer" || catById.get(startLeaf)?.kind === "internal" ? "transfer" : e ? (e.amount < 0 ? "out" : "in") : "in",
+      dir: startGroup?.direction === "transfer" || (catById.get(startLeaf)?.kind === "internal" && startGroup?.direction !== "both") ? "transfer" : e ? (e.amount < 0 ? "out" : "in") : "in",
       flow: e ? (e.amount < 0 ? "out" : "in") : "out", // a transfer: into this account, or out of it
       group: groupOf(startLeaf),
       category: startLeaf,

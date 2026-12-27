@@ -168,6 +168,7 @@ export function openTenders({ meta, onChanged, start = {} }) {
       <div data-act></div>
       ${canEdit ? `<div class="tn-actions">
         ${active(x) ? `<button type="button" class="btn btn-primary" data-do="return">${escapeHtml(t("tn_do_return"))}</button><button type="button" class="btn" data-do="kept">${escapeHtml(t("tn_do_kept"))}</button>` : ""}
+        ${x.kept ? `<button type="button" class="btn" data-do="kept_undo">${escapeHtml(t("tn_do_kept_undo"))}</button>` : ""}
         <button type="button" class="btn" data-do="pay">+ ${escapeHtml(t("tn_deposit"))}</button>
         <button type="button" class="btn" data-do="${x.guarantee_amd ? "guarantee_off" : "guarantee"}">${escapeHtml(x.guarantee_amd ? t("tn_do_guarantee_off") : `+ ${t("tn_guarantee")}`)}</button>
         ${x.n ? "" : `<button type="button" class="btn btn-danger" data-do="delete">${escapeHtml(t("cf_delete_short"))}</button>`}</div>` : ""}
@@ -198,7 +199,7 @@ export function openTenders({ meta, onChanged, start = {} }) {
         const action = b.dataset.do;
         if (action === "return" || action === "pay" || action === "guarantee") return moneyForm(action);
         // the ones without a form: a second tap confirms
-        if (armed !== action) {
+        if (armed !== action && action !== "kept_undo") {
           armed = action;
           b.textContent = action === "kept" ? t("tn_kept_sure").replace("{amount}", formatAmd(x.owed_amd)) : t("cf_delete_confirm");
           return;

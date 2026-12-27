@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS tenders (
   note            text,
   late_task_for   date,                                -- the due date the accountant's task was made for ...
   late_admin_for  date,                                -- ... and the admin's, 7 days later
+  client_ref      text UNIQUE,                         -- one tap = one tender, also when it is sent again
   created_by      integer REFERENCES users(id) ON DELETE SET NULL,
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now()
@@ -21,6 +22,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS tenders_code_uq ON tenders (lower(code));
 
 ALTER TABLE cash_entries ADD COLUMN IF NOT EXISTS tender_id integer REFERENCES tenders(id) ON DELETE SET NULL;
 ALTER TABLE cash_entries ADD COLUMN IF NOT EXISTS client_ref text;  -- one tap = one row, also when it is sent again
+-- the two rows of a deposit that is not coming back (tenders.js): they live and go together, on no account, because no money moves
+ALTER TABLE cash_entries ADD COLUMN IF NOT EXISTS tender_kept boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS cash_entries_tender_idx ON cash_entries (tender_id) WHERE tender_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS cash_entries_client_ref_uq ON cash_entries (client_ref) WHERE client_ref IS NOT NULL;
 

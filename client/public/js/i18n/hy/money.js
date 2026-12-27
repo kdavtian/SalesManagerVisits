@@ -691,6 +691,7 @@ export const hyMoney = {
     tn_do_return: "Գումարը վերադարձավ",
     tn_do_kept: "Չի վերադարձվելու",
     tn_do_guarantee_off: "Երաշխիքն ավարտվեց",
+    tn_do_kept_undo: "Չեղարկել․ դեռ վերադարձվելու է",
     tn_kept_sure: "{amount} գրանցե՞լ որպես ծախս",
     tn_link: "Սա տենդերի գումար է",
     tn_link_new: "Պահպանել որպես նոր տենդեր",

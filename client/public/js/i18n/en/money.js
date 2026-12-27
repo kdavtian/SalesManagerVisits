@@ -691,6 +691,7 @@ export const enMoney = {
     tn_do_return: "Money returned",
     tn_do_kept: "Not coming back",
     tn_do_guarantee_off: "Guarantee ended",
+    tn_do_kept_undo: "Undo: still to come back",
     tn_kept_sure: "Count {amount} as an expense?",
     tn_link: "This is a tender deposit",
     tn_link_new: "Save as a new tender",
