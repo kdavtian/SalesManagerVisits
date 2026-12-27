@@ -6,6 +6,7 @@
 //                   with the director, received at the office today, not in the Excel yet. A tap opens exactly those payments.
 //   3. the doors to the full lists (Payments, Cash hand-overs, Bank & cash desks, Cash expense), which stay the engines.
 // Roles that never had Payments (warehouse, delivery) only get Cash expense, as before.
+import { cashRowHtml } from "../cashRow.js";
 import { t } from "../i18n.js";
 import { api } from "../api.js";
 import { icons } from "../icons.js";
@@ -17,22 +18,14 @@ import { applyPaymentBadge } from "../badges.js";
 const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replace(`{${k}}`, v), t(key));
 
 // One row of a card: a label, an optional second line, the amount at the right, and where a tap goes (none = plain line).
-function rowHtml({ label, sub = "", amd = null, href = "", tone = "", action = "" }) {
-  const body = `<span class="cash-row-text"><span class="cash-row-label">${label}</span>${sub ? `<span class="cash-row-sub muted">${sub}</span>` : ""}</span>
-    ${amd === null ? "" : `<strong class="cash-row-amd text-amount">${formatAmd(amd)}</strong>`}
-    ${action ? `<span class="btn btn-primary btn-sm cash-row-action">${action}</span>` : href ? `<span class="chevron" aria-hidden="true">&#8250;</span>` : ""}`;
-  const cls = `cash-row${tone ? ` cash-row-${tone}` : ""}${action ? " cash-row-act" : ""}`;
-  return href ? `<button type="button" class="${cls}" data-go="${escapeHtml(href)}">${body}</button>` : `<div class="${cls}">${body}</div>`;
-}
-
 function turnHtml(o) {
   const rows = [];
   // admin: hand-overs waiting more than a week are cleaned up together, not one by one (server money/oldHandoffs.js)
   const old = correctsCashHandoffs(state.user.role) ? o.to_confirm.filter((h) => Date.now() - new Date(h.submitted_at) > 8 * 86400000) : [];
-  if (old.length) rows.push(rowHtml({ label: t("old_title"), sub: escapeHtml(fill("old_n", { n: old.length })), amd: old.reduce((s, h) => s + h.amd, 0), href: "#/cash-handoffs?old=1" }));
+  if (old.length) rows.push(cashRowHtml({ label: t("old_title"), sub: escapeHtml(fill("old_n", { n: old.length })), amd: old.reduce((s, h) => s + h.amd, 0), href: "#/cash-handoffs?old=1" }));
   for (const h of o.to_confirm) {
     rows.push(
-      rowHtml({
+      cashRowHtml({
         // mine: I count it (the button). Somebody else's (admin and the CEO see all of them): it waits for its receiver, a tap opens it.
         label: escapeHtml(h.from_name),
         sub: escapeHtml(h.mine ? fill("cash_turn_count_sub", { n: h.n }) : fill("cash_turn_waits_for", { n: h.n, name: h.to_name })),
@@ -44,7 +37,7 @@ function turnHtml(o) {
   }
   if (o.me.amd > 0) {
     rows.push(
-      rowHtml({
+      cashRowHtml({
         label: t("cash_turn_with_me"),
         sub: escapeHtml(o.me.can_hand_over && o.me.next ? fill("cash_turn_give_to", { n: o.me.n, name: o.me.next.name }) : fill("cash_turn_payments_n", { n: o.me.n })),
         amd: o.me.amd,
@@ -54,12 +47,12 @@ function turnHtml(o) {
     );
   }
   for (const r of o.me.returned ?? []) {
-    rows.push(rowHtml({ label: r.by_me ? t("cash_turn_taken_back") : escapeHtml(fill("cash_turn_returned", { name: r.by_name ?? "—" })), sub: escapeHtml(r.note ?? ""), amd: r.amd, href: `#/cash-handoffs/${r.id}`, action: t("cash_turn_fix") }));
+    rows.push(cashRowHtml({ label: r.by_me ? t("cash_turn_taken_back") : escapeHtml(fill("cash_turn_returned", { name: r.by_name ?? "—" })), sub: escapeHtml(r.note ?? ""), amd: r.amd, href: `#/cash-handoffs/${r.id}`, action: t("cash_turn_fix") }));
   }
   for (const w of o.me.waiting) {
-    rows.push(rowHtml({ label: escapeHtml(fill("cash_turn_waiting", { name: w.to_name })), sub: t("cash_turn_waiting_sub"), amd: w.amd, href: `#/cash-handoffs/${w.id}` }));
+    rows.push(cashRowHtml({ label: escapeHtml(fill("cash_turn_waiting", { name: w.to_name })), sub: t("cash_turn_waiting_sub"), amd: w.amd, href: `#/cash-handoffs/${w.id}` }));
   }
-  if (o.me.shortfall_amd > 0) rows.push(rowHtml({ label: t("cash_turn_shortfall"), amd: o.me.shortfall_amd, href: "#/cash-handoffs", tone: "danger" }));
+  if (o.me.shortfall_amd > 0) rows.push(cashRowHtml({ label: t("cash_turn_shortfall"), amd: o.me.shortfall_amd, href: "#/cash-handoffs", tone: "danger" }));
   if (!rows.length) rows.push(`<p class="cash-none" role="status">✓ ${t("cash_turn_none")}</p>`);
   return `<section class="card cash-card" id="cash-turn"><h2 class="cash-card-title">${t("cash_turn_title")}</h2>${rows.join("")}</section>`;
 }
@@ -71,16 +64,16 @@ function companyHtml(c) {
       .slice(0, 4)
       .map((p) => `${escapeHtml(p.name)} ${formatAmd(p.amd)}`)
       .join(" · ") + (c[place].people.length > 4 ? ` · +${c[place].people.length - 4}` : "");
-  const place = (key) => rowHtml({ label: t(`cash_now_${key}`), sub: c[key].amd ? people(key) : "", amd: c[key].amd, href: c[key].n ? `#/payments?status=all&place=${key}` : "", tone: c[key].amd ? "" : "zero" });
+  const place = (key) => cashRowHtml({ label: t(`cash_now_${key}`), sub: c[key].amd ? people(key) : "", amd: c[key].amd, href: c[key].n ? `#/payments?status=all&place=${key}` : "", tone: c[key].amd ? "" : "zero" });
   const rows = [
     place("with_rep"),
     place("on_the_way"),
     place("with_director"),
-    rowHtml({ label: t("cash_now_office_today"), sub: c.office_today.n ? escapeHtml(fill("cash_turn_payments_n", { n: c.office_today.n })) : "", amd: c.office_today.amd, href: c.office_today.n ? "#/payments?status=all&received=today" : "", tone: c.office_today.n ? "ok" : "zero" }),
-    rowHtml({ label: t("cash_now_not_in_excel"), sub: c.not_in_excel.n ? escapeHtml(fill("cash_turn_payments_n", { n: c.not_in_excel.n })) : "", amd: c.not_in_excel.amd, href: c.not_in_excel.n ? "#/payments?status=excel_missing" : "", tone: c.not_in_excel.n ? "" : "zero" }),
+    cashRowHtml({ label: t("cash_now_office_today"), sub: c.office_today.n ? escapeHtml(fill("cash_turn_payments_n", { n: c.office_today.n })) : "", amd: c.office_today.amd, href: c.office_today.n ? "#/payments?status=all&received=today" : "", tone: c.office_today.n ? "ok" : "zero" }),
+    cashRowHtml({ label: t("cash_now_not_in_excel"), sub: c.not_in_excel.n ? escapeHtml(fill("cash_turn_payments_n", { n: c.not_in_excel.n })) : "", amd: c.not_in_excel.amd, href: c.not_in_excel.n ? "#/payments?status=excel_missing" : "", tone: c.not_in_excel.n ? "" : "zero" }),
   ];
-  if (c.shortfalls_open.amd > 0) rows.push(rowHtml({ label: t("cash_now_shortfalls"), amd: c.shortfalls_open.amd, href: "#/cash-handoffs", tone: "danger" }));
-  if (c.to_check) rows.push(rowHtml({ label: fill("cash_now_to_check", { n: c.to_check }), href: "#/bank-desk" }));
+  if (c.shortfalls_open.amd > 0) rows.push(cashRowHtml({ label: t("cash_now_shortfalls"), amd: c.shortfalls_open.amd, href: "#/cash-handoffs", tone: "danger" }));
+  if (c.to_check) rows.push(cashRowHtml({ label: fill("cash_now_to_check", { n: c.to_check }), href: "#/bank-desk" }));
   return `<section class="card cash-card" id="cash-now"><h2 class="cash-card-title">${t("cash_now_title")}</h2>${rows.join("")}</section>`;
 }
 

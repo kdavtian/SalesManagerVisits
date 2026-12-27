@@ -21,7 +21,7 @@ test.after(async () => {
   await pool.query("DELETE FROM customer_payments WHERE legacy_payment_id = ANY($1::int[])", [ids]);
   await pool.query("DELETE FROM payment_status_history WHERE payment_id = ANY($1::int[])", [ids]);
   await pool.query("UPDATE payments SET pending_handoff_id = NULL WHERE id = ANY($1::int[])", [ids]);
-  await pool.query("DELETE FROM cash_handoffs WHERE from_user_id = ANY($1::int[])", [Object.values(users).map((u) => u.id)]);
+  await pool.query("DELETE FROM cash_handoffs WHERE id IN (SELECT handoff_id FROM cash_handoff_items WHERE payment_id = ANY($1::int[])) OR from_user_id = ANY($2::int[])", [ids, Object.values(users).map((u) => u.id)]);
   await pool.query("DELETE FROM payments WHERE id = ANY($1::int[])", [ids]);
   await cleanupAll();
   await stopTestServer();
@@ -82,7 +82,7 @@ test("a rep sees his own card only, with what waits; nobody else's money", async
   const w = await get("sales_manager", "/api/payments/wallets");
   assert.equal(w.office, null);
   assert.deepEqual(w.people.map((p) => p.id), [users.sales_manager.id]);
-  assert.equal(w.people[0].amd, 1000);
+  assert.deepEqual([w.people[0].amd, w.people[0].name], [1000, users.sales_manager.name]);
   assert.deepEqual(w.people[0].outgoing.map((x) => x.amd).sort((a, b) => a - b), [2000, 8000]);
   assert.deepEqual((await listOf("sales_manager", users.delivery_manager.id)).rows.filter((r) => r.sales_manager_id !== users.sales_manager.id), []);
 });
@@ -123,4 +123,65 @@ test("the office's month is the month it received the money; a search or \"not i
   await pool.query("UPDATE cash_handoffs SET confirmed_at = now() - interval '40 days' WHERE id IN (SELECT handoff_id FROM cash_handoff_items WHERE payment_id = $1)", [p]);
   assert.ok(!(await listOf("admin", "office")).rows.some((r) => r.id === p));
   assert.ok((await listOf("admin", "office", "&q=Shop")).rows.some((r) => r.id === p));
+});
+
+test("a card's desk: what waits, what came back, the history page by page; a rep opens only his own", async () => {
+  const rep = await createUser("sales_manager");
+  const repCookie = await loginAs(rep.email);
+  const mine = async (amount) => {
+    const id = await pay(amount, rep);
+    await pool.query("UPDATE payments SET sales_manager_id = $2, created_by = $2 WHERE id = $1", [id, rep.id]);
+    return id;
+  };
+  const hand = async (to, ids) => (await apiRequest("/api/cash-handoffs", { method: "POST", cookie: repCookie, body: { to_user_id: users[to].id, payment_ids: ids } })).data.id;
+  const desk = (who, holder, more = "") => apiRequest(`/api/payments/wallets/${holder}${more}`, { cookie: who === "rep" ? repCookie : cookies[who] });
+  const done = [];
+  for (let i = 0; i < 12; i++) {
+    const h = await hand("sales_director", [await mine(100 + i)]);
+    await confirm("sales_director", h);
+    done.push(h);
+  }
+  const waits = await hand("sales_director", [await mine(5000)]);
+  const toOffice = await hand("ceo", [await mine(6000)]);
+  const back = await hand("sales_director", [await mine(7000)]);
+  await apiRequest(`/api/cash-handoffs/${back}/reject`, { method: "POST", cookie: cookies.sales_director, body: { reason: "count again" } });
+
+  const d = (await desk("rep", rep.id)).data;
+  assert.deepEqual(d.waiting.map((h) => h.id), [waits, toOffice]);
+  assert.deepEqual(d.returned.map((r) => [r.id, r.amd, r.note, r.by_me]), [[back, 7000, "count again", false]]);
+  assert.deepEqual([d.history.length, d.more], [10, true]);
+  const older = (await desk("rep", rep.id, "?take=20")).data;
+  assert.deepEqual([older.history.map((h) => h.id), older.more], [[...done].reverse(), false]);
+
+  // the same places as the cards: his director's desk, the office's (also what was handed to the CEO)
+  const at = async (holder) => (await desk("admin", holder)).data.waiting.map((h) => h.id);
+  assert.ok((await at(users.sales_director.id)).includes(waits));
+  assert.ok((await at("office")).includes(toOffice));
+  assert.ok(!(await at(users.ceo.id)).includes(toOffice));
+
+  // an old one the cards do not count (before the cut-over, in the Excel) is said apart; closed in the clean-up it stands at its own day
+  await pool.query("UPDATE payments SET status = 'approved', approved_from_erp = true, payment_date = '2020-01-05' WHERE pending_handoff_id = $1", [waits]);
+  await pool.query("UPDATE cash_handoffs SET submitted_at = '2020-01-06' WHERE id = $1", [waits]);
+  assert.equal((await desk("rep", rep.id)).data.waiting.find((h) => h.id === waits).old, true);
+  await pool.query("UPDATE cash_handoffs SET status = 'confirmed', confirmed_at = now(), closed_old = true WHERE id = $1", [waits]);
+  await pool.query("UPDATE cash_handoffs SET closed_old = true, submitted_at = confirmed_at WHERE id = $1", [done[0]]); // the leg the clean-up made itself
+  const cleaned = (await desk("rep", rep.id, "?take=20")).data.history;
+  assert.deepEqual([cleaned.at(-1).id, cleaned.at(-1).old, String(cleaned.at(-1).at).slice(0, 4)], [waits, true, "2020"]);
+  assert.ok(!cleaned.some((h) => h.id === done[0]));
+
+  assert.equal((await desk("rep", users.sales_director.id)).status, 403);
+  assert.equal((await desk("rep", "office")).status, 403);
+  assert.equal((await desk("admin", "x")).status, 400);
+});
+
+test("the request knows who is signed in by name: a task's notification says who gave it", async () => {
+  const r = await apiRequest("/api/tasks", { method: "POST", cookie: cookies.admin, body: { title: "Call the shop", assignee_id: users.sales_manager.id, due_date: new Date(Date.now() + 86400000).toISOString().slice(0, 10) } });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  let told = [];
+  for (let i = 0; i < 30 && !told.length; i++) {
+    ({ rows: told } = await pool.query("SELECT body FROM notifications WHERE user_id = $1 AND type = 'task_assigned'", [users.sales_manager.id]));
+    if (!told.length) await new Promise((x) => setTimeout(x, 50));
+  }
+  await pool.query("DELETE FROM tasks WHERE id = $1", [r.data.id]);
+  assert.ok(told[0].body.startsWith(users.admin.name), told[0].body);
 });

@@ -15,7 +15,8 @@ import { hasText, t } from "../i18n.js";
 import { state } from "../state.js";
 import { CASH_PLACES } from "../shared/cashPlace.js";
 import { cashPlaceChipHtml, cashPlaceText, withName } from "../cashPlaceChip.js";
-import { canReviewPayments, canSubmitPaymentsForOthers, seesAllPayments, canDeletePayments, validHandoffRecipientRoles } from "../shared/roles.js";
+import { canReviewPayments, correctsCashHandoffs, canSubmitPaymentsForOthers, seesAllPayments, canDeletePayments, validHandoffRecipientRoles } from "../shared/roles.js";
+import { cashRowHtml } from "../cashRow.js";
 import { loadWithCache } from "../listCache.js";
 import { pickDate } from "../activityDatePicker.js";
 import { icons } from "../icons.js";
@@ -151,6 +152,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         <button type="button" class="btn btn-block desk-inline" id="payments-handoffs-btn">${t("cash_handoffs_open")}<span id="payments-handoffs-count"></span></button>
       </div>
       <div class="pay-wallets" id="payments-wallets" role="group" aria-label="${t("wallets_label")}" hidden></div>
+      <section class="card pay-desk" id="payments-desk" aria-label="${t("desk_label")}" hidden></section>
       <div class="pay-tools">
       <div class="order-status-filter-row" id="payment-quick-filters"></div>
       <div class="order-status-filter-row pay-active-filters" id="payment-active-filters" hidden></div>
@@ -179,6 +181,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   const activeFiltersRow = root.querySelector("#payment-active-filters");
   const listEl = root.querySelector("#payments-list");
   const walletsEl = root.querySelector("#payments-wallets");
+  const deskEl = root.querySelector("#payments-desk");
   const searchInput = root.querySelector("#payment-search");
   const filterBtn = root.querySelector("#payment-filter-btn");
   const filterMenu = root.querySelector("#payment-filter-menu");
@@ -231,11 +234,13 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   let walletSeq = 0;
   async function loadWallets() {
     const mine = ++walletSeq; // a slow older answer never replaces a newer one
+    loadDesk();
     try {
       const data = await api.getWallets();
       if (mine !== walletSeq || !walletsEl.isConnected) return;
       walletData = data;
       paintWallets();
+      paintHolderDesk(); // "Hand over" is offered from the balance, which may come after the hand-overs
       paintActiveFilters();
     } catch {
       /* the list works without the cards */
@@ -275,9 +280,97 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         if (activeFilter === "rejected") activeFilter = "";
         paintQuickFilters();
         paintWallets();
+        loadDesk();
         load();
       })
     );
+  }
+
+  // ---- The chosen person's cash desk (owner, 2026-12-27: inside the cards, no screen of its own): his hand-overs. Somebody who sees only his
+  // own card has it open without choosing. ----
+  const DESK_FIRST = 3; // a long queue says how many more there are
+  const deskOf = () => wallet || (canSeeAll ? "" : String(state.user.id));
+  let desk = null; // { holder, data }
+  let deskSeq = 0;
+  let deskAll = false; // every waiting one, not the first few
+  let deskHistory = false; // the history is unfolded
+  let deskTake = 10; // how much of it: "Load more" asks for more from the top, a refresh for as much as is shown
+  async function loadDesk() {
+    const holder = deskOf();
+    const mine = ++deskSeq;
+    if (desk?.holder !== holder) {
+      desk = null;
+      deskAll = deskHistory = false;
+      deskTake = 10;
+      paintHolderDesk();
+    }
+    if (!holder) return;
+    try {
+      const data = await api.getCashDesk(holder, deskTake);
+      if (mine !== deskSeq || !deskEl.isConnected) return;
+      desk = { holder, data };
+      paintHolderDesk();
+    } catch {
+      /* the card and its list work without it (an older server has no such address) */
+      const more = deskEl.querySelector("[data-desk-more]");
+      if (more) more.disabled = false;
+    }
+  }
+  function paintHolderDesk() {
+    const d = desk?.data;
+    if (!d) {
+      deskEl.hidden = true;
+      deskEl.innerHTML = deskEl.dataset.sig = "";
+      return;
+    }
+    const me = state.user.id;
+    const own = desk.holder === String(me);
+    const line = (h) =>
+      cashRowHtml({ label: `${escapeHtml(h.from)} → ${escapeHtml(h.to)}`, sub: [formatDateTime(h.at), t("cash_turn_payments_n").replace("{n}", h.n), h.old ? t("desk_closed_old") : ""].filter(Boolean).join(" · "), amd: h.amd, href: `#/cash-handoffs/${h.id}` });
+    // what waits for ME to approve first, then what waits for somebody else
+    const now = d.waiting.filter((h) => !h.old);
+    const sorted = [...now.filter((h) => h.to_id === me), ...now.filter((h) => h.to_id !== me)];
+    // never confirmed and in the books long ago: not in the card's money, so one line of its own, to be cleaned up together
+    const old = d.waiting.filter((h) => h.old);
+    const oldRow = old.length ? cashRowHtml({ label: t("old_title"), sub: t("old_n").replace("{n}", old.length), amd: old.reduce((n, h) => n + h.amd, 0), href: correctsCashHandoffs(state.user.role) ? "#/cash-handoffs?old=1" : "#/cash-handoffs" }) : "";
+    const waiting = deskAll ? sorted : sorted.slice(0, DESK_FIRST);
+    const rest = sorted.length - waiting.length;
+    const rows = (list) => list.map((h) => line(h)).join("");
+    const part = (title, body) => (body ? `<h2 class="cash-card-title">${title}</h2>${body}` : "");
+    const holds = walletData?.people?.find((c) => String(c.id) === desk.holder)?.amd > 0;
+    const html =
+      (own && holds && handsOver ? `<button type="button" class="btn btn-primary btn-block desk-inline" data-go="#/cash-handoffs?handover=1">${t("cash_turn_hand_over")}</button>` : "") +
+      part(t("desk_waiting_me"), rows(waiting.filter((h) => h.to_id === me))) +
+      part(t("desk_waiting"), rows(waiting.filter((h) => h.to_id !== me))) +
+      (rest ? `<button type="button" class="link-btn" data-desk-all>${t("desk_more_waiting").replace("{n}", rest)}</button>` : "") +
+      part(
+        t("desk_returned"),
+        d.returned
+          .map((r) => cashRowHtml({ label: `→ ${escapeHtml(r.to_name)}`, sub: [formatDateTime(r.at), r.by_me ? t("handover_ev_taken_back") : escapeHtml(r.by_name ?? ""), escapeHtml(r.note ?? "")].filter(Boolean).join(" · "), amd: r.amd, href: `#/cash-handoffs/${r.id}`, action: own ? t("cash_turn_fix") : "" }))
+          .join("")
+      ) +
+      oldRow +
+      (d.shortfall_amd ? cashRowHtml({ label: t("desk_shortfall"), amd: d.shortfall_amd, href: "#/cash-handoffs", tone: "danger" }) : "") +
+      (d.history.length
+        ? `<details class="pay-desk-history"${deskHistory ? " open" : ""}><summary>${t("handover_events")}</summary>${d.history.map((h) => line(h)).join("")}${d.more ? `<button type="button" class="link-btn" data-desk-more>${t("load_more")}</button>` : ""}</details>`
+        : !d.waiting.length && !d.returned.length
+          ? `<p class="muted pay-desk-none">${t("desk_none")}</p>`
+          : "");
+    deskEl.hidden = false;
+    if (deskEl.dataset.sig === html) return; // a refresh that changed nothing redraws nothing
+    deskEl.dataset.sig = html;
+    deskEl.innerHTML = html;
+    deskEl.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => navigate(b.dataset.go)));
+    deskEl.querySelector(".pay-desk-history")?.addEventListener("toggle", (e) => (deskHistory = e.currentTarget.open));
+    deskEl.querySelector("[data-desk-all]")?.addEventListener("click", () => {
+      deskAll = true;
+      paintHolderDesk();
+    });
+    deskEl.querySelector("[data-desk-more]")?.addEventListener("click", (e) => {
+      e.currentTarget.disabled = true;
+      deskTake = d.history.length + 10;
+      loadDesk();
+    });
   }
   function paintQuickFilters() {
     const nothing = !wallet && !statusFilter && !placeFilter && !receivedToday && !periodFilter && !channelFilter && !managerFilter && !confirmationFilter;
@@ -512,6 +605,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         receivedToday = false;
       }
       paintWallets();
+      if (desk?.holder !== deskOf()) loadDesk();
       // A manual "today"/"this month" tap is the user overriding whatever
       // period a Reports drill-down landed them on -- never stack both.
       if (activeFilter === "today" || activeFilter === "this_month") periodFilter = "";

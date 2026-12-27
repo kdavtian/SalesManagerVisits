@@ -2056,3 +2056,18 @@ button.cash-row:active { background: var(--bg-card-pressed); }
 }
 /* a person's name with its Armenian ending ("Artakի մոտ") is not written in capitals */
 .pay-view .list-group-heading { text-transform: none; letter-spacing: 0; font-size: 0.95rem; color: var(--text); }
+
+/* The chosen person's hand-overs, under the cards */
+.pay-desk { margin: 8px 0 0; padding: 10px 14px; }
+.pay-desk[hidden] { display: none; }
+.pay-desk > .btn-block { margin: 2px 0 12px; }
+.pay-desk .cash-card-title:not(:first-child) { margin-top: 12px; }
+.pay-desk .link-btn { min-height: 44px; }
+.pay-desk-history > summary { min-height: 44px; display: flex; align-items: center; font-weight: 600; cursor: pointer; }
+.pay-desk-none { margin: 4px 0; }
+@media (min-width: 1024px) { .pay-desk { max-width: 720px; } }
+/* these fold-outs hide the browser's own mark (display: flex): a small arrow says they open */
+:is(.pay-desk-history, .handover-events) > summary { list-style: none; }
+:is(.pay-desk-history, .handover-events) > summary::-webkit-details-marker { display: none; }
+:is(.pay-desk-history, .handover-events) > summary::after { content: ""; width: 8px; height: 8px; margin: -4px 0 0 10px; border-right: 2px solid var(--text-dim); border-bottom: 2px solid var(--text-dim); transform: rotate(45deg); }
+:is(.pay-desk-history, .handover-events)[open] > summary::after { margin-top: 4px; transform: rotate(-135deg); }
