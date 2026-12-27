@@ -64,7 +64,7 @@ export function installPullRefresh({ app, getHash, getCleanup, render }) {
   const move = (px, animate = false) => {
     app.style.transition = animate ? "top 0.28s cubic-bezier(0.2, 0.8, 0.2, 1)" : "";
     app.style.top = px ? `${px}px` : "";
-    app.style.outline = px ? "none" : ""; // the focused page's edge is under the top bar until it is pulled away
+    app.style.boxShadow = px ? "none" : ""; // the focused page's edge is under the top bar until it is pulled away
     spinner.style.opacity = String(Math.min(1, px / 24));
     if (!px && animate) setTimeout(() => state === "idle" && (spinner.hidden = true), 280);
   };
