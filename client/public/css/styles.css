@@ -519,10 +519,20 @@ a {
   cursor: pointer;
 }
 
-#topbar-bell-badge {
+/* beside the icon, not over it: from the icon's right shoulder outwards, so "99+" grows away from the bell (owner's screenshot, 2026-12-24:
+   the bell was hidden, and the menu's number stood on the window's edge) */
+#topbar-bell-badge,
+#topbar-menu-badge {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 2px;
+  right: auto;
+  left: calc(50% + 4px);
+}
+
+/* the smallest phones: the buttons stand closer, so the number stays off the next icon */
+@media (max-width: 359px) {
+  #topbar-bell-badge,
+  #topbar-menu-badge { left: calc(50% - 2px); }
 }
 
 .topbar-menu-btn:active {
@@ -6632,6 +6642,34 @@ form select,
 
   .dashboard-grid > .greeting-row {
     column-span: all;
+  }
+
+  /* Management's Home (the numbers on top) is a grid, not columns: Safari's engine keeps a full-width block of a column layout where it was
+     before its content arrived, so the company card stood above the numbers with the sync line cut in half (owner, 2026-12-24, Mac app). */
+  .dashboard-grid-kpi {
+    column-count: auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px 24px;
+    align-items: start;
+  }
+
+  .dashboard-grid-kpi > * {
+    min-width: 0;
+    margin-top: 0;
+    margin-bottom: 0;
+  }
+
+  .dashboard-grid-kpi > .greeting-row,
+  .dashboard-grid-kpi > .home-kpis,
+  .dashboard-grid-kpi > #erp-sync-slot {
+    grid-column: 1 / -1;
+  }
+
+  /* a slot with nothing to show takes no place in the grid */
+  .dashboard-grid-kpi > :empty,
+  .dashboard-grid-kpi > [hidden] {
+    display: none;
   }
 }
 

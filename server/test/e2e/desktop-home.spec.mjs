@@ -3,6 +3,78 @@ import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 // docs/desktop-roadmap.md, step 7: on a desktop window management's Home shows the five numbers in one row, and under them
 // "Needs attention" (each row a link to the page where it is dealt with) beside "Today" (the field team's plan vs visits and
 // today's visits on a small map). A phone keeps its own Home without any of it.
+// Owner, 2026-12-24 (screenshot of the Mac app): Safari's engine drew the company card above the numbers and cut the sync line in half,
+// because the numbers block filled in after the first paint of a column layout. Runs in both engines (@iphone = the WebKit project), at a
+// computer's width, on the second opening (from the saved copy), as it happened.
+test("desktop Home keeps its order in Safari's engine too: numbers first, the sync line whole, the bell uncovered @iphone @smoke", async ({ page, fixtures }) => {
+  await page.setViewportSize({ width: 1506, height: 860 });
+  const admin = await fixtures.createUser("admin");
+  await loginViaUi(page, admin.email);
+  for (let i = 0; i < 2; i++) {
+    await page.goto("/#/dashboard");
+    await page.reload();
+    await expect(page.locator("#home-kpis .home-kpi")).toHaveCount(5, { timeout: 20000 });
+    await expect(page.locator("#erp-sync-slot .es-home")).toBeVisible({ timeout: 15000 });
+  }
+  const at = await page.evaluate(() => {
+    const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+    const shown = [...document.querySelectorAll(".dashboard-grid > *")].filter((e) => e.getBoundingClientRect().height > 1);
+    const values = [...document.querySelectorAll(".home-kpi-value")].map((e) => Math.round(e.getBoundingClientRect().bottom));
+    return { first: shown.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0].id, kpis: box("#home-kpis"), sync: box(".es-home"), pieces: document.querySelector(".es-home").getClientRects().length, values };
+  });
+  expect(at.first).toBe("home-kpis");
+  expect(at.pieces).toBe(1);
+  expect(at.sync.top).toBeGreaterThanOrEqual(at.kpis.bottom);
+  expect(Math.abs(at.sync.width - at.kpis.width)).toBeLessThan(2);
+  expect(new Set(at.values).size).toBe(1); // the five numbers on one line
+  // the count sits beside the bell, not over it
+  const covered = await page.evaluate(() => {
+    const badge = document.getElementById("topbar-bell-badge");
+    badge.hidden = false;
+    badge.textContent = "99+";
+    const b = badge.getBoundingClientRect();
+    const i = badge.parentElement.querySelector("svg").getBoundingClientRect();
+    return (Math.max(0, Math.min(b.right, i.right) - Math.max(b.left, i.left)) * Math.max(0, Math.min(b.bottom, i.bottom) - Math.max(b.top, i.top))) / (i.width * i.height);
+  });
+  expect(covered).toBeLessThan(0.25);
+});
+
+// The company card repeats the sales tile, so it leaves the desktop Home -- but only when the tile really has everything the card had.
+test("desktop Home: the plan is in the sales tile, and the company card leaves only when nothing goes with it", async ({ page, fixtures }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const admin = await fixtures.createUser("admin");
+  let sales = {};
+  await page.route("**/api/dashboard/kpis", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    await route.fulfill({ response: res, json: { ...body, sales: { ...body.sales, mtd_amd: 40000000, ...sales } } });
+  });
+  await page.route(/\/api\/sales-performance/, (route) => route.fulfill({ json: [{ rep_name: "A", sales_amd: 40000000, collected_amd: 20000000, plan_amd: 100000000, app_only_amd: 0 }] }));
+  const open = async (next) => {
+    sales = next;
+    await page.goto("/#/dashboard");
+    await page.reload();
+    await expect(page.locator(".home-kpi").first()).toContainText("40,000,000", { timeout: 20000 });
+  };
+  await loginViaUi(page, admin.email);
+  const card = page.locator("#company-dashboard-preview-card");
+
+  await open({ plan_amd: 160000000, collected_mtd_amd: 20000000 });
+  await expect(page.locator(".home-kpi-plan")).toContainText("160,000,000");
+  await expect(page.locator(".home-kpi-plan")).toContainText("25%");
+  await expect(page.locator(".home-kpi").first()).toContainText("20,000,000"); // collected
+  await expect(card).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(card).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await open({ plan_amd: 160000000, collected_mtd_amd: undefined }); // the Excel still runs: collected is only on the card
+  await expect(card).toBeVisible();
+  await open({ plan_amd: 0, collected_mtd_amd: 20000000 });
+  await expect(page.locator(".home-kpi-plan")).toHaveCount(0);
+  await expect(card).toBeVisible();
+});
+
 test("desktop Home: KPI row, Needs attention and Today side by side", async ({ page, fixtures }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const admin = await fixtures.createUser("admin");
