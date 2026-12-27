@@ -6,6 +6,9 @@ import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { syncExcelBalance } from "../../src/money/excelBalanceHandoffs.js";
+import { confirmHandoffInTx } from "../../src/money/handoffConfirm.js";
+import { cashSheetText, loadCashSheet } from "../../src/money/cashSheets.js";
+import { moneyBoard } from "../../src/money/payments2/board.js";
 import { yerevanDateOf } from "../../src/utils/yerevanDate.js";
 
 const tag = `EB${Date.now()}`;
@@ -246,6 +249,51 @@ test("a hand-over waiting for a director: closed by the exact Balance pair and o
     assert.deepEqual([(await link("live", 25000)).outcome, (await link("live", 25000)).handoff_id], ["already", b1.id]);
     assert.equal((await handoff(b2.id)).status, "pending", "the other one still waits for its count");
     assert.equal(await openLines(), 0);
+
+    // the closed one's sheet and the day's board never say that somebody counted it
+    const { rows: [sheetRow] } = await pool.query("SELECT id FROM cash_sheets WHERE handoff_id = $1", [a.id]);
+    const text = cashSheetText(await loadCashSheet(sheetRow.id));
+    assert.match(text, /հաշվարկը չի հաստատվել/);
+    assert.doesNotMatch(text, /համընկնում է/);
+    const board = await moneyBoard(pool, day(0));
+    assert.ok(!board.counted.items.some((i) => i.amd === 100000), "not in the director's counted figure");
+
+    // two fit AND the same amount is in hand: still a task, no third hand-over
+    await hand([27000], 1);
+    await hand([27000], 1);
+    await pay(rep5.id, 27000, 1);
+    await pairRow(box5, 27000, day(0));
+    const r27 = await syncExcelBalance();
+    assert.deepEqual([r27.created, r27.confirmed_existing, r27.task], [0, 0, 1]);
+
+    // the hand-over declared only after the upload is found on the next run, and its line is ticked
+    await pairRow(box5, 61000, day(0));
+    await syncExcelBalance();
+    assert.equal((await link("live", 61000)).outcome, "task");
+    const lines = await openLines();
+    const late = await hand([61000], 0);
+    await syncExcelBalance();
+    assert.equal((await handoff(late.id)).status, "confirmed");
+    assert.equal(await openLines(), lines - 1);
+
+    // a person confirms h1 while the sync looks at the pair: the other equal hand-over is not taken for the only one
+    const h1 = await hand([25500], 1);
+    const h2 = await hand([25500], 1);
+    await pairRow(box5, 25500, day(0));
+    const person = await pool.connect();
+    try {
+      await person.query("BEGIN");
+      const { rows: [row] } = await person.query("SELECT * FROM cash_handoffs WHERE id = $1 FOR UPDATE", [h1.id]);
+      const run = syncExcelBalance();
+      await new Promise((r) => setTimeout(r, 400));
+      await confirmHandoffInTx(person, row, { confirmerId: director.id });
+      await person.query("COMMIT");
+      await run;
+    } finally {
+      person.release();
+    }
+    assert.equal((await link("live", 25500)).handoff_id, h1.id);
+    assert.equal((await handoff(h2.id)).status, "pending");
   } finally {
     const mine = "(SELECT handoff_id FROM cash_handoff_items WHERE payment_id IN (SELECT id FROM payments WHERE sales_manager_id = $1))";
     await pool.query("UPDATE app_settings SET excel_balance_mode = 'shadow', excel_balance_live_since = NULL WHERE id = 1");

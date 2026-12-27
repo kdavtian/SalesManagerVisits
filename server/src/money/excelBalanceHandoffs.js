@@ -16,8 +16,8 @@
 // Test mode first (app_settings.excel_balance_mode = 'shadow'): every pair is matched and written down with what WOULD happen, nothing is
 // changed. 'live' acts. A pair is known by its content (the Excel rows are re-inserted on every upload), so it is acted on once per mode.
 // Only pairs from the payments cut-over (and the last 30 days) count: older ones are the archive. Live acts on pairs from the day it was
-// switched on, except 1b: a handover STILL waiting for a director is closed by an earlier pair too, and a pair that was only a task because
-// its handover waited there is looked at again (two could fit then, one was decided since).
+// switched on, except 1b: a handover STILL waiting for a director is closed by an earlier pair too (declared by the pair's day). A pair that
+// was only a task is looked at again on every run: the handover may have been declared, decided or sent on since.
 import { pool } from "../db/pool.js";
 import { CASH_IN_HAND_SQL } from "./cashCustody.js";
 import { confirmHandoffInTx } from "./handoffConfirm.js";
@@ -104,7 +104,10 @@ async function loadBoxes(db) {
 }
 
 // What to do with one pair (inside the caller's transaction; `lock` adds FOR UPDATE).
-async function decide(client, pair, repId, accountantId, { lock, mode }) {
+async function decide(client, pair, repId, accountantId, { lock, mode, early = false }) {
+  // the rep's waiting hand-overs of this amount are locked before anything is read: a person confirming one at this moment is waited for, and
+  // the queries below then see it as confirmed -- never as gone, which made another hand-over of the same amount look like the only one
+  if (lock) await client.query("SELECT id FROM cash_handoffs WHERE from_user_id = $1 AND status = 'pending' AND round(amount_amd * 100) = $2 ORDER BY id FOR UPDATE", [repId, pair.luma]);
   // a pair of the same rep and amount already acted on a day around (an Excel date corrected, a row re-typed): never act twice -- the
   // accountant looks
   const { rows: [twin] } = await client.query(
@@ -138,10 +141,11 @@ async function decide(client, pair, repId, accountantId, { lock, mode }) {
   const { rows: atDirectors } = await client.query(
     `SELECT h.*, COALESCE(u.name_hy, u.name) AS to_name FROM cash_handoffs h JOIN users u ON u.id = h.to_user_id
      WHERE h.from_user_id = $1 AND h.status = 'pending' AND u.role <> 'accountant' AND round(h.amount_amd * 100) = $2
-       AND (h.submitted_at AT TIME ZONE 'Asia/Yerevan')::date BETWEEN $3::date - 7 AND $3::date + 1 AND ${notUsed}
+       AND (h.submitted_at AT TIME ZONE 'Asia/Yerevan')::date BETWEEN $3::date - 7 AND $3::date + $4::int AND ${notUsed}
        AND (SELECT round(SUM(p.amount_amd) * 100) FROM cash_handoff_items i JOIN payments p ON p.id = i.payment_id WHERE i.handoff_id = h.id) = $2
      ORDER BY h.submitted_at ${forUpdate}`,
-    [repId, pair.luma, pair.day]
+    // a pair from before the switch is never matched with a hand-over declared after it: that is probably other money
+    [repId, pair.luma, pair.day, early ? 0 : 1]
   );
   if (atDirectors.length === 1) return { outcome: "confirmed_existing", handoff: atDirectors[0], director: atDirectors[0].to_name };
   const { rows: cash } = await client.query(
@@ -153,7 +157,8 @@ async function decide(client, pair, repId, accountantId, { lock, mode }) {
   // the oldest payments that add up to exactly the Excel amount (all of them is the usual case), in luma: never rounded per payment
   let sum = 0;
   const take = [];
-  for (const p of cash) {
+  // two or more hand-overs fit: a task, whatever cash is also in hand
+  for (const p of atDirectors.length ? [] : cash) {
     sum += toLuma(p.amount_amd);
     take.push(p.id);
     if (sum === pair.luma) return { outcome: "created", paymentIds: take };
@@ -214,9 +219,11 @@ async function runSync(db, mode, cutover, liveSince, now) {
   const prefer = (out, inflow) => repOf.has(out.account_id) && officeOf.has(inflow.account_id);
   const pairs = pairBalanceRows(rows, { prefer }).filter((p) => p.day >= since && repOf.has(p.from.account_id) && officeOf.has(p.to.account_id));
   const { rows: done } = await db.query("SELECT pair_key, outcome, detail FROM excel_balance_links WHERE mode = $1 AND pair_key = ANY($2::text[])", [mode, pairs.map((p) => p.key)]);
-  const waitedAtDirector = (r) => r.outcome === "task" && /"at_director":true/.test(r.detail ?? "");
-  const doneKeys = new Set(done.filter((r) => !waitedAtDirector(r)).map((r) => r.pair_key));
-  const retryKeys = new Set(done.filter(waitedAtDirector).map((r) => r.pair_key));
+  // a mismatch is looked at again (the rep declared his hand-over after the upload, one of two equal ones was decided, a refused one was sent
+  // to the accountant): only a suspected repeat ("twin") stays the accountant's question
+  const looksAgain = (r) => r.outcome === "task" && !/"twin":true/.test(r.detail ?? "");
+  const doneKeys = new Set(done.filter((r) => !looksAgain(r)).map((r) => r.pair_key));
+  const retryKeys = new Set(done.filter(looksAgain).map((r) => r.pair_key));
   const result = { mode, pairs: pairs.length, confirmed_existing: 0, created: 0, already: 0, task: 0 };
   const notices = [];
   for (const pair of pairs.filter((p) => !doneKeys.has(p.key))) {
@@ -239,8 +246,9 @@ async function runSync(db, mode, cutover, liveSince, now) {
         continue;
       }
       const live = mode === "live";
-      const d = await decide(client, pair, repId, accountantId, { lock: live, mode });
-      if ((retry || pair.day < actsFrom) && !d.director && d.outcome !== "already") {
+      const d = await decide(client, pair, repId, accountantId, { lock: live, mode, early: pair.day < actsFrom });
+      const early = pair.day < actsFrom;
+      if ((retry || early) && !d.director && d.outcome !== "already" && (early || d.outcome !== "confirmed_existing")) {
         await client.query("ROLLBACK");
         continue;
       }
@@ -304,7 +312,11 @@ async function tickTaskLine(client, pair, repId) {
   const { rows: [rep] } = await client.query("SELECT COALESCE(name_hy, name) AS name FROM users WHERE id = $1", [repId]);
   const { rows } = await client.query(
     `UPDATE task_items i SET done = true, done_at = now() FROM tasks t
-     WHERE t.id = i.task_id AND t.auto_kind = 'cash_balance_check' AND t.status = 'open' AND NOT i.done AND starts_with(i.text, $1) RETURNING t.id`,
+     WHERE t.id = i.task_id AND i.id IN (
+       -- ONE line per task: two identical pairs of a day have identical lines
+       SELECT DISTINCT ON (x.task_id) x.id FROM task_items x JOIN tasks xt ON xt.id = x.task_id
+        WHERE xt.auto_kind = 'cash_balance_check' AND xt.status = 'open' AND NOT x.done AND starts_with(x.text, $1) ORDER BY x.task_id, x.id)
+     RETURNING t.id`,
     [linePrefix(pair, rep?.name ?? "—").slice(0, 300)]
   );
   await client.query(
