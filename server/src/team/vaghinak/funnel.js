@@ -12,6 +12,7 @@ import { pool } from "../../db/pool.js";
 import { getVaghinakSettings, DEFAULTS as VAGHINAK_DEFAULTS } from "./settings.js";
 import { LITRE_RULE_VERSION } from "../../../../client/public/js/shared/liters.js";
 import { funnelAppLines, appLinesSql, NO_APP_LINES } from "./funnelAppLines.js";
+import { appSaleLines } from "../../reports/appSaleLines.js";
 
 // Product group of a catalog product, from its workbook family -- the same rule as the app's catalog (client productBrowse.js productCategory):
 // the named non-engine families are their own group, Castrol ON is EV fluids, "Transmission oils" is Transmission, every other family is engine oil.
@@ -106,76 +107,111 @@ export async function computeFunnel({ db = pool, settings } = {}) {
 }
 
 // The one-off repair of the moves the Excel stop faked (owner, 2026-12-27: "delete wrong moves"). From the last Excel day on, the job counted
-// no app sale, so every 3 hours customers fell a stage as their Excel lines left the window, and each fall reset their "since". With the
-// fixed count (`stages`: customer id -> stage now), each customer's moves logged from REPAIR_FROM_DAY (Yerevan) up to `before` (the first
-// run that counts the app's sales; later moves are the fixed count's own) are walked oldest first, keeping the stage the customer really
-// held while a deleted fall stands undone ("held"):
-//   - a downward move from a stage the customer still stands at or above now (from = held when a fall before it was deleted) is deleted:
-//     the fixed count would not have moved it;
-//   - one to a stage below the stage now, but from above it, is shortened to the stage now (4 -> 2 but 3 now: the fall was 4 -> 3);
-//   - any other downward move is a real fall and kept (its from becomes the stage really held);
-//   - an up move after a deleted fall that only climbs back (to <= held) is deleted with it; one that climbs higher starts from the stage
-//     really held (2 -> 4 after a deleted 3 -> 2 becomes 3 -> 4).
-// Every customer with a change gets the stage now back (when its stored stage is not above it) and, as `since`, its newest move left;
-// with no move left, when the funnel first recorded it (stage 1: the customer's creation; later stages: FUNNEL_START_DAY, the funnel's
-// first run, or the creation when later). Idempotent: a second run finds nothing to change. Runs inside the caller's transaction; the job
-// runs it once (recordFunnelMoves: the marker x5c_repaired_at kept in the rules for good, whatever the mode later).
+// no app sale, so every 3 hours customers fell a stage as their Excel lines left the window, and each fall reset their "since".
+// The repair judges every move by the fixed count AS IT WAS THEN (stagesAsOf: the same rules, the window ending on the move's day, the
+// Excel's lines and the app's sales delivered by that day), never by today's stage: a customer who really fell on 12 Dec and climbed back
+// with a delivery on 24 Dec keeps both moves (Codex on #850).
+//   - A customer is repaired when one of its downward moves logged from REPAIR_FROM_DAY (Yerevan) up to `before` (the first run that
+//     counts the app's sales; later moves are the fixed count's own) fell further than the fixed count then says (fixed stage > to).
+//   - Its moves of that window are rebuilt as the transitions of the fixed stage at each of their times, starting from the stage it held
+//     before the first one (that move's `from`): a false fall disappears with the climb that undid it, a fall that went too far keeps
+//     only its true part (4 -> 2 at 3 then -> 4 -> 3), a real climb past a false fall starts from the stage really held (3 -> 4).
+//   - Its stage becomes today's fixed stage and its `since` its newest move left; with no move left, when the funnel first recorded it
+//     (stage 1: the customer's creation; later stages: FUNNEL_START_DAY, the funnel's first run, or the creation when later).
+// Customers with no false fall are not touched. Idempotent: the rebuilt moves are the fixed count's own, so a second run repairs nobody.
+// Runs inside the caller's transaction; the job runs it once (recordFunnelMoves: the marker x5c_repaired_at kept in the rules for good).
 export const REPAIR_FROM_DAY = "2026-12-10";
 export const FUNNEL_START_DAY = "2026-11-15";
-export async function repairFalseDownMoves(db, stages, { fromDay = REPAIR_FROM_DAY, before = new Date() } = {}) {
+
+const shiftDay = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+
+/**
+ * The fixed count's stage of each (customer, day): the funnel's rules on the window ending that day (Yerevan), the Excel's order lines and
+ * the app's delivered sales (reports/appSaleLines.js) of that window. `funnel`: computeFunnel's answer (its cfg and each customer's tier,
+ * potential and expected volume, as now). Map("customerId|day" -> stage). One read of each source for all the pairs.
+ */
+export async function stagesAsOf(db, funnel, pairs) {
+  const out = new Map();
+  if (!pairs.length) return out;
+  const { cfg } = funnel;
+  const facts = new Map(funnel.customers.map((c) => [c.id, c]));
+  const ids = [...new Set(pairs.map((p) => p.customer_id))];
+  const days = pairs.map((p) => p.day).sort();
+  const from = shiftDay(days[0], -cfg.windowDays + 1);
+  const to = days.at(-1);
+  const wanted = new Set(ids);
+  const app = ((await appSaleLines({ from, to }, db))?.lines ?? []).filter((l) => l.qty > 0 && wanted.has(l.customer_id));
+  const { rows } = await db.query(
+    `SELECT lc.id AS customer_id, to_char(l.order_date, 'YYYY-MM-DD') AS day,
+            CASE WHEN p.id IS NOT NULL AND l.qty > 0 THEN ${PRODUCT_GROUP_SQL("p.family")} END AS grp, (l.qty * ${SIZE_SQL("l.size_l")})::float8 AS litres
+       FROM erp_order_lines l
+       JOIN customers lc ON lc.erp_customer_id = l.erp_customer_id
+       LEFT JOIN products p ON p.erp_product_id = l.product_id
+      WHERE lc.id = ANY($1::int[]) AND l.order_date BETWEEN $2::date AND $3::date
+     UNION ALL
+     SELECT a.customer_id, a.day, CASE WHEN a.product_id IS NOT NULL THEN ${PRODUCT_GROUP_SQL("a.family")} END, a.liters
+       FROM unnest($4::int[], $5::int[], $6::text[], $7::float8[], $8::text[]) AS a(customer_id, product_id, family, liters, day)`,
+    [ids, from, to, app.map((l) => l.customer_id), app.map((l) => l.product_id), app.map((l) => l.family), app.map((l) => l.liters), app.map((l) => l.date)]
+  );
+  const linesOf = new Map();
+  for (const r of rows) linesOf.set(r.customer_id, [...(linesOf.get(r.customer_id) ?? []), r]);
+  const months = cfg.windowDays / 30;
+  for (const { customer_id: id, day } of pairs) {
+    const key = `${id}|${day}`;
+    const c = facts.get(id);
+    if (out.has(key) || !c) continue;
+    const first = shiftDay(day, -cfg.windowDays + 1);
+    const mine = (linesOf.get(id) ?? []).filter((l) => l.day >= first && l.day <= day);
+    const groups = new Set(mine.map((l) => l.grp).filter(Boolean)).size;
+    const litres = mine.reduce((n, l) => n + (Number(l.litres) || 0), 0);
+    const litresMonth = Math.round((litres / months) * 10) / 10;
+    out.set(key, stageOf({ ...c, groups, litres_month: litresMonth }, cfg).stage);
+  }
+  return out;
+}
+
+/** The repair (see above). `funnel`: computeFunnel's answer with the app's sales counted. */
+export async function repairFalseDownMoves(db, funnel, { fromDay = REPAIR_FROM_DAY, before = new Date() } = {}) {
   const WINDOW = "m.moved_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan') AND m.moved_at < $2::timestamptz";
   const { rows: moves } = await db.query(
-    `SELECT m.id, m.customer_id, m.from_stage, m.to_stage, m.moved_at, (${WINDOW}) AS in_window
+    `SELECT m.id, m.customer_id, m.from_stage, m.to_stage, m.moved_at, (${WINDOW}) AS in_window,
+            to_char(m.moved_at AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS day
        FROM customer_funnel_moves m
       WHERE m.customer_id IN (SELECT m.customer_id FROM customer_funnel_moves m WHERE m.from_stage > m.to_stage AND ${WINDOW})
       ORDER BY m.customer_id, m.moved_at, m.id`,
     [fromDay, before]
   );
+  const today = new Map(funnel.customers.map((c) => [c.id, c.stage]));
+  const inWindow = moves.filter((m) => m.in_window && today.has(m.customer_id));
+  const fixed = await stagesAsOf(db, funnel, inWindow.map((m) => ({ customer_id: m.customer_id, day: m.day })));
+  const stageAt = (m) => fixed.get(`${m.customer_id}|${m.day}`);
   const byCustomer = new Map();
   for (const m of moves) byCustomer.set(m.customer_id, [...(byCustomer.get(m.customer_id) ?? []), m]);
   const del = [];
-  const fix = new Map(); // move id -> { from_stage, to_stage }
+  const add = []; // [customer id, from, to, moved_at]
   const restore = []; // [customer id, stage, since or null]
   for (const [customerId, list] of byCustomer) {
-    const now = stages.get(customerId);
-    if (!now) continue; // not on the funnel any more
-    const gone = new Set();
-    let held = null; // the stage really held while a deleted fall stands undone
-    for (const m of list) {
-      if (!m.in_window) continue;
-      const from = held ?? m.from_stage;
-      if (m.from_stage > m.to_stage) {
-        if (now >= from) {
-          gone.add(m.id);
-          held = from;
-        } else if (now > m.to_stage) {
-          fix.set(m.id, { from_stage: from, to_stage: now });
-          held = null;
-        } else {
-          if (held != null) fix.set(m.id, { from_stage: held, to_stage: m.to_stage });
-          held = null;
-        }
-      } else if (m.to_stage > m.from_stage && held != null) {
-        if (m.to_stage <= held) gone.add(m.id);
-        else {
-          fix.set(m.id, { from_stage: held, to_stage: m.to_stage });
-          held = null;
-        }
-      }
+    if (!today.has(customerId)) continue; // not on the funnel any more
+    const win = list.filter((m) => m.in_window);
+    if (!win.some((m) => m.from_stage > m.to_stage && stageAt(m) > m.to_stage)) continue; // no false fall: untouched
+    let held = win[0].from_stage;
+    const rebuilt = [];
+    for (const m of win) {
+      const st = stageAt(m);
+      if (st !== held) rebuilt.push([customerId, held, st, m.moved_at]);
+      held = st;
     }
-    const changed = list.filter((m) => gone.has(m.id) || fix.has(m.id));
-    if (!changed.length) continue;
-    del.push(...gone);
-    const left = list.filter((m) => !gone.has(m.id));
-    restore.push([customerId, now, left.length ? left.at(-1).moved_at : null]);
+    del.push(...win.map((m) => m.id));
+    add.push(...rebuilt);
+    const times = [...list.filter((m) => !m.in_window).map((m) => m.moved_at), ...rebuilt.map((r) => r[3])];
+    const newest = times.length ? times.reduce((a, t) => (t > a ? t : a)) : null;
+    restore.push([customerId, today.get(customerId), newest]);
   }
   if (del.length) await db.query("DELETE FROM customer_funnel_moves WHERE id = ANY($1::int[])", [del]);
-  const fixes = [...fix].filter(([id]) => !del.includes(id));
-  if (fixes.length) {
+  if (add.length) {
     await db.query(
-      `UPDATE customer_funnel_moves m SET from_stage = x.from_stage, to_stage = x.to_stage
-         FROM unnest($1::int[], $2::smallint[], $3::smallint[]) AS x(id, from_stage, to_stage) WHERE m.id = x.id`,
-      [fixes.map(([id]) => id), fixes.map(([, f]) => f.from_stage), fixes.map(([, f]) => f.to_stage)]
+      "INSERT INTO customer_funnel_moves (customer_id, from_stage, to_stage, moved_at) SELECT * FROM unnest($1::int[], $2::smallint[], $3::smallint[], $4::timestamptz[])",
+      [add.map((x) => x[0]), add.map((x) => x[1]), add.map((x) => x[2]), add.map((x) => x[3])]
     );
   }
   let restored = 0;
@@ -187,11 +223,11 @@ export async function repairFalseDownMoves(db, stages, { fromDay = REPAIR_FROM_D
                                              ELSE LEAST(GREATEST(COALESCE(c.created_at, $4::date::timestamptz), ($4::date::timestamp AT TIME ZONE 'Asia/Yerevan')), now()) END)
          FROM unnest($1::int[], $2::smallint[], $3::timestamptz[]) AS x(customer_id, stage, since)
          JOIN customers c ON c.id = x.customer_id
-        WHERE s.customer_id = x.customer_id AND s.stage <= x.stage`,
+        WHERE s.customer_id = x.customer_id`,
       [restore.map((x) => x[0]), restore.map((x) => x[1]), restore.map((x) => x[2]), FUNNEL_START_DAY]
     ));
   }
-  return { deleted: del.length, changed: fixes.length, restored };
+  return { repaired: restore.length, deleted: del.length, added: add.length, restored };
 }
 
 // The job: remember the stage of every customer and log each move (up or down) so the screen can show this month's movement and how long a
@@ -199,7 +235,8 @@ export async function repairFalseDownMoves(db, stages, { fromDay = REPAIR_FROM_D
 // rules themselves changed (management edited the numbers) re-records without logging moves, so a rule change never shows as customers
 // falling; a customer that left the funnel (closed, competitor) is forgotten.
 export async function recordFunnelMoves({ db = pool } = {}) {
-  const { cfg, customers, app_sales: appSales } = await computeFunnel({ db });
+  const funnel = await computeFunnel({ db });
+  const { cfg, customers, app_sales: appSales } = funnel;
   const ids = customers.map((c) => c.id);
   const stages = customers.map((c) => c.stage);
   // the litre rule is part of the rules: litres decide the stage, so the first run after the rule changes (plan step B4) re-records the
@@ -222,7 +259,7 @@ export async function recordFunnelMoves({ db = pool } = {}) {
     let repaired = null;
     let repairedAt = meta?.repaired_at ?? null;
     if (meta && appSales && !repairedAt) {
-      repaired = await repairFalseDownMoves(client, new Map(customers.map((c) => [c.id, c.stage])), { before: meta.run_at });
+      repaired = await repairFalseDownMoves(client, funnel, { before: meta.run_at });
       repairedAt = meta.run_at.toISOString();
     }
     const storedRules = repairedAt ? JSON.stringify({ ...JSON.parse(rules), x5c_repaired_at: repairedAt }) : rules;

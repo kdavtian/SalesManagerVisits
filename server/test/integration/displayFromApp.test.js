@@ -163,63 +163,6 @@ test("funnel: live exactly as before; stopped, the delivered app sales count (no
   assert.ok(steps.some((s) => s.customer.id === C.f1.id));
 });
 
-test("funnel repair: deletes only the false downward moves since the stop, restores stage and since, idempotent; once at the first app-counting run", async () => {
-  await setStopped(false);
-  const ids = [C.f1.id, C.f2.id, C.f3.id];
-  await pool.query("DELETE FROM customer_funnel_moves WHERE customer_id = ANY($1)", [ids]);
-  await pool.query(
-    `INSERT INTO customer_funnel_stage (customer_id, stage, since) VALUES ($1, 2, '2026-12-15T10:00:00Z'), ($2, 2, '2026-12-16T10:00:00Z'), ($3, 2, '2026-12-14T10:00:00Z')
-     ON CONFLICT (customer_id) DO UPDATE SET stage = EXCLUDED.stage, since = EXCLUDED.since`,
-    ids
-  );
-  const move = (c, from, to, at) => pool.query("INSERT INTO customer_funnel_moves (customer_id, from_stage, to_stage, moved_at) VALUES ($1, $2, $3, $4) RETURNING id", [c.id, from, to, at]).then((r) => r.rows[0].id);
-  const m = {
-    f1up: await move(C.f1, 2, 3, "2026-11-20T10:00:00Z"), // before the stop: kept; f1's since goes back to it
-    f1false: await move(C.f1, 3, 2, "2026-12-15T10:00:00Z"), // false: the fixed count says 3 -> deleted
-    f2before: await move(C.f2, 3, 2, "2026-12-09T12:00:00Z"), // before 10 Dec (Yerevan): never touched
-    f2up: await move(C.f2, 2, 3, "2026-12-12T10:00:00Z"), // an up move: never touched
-    f2real: await move(C.f2, 3, 2, "2026-12-16T10:00:00Z"), // real: the fixed count says 2 -> kept
-    f3long: await move(C.f3, 4, 2, "2026-12-14T10:00:00Z"), // too far: the fixed count says 3 -> 4 -> 3
-  };
-  await pool.query("INSERT INTO customer_funnel_meta (id, rules) VALUES (1, '{\"old\": true}') ON CONFLICT (id) DO UPDATE SET rules = '{\"old\": true}'");
-  // live: the job records under the old rules; no repair
-  assert.equal((await recordFunnelMoves()).repaired, undefined);
-  const live = await pool.query("SELECT count(*)::int AS n FROM customer_funnel_moves WHERE id = ANY($1)", [Object.values(m)]);
-  assert.equal(live.rows[0].n, 6);
-
-  // the first run that counts the app's sales repairs, and logs no move of its own (a rule change)
-  await setStopped(true);
-  const first = await recordFunnelMoves();
-  assert.deepEqual(first.repaired, { deleted: 1, changed: 1, restored: 2 });
-  const marker = (await pool.query("SELECT rules ->> 'x5c_repaired_at' AS at FROM customer_funnel_meta WHERE id = 1")).rows[0].at;
-  assert.ok(marker, "the repair's marker is kept in the rules");
-  assert.equal(first.moves, 0);
-  const { rows: left } = await pool.query("SELECT id, from_stage, to_stage FROM customer_funnel_moves WHERE customer_id = ANY($1) ORDER BY id", [ids]);
-  assert.deepEqual(left.map((r) => [r.id, r.from_stage, r.to_stage]), [
-    [m.f1up, 2, 3], [m.f2before, 3, 2], [m.f2up, 2, 3], [m.f2real, 3, 2], [m.f3long, 4, 3],
-  ]);
-  const { rows: st } = await pool.query("SELECT customer_id, stage, since FROM customer_funnel_stage WHERE customer_id = ANY($1)", [ids]);
-  const stage = new Map(st.map((r) => [r.customer_id, r]));
-  assert.deepEqual([stage.get(C.f1.id).stage, stage.get(C.f1.id).since.toISOString()], [3, "2026-11-20T10:00:00.000Z"], "f1 back where it stood, since its last real move");
-  assert.deepEqual([stage.get(C.f2.id).stage, stage.get(C.f2.id).since.toISOString()], [2, "2026-12-16T10:00:00.000Z"], "f2 untouched");
-  assert.deepEqual([stage.get(C.f3.id).stage, stage.get(C.f3.id).since.toISOString()], [3, "2026-12-14T10:00:00.000Z"], "f3 on the stage it really fell to");
-
-  // the next runs: no repair, no move; the repair itself run again changes nothing (idempotent)
-  const second = await recordFunnelMoves();
-  assert.equal(second.repaired, undefined);
-  assert.equal(second.moves, 0);
-  const f = await computeFunnel();
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    assert.deepEqual(await repairFalseDownMoves(client, new Map(f.customers.map((c) => [c.id, c.stage])), { before: marker }), { deleted: 0, changed: 0, restored: 0 });
-    await client.query("COMMIT");
-  } finally {
-    client.release();
-  }
-  assert.equal((await pool.query("SELECT count(*)::int AS n FROM customer_funnel_moves WHERE customer_id = ANY($1)", [ids])).rows[0].n, 5);
-});
-
 test("usual order / repeat last order / Frequent: live as before; stopped, delivered app orders only", async () => {
   const recent = await both(() => recentOrdersFor(C.u.id));
   assert.deepEqual(recent.live.map((o) => o.key).slice(0, 4), [`app:${O.uconfirmed.id}`, `app:${O.ucancel.id}`, `app:${O.u.id}`, `erp:X5BX-${stamp}-u3`], "live: unchanged (every app order after the Excel's last day)");
@@ -338,47 +281,97 @@ async function giveBack(orderId, customer, credit, pieces, { resolution = "credi
 }
 const itemsOf = async (orderId) => (await pool.query("SELECT id, product_id FROM order_items WHERE order_id = $1 ORDER BY id", [orderId])).rows;
 
-test("funnel repair, scenarios C and E: an up move that only undoes a deleted fall goes with it; a higher one starts from the stage held; since = the newest move left", async () => {
-  await setStopped(true);
-  const mk = async (key, expected) => {
-    C[key] = await createCustomer({ created_by: admin.id, name: `X5B ${key} ${stamp}` });
-    await pool.query("UPDATE customers SET customer_tier = 'bronze', expected_volume_l = $2 WHERE id = $1", [C[key].id, expected]);
-    await order(C[key], shift(TODAY, -5), [[P.engine, 1, 20000], [P.brake, 1, 20000]]); // 2 groups, 5 L in the window
+test("funnel repair: each move judged by the fixed count AS OF its day; false falls go, real ones stay; since and stage restored; idempotent; once", async () => {
+  // Dedicated customers with sales on fixed days around the moves (the moves are dated in December 2026: the per-day rule must see the
+  // sales delivered by each move's day). Scenario letters as in the review (C, E) and Codex on #850 (P1, P2).
+  const mk = async (key, tier, { erp = false, expected = 1000 } = {}) => {
+    C[key] = await createCustomer({ created_by: admin.id, erp_customer_id: erp ? `X5B${key}${stamp}` : null, name: `X5B ${key} ${stamp}` });
+    await pool.query("UPDATE customers SET customer_tier = $2, expected_volume_l = $3 WHERE id = $1", [C[key].id, tier, expected]);
+    return C[key];
   };
-  await mk("fc", 1000); // stage 3 now
-  await mk("fe", 1); // stage 4 now
-  await pool.query(
-    `INSERT INTO customer_funnel_stage (customer_id, stage, since) VALUES ($1, 3, '2026-12-15T10:00:00Z'), ($2, 4, '2026-12-18T10:00:00Z')
-     ON CONFLICT (customer_id) DO UPDATE SET stage = EXCLUDED.stage, since = EXCLUDED.since`,
-    [C.fc.id, C.fe.id]
-  );
+  const ra = await mk("ra", "silver", { erp: true }); // A: Excel 2 groups + app 2 groups (5 Dec) -> 3 on 15 Dec: the fall 3 -> 2 is false
+  await excelLine(ra, "ra1", "2026-11-20", P.engine, 5, 100000);
+  await excelLine(ra, "ra2", "2026-11-20", P.trans, 2, 20000);
+  await order(ra, "2026-12-05", [[P.brake, 3, 20000], [P.anti, 2, 20000]]);
+  const rb = await mk("rb", "silver", { erp: true }); // B: 1 group, 2 throughout: real falls, untouched
+  await excelLine(rb, "rb1", "2026-11-20", P.engine, 1, 20000);
+  const rd = await mk("rd", "bronze"); // D: 2 groups, little volume -> 3 from 5 Dec: 4 -> 2 went too far
+  await order(rd, "2026-12-05", [[P.engine, 1, 20000], [P.brake, 1, 20000]]);
+  const rp2 = await mk("rp2", "bronze"); // P2: the same, then a "recovery" 2 -> 3 that only undoes the overshoot
+  await order(rp2, "2026-12-05", [[P.engine, 1, 20000], [P.brake, 1, 20000]]);
+  const rc = await mk("rc", "bronze"); // C: 3 throughout: the false fall and the climb back both go
+  await order(rc, "2026-12-05", [[P.engine, 1, 20000], [P.brake, 1, 20000]]);
+  const re = await mk("re", "bronze", { expected: 50 }); // E: 3 on 12 Dec; 120 L delivered on 17 Dec -> 4 on 18 Dec: a real climb
+  await order(re, "2026-12-05", [[P.engine, 1, 20000], [P.brake, 1, 20000]]);
+  await order(re, "2026-12-17", [[P.engine, 30, 20000]]);
+  const r1 = await mk("r1", "silver", { erp: true }); // P1: really 2 on 12 Dec (3 groups), back to 3 with the antifreeze delivered on 24 Dec
+  for (const [i, p] of [[1, P.engine], [2, P.trans], [3, P.brake]]) await excelLine(r1, `r1${i}`, "2026-11-01", p, 1, 20000);
+  await order(r1, "2026-12-24", [[P.anti, 2, 20000]]);
+
+  const ids = [ra, rb, rd, rp2, rc, re, r1].map((c) => c.id);
+  const stored = [[ra, 2, "2026-12-15T10:00:00Z"], [rb, 2, "2026-12-16T10:00:00Z"], [rd, 2, "2026-12-14T10:00:00Z"], [rp2, 3, "2026-12-20T10:00:00Z"],
+    [rc, 3, "2026-12-15T10:00:00Z"], [re, 4, "2026-12-18T10:00:00Z"], [r1, 3, "2026-12-24T14:00:00Z"]];
+  for (const [c, stage, since] of stored) {
+    await pool.query("INSERT INTO customer_funnel_stage (customer_id, stage, since) VALUES ($1, $2, $3) ON CONFLICT (customer_id) DO UPDATE SET stage = EXCLUDED.stage, since = EXCLUDED.since", [c.id, stage, since]);
+  }
   const move = (c, from, to, at) => pool.query("INSERT INTO customer_funnel_moves (customer_id, from_stage, to_stage, moved_at) VALUES ($1, $2, $3, $4) RETURNING id", [c.id, from, to, at]).then((r) => r.rows[0].id);
-  const cBefore = await move(C.fc, 2, 3, "2026-11-25T10:00:00Z");
-  await move(C.fc, 3, 2, "2026-12-12T10:00:00Z"); // C: false fall ...
-  await move(C.fc, 2, 3, "2026-12-15T10:00:00Z"); // ... and the climb back: both go
-  const eBefore = await move(C.fe, 2, 3, "2026-11-25T10:00:00Z");
-  await move(C.fe, 3, 2, "2026-12-12T10:00:00Z"); // E: false fall: goes
-  const eUp = await move(C.fe, 2, 4, "2026-12-18T10:00:00Z"); // a real climb past it: 3 -> 4
+  await move(ra, 2, 3, "2026-11-20T10:00:00Z"); // before the stop: kept
+  await move(ra, 3, 2, "2026-12-15T10:00:00Z");
+  const rbMoves = [await move(rb, 3, 2, "2026-12-09T12:00:00Z"), await move(rb, 2, 3, "2026-12-12T10:00:00Z"), await move(rb, 3, 2, "2026-12-16T10:00:00Z")];
+  await move(rd, 4, 2, "2026-12-14T10:00:00Z");
+  await move(rp2, 4, 2, "2026-12-14T10:00:00Z");
+  await move(rp2, 2, 3, "2026-12-20T10:00:00Z");
+  await move(rc, 2, 3, "2026-11-25T10:00:00Z");
+  await move(rc, 3, 2, "2026-12-12T10:00:00Z");
+  await move(rc, 2, 3, "2026-12-15T10:00:00Z");
+  await move(re, 2, 3, "2026-11-25T10:00:00Z");
+  await move(re, 3, 2, "2026-12-12T10:00:00Z");
+  await move(re, 2, 4, "2026-12-18T10:00:00Z");
+  const r1Moves = [await move(r1, 3, 2, "2026-12-12T10:00:00Z"), await move(r1, 2, 3, "2026-12-24T14:00:00Z")];
+
+  await pool.query("INSERT INTO customer_funnel_meta (id, rules) VALUES (1, '{\"old\": true}') ON CONFLICT (id) DO UPDATE SET rules = '{\"old\": true}'");
+  await setStopped(false);
+  assert.equal((await recordFunnelMoves()).repaired, undefined, "live: no repair");
+  await setStopped(true);
+  const first = await recordFunnelMoves();
+  assert.deepEqual(first.repaired, { repaired: 5, deleted: 8, added: 3, restored: 5 }, "A, D, P2, C, E repaired; B and P1 untouched");
+  assert.equal(first.moves, 0, "a rule change: no move of its own");
+  const marker = (await pool.query("SELECT rules ->> 'x5c_repaired_at' AS at FROM customer_funnel_meta WHERE id = 1")).rows[0].at;
+  assert.ok(marker, "the repair's marker is kept in the rules");
+
+  const iso = (d) => d.toISOString().slice(0, 16);
+  const { rows: left } = await pool.query("SELECT id, customer_id, from_stage, to_stage, moved_at FROM customer_funnel_moves WHERE customer_id = ANY($1) ORDER BY moved_at, id", [ids]);
+  const movesOf = (c) => left.filter((m) => m.customer_id === c.id).map((m) => [m.from_stage, m.to_stage, iso(m.moved_at)]);
+  assert.deepEqual(movesOf(ra), [[2, 3, "2026-11-20T10:00"]], "A: the false fall goes");
+  assert.deepEqual(left.filter((m) => m.customer_id === rb.id).map((m) => m.id), rbMoves, "B: real falls and the up move untouched");
+  assert.deepEqual(movesOf(rd), [[4, 3, "2026-12-14T10:00"]], "D: 4 -> 2 was 4 -> 3");
+  assert.deepEqual(movesOf(rp2), [[4, 3, "2026-12-14T10:00"]], "P2: one move 4 -> 3, the 'recovery' was only the overshoot");
+  assert.deepEqual(movesOf(rc), [[2, 3, "2026-11-25T10:00"]], "C: the false fall and its climb back go");
+  assert.deepEqual(movesOf(re), [[2, 3, "2026-11-25T10:00"], [3, 4, "2026-12-18T10:00"]], "E: the real climb starts from the stage held");
+  assert.deepEqual(left.filter((m) => m.customer_id === r1.id).map((m) => m.id), r1Moves, "P1: the real fall of 12 Dec and the recovery of 24 Dec both kept");
+
   const f = await computeFunnel();
-  const stages = new Map(f.customers.map((c) => [c.id, c.stage]));
-  assert.deepEqual([stages.get(C.fc.id), stages.get(C.fe.id)], [3, 4]);
+  const todayStage = new Map(f.customers.map((c) => [c.id, c.stage]));
+  const { rows: st } = await pool.query("SELECT customer_id, stage, since FROM customer_funnel_stage WHERE customer_id = ANY($1)", [ids]);
+  const of = new Map(st.map((r) => [r.customer_id, [r.stage, iso(r.since)]]));
+  for (const [c, since] of [[ra, "2026-11-20T10:00"], [rb, "2026-12-16T10:00"], [rd, "2026-12-14T10:00"], [rp2, "2026-12-14T10:00"], [rc, "2026-11-25T10:00"], [re, "2026-12-18T10:00"], [r1, "2026-12-24T14:00"]]) {
+    assert.deepEqual(of.get(c.id), [todayStage.get(c.id), since], `${c.name}: today's stage, since its newest move left`);
+  }
+
+  // the next runs: no repair, no move; the repair itself run again changes nothing (idempotent)
+  const second = await recordFunnelMoves();
+  assert.equal(second.repaired, undefined);
+  assert.equal(second.moves, 0);
   const client = await pool.connect();
-  let out;
   try {
     await client.query("BEGIN");
-    out = await repairFalseDownMoves(client, stages);
+    assert.deepEqual(await repairFalseDownMoves(client, f, { before: marker }), { repaired: 0, deleted: 0, added: 0, restored: 0 });
     await client.query("COMMIT");
   } finally {
     client.release();
   }
-  assert.deepEqual(out, { deleted: 3, changed: 1, restored: 2 });
-  const { rows: left } = await pool.query("SELECT id, customer_id, from_stage, to_stage FROM customer_funnel_moves WHERE customer_id = ANY($1) ORDER BY id", [[C.fc.id, C.fe.id]]);
-  assert.deepEqual(left.map((r) => [r.id, r.from_stage, r.to_stage]), [[cBefore, 2, 3], [eBefore, 2, 3], [eUp, 3, 4]]);
-  const { rows: st } = await pool.query("SELECT customer_id, stage, since FROM customer_funnel_stage WHERE customer_id = ANY($1)", [[C.fc.id, C.fe.id]]);
-  const of = new Map(st.map((r) => [r.customer_id, r]));
-  assert.deepEqual([of.get(C.fc.id).stage, of.get(C.fc.id).since.toISOString()], [3, "2026-11-25T10:00:00.000Z"], "C: since its last real move");
-  assert.deepEqual([of.get(C.fe.id).stage, of.get(C.fe.id).since.toISOString()], [4, "2026-12-18T10:00:00.000Z"], "E: since 18 Dec, the newest move left");
 });
+
 
 test("funnel repair runs once for good: a real fall after it survives an Excel restart and a new stop", async () => {
   const { rows: [{ at: marker }] } = await pool.query("SELECT rules ->> 'x5c_repaired_at' AS at FROM customer_funnel_meta WHERE id = 1");
@@ -396,7 +389,7 @@ test("funnel repair runs once for good: a real fall after it survives an Excel r
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    assert.equal((await repairFalseDownMoves(client, new Map(f.customers.map((c) => [c.id, c.stage])), { before: marker })).deleted, 0);
+    assert.equal((await repairFalseDownMoves(client, f, { before: marker })).deleted, 0);
     await client.query("ROLLBACK");
   } finally {
     client.release();
