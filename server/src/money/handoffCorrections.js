@@ -8,7 +8,7 @@
 //
 // A payment travels through several hand-overs (rep -> director -> accountant): a corrected amount or an uncollected payment reaches EVERY live one, so their totals,
 // the counted amount, an open shortfall and the cash sheet keep saying the same thing. Custody then follows what is true.
-import { dropPaymentCashRow, ensurePaymentCashRow, takeBackInCashflow } from "./paymentCashRow.js";
+import { changeOwnRowAmount, dropPaymentCashRow, ensurePaymentCashRow, takeBackInCashflow } from "./paymentCashRow.js";
 import { WORKBOOK_HAS_SQL } from "./paymentExcelMatch.js";
 import { correctsCashHandoffs } from "../shared/roles.js";
 import { addEvent } from "./payments2/service.js";
@@ -111,14 +111,21 @@ async function setAmount(db, payment, { amount, inExcel, reason, userId }) {
   // in Cashflow a second time. It keeps the old row (erp_match_key) while the workbook has it, so no other payment is approved from it; the
   // sync moves it to the corrected row (erp/erpAutoMatch.js).
   const held = Boolean(inExcel); // also while it still waits for approval (two payments booked as one Excel row)
-  // recorded in Cashflow: the row is made again with the real amount, on the desk of whoever has the cash; taken out by a person: stays out
-  const { rows: [recorded] } = await db.query("SELECT bool_or(by_hand) AS by_hand FROM payment_cash_links WHERE payment_id = $1 HAVING count(*) > 0", [payment.id]);
-  await dropPaymentCashRow(db, payment.id, userId, reason, { keepOff: true });
+  // recorded in Cashflow: the row is made again with the real amount, on the desk of whoever has the cash; taken out by a person: stays out.
+  // A row the accountant typed for exactly this payment gets the real amount itself. One shared with other money (or from the bank) is only
+  // untied: recordAgain says so
+  const { rows: [recorded] } = await db.query("SELECT bool_or(by_hand) AS by_hand, bool_or(how = 'app') AS by_app FROM payment_cash_links WHERE payment_id = $1 HAVING count(*) > 0", [payment.id]);
+  const inPlace = Boolean(recorded) && !recorded.by_app && (await changeOwnRowAmount(db, payment.id, amount, userId, reason));
+  if (!inPlace) await dropPaymentCashRow(db, payment.id, userId, reason, { keepOff: true });
   await db.query(
     "UPDATE payments SET amount_amd = $2, approved_from_erp = $3, erp_match_key = CASE WHEN $3 THEN erp_match_key END WHERE id = $1",
     [payment.id, amount, held]
   );
-  if (payment.status === "approved" || recorded) await ensurePaymentCashRow(db, payment.id, userId, { byHand: Boolean(recorded?.by_hand) });
+  let recordAgain = false;
+  if (!inPlace && (payment.status === "approved" || recorded)) {
+    const { action } = await ensurePaymentCashRow(db, payment.id, userId, { byHand: Boolean(recorded?.by_hand), force: Boolean(recorded?.by_app) });
+    recordAgain = Boolean(recorded) && !["created", "adopted", "exists"].includes(action);
+  }
   const visit = /^checkin-(\d+)$/.exec(payment.client_ref ?? "");
   if (visit) await db.query("UPDATE checkins SET amount_collected_amd = $2 WHERE id = $1 AND amount_collected_amd IS NOT NULL", [Number(visit[1]), amount]);
   await db.query(
@@ -134,6 +141,7 @@ async function setAmount(db, payment, { amount, inExcel, reason, userId }) {
     await db.query("UPDATE customer_payments SET amount_amd = $2, books_state = 'open', books_note = NULL, updated_at = now() WHERE id = $1", [id, amount]);
     await addEvent(db, id, userId, "amount_corrected", { from: old, to: amount, reason });
   }
+  return { recordAgain };
 }
 
 /** -> { payment, handoffs, inExcel, leftApproved } */
@@ -161,8 +169,9 @@ export async function correctPayment(db, { handoffId, paymentId, action, amount,
   const old = Number(payment.amount_amd);
   let status = payment.status;
 
+  let recordAgain = false;
   if (action === "amount") {
-    await setAmount(db, payment, { amount, inExcel, reason, userId });
+    ({ recordAgain } = await setAmount(db, payment, { amount, inExcel, reason, userId }));
   } else if (action === "not_collected") {
     status = "rejected";
     await dropPaymentCashRow(db, paymentId, userId, reason);
@@ -194,7 +203,7 @@ export async function correctPayment(db, { handoffId, paymentId, action, amount,
     await settleHandoff(db, h, { reason, userId });
   }
   // inExcel = "correct it in the Excel too": never for a returned payment -- the customer paid what the Excel says, only the cash is elsewhere
-  return { payment, handoffs, inExcel: inExcel && action !== "not_handed", leftApproved: payment.status === "approved" && status !== "approved" ? [paymentId] : [] };
+  return { payment, handoffs, recordAgain, inExcel: inExcel && action !== "not_handed", leftApproved: payment.status === "approved" && status !== "approved" ? [paymentId] : [] };
 }
 
 /** Several payments that do not belong to this hand-over, in one go with one note: all of them go back, or none. -> the same shape */

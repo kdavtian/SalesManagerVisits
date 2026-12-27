@@ -2117,5 +2117,6 @@ button.cash-row:active { background: var(--bg-card-pressed); }
 .rec-rows { margin: 8px 0; }
 .rec-row { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 0; border-bottom: 1px solid var(--border); cursor: pointer; }
 .rec-row input { flex: none; width: 22px; height: 22px; }
+.rec-row-excel { cursor: default; }
 .rec-row-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .rec-row-main .muted { display: block; font-size: 0.84rem; }

@@ -42,7 +42,7 @@ const QUICK_FILTER_KEY = {
   rejected: "filter_rejected",
 };
 // asked by a link only ("waiting" = "Not in Cashflow", plan X5a: waiting for approval or held on "Check with Cashflow", Home's tile)
-const QUICK_STATUS_KEY = { pending: "filter_pending", approved: "filter_approved", waiting: "filter_waiting_cashflow" };
+const QUICK_STATUS_KEY = { pending: "filter_pending", approved: "filter_approved", waiting: "filter_waiting_cashflow", excel_missing: "filter_excel_missing" };
 const clockOf = (iso) => {
   const d = new Date(iso);
   // added with a date only ("+"): kept as midnight UTC, which is no time anybody chose
@@ -182,15 +182,14 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   // Everything not refused, in the groups of who holds it, is the default. A link may ask for one status (Reports, Home): "pending",
   // "approved" and "waiting" are no filters of this screen any more, they come as a chip with an x.
   const asked = initialQuery?.get("status");
-  // (excel_missing: older links)
-  const initialStatusFilter = asked === "excel_missing" ? "unrecorded" : ["rejected", "unrecorded"].includes(asked) ? asked : "";
+  const initialStatusFilter = ["rejected", "unrecorded"].includes(asked) ? asked : "";
   // "Not recorded" is for people who see everybody's payments; a rep's own list has no use for it.
   filterRow.innerHTML = QUICK_FILTERS.filter((f) => f !== "unrecorded" || canSeeAll).map(
     (f) => `<button class="map-filter-chip ${f === initialStatusFilter ? "chip-active" : ""}" data-filter="${f}" aria-pressed="${f === initialStatusFilter ? "true" : "false"}">${t(QUICK_FILTER_KEY[f])}</button>`
   ).join("");
 
   let activeFilter = initialStatusFilter;
-  let statusFilter = ["pending", "approved", ...(canSeeAll ? ["waiting"] : [])].includes(asked) ? asked : "";
+  let statusFilter = ["pending", "approved", ...(canSeeAll ? ["waiting", "excel_missing"] : [])].includes(asked) ? asked : "";
   let wallet = initialQuery?.get("holder") ?? ""; // the chosen card: a user id, "0" (holder deleted) or "office"
   let walletData = null;
   const cardNames = new Map(); // id -> name of every card seen, for the chip when a card goes away
@@ -386,6 +385,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     if (receivedToday) params.received = "today";
     if (wallet) params.holder = wallet;
     if (statusFilter === "waiting") params.waiting = "1";
+    else if (statusFilter === "excel_missing") params.excel = "missing";
     else if (statusFilter) params.status = statusFilter;
     // refused payments only under their own filter (and where a link asks for that place)
     if (activeFilter === "rejected") params.status = "rejected";
@@ -1128,7 +1128,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
             load();
             payment = await api.getPayment(p.id);
             renderDetail(payment);
-            showToast(t("hc_saved"));
+            showToast(t(p.recorded && payment.recorded === false ? "rec_again" : "hc_saved"), { ms: 5000 });
           } catch (err) {
             const known = ["in_stopped_excel", "in_handover", "received", "in_confirmed", "recorded"].includes(err.body?.code);
             errorEl.textContent = known ? t(`hc_err_${err.body.code}`) : err.message;

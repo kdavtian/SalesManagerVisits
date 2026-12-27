@@ -89,6 +89,20 @@ CREATE OR REPLACE FUNCTION payment_cash_eligible(p_payment INTEGER) RETURNS BOOL
       FROM payments p, app_settings s WHERE p.id = p_payment AND s.id = 1 AND s.excel_stopped_at IS NOT NULL), false)
 $$ LANGUAGE sql STABLE;
 
+-- Recorded by a person: any age (2b), as long as the Excel does not hold the money by the same three signs the rule above looks at.
+CREATE OR REPLACE FUNCTION payment_cash_by_hand_ok(p_payment INTEGER) RETURNS BOOLEAN AS $$
+  SELECT COALESCE((
+    SELECT p.status <> 'rejected' AND (p.payment_date > s.excel_stopped_at OR (
+             NOT COALESCE(p.approved_from_erp, false)
+             AND NOT EXISTS (SELECT 1 FROM customer_payments bk JOIN payment_book_links bl ON bl.payment_id = bk.id
+                              WHERE bk.legacy_payment_id = p.id AND bk.voided_at IS NULL AND bk.books_state <> 'open' AND bl.excel_row IS NOT NULL)
+             AND NOT (p.erp_customer_id_snapshot IS NOT NULL AND EXISTS (
+               SELECT 1 FROM erp_cashflow_lines cf WHERE cf.erp_customer_id = p.erp_customer_id_snapshot AND cf.amount_amd > 0
+                  AND round(cf.amount_amd) = round(p.amount_amd)
+                  AND cf.cashflow_date BETWEEN (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date - 5 AND (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date + 5))))
+      FROM payments p, app_settings s WHERE p.id = p_payment AND s.id = 1 AND s.excel_stopped_at IS NOT NULL), false)
+$$ LANGUAGE sql STABLE;
+
 -- Migration 267's rule of a payment's row, with: the holder's desk, p_by_hand (a person records it: a waiting payment too), and what a person
 -- took out stays out. The old three-argument form goes; a call with three arguments (the app before this release) reaches this one.
 DROP FUNCTION IF EXISTS payment_cash_row_ensure(INTEGER, INTEGER, BOOLEAN);
@@ -108,7 +122,7 @@ BEGIN
   -- the payment locked first (an approval, a backfill and a take-back never cross), and still approved
   PERFORM 1 FROM payments WHERE id = p_payment AND (status = 'approved' OR (p_by_hand AND status = 'pending')) FOR UPDATE;
   IF NOT FOUND THEN RETURN 'not_eligible'; END IF;
-  IF NOT payment_cash_eligible(p_payment) THEN RETURN 'not_eligible'; END IF;
+  IF NOT payment_cash_eligible(p_payment) AND NOT (p_by_hand AND payment_cash_by_hand_ok(p_payment)) THEN RETURN 'not_eligible'; END IF;
   SELECT py.*, NULLIF(btrim(c.erp_customer_id), '') AS erp, COALESCE(u.name, py.sales_manager_name_snapshot) AS rep_name,
          NOT (py.payment_date > s.excel_stopped_at OR COALESCE(py.approved_at, now()) > s.excel_stopped_at) AS before_stop INTO p
     FROM payments py JOIN customers c ON c.id = py.customer_id LEFT JOIN users u ON u.id = py.sales_manager_id, app_settings s
@@ -121,7 +135,8 @@ BEGIN
   IF v_check.payment_id IS NOT NULL AND v_check.decision IS NULL AND NOT p_force THEN RETURN 'held'; END IF;
   -- approved before the stop (eligible only through the 14 days before it): the Excel may hold it under another amount, a later day or
   -- without the customer -- never made or adopted by itself, always her decision (third review 1)
-  IF p.before_stop AND NOT p_force AND v_check.payment_id IS NULL THEN
+  -- (by hand: the person was shown the Excel's rows around the day and answered, paymentRecording.js)
+  IF p.before_stop AND NOT p_force AND NOT p_by_hand AND v_check.payment_id IS NULL THEN
     INSERT INTO payment_cash_checks (payment_id, reason) VALUES (p_payment, 'before_stop') ON CONFLICT (payment_id) DO NOTHING;
     RETURN 'held';
   END IF;

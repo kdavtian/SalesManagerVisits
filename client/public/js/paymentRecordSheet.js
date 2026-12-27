@@ -44,22 +44,24 @@ export async function recordOne(p, onDone) {
     return await done(await api.recordPayments([p.id]));
   } catch (err) {
     if (err.body?.code !== "held") throw err;
-    askSameMoney(p, err.body.rows ?? [], done);
+    askSameMoney(p, err.body.rows ?? [], err.body.excel ?? [], done);
   }
 }
 
 // Rows of this customer around the day: is it one (or several) of them, or other money?
-function askSameMoney(p, rows, done) {
+// The old Excel's rows (money from before it stopped) are only shown: if it is one of them, there is nothing to record.
+function askSameMoney(p, rows, excel, done) {
   const amount = Math.round(Number(p.amount_amd));
   const { overlay, fail, clear } = sheet(`
     <h2>${t("rec_same_title")}</h2>
     <p>${fill("rec_same_text", { name: escapeHtml(p.customer_name_snapshot), amount: formatAmd(amount) })}</p>
     <div class="rec-rows">${rows
       .map((r) => `<label class="rec-row"><input type="checkbox" value="${r.id}" data-free="${r.free}" /><span class="rec-row-main">${formatDateDMY(r.date)}<span class="muted">${escapeHtml([r.account, r.info].filter(Boolean).join(" · "))}</span></span><strong class="text-amount">${formatAmd(r.free)}</strong></label>`)
-      .join("")}</div>
+      .join("")}${excel.map((r) => `<div class="rec-row rec-row-excel"><span class="rec-row-main">${formatDateDMY(r.date)}<span class="muted">${t("rec_same_excel")}</span></span><strong class="text-amount">${formatAmd(r.amount)}</strong></div>`).join("")}</div>
+    ${excel.length ? `<p class="muted">${t("rec_same_excel_hint")}</p>` : ""}
     <p class="form-error" hidden></p>
     <div class="sheet-actions sheet-actions-stack">
-      <button type="button" class="btn btn-primary" data-same disabled>${t("rec_same_yes")}</button>
+      <button type="button" class="btn btn-primary" data-same disabled ${rows.length ? "" : "hidden"}>${t("rec_same_yes")}</button>
       <button type="button" class="btn" data-other>${t("rec_same_no")}</button>
       <button type="button" class="btn" data-cancel>${t("cancel")}</button>
     </div>`);

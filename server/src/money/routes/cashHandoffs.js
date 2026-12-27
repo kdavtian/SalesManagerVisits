@@ -630,7 +630,7 @@ async function runCorrection(req, res, fix) {
   for (const id of done.leftApproved) await takeBackSourcePoints("payment", id, { reason: `Hand-over #${handoffId} corrected: ${reason}`.slice(0, 300), actorId: req.user.id });
   afterLedgerChange();
   await tellCorrection(req.user, handoffId, reason, done).catch((err) => console.error("Correction notice failed:", err.message));
-  res.json(await loadHandoff(handoffId));
+  res.json({ ...(await loadHandoff(handoffId)), ...(done.recordAgain ? { record_again: true } : {}) });
 }
 
 // Everybody whose numbers changed: both ends of every hand-over touched, the collector, and the accountants when the Excel holds the old one.

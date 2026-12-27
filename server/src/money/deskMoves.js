@@ -19,13 +19,14 @@ async function standing(db, paymentIds) {
 }
 
 async function insertMove(db, { handoffId = null, from, to, amount, info, actorId }) {
-  const { rows: [cat] } = await db.query("SELECT id FROM cash_categories WHERE kind = 'internal' ORDER BY (lower(name) = 'transfer') DESC, sort_order, id LIMIT 1");
+  let { rows: [cat] } = await db.query("SELECT id FROM cash_categories WHERE lower(name) = 'transfer' AND kind = 'internal' ORDER BY id LIMIT 1");
+  if (!cat) ({ rows: [cat] } = await db.query("INSERT INTO cash_categories (name, kind, direction, section) VALUES ('Transfer', 'internal', 'transfer', 'internal') RETURNING id"));
   const ids = [];
   for (const [account, signed] of [[from, -amount], [to, amount]]) {
     const { rows: [e] } = await db.query(
       `INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, account_id, info, origin, created_by)
        VALUES ((now() AT TIME ZONE 'Asia/Yerevan')::date, $1, 'AMD', $1, $2, $3, $4, 'app', $5) RETURNING id`,
-      [signed, cat?.id ?? null, account, info, actorId]
+      [signed, cat.id, account, info, actorId]
     );
     await logEntry(db, e.id, "create", actorId, { after: await rowOf(db, e.id), note: info });
     ids.push(e.id);
@@ -72,23 +73,30 @@ export async function moveRecordedCash(db, { paymentIds, toUserId, handoffId = n
 
 /** The payment is no longer carried by these hand-overs (null: by none at all, its record goes): their pairs get smaller or go. */
 export async function takeOutOfMoves(db, paymentId, { handoffIds = null, actorId, note }) {
+  // the pairs locked first: another payment leaving the same pair at this moment is waited for, and the sum below is read after it
   const { rows } = await db.query(
-    `DELETE FROM cash_desk_move_items i USING cash_desk_moves m WHERE m.id = i.move_id AND i.payment_id = $1 AND ($2::int[] IS NULL OR m.handoff_id = ANY($2)) RETURNING i.move_id`,
+    `SELECT m.id FROM cash_desk_moves m WHERE m.id IN (SELECT move_id FROM cash_desk_move_items WHERE payment_id = $1) AND ($2::int[] IS NULL OR m.handoff_id = ANY($2)) ORDER BY m.id FOR UPDATE`,
     [paymentId, handoffIds]
   );
-  for (const { move_id: id } of rows.sort((a, b) => a.move_id - b.move_id)) {
+  for (const { id } of rows) {
+    await db.query("DELETE FROM cash_desk_move_items WHERE move_id = $1 AND payment_id = $2", [id, paymentId]);
     const { rows: [s] } = await db.query("SELECT COALESCE(SUM(amount_amd), 0)::float8 AS amd FROM cash_desk_move_items WHERE move_id = $1", [id]);
     await resize(db, id, s.amd, actorId, note);
   }
 }
 
-/** After cash went back to somebody: a payment recorded while a later person held it has no move to take back, so its own row changes desk. */
+/**
+ * After cash went back to somebody its record must stand on their desk. Usually taking out the returned hand-overs' moves did that. Not when it
+ * was recorded while a later person held it, or an approval moved it outside any hand-over: then all its moves go and its own row changes desk.
+ */
 export async function settleOwnDesk(db, paymentId, actorId, note) {
   const [r] = await standing(db, [paymentId]);
-  if (!r || r.moved_to) return;
+  if (!r) return;
   const { rows: [p] } = await db.query("SELECT COALESCE(current_holder_id, sales_manager_id) AS holder FROM payments WHERE id = $1", [paymentId]);
   const desk = p && (await deskOf(db, p.holder));
-  if (!desk || desk === r.own_account) return;
+  if (!desk || desk === r.desk) return;
+  if (r.moved_to) await takeOutOfMoves(db, paymentId, { actorId, note });
+  if (desk === r.own_account) return;
   const before = await rowOf(db, r.cash_entry_id, { lock: true });
   await db.query("UPDATE cash_entries SET account_id = $2, updated_at = now() WHERE id = $1", [r.cash_entry_id, desk]);
   await logEntry(db, r.cash_entry_id, "update", actorId, { before, after: await rowOf(db, r.cash_entry_id), note });

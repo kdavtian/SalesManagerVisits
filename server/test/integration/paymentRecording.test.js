@@ -25,6 +25,8 @@ test.before(async () => {
   oil = (await pool.query("SELECT id FROM cash_categories WHERE lower(name) = 'oil order' LIMIT 1")).rows[0].id;
   office = (await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'cash') RETURNING id", [`Office ${stamp}`])).rows[0].id;
   await pool.query("INSERT INTO cash_desk_holders (account_id, user_id) VALUES ($1, $2)", [office, users.accountant.id]);
+  const { rows: [ceoDesk] } = await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'cash') RETURNING id", [`CEO ${stamp}`]);
+  await pool.query("INSERT INTO cash_desk_holders (account_id, user_id) VALUES ($1, $2)", [ceoDesk.id, users.ceo.id]);
 });
 test.after(async () => {
   await pool.query("UPDATE app_settings SET excel_stopped_at = $1, excel_last_order_day = $2, excel_stopped_set_at = $3 WHERE id = 1", [settings.excel_stopped_at, settings.excel_last_order_day, settings.excel_stopped_set_at]);
@@ -178,6 +180,99 @@ test("rows that move cash between desks are changed only through the hand-over",
   const r = await api("admin", "DELETE", `/api/cashflow/entries/${m.out_entry_id}`);
   assert.ok(r.status === 403 || r.status === 409, String(r.status));
   assert.equal((await pool.query("SELECT 1 FROM cash_entries WHERE id = $1", [m.out_entry_id])).rows.length, 1);
+});
+
+test("any age: a payment from long before the stop is recorded by hand; the old Excel's rows around it are shown first; one the Excel holds is not", async () => {
+  const p = await payment(15000);
+  const old = await payment(16000);
+  const held = await payment(17000);
+  await pool.query("UPDATE payments SET payment_date = now() - interval '90 days', status = 'approved', approved_at = now() - interval '89 days' WHERE id = ANY($1)", [[p.id, old.id, held.id]]);
+  const line = (x, amount) => pool.query("INSERT INTO erp_cashflow_lines (erp_customer_id, cashflow_date, amount_amd) VALUES ($1, (now() - interval '88 days')::date, $2)", [x.customer.erp_customer_id, amount]);
+  await line(old, 44000);
+  await line(held, 17000);
+  assert.equal((await card(p.id)).can_record, true);
+  assert.equal((await record(p.id)).status, 200);
+  assert.equal((await card(p.id)).recorded, true);
+  const asked = await record(old.id);
+  assert.deepEqual([asked.data.code, asked.data.excel.map((r) => r.amount)], ["held", [44000]]);
+  assert.equal((await record(old.id, "accountant", { answer: "add_row" })).status, 200);
+  assert.equal((await card(held.id)).can_record, false);
+  assert.equal((await record(held.id, "accountant", { answer: "add_row" })).data.code, "in_excel");
+});
+
+test("a day filter is Yerevan's day: a payment after midnight there is today's", async () => {
+  const p = await payment(1000);
+  await pool.query("UPDATE payments SET payment_date = '2026-12-05T01:30:00+04:00' WHERE id = $1", [p.id]);
+  const on = async (day) => (await api("accountant", "GET", `/api/payments?from=${day}&to=${day}&customer_id=${p.customer.id}`)).data.rows.length;
+  assert.deepEqual([await on("2026-12-04"), await on("2026-12-05")], [0, 1]);
+});
+
+test("returned after a direct approval: the record is on the desk of who has the cash, and no desk is left with a wrong sum", async () => {
+  const start = await balances("rep", "director", "ceo", "accountant");
+  const at = async () => (await balances("rep", "director", "ceo", "accountant")).map((b, i) => b - start[i]);
+  const p = await payment(50000);
+  await record(p.id);
+  const h = await handOver("rep", "director", [p.id]);
+  await confirm("director", h);
+  assert.equal((await api("ceo", "POST", `/api/payments/${p.id}/approve`, {})).status, 200);
+  assert.deepEqual(await at(), [0, 0, 50000, 0]);
+  const back = await api("admin", "POST", `/api/cash-handoffs/${h}/payments/${p.id}/correct`, { action: "not_handed", reason: "stayed with the rep" });
+  assert.equal(back.status, 200, JSON.stringify(back.data));
+  assert.deepEqual(await at(), [50000, 0, 0, 0]);
+  await confirm("accountant", await handOver("rep", "accountant", [p.id]));
+  assert.deepEqual(await at(), [0, 0, 0, 50000]);
+});
+
+test("two payments of one hand-over taken back at the same moment leave nothing behind", async () => {
+  const start = await balances("rep", "director");
+  for (let i = 0; i < 6; i++) {
+    const [a, b] = [await payment(1000 + i), await payment(500 + i)];
+    await record([a.id, b.id]);
+    await confirm("director", await handOver("rep", "director", [a.id, b.id]));
+    const r = await Promise.all([api("admin", "POST", `/api/payments/${a.id}/reject`, { reason: "wrong record" }), api("ceo", "POST", `/api/payments/${b.id}/reject`, { reason: "wrong record" })]);
+    assert.deepEqual(r.map((x) => x.status), [200, 200]);
+  }
+  assert.deepEqual((await balances("rep", "director")).map((x, i) => x - start[i]), [0, 0]);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM cash_desk_moves m WHERE NOT EXISTS (SELECT 1 FROM cash_desk_move_items i WHERE i.move_id = m.id)")).rows[0].n, 0);
+});
+
+test("the amount corrected: an app row is made again without a question, a row typed for it gets the new amount, a shared one asks to record again", async () => {
+  const own = async (c, amount) => (await pool.query(
+    "INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, account_id, erp_customer_id, origin, created_by) VALUES ((now() AT TIME ZONE 'Asia/Yerevan')::date, $1, 'AMD', $1, $2, $3, $4, 'manual', $5) RETURNING id",
+    [amount, oil, office, c.erp_customer_id, users.accountant.id])).rows[0].id;
+  const fix = (p, amount) => api("admin", "POST", `/api/payments/${p.id}/amount`, { amount, reason: "typed wrong" });
+  const a = await payment(30000);
+  const big = await own(a.customer, 80000);
+  await record(a.id, "accountant", { answer: "add_row" });
+  assert.equal((await fix(a, 29000)).status, 200);
+  assert.equal((await card(a.id)).recorded, true);
+
+  const b = await payment(12345);
+  const exact = await own(b.customer, 12345);
+  await record(b.id);
+  await fix(b, 12000);
+  assert.equal((await card(b.id)).recorded, true);
+  assert.equal(Number((await pool.query("SELECT amount_amd FROM cash_entries WHERE id = $1", [exact])).rows[0].amount_amd), 12000);
+
+  const c = await payment(20000, { c: a.customer });
+  await record(c.id, "accountant", { answer: "in_cashflow", row_ids: [big] });
+  await fix(c, 21000);
+  const now = await card(c.id);
+  assert.deepEqual([now.recorded, now.can_record], [false, true]);
+});
+
+test("a look-alike row nobody tied is not \"recorded\"; Transfer stays an internal category", async () => {
+  const p = await payment(7700);
+  await pool.query(
+    "INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, account_id, erp_customer_id, origin) VALUES ((now() AT TIME ZONE 'Asia/Yerevan')::date, 7700, 'AMD', 7700, $1, $2, $3, 'bank')",
+    [oil, office, p.customer.erp_customer_id]);
+  const c = await card(p.id);
+  assert.deepEqual([c.recorded, c.can_record], [false, true]);
+  assert.equal((await record(p.id)).data.code, "held");
+  const { rows: [t] } = await pool.query("SELECT id, parent_id FROM cash_categories WHERE lower(name) = 'transfer'");
+  const { rows: [goods] } = await pool.query("SELECT id FROM cash_categories WHERE is_group AND kind = 'expense' ORDER BY id LIMIT 1");
+  for (const body of [{ name: "Moves" }, { parent_id: goods.id }]) assert.equal((await api("ceo", "PATCH", `/api/cashflow/categories/${t.id}`, body)).status, 409, JSON.stringify(body));
+  if (t.parent_id) assert.equal((await api("ceo", "PATCH", `/api/cashflow/categories/${t.parent_id}`, { direction: "out", section: "operating" })).status, 409);
 });
 
 test("two at once record it once; other people cannot; a rejected one cannot be recorded; while the Excel leads, neither", async () => {

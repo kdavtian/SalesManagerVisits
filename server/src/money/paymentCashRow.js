@@ -164,9 +164,35 @@ export async function decidePaymentCheck(db, paymentId, userId, { decision, rowI
   return { action: "linked", rows: links };
 }
 
+/** A row somebody typed for exactly this payment (nothing else in it) gets the payment's corrected amount. false = there is no such row. */
+export async function changeOwnRowAmount(db, paymentId, amount, actorId, reason) {
+  const { rows } = await db.query(
+    `SELECT l.cash_entry_id AS id, (e.origin = 'manual' AND round(e.amount_amd) = round(l.amount_amd) AND e.currency = 'AMD'
+            AND NOT EXISTS (SELECT 1 FROM payment_cash_links o WHERE o.cash_entry_id = l.cash_entry_id AND o.payment_id <> l.payment_id)) AS own
+       FROM payment_cash_links l JOIN cash_entries e ON e.id = l.cash_entry_id WHERE l.payment_id = $1`,
+    [paymentId]
+  );
+  if (rows.length !== 1 || !rows[0].own) return false;
+  const { id } = rows[0];
+  const before = await rowOf(db, id, { lock: true });
+  await db.query("UPDATE cash_entries SET amount = $2, amount_amd = $2, updated_at = now() WHERE id = $1", [id, amount]);
+  await db.query("UPDATE payment_cash_links SET amount_amd = $2 WHERE payment_id = $1", [paymentId, amount]);
+  await logEntry(db, id, "update", actorId, { before, after: await rowOf(db, id), note: `App payment ${paymentId} corrected: ${reason}`.slice(0, 300) });
+  return true;
+}
+
 /** Her rows near the payment that may hold its money, for the question when somebody records it by hand. */
 export async function rowsNearPayment(db, paymentId) {
   const { rows } = await db.query(`SELECT x.* FROM payments p JOIN customers c ON c.id = p.customer_id, LATERAL (${CANDIDATES_SQL}) x WHERE p.id = $1 ORDER BY x.date, x.id`, [paymentId]);
+  return rows;
+}
+/** For money from before the stop: what the old Excel holds for the customer around the day, any amount. */
+export async function excelNearPayment(db, paymentId) {
+  const { rows } = await db.query(
+    `SELECT DISTINCT y.date, y.amount FROM payments p JOIN customers c ON c.id = p.customer_id CROSS JOIN app_settings s, LATERAL (${EXCEL_NEAR_SQL}) y
+      WHERE p.id = $1 AND s.id = 1 AND p.payment_date <= s.excel_stopped_at ORDER BY y.date`,
+    [paymentId]
+  );
   return rows;
 }
 

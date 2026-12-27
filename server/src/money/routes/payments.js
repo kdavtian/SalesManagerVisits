@@ -472,7 +472,7 @@ paymentsRouter.get("/", async (req, res) => {
   }
   if (from) {
     params.push(from);
-    conditions.push(`p.payment_date >= $${params.length}`);
+    conditions.push(`p.payment_date >= ($${params.length}::date::timestamp AT TIME ZONE 'Asia/Yerevan')`); // the day as people here count it, not UTC's
   }
   if (to) {
     params.push(to);
@@ -482,7 +482,7 @@ paymentsRouter.get("/", async (req, res) => {
     // quick filter (from=to=today) matched nothing made after 00:00. Same
     // exclusive-upper-bound pattern already used for date ranges in
     // checkins.js/exports.js.
-    conditions.push(`p.payment_date < ($${params.length}::date + interval '1 day')`);
+    conditions.push(`p.payment_date < (($${params.length}::date + 1)::timestamp AT TIME ZONE 'Asia/Yerevan')`);
   }
   // a 5-digit search is the customer's ERP ID or the amount, exactly (shared/searchQuery.js, owner 2026-12-13): never a payment number,
   // a bigger amount or a note that merely contains the digits
@@ -709,7 +709,7 @@ const mayRecord = (req, res, next) => (canRecordPayments(req.user.role) ? next()
 const paymentIdOf = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 && Number(v) <= 2147483647 ? Number(v) : 0);
 const refusal = (err) => {
   if (!(err instanceof PaymentCheckError)) throw err;
-  return { status: err.status, error: err.message, code: err.code, ...(err.rows ? { rows: err.rows } : {}) };
+  return { status: err.status, error: err.message, code: err.code, ...(err.rows ? { rows: err.rows, excel: err.excel ?? [] } : {}) };
 };
 
 // Body { ids: [...] }: each on its own, one that cannot be recorded never stops the others. For ONE payment also { answer: 'add_row' |
@@ -725,7 +725,8 @@ paymentsRouter.post("/record", mayRecord, async (req, res) => {
       const done = await inTransaction((db) => recordPayment(db, { paymentId: id, userId: req.user.id, answer, rowIds: req.body?.row_ids }));
       recorded.push({ id, ...done });
     } catch (err) {
-      failed.push({ id, ...refusal(err) });
+      if (!(err instanceof PaymentCheckError)) console.error(`Recording payment ${id} failed:`, err.message);
+      failed.push({ id, ...(err instanceof PaymentCheckError ? refusal(err) : { status: 500, error: "Could not be recorded, try again" }) });
     }
   }
   if (recorded.length) afterLedgerChange();

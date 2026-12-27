@@ -2,13 +2,14 @@
 // any time and any age. Recorded, it counts at once as collected money for pay, on the desk of whoever holds the cash (paymentCashRow.js,
 // deskMoves.js). Taking it out never touches the payment itself: only its record in Cashflow goes, with a reason. Both are lines of the
 // payment's history, and so of the audit library.
-import { IN_EXCEL_SQL } from "./paymentExcelMatch.js";
-import { PaymentCheckError, decidePaymentCheck, dropPaymentCashRow, ensurePaymentCashRow, linkRows, rowsNearPayment } from "./paymentCashRow.js";
+import { WORKBOOK_HAS_SQL } from "./paymentExcelMatch.js";
+import { PaymentCheckError, decidePaymentCheck, dropPaymentCashRow, excelNearPayment, ensurePaymentCashRow, linkRows, rowsNearPayment } from "./paymentCashRow.js";
 import { changeIn } from "./cashEntryStore.js";
 
 const LINKED_SQL = "EXISTS (SELECT 1 FROM payment_cash_links rl WHERE rl.payment_id = p.id)";
-/** Payment p is in the books: a Cashflow row records it, or the old Excel holds it. Taken out by a person: not, whatever looks alike. */
-export const RECORDED_SQL = `(${LINKED_SQL} OR (NOT EXISTS (SELECT 1 FROM payment_cash_off ro WHERE ro.payment_id = p.id) AND ${IN_EXCEL_SQL}))`;
+/** Payment p is in the books: a Cashflow row records it, or the old Excel holds it. A row of the same sum nobody tied to it does not count: Record asks
+ *  about it. Taken out by a person: not, whatever looks alike. */
+export const RECORDED_SQL = `(${LINKED_SQL} OR (NOT EXISTS (SELECT 1 FROM payment_cash_off ro WHERE ro.payment_id = p.id) AND ${WORKBOOK_HAS_SQL}))`;
 /** For the list and the card: recorded, and whether Cashflow (not the Excel) holds it, so that it can be taken out here. */
 export const RECORDED_SELECT = `${RECORDED_SQL} AS recorded, ${LINKED_SQL} AS cash_linked`;
 
@@ -69,8 +70,12 @@ export async function recordPayment(db, { paymentId, userId, answer = null, rowI
       action = "linked";
     }
   } else {
+    // money from before the stop: the Excel may hold it under another amount or day -- the person looks first (any answer goes on)
+    const excel = answer ? [] : await excelNearPayment(db, p.id);
+    const ask = async () => Object.assign(new PaymentCheckError(409, "Cashflow has other rows of this customer around that day", "held"), { rows: await rowsNearPayment(db, p.id), excel });
+    if (excel.length && !excel.some((r) => Math.round(r.amount) === Math.round(Number(p.amount_amd)))) throw await ask();
     ({ action } = await ensurePaymentCashRow(db, p.id, userId, { byHand: true, force: answer === "add_row" }));
-    if (action === "held") throw Object.assign(new PaymentCheckError(409, "Cashflow has other rows of this customer around that day", "held"), { rows: await rowsNearPayment(db, p.id) });
+    if (action === "held") throw await ask();
     if (action === "in_excel" || action === "not_eligible") throw new PaymentCheckError(409, "The Excel already holds this payment", "in_excel");
     if (action !== "created" && action !== "adopted") throw new PaymentCheckError(409, "The row could not be made for this payment", action);
     if (check && !check.decision) await db.query("UPDATE payment_cash_checks SET decision = 'add_row', decided_by = $2, decided_at = now() WHERE payment_id = $1", [p.id, userId]);
