@@ -380,7 +380,7 @@ export async function renderVolumeReport(root, navigate) {
         ${prevLine}${share}
         <div class="vol-stats">${stat(String(tt.orders), t("vol_k_orders"))}${stat(String(tt.customers), t("vol_k_customers"))}${stat(tt.orders ? fmtL(perOrder) : "—", t("vol_k_per_order"))}</div>
       </div>
-      ${data.pending.liters || data.pending.orders ? `<p class="vol-pending">${t("vol_pending").replace("{l}", fmtL(data.pending.liters)).replace("{n}", String(data.pending.orders))}</p>` : ""}`;
+      ${data.pending.liters || data.pending.orders ? `<p class="vol-pending">${t(data.excel_stopped ? "vol_pending_stopped" : "vol_pending").replace("{l}", fmtL(data.pending.liters)).replace("{n}", String(data.pending.orders))}</p>` : ""}`;
   }
 
   function groupChipsHtml() {
@@ -608,7 +608,7 @@ export async function renderVolumeReport(root, navigate) {
       <div id="vol-rows">${rowsHtml()}</div>
       ${periodsHtml()}
       ${chartsHtml()}
-      <div class="vol-sync">${data.sync ? syncBadgeHtml(data.sync) : ""}${data.last_erp_order_date ? `<p class="muted">${t("vol_last_order").replace("{d}", escapeHtml(dateCaption(data.last_erp_order_date)))}</p>` : ""}</div>`;
+      <div class="vol-sync">${data.sync ? syncBadgeHtml(data.sync) : ""}${data.excel_stopped && data.data_through ? `<p class="muted">${t("vol_data_through").replace("{d}", escapeHtml(dateCaption(data.data_through)))}</p>` : data.last_erp_order_date ? `<p class="muted">${t("vol_last_order").replace("{d}", escapeHtml(dateCaption(data.last_erp_order_date)))}</p>` : ""}</div>`;
     body.querySelectorAll("[data-cat]").forEach((b) =>
       b.addEventListener("click", () => {
         if (catOf(state.groupBy) === b.dataset.cat) return;
