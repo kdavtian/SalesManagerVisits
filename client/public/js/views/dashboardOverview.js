@@ -1,3 +1,4 @@
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { escapeHtml, formatAmd, labelColon, formatDateDMY } from "../util.js";
 import { periodLabel, periodKey, periodAria, tapPeriod, periodDates } from "../periodButtons.js";
@@ -139,12 +140,16 @@ export async function renderDashboardOverview(root, navigate) {
   // Inventory and brand-volume are point-in-time/its-own-trend-chart
   // sections, not period-scoped -- fetched once, untouched by the period
   // switch below, instead of refetching on every period change.
-  try {
-    const [products, brandActuals] = await Promise.all([api.listProducts(), api.getPerfBrandActualsSummary()]);
-    restEl.innerHTML = `${renderInventorySection(products)}${renderBrandVolumeSection(brandActuals)}`;
-  } catch (err) {
-    restEl.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
+  async function loadRest() {
+    try {
+      const [products, brandActuals] = await Promise.all([api.listProducts(), api.getPerfBrandActualsSummary()]);
+      restEl.innerHTML = `${renderInventorySection(products)}${renderBrandVolumeSection(brandActuals)}`;
+    } catch (err) {
+      restEl.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
+    }
   }
+  refreshOnPull(root.firstElementChild, () => Promise.all([loadSales(), loadRest()]));
+  await loadRest();
 
   // Today / This week: the snapshot of the day. Yesterday / Last week: the snapshot stored for that day (for last week: the last
   // day of that week that has one, whose week-to-date IS the whole week) -- null when the bot stored none. While the Excel is stopped the

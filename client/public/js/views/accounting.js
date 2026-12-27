@@ -3,6 +3,7 @@
 // signed / unsigned filter. Everyone can open it: reps only get their own
 // orders (the server limits the list), the warehouse sees every order so it
 // can receive the document before handing the goods to delivery.
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { escapeHtml, formatAmd, formatDateTime } from "../util.js";
 import { t } from "../i18n.js";
@@ -169,5 +170,6 @@ export async function renderAccounting(root, navigate) {
     }, 250);
   });
 
+  refreshOnPull(root.firstElementChild, load);
   load();
 }

@@ -1,5 +1,6 @@
 // Returns and cancellations (owner, 2026-10-24): the rep asks (on the order), management / the accountant approves or rejects, the warehouse manager
 // confirms the goods are back (good / damaged), the accountant records it in Excel. This page is the worklist of each of them.
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { state } from "../state.js";
@@ -149,5 +150,6 @@ export async function renderReturns(root, navigate) {
       x.setAttribute("aria-pressed", String(x === c));
     });
   });
+  refreshOnPull(root.firstElementChild, load);
   await load();
 }

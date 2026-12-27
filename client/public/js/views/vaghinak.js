@@ -1,6 +1,7 @@
 // Vaghinak's page (Home -> Vaghinak). Everybody: his messages and the questions waiting for an answer.
 // Management: Team today (the live pulse of every rep), Questions (what he asked and what was answered), Everything he
 // said (also what he WOULD say in test mode) and Settings (mode, thresholds, how he addresses people).
+import { refreshOnPull } from "../pullRefresh.js";
 import { catName } from "../cashCategoryNames.js";
 import { api } from "../api.js";
 import { state } from "../state.js";
@@ -587,6 +588,7 @@ export async function renderVaghinak(root, navigate, query) {
     );
   }
 
+  refreshOnPull(root.firstElementChild, () => Promise.all([load(), paintSummary()]));
   load();
   paintSummary();
 }
