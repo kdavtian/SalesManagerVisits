@@ -131,9 +131,9 @@ async function decide(client, pair, repId, accountantId, { lock, mode, early = f
   const { rows: [handled] } = await client.query(
     `SELECT h.id FROM cash_handoffs h
      WHERE h.from_user_id = $1 AND h.status = 'confirmed' AND round(h.amount_amd * 100) = $2
-       AND (h.submitted_at AT TIME ZONE 'Asia/Yerevan')::date BETWEEN $3::date - 7 AND $3::date + 1 AND ${notUsed}
+       AND (h.submitted_at AT TIME ZONE 'Asia/Yerevan')::date BETWEEN $3::date - 7 AND $3::date + $4::int AND ${notUsed}
      ORDER BY h.submitted_at LIMIT 1`,
-    [repId, pair.luma, pair.day]
+    [repId, pair.luma, pair.day, early ? 0 : 1]
   );
   if (handled) return { outcome: "already", handoff: handled };
   // Waiting for a director while the Excel already shows exactly this money in the office: acted on only when ONE hand-over fits and its
@@ -248,6 +248,11 @@ async function runSync(db, mode, cutover, liveSince, now) {
       const live = mode === "live";
       const d = await decide(client, pair, repId, accountantId, { lock: live, mode, early: pair.day < actsFrom });
       const early = pair.day < actsFrom;
+      // the accountant settled this mismatch by hand (ticked its line, closed the task): the pair is final, it never takes other money later
+      if (retry && live && !(await lineStillOpen(client, pair, repId))) {
+        await client.query("ROLLBACK");
+        continue;
+      }
       if ((retry || early) && !d.director && d.outcome !== "already" && (early || d.outcome !== "confirmed_existing")) {
         await client.query("ROLLBACK");
         continue;
@@ -306,6 +311,16 @@ async function runSync(db, mode, cutover, liveSince, now) {
 const excelNote = (pair) => `Excel Balance ${pair.day}: ${pair.from.account_name} → ${pair.to.account_name}`;
 // how a pair's line starts in the accountant's task: also finds it again when the pair is settled later
 const linePrefix = (pair, name) => `${pair.day.split("-").reverse().join("-")} · ${name} · Excel՝ ${amd(pair.amount)} AMD (${pair.from.account_name} → ${pair.to.account_name})`;
+
+const LINES_SQL = `FROM task_items i JOIN tasks t ON t.id = i.task_id WHERE t.auto_kind = 'cash_balance_check' AND starts_with(i.text, $1)`;
+async function lineStillOpen(client, pair, repId) {
+  const { rows: [rep] } = await client.query("SELECT COALESCE(name_hy, name) AS name FROM users WHERE id = $1", [repId]);
+  const { rows: [l] } = await client.query(
+    `SELECT COUNT(*) FILTER (WHERE t.status = 'open' AND NOT i.done)::int AS open, COUNT(*) FILTER (WHERE t.status <> 'open' OR i.done)::int AS settled ${LINES_SQL}`,
+    [linePrefix(pair, rep?.name ?? "—").slice(0, 300)]
+  );
+  return l.open > 0 && l.settled === 0;
+}
 
 // The pair is settled: its line in the accountants' open task is ticked, and a task with nothing left is done.
 async function tickTaskLine(client, pair, repId) {

@@ -276,6 +276,14 @@ test("a hand-over waiting for a director: closed by the exact Balance pair and o
     assert.equal((await handoff(late.id)).status, "confirmed");
     assert.equal(await openLines(), lines - 1);
 
+    // a mismatch the accountant ticked is final: a later hand-over of the same amount is other money
+    await pairRow(box5, 62000, day(0));
+    await syncExcelBalance();
+    await pool.query("UPDATE task_items SET done = true WHERE text LIKE $1", [`%62,000 AMD (${name5}%`]);
+    const newer = await hand([62000], 0);
+    await syncExcelBalance();
+    assert.equal((await handoff(newer.id)).status, "pending");
+
     // a person confirms h1 while the sync looks at the pair: the other equal hand-over is not taken for the only one
     const h1 = await hand([25500], 1);
     const h2 = await hand([25500], 1);
