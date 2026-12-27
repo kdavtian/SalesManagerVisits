@@ -5,6 +5,7 @@ import { fromLaunchStart, launchTotal, readLaunchTimings } from "../launchTiming
 import { getTheme, setTheme } from "../theme.js";
 import { getPerfMode, setPerfMode } from "../perfMode.js";
 import { setTextSize } from "../textSize.js";
+import { seesAudit } from "../shared/roles.js";
 import { state, isAdmin, canPlanForOthers, canReviewCustomerEdits, seesFinancialExports, canManageProducts, canReassignCustomers, isPerfCeo } from "../state.js";
 import { renderPlanApprovalsSection, renderEditRequestsSection, renderCompanyProfileSection } from "./admin.js";
 import { renderProductsSection } from "./admin/products.js";
@@ -168,6 +169,8 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
     { id: "a-integrations", tab: "admin", title: t("sa_integrations"), icon: ICON.link, color: "indigo", show: admin || canManageCampaigns || canManageExcelSync },
     { id: "a-security", tab: "admin", title: t("security"), icon: ICON.lock, color: "gray", show: admin },
     { id: "a-system", tab: "admin", title: t("sa_system"), icon: ICON.shield, color: "red", show: admin },
+    // a screen of its own, opened by the tap (views/auditLog.js): nothing of it is loaded with Settings
+    { id: "a-audit", tab: "admin", title: t("aud_title"), icon: ICON.shield, color: "gray", show: seesAudit(state.user.role), href: "#/audit" },
   ].filter((p) => p.show && (p.tab === "personal" || hasAdminWorkspace));
   const pagesOf = (tab) => PAGES.filter((p) => p.tab === tab);
   const pageById = (id) => PAGES.find((p) => p.id === id);
@@ -324,6 +327,7 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
   root.querySelectorAll("[data-nav-page]").forEach((item) =>
     item.addEventListener("click", () => {
       const page = pageById(item.dataset.navPage);
+      if (page?.href) return navigateFn?.(page.href);
       // Phone: a category opens as its own route, so the phone's Back / swipe returns to the list.
       if (!wideQuery.matches && page.tab === "admin" && navigateFn) navigateFn(`#/settings?section=${page.id}`);
       else go(page.tab, page.id);

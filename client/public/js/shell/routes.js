@@ -430,6 +430,8 @@ export async function renderRoute(ctx) {
     (await fresh(import("../views/routeDistribution.js"))).renderRouteDistribution(ctx.app, ctx.navigate);
   } else if (routePlanSetMatch) {
     (await fresh(import("../views/routePlanSets.js"))).renderRoutePlanSet(ctx.app, ctx.navigate, Number(routePlanSetMatch[1]));
+  } else if (path === "#/audit") {
+    ctx.currentCleanup = (await fresh(import("../views/auditLog.js"))).renderAuditLog(ctx.app, ctx.navigate);
   } else if (path === "#/usage-report") {
     (await fresh(import("../views/usageReport.js"))).renderUsageReport(ctx.app, ctx.navigate);
   } else if (path === "#/route-plan-suggestions") {

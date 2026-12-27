@@ -1,3 +1,4 @@
+import { writeAuditQuietly } from "../auditTrail.js";
 import fs from "node:fs";
 import path from "node:path";
 import { Router } from "express";
@@ -67,6 +68,7 @@ authRouter.post("/login", loginLimiter, async (req, res) => {
         "UPDATE users SET failed_login_attempts = $2, locked_until = $3 WHERE id = $1",
         [user.id, lockedUntil ? 0 : attempts, lockedUntil]
       );
+      writeAuditQuietly({ user, area: "security", action: lockedUntil ? "login_locked" : "login_failed", entity: "user", entityId: user.id, label: user.name, ip: req.ip });
     }
     return res.status(401).json({ error: "Invalid email or password" });
   }
@@ -81,6 +83,7 @@ authRouter.post("/login", loginLimiter, async (req, res) => {
   }
 
   issueSession(res, user);
+  writeAuditQuietly({ user, area: "security", action: "login", entity: "user", entityId: user.id, label: user.name, ip: req.ip });
   res.json({ id: user.id, email: user.email, name: user.name, name_hy: user.name_hy ?? null, role: user.role, home_tile_order: user.home_tile_order ?? null, pinned_screens: user.pinned_screens ?? [] });
 });
 

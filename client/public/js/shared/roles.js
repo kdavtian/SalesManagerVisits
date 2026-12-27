@@ -461,6 +461,11 @@ export function seesAllPayments(role) {
   return role === "admin" || role === "ceo" || role === "operations_director" || role === "sales_director" || role === "accountant";
 }
 
+// The audit library: who did what, when, in the whole app (owner, 2026-12-28: admin and the CEO).
+export function seesAudit(role) {
+  return role === "admin" || role === "ceo";
+}
+
 // --- Cash custody chain ---------------------------------------------------
 // The route (owner, 2026-12-27): rep -> sales director -> office, or straight to the office; the office = the accountant or the CEO. Each hop is
 // declared by the sender and confirmed by the receiver (migrations/059_cash_handoffs.sql). The CEO / operations director are no longer a

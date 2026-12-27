@@ -1,7 +1,9 @@
 import { Router } from "express";
-import { pool } from "../../db/pool.js";
+import { inTransaction, pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { seesFinancialExports } from "../../shared/roles.js";
+
+import { writeAudit } from "../../system/auditTrail.js";
 import { APP_EXPENSE_IN_EXCEL_SQL, APP_EXPENSE_DAYS_OLD_SQL } from "../expenseWatch.js";
 
 export const cashExpensesRouter = Router();
@@ -9,6 +11,12 @@ export const cashExpensesRouter = Router();
 cashExpensesRouter.use(requireAuth);
 
 const PAGE_SIZE = 100;
+
+// An expense left no trace when it was changed or deleted (audit of 2026-12-28): each step is a line of the audit log, saved with it.
+const facts = (e) => e && { amount_amd: Number(e.amount_amd), purpose: e.purpose };
+const auditOf = (user, action, before, after) => ({
+  user, area: "money", action, entity: "cash_expense", entityId: (after ?? before).id, label: (after ?? before).purpose, amount: (after ?? before).amount_amd, before: facts(before), after: facts(after),
+});
 
 // A manager sees only their own spend (naturally bounded -- one person's
 // field expenses); director/ceo/accountant/admin see everyone's, which
@@ -46,11 +54,12 @@ cashExpensesRouter.post("/", async (req, res) => {
   if (!purpose) {
     return res.status(400).json({ error: "purpose is required" });
   }
-  const { rows } = await pool.query(
-    `INSERT INTO cash_expenses (user_id, amount_amd, purpose) VALUES ($1, $2, $3) RETURNING *`,
-    [req.user.id, amount, purpose]
-  );
-  res.status(201).json(rows[0]);
+  const row = await inTransaction(async (db) => {
+    const { rows } = await db.query(`INSERT INTO cash_expenses (user_id, amount_amd, purpose) VALUES ($1, $2, $3) RETURNING *`, [req.user.id, amount, purpose]);
+    await writeAudit(db, auditOf(req.user, "create", null, rows[0]));
+    return rows[0];
+  });
+  res.status(201).json(row);
 });
 
 // Editable/deletable by the rep who logged it, or admin -- not by a
@@ -88,14 +97,21 @@ cashExpensesRouter.patch("/:id", canModify, async (req, res) => {
   }
   updates.push("updated_at = now()");
   params.push(req.params.id);
-  const { rows } = await pool.query(
-    `UPDATE cash_expenses SET ${updates.join(", ")} WHERE id = $${params.length} RETURNING *`,
-    params
-  );
-  res.json(rows[0]);
+  const row = await inTransaction(async (db) => {
+    const { rows: [before] } = await db.query("SELECT * FROM cash_expenses WHERE id = $1 FOR UPDATE", [req.params.id]);
+    if (!before) return null;
+    const { rows } = await db.query(`UPDATE cash_expenses SET ${updates.join(", ")} WHERE id = $${params.length} RETURNING *`, params);
+    await writeAudit(db, auditOf(req.user, "update", before, rows[0]));
+    return rows[0];
+  });
+  if (!row) return res.status(404).json({ error: "Expense not found" });
+  res.json(row);
 });
 
 cashExpensesRouter.delete("/:id", canModify, async (req, res) => {
-  await pool.query("DELETE FROM cash_expenses WHERE id = $1", [req.params.id]);
+  await inTransaction(async (db) => {
+    const { rows: [before] } = await db.query("DELETE FROM cash_expenses WHERE id = $1 RETURNING *", [req.params.id]);
+    if (before) await writeAudit(db, auditOf(req.user, "delete", before, null));
+  });
   res.status(204).end();
 });
