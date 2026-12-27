@@ -90,3 +90,5 @@ test/integration/erpCodeRequired.test.js
 test/integration/stockOpening.test.js
 # sets the company-wide "Excel stopped" setting
 test/integration/excelComparePayments.test.js
+# sets the company-wide "Excel stopped" setting
+test/integration/handoffCorrections.test.js

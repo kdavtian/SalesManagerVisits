@@ -36,6 +36,10 @@ export const BOOKS_BOOKED_SQL = `(SELECT bk.books_state <> 'open' FROM customer_
 export const EXCEL_DECIDED_SQL = "EXISTS (SELECT 1 FROM payment_cash_checks xk WHERE xk.payment_id = p.id AND xk.decision = 'in_excel')";
 export const FROM_EXCEL_SQL = `(COALESCE(p.approved_from_erp, false) OR ${EXCEL_DECIDED_SQL})`;
 export const IN_EXCEL_SQL = `(${FROM_EXCEL_SQL} OR COALESCE(${BOOKS_BOOKED_SQL}, ${OLD_RULE_IN_EXCEL_SQL}))`;
+// The WORKBOOK itself holds this payment -- unlike IN_EXCEL_SQL never true for a payment the books track found in the app's own Cashflow row
+// (the normal state after the Excel stopped). For corrections: "correct it in the Excel too" (money/handoffCorrections.js).
+export const WORKBOOK_HAS_SQL = `(${FROM_EXCEL_SQL} OR ${OLD_RULE_IN_EXCEL_SQL} OR EXISTS (SELECT 1 FROM customer_payments wk JOIN payment_book_links wl ON wl.payment_id = wk.id
+    WHERE wk.legacy_payment_id = p.id AND wk.voided_at IS NULL AND wl.excel_row IS NOT NULL))`;
 export const DAYS_OLD_SQL = `((now() AT TIME ZONE 'Asia/Yerevan')::date - ${PAYMENT_DAY})`;
 // "Not in Excel": recorded in the app, older than the grace days, and the workbook still shows nothing like it. ONE condition for the
 // Payments list's filter and the Cash screen's number, so the number and the list a tap opens are the same payments. A payment made after

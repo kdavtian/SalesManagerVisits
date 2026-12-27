@@ -1996,3 +1996,19 @@ button.cash-row:active { background: var(--bg-card-pressed); }
 .cf-purchase .cf-chip strong { white-space: normal; overflow-wrap: anywhere; }
 .cf-purchase .cf-chip-label .muted { font-weight: 400; }
 .cf-purchase-fixed { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 6px 12px; min-height: 44px; border: 1px dashed var(--border); border-radius: 12px; overflow-wrap: anywhere; }
+
+/* Correcting a hand-over (admin): a small form under the payment, or under the hand-over */
+.hc-open { display: block; padding-left: 0; }
+.handoff-items .order-line-top .text-amount { flex: none; white-space: nowrap; }
+.hc-form { display: flex; flex-direction: column; gap: 10px; margin: 6px 0 10px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card); }
+.hc-form > label { display: flex; flex-direction: column; gap: 4px; }
+.hc-form > label[hidden] { display: none; }
+.hc-choices { display: flex; flex-direction: column; }
+.hc-choice { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 8px 0; cursor: pointer; }
+.hc-choice > input { flex: none; width: 20px; height: 20px; margin: 0; }
+.hc-choice > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.hc-choice .muted { font-size: 0.82rem; }
+.hc-form .hc-amount { text-align: right; }
+.hc-history { list-style: none; margin: 0 0 12px; padding: 0; }
+.hc-history li { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.hc-history .muted { font-size: 0.82rem; }

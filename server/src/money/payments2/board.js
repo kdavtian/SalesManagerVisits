@@ -33,7 +33,7 @@ export async function moneyBoard(db = pool, day) {
     ),
     db.query(
       `SELECT COALESCE(SUM(p.amount_amd), 0)::float8 AS amd, count(*)::int AS n FROM payment_status_history s JOIN payments p ON p.id = s.payment_id
-       WHERE s.new_status = 'approved' AND ${onDay("s.changed_at")} AND COALESCE(s.reason, '') NOT LIKE 'Cash handoff%' AND p.status = 'approved'`,
+       WHERE s.new_status = 'approved' AND s.old_status IS DISTINCT FROM 'approved' AND ${onDay("s.changed_at")} AND COALESCE(s.reason, '') NOT LIKE 'Cash handoff%' AND p.status = 'approved'`,
       [day]
     ),
     db.query(
