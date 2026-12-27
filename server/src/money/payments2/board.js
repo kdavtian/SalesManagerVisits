@@ -26,7 +26,9 @@ export async function moneyBoard(db = pool, day) {
     db.query(
       `SELECT h.id, fu.name AS from_name, tu.name AS to_name, tu.role AS to_role, h.amount_amd::float8 AS amd, COALESCE(h.counted_amd, h.amount_amd)::float8 AS counted
        FROM cash_handoffs h JOIN users fu ON fu.id = h.from_user_id JOIN users tu ON tu.id = h.to_user_id
-       WHERE h.status = 'confirmed' AND ${onDay("h.confirmed_at")} ORDER BY h.confirmed_at`,
+       WHERE h.status = 'confirmed' AND ${onDay("h.confirmed_at")}
+         -- closed by the Excel Balance while its director never counted it: not a count (its onward step is "received at the office")
+         AND NOT (h.from_excel AND h.confirmed_by <> h.to_user_id) ORDER BY h.confirmed_at`,
       [day]
     ),
     db.query(

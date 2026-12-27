@@ -41,9 +41,10 @@ export async function createCashSheet(client, handoff, { directorId, countedAmd 
 export async function loadCashSheet(id, db = pool) {
   const { rows } = await db.query(
     `SELECT s.*, r.name AS rep_name, d.name AS director_name, rb.name AS recorded_by_name, h.discrepancy_note, h.confirmed_at,
+            (h.from_excel AND h.confirmed_by <> h.to_user_id) AS not_counted, tu.name AS receiver_name,
             (SELECT p.sales_channel FROM cash_handoff_items i JOIN payments p ON p.id = i.payment_id WHERE i.handoff_id = s.handoff_id
               GROUP BY p.sales_channel ORDER BY count(*) DESC LIMIT 1) AS channel
-     FROM cash_sheets s JOIN cash_handoffs h ON h.id = s.handoff_id
+     FROM cash_sheets s JOIN cash_handoffs h ON h.id = s.handoff_id JOIN users tu ON tu.id = h.to_user_id
      LEFT JOIN users r ON r.id = s.rep_id LEFT JOIN users d ON d.id = s.director_id LEFT JOIN users rb ON rb.id = s.recorded_by
      WHERE s.id = $1`,
     [id]
@@ -77,12 +78,13 @@ export function cashSheetText({ sheet, payments, sales }) {
   return [
     `💵 Կանխիկի օրաթերթ №${sheet.id} — ${dmy(sheet.sheet_date)}`,
     `Գործակալ՝ ${sheet.rep_name ?? "—"}${sheet.channel ? ` (${sheet.channel})` : ""}`,
-    `Ընդունեց՝ ${sheet.director_name ?? "—"}`,
+    `Ընդունեց՝ ${(sheet.not_counted ? sheet.receiver_name : sheet.director_name) ?? "—"}`,
     "",
     ...lines,
     "",
     `Ընդամենը՝ ${amd(sheet.total_amd)} AMD · ${payments.length} վճարում`,
-    diff === 0 ? "Հաշվված՝ ✅ համընկնում է" : `⚠️ Հաշվված՝ ${amd(sheet.counted_amd)} AMD (տարբերություն ${diff > 0 ? "+" : "−"}${amd(Math.abs(diff))})${sheet.discrepancy_note ? ` — ${sheet.discrepancy_note}` : ""}`,
+    // closed by the Excel Balance: nobody counted it, so it never says "counted"
+    sheet.not_counted ? "⚠️ Փակվել է Excel-ի Balance-ով, հաշվարկը չի հաստատվել" : diff === 0 ? "Հաշվված՝ ✅ համընկնում է" : `⚠️ Հաշվված՝ ${amd(sheet.counted_amd)} AMD (տարբերություն ${diff > 0 ? "+" : "−"}${amd(Math.abs(diff))})${sheet.discrepancy_note ? ` — ${sheet.discrepancy_note}` : ""}`,
     orders ? `Առաքված պատվերներ՝ ${orders} (Excel ֆայլի «Sales» թերթում)` : null,
     "Excel՝ «Cashflow» թերթը նույն սյունակներով է (Date…Info)։",
   ]

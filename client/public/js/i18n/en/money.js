@@ -555,7 +555,7 @@ export const enMoney = {
     xb_badge: "From Excel",
     xb_hint_off: "Switched off: the Excel Balance rows are not read.",
     xb_hint_shadow: "Test mode: after each Excel upload every Balance pair (a rep's cash box → Cash) is matched with the app, and only written down here. Nothing changes.",
-    xb_hint_live: "Live (Balance rows from the day it was switched on): a Balance pair confirms the rep's hand-over to the accountant (or creates it from the cash in hand when the amounts are equal); a mismatch is a task for the accountant.",
+    xb_hint_live: "Live (Balance rows from the day it was switched on): a Balance pair confirms the rep's hand-over to the accountant (or creates it from the cash in hand when the amounts are equal); a hand-over of exactly that amount still waiting for a director is closed too, also from before the switch; a mismatch is a task for the accountant.",
     xb_mode_off: "Off",
     xb_mode_shadow: "Test mode",
     xb_mode_live: "Live",
@@ -572,6 +572,8 @@ export const enMoney = {
     xb_d_payments: "{n} payments",
     xb_d_in_hand: "in the app in hand: {amount}",
     xb_d_at_director: "a hand-over of this amount waits at a director",
+    xb_d_director: "{name} did not confirm the count",
+    handoff_from_excel_not_counted: "Closed from the Excel Balance: {name} did not confirm the count.",
     xb_d_twin: "the same amount was already recorded a day around: check it is not a repeat",
     xb_saved: "Saved",
   // payment history steps (2026-12-07)
