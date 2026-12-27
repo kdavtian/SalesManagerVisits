@@ -459,8 +459,15 @@ Owner decisions (2026-12-24):
         reports. Not done: price realization (needs a per-line price; stays on the Excel's lines). Still to check on production data
         (review of X5a): the "Sales Director" exclusion (outside-plan list, leaderboard) and the director's `/me` = every direction the
         sales director owns -- what the Excel's "Sales Director" block really summed (the owner does not know).
-  - [ ] **X5c** Usual order, sales history sheet, credit-limit suggestion, Vaghinak funnel / next steps, opsControl, product card
-        monthly quantity, volumeActuals, debt as-of after the stop, ERP payments report, pivot.
+  - [ ] **X5c** split in two PRs (owner 2026-12-27: credit on delivered net of returns; usual order = delivered only; Payments report =
+        everything the debt counts; delete the false funnel moves).
+    - [x] **X5c-B** Vaghinak funnel / next steps count delivered app sales; the false downward moves logged since 10 Dec are repaired once
+          by the sales-funnel job (permanent `x5c_repaired_at` marker, only moves before it; orphan up moves fixed; stage and since
+          restored). Usual order / repeat / Frequent / ordered products = delivered only (net of returns); customer sales history lists
+          app deliveries (badge "App", old phones keep the old shape without `?app=1`); margin, product card monthly quantity,
+          volumeActuals, pivot sales source include app pieces; the customer card computes only its own app sales (`appSales` customer
+          scope, identical results).
+    - [ ] **X5c-A** Credit-limit suggestion, debt as of a date after the stop, Payments report, legacy balances, last payment / last order.
 
 ## Phase E. Remove what nothing uses
 
@@ -511,3 +518,4 @@ Owner decisions (2026-12-24):
 - 2026-12-26 X4 the opening stock count sets the stock (Apply by admin / CEO / accountant, recount above the limits, logged; migration 269) and demand from app deliveries while Excel is stopped, PR #831, 1.698.0
 - 2026-12-27 X5a team results from app data (plan vs actual, month close with Excel / app parts, my progress, Ask KAD plan_vs_actual on the recorded basis as pay; pending sales and pending rep payments apart; Home collected from the Cashflow; migration 270), PR #836, 1.707.0
 - 2026-12-27 X5b management reports from app data while the Excel is stopped (overhead 1 Jan run does not wait, expense watch, Products & litres, Monday brief KPI, Sales vs budget, Brand volume / brand litres, Today / This week, dead stock, win-back, Ask KAD sales / lapsed; delivered basis, collected from the Cashflow), PR #845, 1.711.0
+- 2026-12-27 X5c-B screens from app data while the Excel is stopped (Vaghinak funnel + one-time repair of false moves, usual order delivered only, customer sales history, margin, product card, volume potential, pivot; customer-scoped app sales), PR #NEW, 1.713.0
