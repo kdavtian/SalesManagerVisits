@@ -51,10 +51,11 @@ const pay = (c, day, amount, status = "pending") =>
 const copy = (c, day, amount) => pool.query("INSERT INTO erp_cashflow_lines (erp_customer_id, cashflow_date, amount_amd) VALUES ($1, $2, $3)", [c.erp_customer_id, day, amount]);
 const x = (c, date, amount) => ({ row: ++seq, erp_customer_id: c.erp_customer_id ?? c, date, amount, account: "Cash" });
 async function compare(payments, ...customers) {
-  const r = await comparePayments({ payments, refunds: [], skipped: [] }, PERIOD);
+  const refunds = payments.filter((p) => p.amount < 0).map((p) => ({ ...p, amount: -p.amount }));
+  const r = await comparePayments({ payments: payments.filter((p) => p.amount > 0), refunds, skipped: [] }, PERIOD);
   const ids = new Set(customers.map((c) => c.erp_customer_id));
   const show = (k) => r[k].filter((g) => ids.has(g.erp_customer_id)).map((g) => [g.excel.map((e) => e.amount).join("+"), g.app.map((a) => `${a.source}:${a.amount}`).join("+")]);
-  return { missing: show("missing_in_app"), perhaps: show("perhaps"), waiting: show("not_approved"), excel: show("missing_in_excel"), same: r.same.count, copy: r.in_copy.count, r };
+  return { missing: show("missing_in_app"), unknown: show("unknown"), blocked: r.blocked.filter((g) => ids.has(g.erp_customer_id)).map((g) => [g.excel[0].amount, g.how, g.day]), perhaps: show("perhaps"), waiting: show("not_approved"), excel: show("missing_in_excel"), same: r.same.count, copy: r.in_copy.count, r };
 }
 
 test("a payment only in the Excel is missing; one in the last upload, on Cashflow or recorded by the rep is not", async () => {
@@ -98,7 +99,59 @@ test("only in the app, outside the period, and a customer the app does not know"
   const stranger = { erp_customer_id: `${KEY}X` };
   await copy(stranger, "2026-12-03", 5000);
   const got = await compare([x(stranger, "2026-12-03", 5000), x(stranger, "2026-12-13", 6000000), x(c, "2026-11-02", 7000000)], c, stranger);
-  assert.deepEqual([got.excel, got.missing, got.copy], [[["", "cashflow:90000"]], [["6000000", ""]], 1]);
+  assert.deepEqual([got.excel, got.missing, got.unknown, got.copy], [[["", "cashflow:90000"]], [], [["6000000", ""]], 1]);
+});
+
+test("only what lowers the debt when it is added is called missing; the others say how, and doing it clears the line", async () => {
+  const debtOff = async (c) => (await liveAdjustments(pool, [c.id])).get(c.id)?.payments_amd ?? 0;
+  const before = (await pool.query("SELECT count(*)::int AS n FROM cash_entries")).rows[0].n;
+  // the last upload has 50,000 on the 8th; the file one more on the 10th: with that date the debt takes it for the upload's line
+  const a = await customer();
+  await copy(a, "2026-12-08", 50300);
+  const file = [x(a, "2026-12-08", 50300), x(a, "2026-12-10", 50300)];
+  const got = await compare(file, a);
+  assert.deepEqual([got.missing, got.blocked], [[], [[50300, "add_on", "2026-12-12"]]]);
+  // added with the Excel's date all the same: nothing changes, and it must not be asked for again
+  await row(a, "2026-12-10", 50300);
+  assert.equal(await debtOff(a), 0);
+  assert.deepEqual([(await compare(file, a)).missing, (await compare(file, a)).blocked], [[], [[50300, "move", "2026-12-12"]]]);
+  await pool.query("UPDATE cash_entries SET entry_date = '2026-12-12' WHERE erp_customer_id = $1", [a.erp_customer_id]);
+  assert.equal(await debtOff(a), 50300);
+  const then = await compare(file, a);
+  assert.deepEqual([then.missing, then.blocked, then.perhaps, then.same], [[], [], [], 1]);
+  // the same money twice within days, one of them in the last upload: the other is missing. When a rep payment is there too, the debt would
+  // take the new row for that payment's: by hand
+  const h = await customer();
+  await copy(h, "2026-12-08", 70700);
+  assert.deepEqual((await compare([x(h, "2026-12-08", 70700), x(h, "2026-12-13", 70700)], h)).missing, [["70700", ""]]);
+  const e = await customer();
+  await copy(e, "2026-12-08", 70300);
+  await pay(e, "2026-12-08", 70300, "approved");
+  const both = await compare([x(e, "2026-12-08", 70300), x(e, "2026-12-13", 70300)], e);
+  assert.deepEqual([both.missing, both.blocked], [[], [[70300, "by_hand", null]]]);
+  // a rep payment the accountant answered "already in the Excel", which the last upload does not hold: by hand, not "add it"
+  const f = await customer();
+  await pay(f, "2026-12-05", 71000, "approved");
+  await pool.query("UPDATE payments SET approved_from_erp = true WHERE customer_id = $1", [f.id]);
+  const told = await compare([x(f, "2026-12-05", 71000)], f);
+  assert.deepEqual([told.missing, told.blocked], [[], [[71000, "by_hand", null]]]);
+  // nothing of the last upload near it: the Excel's date is right, before the stop too
+  const b = await customer();
+  assert.deepEqual((await compare([x(b, "2026-12-09", 60000)], b)).missing, [["60000", ""]]);
+  await row(b, "2026-12-09", 60000);
+  assert.equal(await debtOff(b), 60000);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM cash_entries")).rows[0].n, before + 2, "trying leaves nothing behind");
+});
+
+test("four parts, a payment taken back, a line of the last upload dated after the stop: none is missing", async () => {
+  const [a, b, c, d] = await Promise.all(Array.from({ length: 4 }, customer));
+  for (const day of ["14", "15", "16", "17"]) await row(a, `2026-12-${day}`, 25100);
+  for (const day of ["14", "15", "16"]) await row(d, `2026-12-${day}`, 20000);
+  await copy(c, "2026-12-15", 53300);
+  const got = await compare([x(a, "2026-12-15", 100400), x(b, "2026-12-15", 88100), x(b, "2026-12-15", -88100), x(c, "2026-12-15", 53300), x(d, "2026-12-15", 99000)], a, b, c, d);
+  assert.deepEqual([got.missing, got.blocked, got.excel, got.copy], [[], [], [], 1]);
+  assert.equal(got.perhaps.length, 2);
+  assert.deepEqual([got.r.reversed, got.r.refunds], [{ count: 1, amount: 88100 }, { count: 0, amount: 0 }]);
 });
 
 test("a pair across the period's edge is not missing on either side", async () => {
@@ -152,7 +205,7 @@ test("the upload answers with both; the Cashflow sheet is read like the import; 
   assert.equal(status, 200, JSON.stringify(data));
   assert.equal(data.missing_in_app[0].erp_customer_id, c.erp_customer_id);
   assert.deepEqual([data.payments.excel, data.payments.refunds, data.payments.skipped], [{ count: 1, amount: 77000, last_day: "2026-12-15" }, { count: 1, amount: 500 }, 1]);
-  assert.deepEqual(data.payments.missing_in_app.map((p) => p.excel[0].order_id), ["Cash YVN"]);
+  assert.deepEqual(data.payments.unknown.map((p) => p.excel[0].order_id), ["Cash YVN"]);
   assert.match((await send(admin, false)).data.payments.error, /Cashflow/);
   await setStopped(false);
   assert.equal((await send(admin)).data.payments, null);

@@ -7,7 +7,7 @@ import { icons } from "../../icons.js";
 import { activateDialog, escapeHtml, formatAmd, formatDateDMY, leaveSheetTo, saveBlob } from "../../util.js";
 
 const LISTS = ["missing_in_app", "perhaps", "different", "not_delivered", "missing_in_excel"];
-const PAY_LISTS = ["missing_in_app", "perhaps", "not_approved", "missing_in_excel"];
+const PAY_LISTS = ["missing_in_app", "blocked", "unknown", "perhaps", "not_approved", "missing_in_excel"];
 const sum = (rows, side) => rows.reduce((n, r) => n + r[side].reduce((m, o) => m + o.amount, 0), 0);
 
 export function openCompareSheet({ from, to, navigate }) {
@@ -92,8 +92,10 @@ export function openCompareSheet({ from, to, navigate }) {
 
   // the app's side of a payment: where it is recorded, and whose it is when that is another customer
   const payLine = (source, o) => orderLine(source, o.customer_name ? o.customer_name : (o.order_id ?? ""), o);
+  // a payment that would not count with the Excel's date: the day it does count on, or nothing to do but look
+  const payHow = (r) => t(`sales_pay_${r.how}`).replace("{d}", r.day ? formatDateDMY(r.day) : "");
   const payRowHtml = (r) => `<div class="card sales-check-row"><strong>${escapeHtml(r.customer_name || r.erp_customer_id)}${r.customer_name && r.erp_customer_id ? ` <span class="muted">${escapeHtml(r.erp_customer_id)}</span>` : ""}</strong>
-      ${r.excel.map((o) => payLine(t("sales_src_excel"), o)).join("")}${r.app.map((o) => payLine(t(`sales_pay_src_${o.source}`), o)).join("")}</div>`;
+      ${r.excel.map((o) => payLine(t("sales_src_excel"), o)).join("")}${r.app.map((o) => payLine(t(`sales_pay_src_${o.source}`), o)).join("")}${!r.how ? "" : `<span class="sales-pay-how">${escapeHtml(payHow(r))}</span>`}</div>`;
   const listHtml = (key, list, amount, row) =>
     `<details class="sales-cmp-list"><summary><span>${t(key)}</span><strong>${list.length} · ${formatAmd(amount)}</strong></summary>
       <p class="muted">${t(`${key}_hint`)}</p><div class="card-list">${list.map(row).join("")}</div></details>`;
@@ -102,7 +104,7 @@ export function openCompareSheet({ from, to, navigate }) {
     if (p.error) return `<p class="form-error">${escapeHtml(p.error)}</p>`;
     return `
       <p class="sales-cmp-same">${escapeHtml(t("sales_pay_same").replace("{n}", p.same.count).replace("{total}", p.excel.count).replace("{amount}", formatAmd(p.same.amount)))}</p>
-      ${lastDayNote(p.excel.last_day)}${countNote("sales_cmp_in_copy", p.in_copy)}${countNote("sales_pay_refunds", p.refunds)}
+      ${lastDayNote(p.excel.last_day)}${countNote("sales_cmp_in_copy", p.in_copy)}${countNote("sales_pay_reversed", p.reversed)}${countNote("sales_pay_refunds", p.refunds)}
       ${p.skipped ? note(t("sales_pay_skipped").replace("{n}", p.skipped)) : ""}
       ${PAY_LISTS.filter((k) => p[k].length).map((k) => listHtml(`sales_pay_${k}`, p[k], sum(p[k], k === "missing_in_excel" ? "app" : "excel"), payRowHtml)).join("")}
       ${problemsOf(PAY_LISTS, p) ? "" : `<p>${t("sales_cmp_none")}</p>`}`;
@@ -133,7 +135,7 @@ export function openCompareSheet({ from, to, navigate }) {
     const side = (list, no) => (list.length ? [list.map((o) => o[no]).join(" + "), list[0].date, list.reduce((n, o) => n + o.amount, 0)] : ["", "", null]);
     const orders = LISTS.flatMap((k) => d[k].map((r) => [t("sales_cmp_tab_orders"), t(`sales_cmp_${k}`), r.erp_customer_id, r.customer_name, ...side(r.excel, "order_id"), ...side(r.app, "order_code")]));
     const appPay = (o) => ({ ...o, no: [t(`sales_pay_src_${o.source}`), o.customer_name].filter(Boolean).join(" · ") });
-    const pays = !d.payments || d.payments.error ? [] : PAY_LISTS.flatMap((k) => d.payments[k].map((r) => [t("payments_title"), t(`sales_pay_${k}`), r.erp_customer_id, r.customer_name ?? "", ...side(r.excel, "order_id"), ...side(r.app.map(appPay), "no")]));
+    const pays = !d.payments || d.payments.error ? [] : PAY_LISTS.flatMap((k) => d.payments[k].map((r) => [t("payments_title"), `${t(`sales_pay_${k}`)}${!r.how ? "" : `. ${payHow(r)}`}`, r.erp_customer_id, r.customer_name ?? "", ...side(r.excel, "order_id"), ...side(r.app.map(appPay), "no")]));
     const rows = [...orders, ...pays];
     const filename = `app-excel-${d.from}_${d.to}`;
     try {

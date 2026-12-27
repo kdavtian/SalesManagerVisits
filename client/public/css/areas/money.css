@@ -527,6 +527,7 @@
 .sales-cmp-pick:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sales-cmp-tabs { margin: 0 0 10px; }
 .sales-cmp-tabs .chip { min-height: 44px; }
+.sales-pay-how { font-size: 0.85rem; font-weight: 600; }
 .sales-cmp-same { font-weight: 600; }
 .sales-cmp-list { border-top: 1px solid var(--border); }
 .sales-cmp-list summary { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 48px; cursor: pointer; }

@@ -10,15 +10,25 @@
 //   not_approved   both have it, the rep's payment waits for approval in the app
 //   perhaps        no exact pair, but an app payment nobody explains is near: the same customer (one typed as several, several as one, another
 //                  amount or a day further off), or another customer with exactly this amount (typed under the wrong customer): a check
-//   missing_in_app / missing_in_excel   nothing on the other side
-//   refunds        Excel rows below zero: counted apart, the history holds money received only
+//   missing_in_app   nothing in the app, and adding it on the Cashflow screen with the Excel's date lowers the debt (tried: wouldCount)
+//   blocked          nothing in the app, but added with the Excel's date it would NOT lower the debt: dated before the Excel stopped, the live
+//                    debt takes it for a line of the last upload, or for an app payment settled as "in the Excel" (liveDebt.js
+//                    settleLedger). Somebody told to add it would add it twice. how: 'add_on' (the day it counts on), 'move' (it is already on
+//                    Cashflow without lowering the debt: give that row this day), 'by_hand' (`day` null)
+//   unknown          the customer's ID is on no card: no debt to lower until there is one
+//   missing_in_excel nothing in the Excel
+//   reversed         taken back in the Excel itself (the same amount below zero within MATCH_DAYS): no money (only counted)
+//   refunds          the other Excel rows below zero: counted apart, the history holds money received only
 import { pool } from "../db/pool.js";
 import { fillMissingRates, normalizeCashRow, readCashSheet, ymd } from "../money/cashflow.js";
 import { paymentHistory, shiftDay } from "../money/customerPayments.js";
+import { liveAdjustments } from "../money/liveDebt.js";
+import { excelHasSame, markTwinChecked } from "../money/cashTwins.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { CompareError } from "./excelCompare.js";
 
 const MATCH_DAYS = 5; // the books' own rule (payments2/matching.js, paymentExcelMatch.js)
+const MAX_PARTS = 4; // the books' MAX_GROUP
 const NEAR_DAYS = 14; // another amount of the same size
 const LATE_DAYS = 60; // exactly the same amount
 const days = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
@@ -65,35 +75,98 @@ async function appPayments(db, excel, from, to, stopDay) {
     [erpIds, first, last]
   );
   const history = await paymentHistory(db, customers.map((c) => c.id));
+  const counted = { rows: new Set(), payments: new Set() }; // cash_entries / payments ids the history holds
   const out = [];
   for (const c of customers) {
     for (const [i, p] of (history.get(c.id) ?? []).entries()) {
       if (p.date < first || p.date > last || p.amount <= 0) continue;
       out.push({ key: `${c.id}-${i}`, customer: `c${c.id}`, erp: c.erp, name: c.name, date: p.date, amount: p.amount, source: p.source, confirmed: p.confirmed });
+      for (const id of p.row_ids) counted.rows.add(id);
+      for (const id of p.payment_ids) counted.payments.add(id);
     }
   }
-  // the last upload's lines of customers the app does not know (no card, no history)
-  const known = new Set(customers.map((c) => c.erp));
+  // the last upload's lines the history does not list: of customers the app does not know (no card), and any dated after the stop's day (typed
+  // ahead, or a wrong date): the Excel's debt holds them all the same
+  const known = new Map(customers.filter((c) => c.erp).map((c) => [c.erp, c]));
   const { rows: strangers } = await db.query(
     `SELECT id, btrim(erp_customer_id) AS erp, to_char(cashflow_date, 'YYYY-MM-DD') AS date, round(amount_amd)::float8 AS amount FROM erp_cashflow_lines
-      WHERE amount_amd > 0 AND cashflow_date BETWEEN $1::date AND LEAST($2::date, $3::date) AND NOT (btrim(erp_customer_id) = ANY($4::text[]))`,
-    [first, last, stopDay, [...known].filter(Boolean)]
+      WHERE amount_amd > 0 AND cashflow_date BETWEEN $1::date AND $2::date AND (cashflow_date > $3::date OR NOT (btrim(erp_customer_id) = ANY($4::text[])))`,
+    [first, last, stopDay, [...known.keys()]]
   );
-  for (const s of strangers) out.push({ key: `x-${s.id}`, customer: `e${s.erp}`, erp: s.erp, name: null, date: s.date, amount: s.amount, source: "excel", confirmed: true });
-  return { app: out, customers: new Map(customers.filter((c) => c.erp).map((c) => [c.erp, c])) };
+  for (const s of strangers) out.push({ key: `x-${s.id}`, customer: known.has(s.erp) ? `c${known.get(s.erp).id}` : `e${s.erp}`, erp: s.erp, name: known.get(s.erp)?.name ?? null, date: s.date, amount: s.amount, source: "excel", confirmed: true });
+  return { app: out, customers: known, counted };
 }
 
-// 2 or 3 of `list` that add up to `total`: the first found, or null.
+// 2 to MAX_PARTS of `list` that add up to `total`: the first found, or null.
 function addsUp(list, total) {
   const l = list.slice(0, 12);
-  for (let i = 0; i < l.length; i++) {
-    for (let j = i + 1; j < l.length; j++) {
-      const two = l[i].amount + l[j].amount;
-      if (Math.abs(two - total) <= 1) return [l[i], l[j]];
-      for (let k = j + 1; k < l.length; k++) if (Math.abs(two + l[k].amount - total) <= 1) return [l[i], l[j], l[k]];
+  const pick = [];
+  const walk = (start, left) => {
+    if (Math.abs(left) <= 1 && pick.length >= 2) return true;
+    if (pick.length === MAX_PARTS || left < 1) return false;
+    for (let i = start; i < l.length; i++) {
+      pick.push(l[i]);
+      if (walk(i + 1, left - l[i].amount)) return true;
+      pick.pop();
     }
+    return false;
+  };
+  return walk(0, total) ? [...pick] : null;
+}
+
+// The app's own records of this money that the history leaves out because they do not lower the debt (matched with a line of the last upload,
+// settled as "in the Excel", from before the payments cutover, expired): of these customers, from `first` to `last`. `counted` = the ids the
+// history does hold.
+async function silentRecords(db, customerIds, first, last, counted) {
+  if (!customerIds.length) return [];
+  const { rows } = await db.query(
+    `SELECT 'cashflow' AS source, e.id, c.id AS customer_id, to_char(e.entry_date, 'YYYY-MM-DD') AS date, round(e.amount_amd)::float8 AS amount
+       FROM cash_entries e JOIN cash_categories k ON k.id = e.category_id AND lower(k.name) = 'oil order'
+       JOIN customers c ON c.id = e.customer_id OR btrim(c.erp_customer_id) = btrim(e.erp_customer_id)
+      WHERE e.origin <> 'excel' AND e.amount_amd > 0 AND c.id = ANY($1::int[]) AND e.entry_date BETWEEN $2::date AND $3::date
+     UNION ALL
+     SELECT 'rep', p.id, p.customer_id, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD'), round(p.amount_amd)::float8 FROM payments p
+      WHERE p.customer_id = ANY($1::int[]) AND p.status IN ('pending', 'approved') AND (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date BETWEEN $2::date AND $3::date
+     UNION ALL
+     SELECT cp.method, cp.id, cp.customer_id, to_char(cp.pay_day, 'YYYY-MM-DD'), round(cp.amount_amd)::float8 FROM customer_payments cp
+      WHERE cp.customer_id = ANY($1::int[]) AND cp.legacy_payment_id IS NULL AND cp.voided_at IS NULL AND cp.method IN ('bank', 'card') AND cp.pay_day BETWEEN $2::date AND $3::date`,
+    [customerIds, first, last]
+  );
+  return rows.filter((r) => !(r.source === "cashflow" ? counted.rows : r.source === "rep" ? counted.payments : new Set()).has(r.id));
+}
+
+// Would each payment, added on the Cashflow screen dated `day`, lower the debt? Tried for real and rolled back: the rows go in as that screen
+// makes them (a second movement beside the same Excel one is confirmed there, cashTwins.js) and the live debt says which it takes off.
+// tries: [{ customer_id, erp_customer_id, day, amount }] -> Set of the ones that count.
+async function wouldCount(tries) {
+  const counted = new Set();
+  if (!tries.length) return counted;
+  const client = await pool.connect();
+  let broken;
+  try {
+    await client.query("BEGIN");
+    const { rows: [cat] } = await client.query("SELECT id FROM cash_categories WHERE lower(name) = 'oil order' ORDER BY id LIMIT 1");
+    if (!cat) return counted;
+    const byRow = new Map();
+    for (const x of tries) {
+      const v = { entry_date: x.day, amount: x.amount, currency: "AMD", erp_customer_id: x.erp_customer_id, category_id: cat.id, account_id: null };
+      const { rows: [row] } = await client.query(
+        "INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, erp_customer_id, origin) VALUES ($1, $2, 'AMD', $2, $3, $4, 'manual') RETURNING id",
+        [x.day, x.amount, cat.id, x.erp_customer_id]
+      );
+      if (await excelHasSame(v, client)) await markTwinChecked(client, row.id, null);
+      byRow.set(row.id, x);
+    }
+    const live = await liveAdjustments(client, [...new Set(tries.map((x) => x.customer_id))]);
+    for (const adj of live.values()) for (const item of adj.ledger_items ?? []) if (item.kind === "ledger" && byRow.get(item.id)?.amount === item.amount) counted.add(byRow.get(item.id));
+    return counted;
+  } catch (err) {
+    broken = err;
+    throw err;
+  } finally {
+    await client.query("ROLLBACK").catch((err) => (broken = err));
+    client.release(broken);
   }
-  return null;
 }
 
 /** Pure: who answers for whom. `excel` and `app` rows carry customer, date, amount (app: source, confirmed). -> [{ kind, excel: [], app: [] }] */
@@ -145,6 +218,11 @@ export function pairPayments(excel, app) {
   const sameSize = (e, a) => Math.min(e.amount, a.amount) * 3 >= Math.max(e.amount, a.amount);
   pass(own, own, (e, a) => (equal(e, a) && days(e.date, a.date) <= LATE_DAYS ? 0 : sameSize(e, a) && days(e.date, a.date) <= NEAR_DAYS ? 1 : null), () => "perhaps");
   pass((e) => e.amount, (a) => a.amount, (e, a) => (a.source !== "excel" && days(e.date, a.date) <= MATCH_DAYS ? 0 : null), () => "perhaps");
+  // several smaller app payments nobody explains, close to it: perhaps its parts
+  for (const e of excel) {
+    const around = usedE.has(e) ? [] : near(e, app, usedA).filter((a) => a.source !== "excel" && a.amount < e.amount);
+    if (around.reduce((n, a) => n + a.amount, 0) * 3 >= e.amount) put("perhaps", [e], around);
+  }
   for (const e of excel) if (!usedE.has(e)) put("missing_in_app", [e], []);
   for (const a of app) if (!usedA.has(a)) put("missing_in_excel", [], [a]);
   return groups;
@@ -158,16 +236,53 @@ export async function comparePayments(sheet, { from, to }, db = pool) {
   const first = shiftDay(from, -LATE_DAYS);
   const last = shiftDay(to, LATE_DAYS);
   const around = sheet.payments.filter((p) => p.date >= first && p.date <= last);
-  const { app, customers } = await appPayments(db, around, from, to, stop.day);
+  const { app, customers, counted } = await appPayments(db, around, from, to, stop.day);
   const excel = around.map((p) => {
     const c = customers.get(p.erp_customer_id);
-    return { ...p, customer: c ? `c${c.id}` : `e${p.erp_customer_id}`, name: c?.name ?? null };
+    return { ...p, customer_id: c?.id ?? null, customer: c ? `c${c.id}` : `e${p.erp_customer_id}`, name: c?.name ?? null };
   });
   const inPeriod = (x) => x.date >= from && x.date <= to;
-  const out = { missing_in_app: [], perhaps: [], not_approved: [], missing_in_excel: [], same: { count: 0, amount: 0 }, in_copy: { count: 0, amount: 0 } };
-  for (const g of pairPayments(excel, app)) {
+  const out = { missing_in_app: [], blocked: [], unknown: [], perhaps: [], not_approved: [], missing_in_excel: [], same: { count: 0, amount: 0 }, in_copy: { count: 0, amount: 0 }, reversed: { count: 0, amount: 0 } };
+  const groups = pairPayments(excel, app);
+  // taken back in the Excel itself: no money came
+  const refunds = [...sheet.refunds];
+  const missing = [];
+  for (const g of groups) {
+    if (g.kind !== "missing_in_app") continue;
+    const e = g.excel[0];
+    const i = refunds.findIndex((r) => r.erp_customer_id === e.erp_customer_id && Math.abs(r.amount - e.amount) <= 1 && days(r.date, e.date) <= MATCH_DAYS);
+    if (i >= 0) {
+      refunds.splice(i, 1);
+      g.kind = "reversed";
+    } else if (!e.customer_id) g.kind = "unknown";
+    else if (inPeriod(e)) missing.push({ g, customer_id: e.customer_id, erp_customer_id: e.erp_customer_id, day: e.date, amount: e.amount });
+  }
+  // a record of exactly this money the debt does not count: this payment's own when it is nearer to it than to a line of the last upload
+  const nextDay = shiftDay(stop.day, 1);
+  const silent = await silentRecords(db, [...new Set(missing.map((x) => x.customer_id))], shiftDay(from, -MATCH_DAYS), shiftDay(to, MATCH_DAYS), counted);
+  const uploaded = app.filter((a) => a.source === "excel");
+  const used = new Set();
+  const fresh = [];
+  for (const x of missing) {
+    const own = silent
+      .filter((r) => !used.has(r) && r.customer_id === x.customer_id && Math.abs(r.amount - x.amount) <= 1 && days(r.date, x.day) <= MATCH_DAYS
+        && !uploaded.some((a) => a.customer === `c${x.customer_id}` && Math.abs(a.amount - r.amount) <= 1 && days(a.date, r.date) <= days(r.date, x.day)))
+      .sort((a, b) => Number(b.source === "cashflow") - Number(a.source === "cashflow") || days(a.date, x.day) - days(b.date, x.day))[0];
+    if (!own) {
+      fresh.push(x);
+      continue;
+    }
+    used.add(own);
+    const movable = own.source === "cashflow" && own.date <= stop.day;
+    Object.assign(x.g, { kind: "blocked", how: movable ? "move" : "by_hand", day: movable ? nextDay : null, app: [{ ...own, customer: `c${x.customer_id}`, confirmed: true }] });
+  }
+  const counts = await wouldCount(fresh);
+  const later = fresh.filter((x) => !counts.has(x)).map((x) => ({ ...x, day: nextDay }));
+  const countsLater = await wouldCount(later);
+  for (const x of later) Object.assign(x.g, { kind: "blocked", ...(countsLater.has(x) ? { how: "add_on", day: x.day } : { how: "by_hand", day: null }) });
+  for (const g of groups) {
     const held = g.excel.filter(inPeriod);
-    if (g.kind === "same" || g.kind === "in_copy") {
+    if (["same", "in_copy", "reversed"].includes(g.kind)) {
       out[g.kind].count += held.length;
       out[g.kind].amount += held.reduce((n, e) => n + e.amount, 0);
       continue;
@@ -176,16 +291,16 @@ export async function comparePayments(sheet, { from, to }, db = pool) {
     const who = g.excel[0] ?? g.app[0];
     const other = g.excel.length && g.app.length && g.app[0].customer !== g.excel[0].customer;
     out[g.kind].push({
-      customer_name: who.name, erp_customer_id: who.erp_customer_id ?? who.erp ?? "",
+      customer_name: who.name, erp_customer_id: who.erp_customer_id ?? who.erp ?? "", ...(g.kind === "blocked" ? { how: g.how, day: g.day } : {}),
       excel: g.excel.map((e) => ({ order_id: e.account ?? "", date: e.date, amount: e.amount, row: e.row })),
       app: g.app.map((a) => ({ source: a.source, date: a.date, amount: a.amount, confirmed: a.confirmed, ...(other ? { customer_name: a.name ?? a.erp ?? "" } : {}) })),
     });
   }
   const newest = (r) => (r.excel[0] ?? r.app[0]).date;
-  for (const k of ["missing_in_app", "perhaps", "not_approved", "missing_in_excel"]) out[k].sort((a, b) => newest(b).localeCompare(newest(a)));
+  for (const k of ["missing_in_app", "blocked", "unknown", "perhaps", "not_approved", "missing_in_excel"]) out[k].sort((a, b) => newest(b).localeCompare(newest(a)));
   const total = (list) => ({ count: list.length, amount: list.reduce((n, p) => n + p.amount, 0) });
   return {
-    ...out, skipped: sheet.skipped.filter((d) => d == null || (d >= from && d <= to)).length, refunds: total(sheet.refunds.filter(inPeriod)),
+    ...out, skipped: sheet.skipped.filter((d) => d == null || (d >= from && d <= to)).length, refunds: total(refunds.filter(inPeriod)),
     excel: { ...total(sheet.payments.filter(inPeriod)), last_day: sheet.payments.reduce((d, p) => (p.date > d ? p.date : d), "") || null },
   };
 }
