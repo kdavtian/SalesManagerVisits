@@ -38,7 +38,11 @@ export default [
     files: ["client/public/js/**/*.js"],
     // L = Leaflet, a classic script loaded by leafletLoader.js before any map code runs
     languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: { ...globals.browser, L: "readonly" } },
-    rules,
+    rules: {
+      ...rules,
+      // one top-level await makes every file above it a waiting one, and Safari runs such files out of order (bootGate.js bootRealApp)
+      "no-restricted-syntax": ["error", ...["AwaitExpression", "ForOfStatement[await=true]"].map((s) => ({ selector: `${s}:not(:function ${s})`, message: "No top-level await in the app's files: Safari runs the files that wait out of order (see bootGate.js)" }))],
+    },
   },
   {
     files: ["client/public/sw.js"],

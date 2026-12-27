@@ -31,6 +31,24 @@ test.describe("without the worker, map tiles answered locally", () => {
   });
 });
 
+// Owner, 2026-12-27: on iPhones Orders failed as it opened and was built a second time ("undefined is not an object (evaluating 'er.map')"),
+// every time: a top-level await made Safari run the screens' files out of order. The app hides that by building the screen again, so the
+// test listens for the message of the first failure.
+test("@iphone a screen opened first (a notification, a reload) or in the first seconds is built once", async ({ page, fixtures }) => {
+  const failed = [];
+  page.on("console", (m) => /Screen failed to render/.test(m.text()) && failed.push(m.text()));
+  const admin = await fixtures.createUser("admin");
+  await loginViaUi(page, admin.email);
+  for (const [hash, el] of [["#/orders?open=1", "#orders-list"], ["#/activity", "#activity-list"], ["#/customers", "#customer-list"]]) {
+    await page.goto(`/?first=${encodeURIComponent(hash)}${hash}`);
+    await expect(page.locator(el), hash).toBeVisible({ timeout: 15000 });
+  }
+  await page.goto("/?first=home#/dashboard");
+  await page.evaluate(() => setTimeout(() => (location.hash = "#/orders"), 400)); // a tap while the other screens are still being warmed up
+  await expect(page.locator("#orders-list")).toBeVisible({ timeout: 15000 });
+  expect(failed).toEqual([]);
+});
+
 const controlled = (page) => page.waitForFunction(() => Boolean(navigator.serviceWorker?.controller), null, { timeout: 20000 });
 const lastLaunch = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("fv_launch_timings") || "[]")[0] || {});
 
