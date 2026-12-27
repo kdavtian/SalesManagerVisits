@@ -144,3 +144,25 @@ test("booked partly with the Excel and partly with the accountant's own row: not
   assert.deepEqual([(await row(mine.data.id)).ready, (await row(mine.data.id)).own], [false, true]);
   assert.equal((await close("admin", [mine.data.id])).data.code, "own_cash");
 });
+
+test("an Excel row the books track already used for two smaller payments does not prove a third one", async () => {
+  const p = await pay(50009, 100);
+  await line(50009, 99);
+  const h = await hand(director, [p]);
+  const ready = async () => (await old()).data.handoffs.find((x) => x.id === h).ready;
+  assert.equal(await ready(), true, "the row is free: it is this payment");
+  for (const part of [30009, 20000]) {
+    const q = await pay(part, 99);
+    const { rows: [cp] } = await pool.query(
+      `INSERT INTO customer_payments (customer_id, customer_name_snapshot, amount_amd, paid_at, pay_day, method, collected_by, sales_manager_id, cash_state, holder_id, source, legacy_payment_id, created_by, books_state)
+       VALUES ($1, 'Shop', $4, now(), current_date - 99, 'cash', $2, $2, 'collected', $2, 'bridge', $3, $2, 'matched') RETURNING id`,
+      [customer.id, rep.id, q, part]
+    );
+    await pool.query(
+      `INSERT INTO payment_book_links (payment_id, entry_key, entry_date, entry_amount_amd, excel_row, amount_amd, how)
+       SELECT $1, $2 || '|' || d || '|50009|0|1', d, 50009, 7, $3, 'auto' FROM (SELECT (now() AT TIME ZONE 'Asia/Yerevan')::date - 99 AS d) x`,
+      [cp.id, ERP, part]
+    );
+  }
+  assert.equal(await ready(), false);
+});

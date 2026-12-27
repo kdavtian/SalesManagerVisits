@@ -6,7 +6,7 @@ import { pool } from "../db/pool.js";
 import { usersWithRole } from "../team/opsTasks.js";
 import { confirmHandoffInTx } from "./handoffConfirm.js";
 import { CorrectionError } from "./handoffCorrections.js";
-import { BOOKS_BOOKED_SQL, EXCEL_MATCH_DAYS, FROM_EXCEL_SQL, WORKBOOK_OLD_AMOUNT_SQL } from "./paymentExcelMatch.js";
+import { BOOKS_BOOKED_SQL, EXCEL_MATCH_DAYS, FROM_EXCEL_SQL, WORKBOOK_OLD_AMOUNT_SQL, WORKBOOK_ROW_LINK_SQL } from "./paymentExcelMatch.js";
 import { PAYMENT_AFTER_EXCEL_STOP_SQL } from "../erp/excelStopped.js";
 
 export const OLD_AFTER_DAYS = 7;
@@ -48,13 +48,21 @@ async function paymentsInExcel(db, ids) {
   const { rows: all } = await db.query(
     `SELECT p.id, p.erp_customer_id_snapshot || '|' || ROUND(p.amount_amd)::text AS "group", ${DAY}::text AS day,
             CASE WHEN split_part(p.erp_match_key, '|', 3) = ROUND(p.amount_amd)::text THEN split_part(p.erp_match_key, '|', 2) END AS key_day
-     FROM payments p WHERE p.status <> 'rejected' AND (p.erp_customer_id_snapshot, ROUND(p.amount_amd)) IN
+     FROM payments p WHERE p.status <> 'rejected' AND NOT ${WORKBOOK_ROW_LINK_SQL} AND (p.erp_customer_id_snapshot, ROUND(p.amount_amd)) IN
        (SELECT erp_customer_id_snapshot, ROUND(amount_amd) FROM payments WHERE id = ANY($1::int[]) AND erp_customer_id_snapshot IS NOT NULL)`,
     [ids]
   );
   const { rows: lines } = await db.query(
-    `SELECT erp_customer_id || '|' || ROUND(amount_amd)::text AS "group", cashflow_date::text AS day, COUNT(*)::int AS n FROM erp_cashflow_lines
-     WHERE amount_amd > 0 AND erp_customer_id || '|' || ROUND(amount_amd)::text = ANY($1::text[]) GROUP BY 1, 2`,
+    // less the rows the books track used, whatever it booked with them (one 50,000 row for 30,000 + 20,000): they prove those payments, which
+    // answer by their links above, and nobody else's. entry_key = erp id | day | amount | account | n (payments2/books.js)
+    `SELECT l."group", l.day, (l.n - COALESCE(u.n, 0))::int AS n FROM
+       (SELECT erp_customer_id || '|' || ROUND(amount_amd)::text AS "group", cashflow_date::text AS day, COUNT(*) AS n FROM erp_cashflow_lines
+        WHERE amount_amd > 0 AND erp_customer_id || '|' || ROUND(amount_amd)::text = ANY($1::text[]) GROUP BY 1, 2) l
+     LEFT JOIN
+       (SELECT split_part(k.entry_key, '|', 1) || '|' || ROUND(k.entry_amount_amd)::text AS "group", k.entry_date::text AS day, COUNT(DISTINCT k.entry_key) AS n
+        FROM payment_book_links k JOIN customer_payments c ON c.id = k.payment_id AND c.voided_at IS NULL WHERE k.excel_row IS NOT NULL
+          AND split_part(k.entry_key, '|', 1) || '|' || ROUND(k.entry_amount_amd)::text = ANY($1::text[]) GROUP BY 1, 2) u
+     ON u."group" = l."group" AND u.day = l.day WHERE l.n > COALESCE(u.n, 0)`,
     [[...new Set(all.map((p) => p.group))]]
   );
   const covered = coveredByLines(all, lines);
