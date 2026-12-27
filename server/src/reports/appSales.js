@@ -103,9 +103,10 @@ function nearOnce() {
   return (o, e, after = DAYS_AFTER) => {
     let w = windows.get(o);
     if (!w) windows.set(o, (w = { from: shift(o.created, -DAYS_BEFORE), to: new Map() }));
+    if (!(e.date >= w.from)) return false; // as near(): the window's end is only worked out for an Excel order after its start
     let to = w.to.get(after);
     if (to === undefined) w.to.set(after, (to = shift(o.date, after)));
-    return e.date >= w.from && e.date <= to;
+    return e.date <= to;
   };
 }
 
