@@ -17,6 +17,7 @@ test("payment sheet: the rep corrects the amount with a note; the history says i
   await sheet.locator("#payment-amount-go").click();
   await expect(page.locator("#payment-detail-error")).toBeVisible(); // the note is asked for, what was typed stays
   await sheet.locator("#payment-amount-reason").fill("Տվել է 40,000");
+  await expect(page.locator("#payment-detail-error")).toBeHidden();
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `no sideways scroll at ${width}`).toBe(true);
@@ -24,6 +25,7 @@ test("payment sheet: the rep corrects the amount with a note; the history says i
   }
   await sheet.locator("#payment-amount-go").click();
   await expect(sheet).toContainText("50,000 դր → 40,000 դր՝ Տվել է 40,000");
+  await expect(sheet.locator(".pay-hist-row").last()).toContainText("Գումարը ուղղվել է");
   expect(Number((await pool.query("SELECT amount_amd FROM payments WHERE id = $1", [p.id])).rows[0].amount_amd)).toBe(40000);
   if (process.env.GB_SHOTS) await page.screenshot({ path: `${process.env.GB_SHOTS}/fix-done.png` });
   await pool.query("DELETE FROM cash_handoff_corrections WHERE payment_id = $1", [p.id]);

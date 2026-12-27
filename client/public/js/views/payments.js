@@ -966,6 +966,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
           errorEl.hidden = false;
           el.focus();
         };
+        actionsEl.querySelector("form").addEventListener("input", () => (errorEl.hidden = true));
         actionsEl.querySelector("#payment-amount-cancel").addEventListener("click", () => renderDetail(p));
         actionsEl.querySelector("form").addEventListener("submit", async (ev) => {
           ev.preventDefault();
@@ -1523,6 +1524,7 @@ function enhancePayments(root) {
 // translated, a note that only repeats the step is left out, and a person's own words (why it was rejected or reopened) stay as typed.
 function paymentStepLabel(h) {
   if (!h.old_status && h.new_status === "pending") return t("pay_hist_submitted");
+  if (/^Amount corrected: /.test(h.reason ?? "")) return t("pay_hist_corrected");
   if (h.old_status && h.new_status === "pending") return t("pay_hist_reopened");
   return t(`payment_status_${h.new_status}`);
 }

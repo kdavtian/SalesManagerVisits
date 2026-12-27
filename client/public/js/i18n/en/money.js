@@ -583,6 +583,7 @@ export const enMoney = {
     pay_fix_amount: "Correct the amount",
     pay_fix_hint: "Write what was really collected. The rest stays the customer's debt. Management is told.",
     pay_fix_signed: "The customer confirmed the old amount on paper. Write what was really collected; management is told.",
+    pay_hist_corrected: "Amount corrected",
     pay_hist_amount: "{from} → {to}: {why}",
     hc_real_amount: "Really collected",
     hc_reason: "Note: what happened",
