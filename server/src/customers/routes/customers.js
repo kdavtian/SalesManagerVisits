@@ -44,7 +44,7 @@ import { canonicalSpelling, displayNames, nameKey } from "../../shared/nameKey.j
 import { excelLockedBody, excelLockedChanges, excelLockedFields, getExcelSwitches } from "../../erp/excelSwitches.js";
 import { EXCEL_STOPPED_AT_SQL, excelStopped } from "../../erp/excelStopped.js";
 import { lastPayments, paymentHistory } from "../../money/customerPayments.js";
-import { customerAppSales, appSaleHistoryRows, usualOrderAmd } from "../customerAppSales.js";
+import { customerAppSales, appSaleHistoryRows, usualOrderAmd, listsAppSalesFor } from "../customerAppSales.js";
 
 export const customersRouter = Router();
 
@@ -906,7 +906,7 @@ customersRouter.get("/:id", async (req, res) => {
   // alone); live: the Excel's figure above. Only for a person who sees the customer's sales (the figures are withheld below otherwise).
   // ?app=1 (the client that lists the app's sales in GET /:id/erp-orders?app=1): the "Last order" tile is the newest sale of that list
   // and app_orders_not_in_excel holds only the orders on their way; an older client keeps the old shape (it lists the app orders itself).
-  const listsAppSales = req.query.app === "1";
+  const listsAppSales = listsAppSalesFor(req);
   const cardAppSales = seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id) ? await customerAppSales(customer.id) : null;
   if (cardAppSales) {
     customer.usual_order_amd = await usualOrderAmd(customer, pool, { sales: cardAppSales });
@@ -1409,7 +1409,7 @@ customersRouter.get("/:id/erp-orders", async (req, res) => {
   const today = yerevanToday();
   const appFrom = scope === "recent" ? monthsBefore(today, 3) : scope === "year" ? `${today.slice(0, 4)}-01-01` : undefined;
   // (only for a client that asks, ?app=1: an older one lists the app's orders on its own and would show them twice)
-  const appRows = req.query.app === "1" ? await appSaleHistoryRows(await customerAppSales(Number(req.params.id), pool, { from: appFrom, today })) : [];
+  const appRows = listsAppSalesFor(req) ? await appSaleHistoryRows(await customerAppSales(Number(req.params.id), pool, { from: appFrom, today })) : [];
   if (!erpCustomerId && !appRows.length) return res.json([]);
 
   const dateFilter =

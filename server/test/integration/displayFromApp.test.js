@@ -258,6 +258,14 @@ test("customer sales history and usual order size: live the Excel's; stopped + t
   assert.deepEqual(oldCard.app_orders_not_in_excel.map((o) => o.id).sort(), [O.u.id, O.uconfirmed.id].sort());
   assert.equal(String(oldCard.erp_last_order_date).slice(0, 10), String(card.live.erp_last_order_date).slice(0, 10));
   assert.equal(oldCard.usual_order_amd, 40000);
+  // the phone app tells its version (X-App-Version, client api/core.js): from 1.713.0 the new shape on the SAME url (offline copies keep
+  // their key), an older phone the old shape
+  const newPhone = { cookie, headers: { "X-App-Version": "1.713.0" } };
+  const oldPhone = { cookie, headers: { "X-App-Version": "1.712.0" } };
+  assert.deepEqual((await apiRequest(`/api/customers/${C.u.id}/erp-orders?scope=all`, newPhone)).data.map((r) => r.order_id), list.stopped.map((r) => r.order_id));
+  assert.deepEqual((await apiRequest(`/api/customers/${C.u.id}/erp-orders?scope=all`, oldPhone)).data.map((r) => r.order_id), oldList.map((r) => r.order_id));
+  assert.deepEqual((await apiRequest(`/api/customers/${C.u.id}`, newPhone)).data.app_orders_not_in_excel.map((o) => o.id), [O.uconfirmed.id]);
+  assert.deepEqual((await apiRequest(`/api/customers/${C.u.id}`, oldPhone)).data.app_orders_not_in_excel.map((o) => o.id).sort(), [O.u.id, O.uconfirmed.id].sort());
   // a rep who does not see this customer's sales: nothing computed, nothing shown
   const rep = await createUser("sales_manager");
   const repRes = await apiRequest(`/api/customers/${C.u.id}?app=1`, { cookie: await loginAs(rep.email) });

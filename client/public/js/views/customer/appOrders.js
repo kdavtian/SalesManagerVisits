@@ -17,7 +17,7 @@ export function appOrdersNotInExcel(rows, { listed = null } = {}) {
   );
 }
 
-/** The app orders an order list (GET /customers/:id/erp-orders?app=1) holds as app sale rows: a Set of their ids. */
+/** The app orders an order list (GET /customers/:id/erp-orders, from 1.713.0) holds as app sale rows: a Set of their ids. */
 export const appSaleIds = (rows) => new Set((Array.isArray(rows) ? rows : []).filter((r) => isAppSaleRow(r)).map((r) => Number(r.app_order_id)));
 
 /** The Excel is stopped for this customer card (GET /customers/:id: live_debt.excel_stopped_day). */

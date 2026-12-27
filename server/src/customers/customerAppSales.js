@@ -7,6 +7,7 @@ import { pool } from "../db/pool.js";
 import { appSales, APP_SALES_FROM } from "../reports/appSales.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { compareVersions, parseVersion } from "../middleware/appVersion.js";
 
 /**
  * The customer's counted app sales delivered from `from` (default APP_SALES_FROM) up to today, newest first:
@@ -77,4 +78,15 @@ export async function usualOrderAmd(customer, db = pool, { today = yerevanToday(
   }
   for (const s of sales) days.set(s.date, (days.get(s.date) ?? 0) + s.amount);
   return usualDayAmount(days);
+}
+
+// Plan X5c: a phone from 1.713.0 on (X-App-Version, client api/core.js) lists the app's delivered sales among the customer's orders
+// (GET /customers/:id/erp-orders) and expects the card's shape that goes with it; an older phone (or a caller without the header: the bot,
+// scripts) keeps the old shape, so nothing is counted twice while the service worker updates. The same URL either way: saved offline
+// copies and caches stay keyed as before. ?app=1 also asks for it (tests, tools).
+const LISTS_APP_SALES_SINCE = [1, 713, 0];
+export function listsAppSalesFor(req) {
+  if (req.query?.app === "1") return true;
+  const phone = parseVersion(req.get?.("X-App-Version"));
+  return Boolean(phone) && compareVersions(phone, LISTS_APP_SALES_SINCE) >= 0;
 }
