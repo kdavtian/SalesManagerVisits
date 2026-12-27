@@ -16,6 +16,7 @@ import { forgetAppSaleLines } from "../../src/reports/appSaleLines.js";
 import { liveAdjustments, liveDebtMap } from "../../src/money/liveDebt.js";
 import { debtAsOfMap } from "../../src/money/debtAsOf.js";
 import { creditLimitSuggestions } from "../../src/orders/creditLimitSuggest.js";
+import { paymentsFromApp } from "../../src/money/paymentsReport.js";
 import { yerevanToday } from "../../src/utils/yerevanDate.js";
 
 const stamp = Date.now().toString(36).slice(-6);
@@ -153,6 +154,25 @@ test.before(async () => {
   const g = await customer("G", { debt: 80000, balance0: 0 });
   await excelOrder(g, `X5CX-${stamp}-3`, "2026-12-01", 80000);
   await bankPayment(g, "2026-12-20", 30000);
+  // H (review M1): Excel debt 100,000 with 30,000 of it frozen; a bank payment of 20 Dec (10,000)
+  const h = await customer("H", { debt: 100000, balance0: 100000, lastPaid: "2026-11-01" });
+  await pool.query("UPDATE customers SET frozen_credit_amd = 30000 WHERE id = $1", [h.id]);
+  await bankPayment(h, "2026-12-20", 10000);
+  // I (review M2): the workbook's last payment day (8 Dec) is newer than its Cashflow lines (20 Nov); legacy (opening 90 % of the debt)
+  const i = await customer("I", { debt: 100000, balance0: 90000, lastPaid: "2026-12-08" });
+  await excelPayment(i, "2026-11-20", 5000);
+  // K (review L1): a rep payment of 16 Dec that her Cashflow row of 19 Dec records; Excel debt 50,000
+  const k = await customer("K", { debt: 50000, balance0: 50000, lastPaid: "2026-11-01" });
+  const kPay = await repPayment(k, "2026-12-16", 20000, "approved");
+  const kRow = await cashRow(k, "2026-12-19", 20000, { origin: "app", byId: true });
+  await pool.query("INSERT INTO payment_cash_links (payment_id, cash_entry_id, amount_amd, how) VALUES ($1, $2, 20000, 'app')", [kPay, kRow]);
+  // L (review L4): an Excel order of 600,000 (20 Nov) the app order is linked to; 200,000 of it returned on 20 Dec
+  const l = await customer("L", { debt: 0, balance0: 0 });
+  await excelOrder(l, `X5CX-${stamp}-4`, "2026-11-20", 600000);
+  const lHeld = await order(l, "2026-11-20", 600000, { status: "recorded", matched: `X5CX-${stamp}-4` });
+  await returnOf(lHeld, l, "2026-12-20", 200000);
+  // an Excel payment line of an ERP id no app customer has (review L3)
+  await pool.query("INSERT INTO erp_cashflow_lines (erp_customer_id, cashflow_date, amount_amd) VALUES ($1, '2026-12-03', 4000)", [`X5CORPHAN${stamp}`]);
 });
 
 test.after(async () => {
@@ -169,7 +189,7 @@ test.after(async () => {
   await pool.query("DELETE FROM order_status_history WHERE order_id IN (SELECT id FROM orders WHERE customer_id = ANY($1))", [ids]);
   await pool.query("DELETE FROM orders WHERE customer_id = ANY($1)", [ids]);
   await pool.query("DELETE FROM erp_order_lines WHERE erp_customer_id = ANY($1)", [erpIds]);
-  await pool.query("DELETE FROM erp_cashflow_lines WHERE erp_customer_id = ANY($1)", [erpIds]);
+  await pool.query("DELETE FROM erp_cashflow_lines WHERE erp_customer_id = ANY($1)", [[...erpIds, `X5CORPHAN${stamp}`]]);
   await pool.query("DELETE FROM erp_customer_data WHERE erp_customer_id = ANY($1)", [erpIds]);
   await cleanupAll();
   await stopTestServer();
@@ -186,6 +206,9 @@ test("credit suggestion: + delivered app sales net of returns once stopped, neve
   assert.equal(s.live.some((r) => r.customer_id === c.E.id), false, "live: customers with an ERP code only");
   const e = s.stopped.find((r) => r.customer_id === c.E.id);
   assert.deepEqual([e.suggested_amd, e.has_history], [300000, false], "a customer with no history keeps the floor");
+  // review L4: a return decided after the stop on an order the Excel holds comes off: (600,000 - 200,000) / 6
+  assert.equal(s.live.find((r) => r.customer_id === c.L.id).monthly_avg_amd, 100000);
+  assert.equal(s.stopped.find((r) => r.customer_id === c.L.id).monthly_avg_amd, 66667);
 
   const api = await both(() => get("/api/ops/credit-limits"));
   for (const mode of ["live", "stopped"]) assert.equal(api[mode].without_limit, api[mode].suggestions.length, `${mode}: the count is the list (opsControl count rule)`);
@@ -206,13 +229,17 @@ test("debt as of a day: as of today = the live debt for every customer; a past d
     assert.equal(asOfToday.get(id).remaining_balance, r.remaining_balance, `customer ${id}: as of today = live`);
     assert.equal(asOfToday.get(id).advance_amd, r.advance_amd);
   }
-  // and = the live debt itself (liveDebt.js, nothing frozen), every customer of the database
+  // and = the live debt itself (liveDebt.js, net of the frozen credit as the live list), every customer of the database
   const { rows: all } = await pool.query("SELECT c.id, c.erp_customer_id, e.debt_amd::float8 AS debt_amd, COALESCE(c.credit_term_days, 45) AS credit_term_days FROM customers c LEFT JOIN erp_customer_data e ON e.erp_customer_id = c.erp_customer_id");
-  const [gross, asOfMap] = await Promise.all([liveDebtMap(pool, all, today, { gross: true }), debtAsOfMap(pool, all, today)]);
+  const [gross, asOfMap] = await Promise.all([liveDebtMap(pool, all, today), debtAsOfMap(pool, all, today)]);
   for (const r of all) assert.equal(asOfMap.get(r.id).live.debt_amd, gross.get(r.id).debt_amd, `customer ${r.id}: debtAsOfMap(today) = liveDebtMap`);
   assert.equal(live.get(c.A.id).remaining_balance, 123000); // 100,000 + 40,000 + 30,000 - 20,000 - 7,000 - 15,000 - 5,000
   assert.equal(live.get(c.B.id).remaining_balance, 35000);
   assert.equal(live.get(c.C.id).remaining_balance, 38000);
+  // review M1: the frozen part is netted every day (a freeze has no date)
+  assert.equal(live.get(c.H.id).remaining_balance, 60000);
+  assert.equal(asOfToday.get(c.H.id).remaining_balance, 60000);
+  assert.equal(asOfToday.get(c.H.id).frozen_amd, 30000);
 
   const past = mine((await get(`/api/debt-balances?date=${PAST}`)).rows);
   assert.equal(past.get(c.A.id).remaining_balance, 130000, "18 Dec: 100,000 + the 15 Dec order in full (its return came on 20 Dec) - the 16 Dec payment");
@@ -220,6 +247,11 @@ test("debt as of a day: as of today = the live debt for every customer; a past d
   assert.equal(past.get(c.A.id).last_payment_date, "2026-12-16", "the newest payment by that day");
   assert.equal(past.get(c.B.id).remaining_balance, 60000, "a customer without an ERP id is included");
   assert.equal(past.get(c.C.id).remaining_balance, 50000, "the return decided on 21 Dec is not taken off yet");
+  assert.equal(past.get(c.H.id).remaining_balance, 70000, "18 Dec: 100,000 less the frozen 30,000; the 20 Dec payment not yet");
+  // review L1: a payment counts on the day it was PAID (16 Dec), not the day of the row that records it (19 Dec)
+  const d17 = mine((await get("/api/debt-balances?date=2026-12-17")).rows);
+  assert.equal(d17.get(c.K.id).remaining_balance, 30000);
+  assert.equal(d17.get(c.K.id).last_payment_date, "2026-12-16");
   const d20 = mine((await get("/api/debt-balances?date=2026-12-20")).rows);
   assert.equal(d20.get(c.A.id).remaining_balance, 113000, "20 Dec: the return and her 19 Dec row count, the 21 Dec bank payment not yet");
   // the aging is on that day: the 15 Dec order is not overdue on 18 Dec (45 days), the Excel's opening part is
@@ -232,6 +264,8 @@ test("debt as of a day: as of today = the live debt for every customer; a past d
   assert.equal(rPast.get(c.A.id).estimated_debt_amd, 130000);
   assert.equal(rPast.get(c.B.id).estimated_debt_amd, 60000);
   assert.equal(rPast.get(c.C.id).estimated_debt_amd, 50000);
+  assert.equal(rPast.get(c.H.id).estimated_debt_amd, 70000, "the report nets the frozen part too");
+  assert.equal(rToday.get(c.H.id).estimated_debt_amd, rLive.get(c.H.id).estimated_debt_amd);
 });
 
 test("Payments report: every payment the live debt counts, by kind, each once (no rep payment beside its Cashflow row)", async () => {
@@ -264,6 +298,23 @@ test("Payments report: every payment the live debt counts, by kind, each once (n
   assert.equal(t.total_amd, after.rows.reduce((s, row) => s + row.amount_amd, 0));
   assert.equal(Object.values(t.by_kind).reduce((s, k) => s + k.amount, 0), t.total_amd, "the kinds add up to the total");
   assert.equal(t.by_kind.excel.count, 0, "no Excel line after the stop");
+  // review L1: the rep payment of 16 Dec her 19 Dec row records is listed on 16 Dec
+  assert.deepEqual(r.rows.filter((x) => x.customer_id === c.K.id).map((x) => [x.date, x.kind, x.amount_amd]), [["2026-12-16", "cashflow", 20000]]);
+  // review L3: up to the stop the report totals what the old (Excel) report did, an ERP id with no app customer included
+  const early = await get("/api/reports/erp-payments?from=2026-12-01&to=2026-12-11");
+  const orphan = early.rows.find((x) => x.erp_customer_id === `X5CORPHAN${stamp}`);
+  assert.deepEqual([orphan?.kind, orphan?.amount_amd, orphan?.customer_id], ["excel", 4000, null]);
+  await setStopped(false);
+  const old = await get("/api/reports/erp-payments?from=2026-12-01&to=2026-12-11");
+  await setStopped(true);
+  assert.equal(early.totals.total_amd, Number(old.totals.total_amd));
+  assert.equal(early.totals.payment_count, old.totals.payment_count);
+  const repOnly = await paymentsFromApp(pool, { from: "2026-12-01", to: today, managerId: users.rep.id });
+  assert.equal(repOnly.rows.some((x) => x.erp_customer_id === `X5CORPHAN${stamp}`), false, "a sales manager sees own customers only");
+  // review L5: an unknown period key reads like the Excel path (periodCondition: this month)
+  const bogus = await get("/api/reports/erp-payments?period=bogus");
+  const month = await get("/api/reports/erp-payments?period=month");
+  assert.deepEqual(bogus.totals, month.totals);
   // search: a 5-digit amount, and the customer's name
   const byName = await get(`/api/reports/erp-payments?from=2026-12-01&to=${today}&q=${encodeURIComponent(c.A.name)}`);
   assert.deepEqual(new Set(byName.rows.map((x) => x.customer_id)), new Set([c.A.id]));
@@ -283,7 +334,12 @@ test("Legacy balances and the last payment: from the app once stopped", async ()
   const report = await both(async () => mine((await get("/api/reports/customer-debt")).customers, "customer_id"));
   assert.equal(String(report.live.get(c.A.id).last_payment_date).slice(0, 10), "2026-12-16", "live: the newest of the Excel line / approved app payment");
   assert.equal(report.stopped.get(c.A.id).last_payment_date, "2026-12-21", "stopped: the payment history's newest confirmed (not the pending 23 Dec)");
+  // review M2: the workbook's last payment day counts when newer than its Cashflow lines (capped at the stop's day)
+  const iLegacy = lb.stopped.items.find((x) => x.customer_id === c.I.id);
+  assert.deepEqual([iLegacy.never_paid, iLegacy.last_payment_date], [false, "2026-12-08"]);
+  assert.equal(report.stopped.get(c.I.id).last_payment_date, "2026-12-08");
   const balances = mine((await get("/api/debt-balances")).rows);
+  assert.equal(balances.get(c.I.id).last_payment_date, "2026-12-08");
   assert.equal(balances.get(c.A.id).last_payment_date, "2026-12-21");
   // last order / 12 months on Debt balances include the app's delivered sales (the 22 Dec order; 40,000 + 30,000)
   assert.deepEqual([balances.get(c.A.id).last_order_date, balances.get(c.A.id).orders_12m_amd], ["2026-12-22", 70000]);

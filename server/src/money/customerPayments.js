@@ -23,6 +23,31 @@ import { cashflowByCustomer, lastPayment } from "./cashflowCopy.js";
 const newestFirst = (a, b) => b.date.localeCompare(a.date) || new Date(b.at ?? 0).getTime() - new Date(a.at ?? 0).getTime();
 const earliest = (a, b) => (a == null ? b : b == null ? a : new Date(a) < new Date(b) ? a : b);
 
+/** The day a history entry's money was PAID (review of X5c-A, L1): its earliest piece -- a rep payment of 16 Dec her row of 19 Dec records
+ *  was paid on 16 Dec. The debt as of a day (debtAsOf.js) and the Payments report (paymentsReport.js) both date an entry by this. */
+export function paidDay(e) {
+  return (e.parts ?? []).reduce((d, x) => (x.day && x.day < d ? x.day : d), e.date);
+}
+
+/** The Excel's own last payment day per ERP id (erp_customer_data.last_payment_date), up to the stop day: Map(erpId -> 'YYYY-MM-DD'). The
+ *  workbook's column can be newer than its Cashflow lines (review of X5c-A, M2): the last payment is never older than it. */
+export async function excelLastPaymentDays(db, erpIds, stopDay) {
+  const ids = [...new Set((erpIds ?? []).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const { rows } = await db.query(
+    `SELECT erp_customer_id, to_char(last_payment_date, 'YYYY-MM-DD') AS d FROM erp_customer_data
+      WHERE erp_customer_id = ANY($1) AND last_payment_date IS NOT NULL AND last_payment_date <= $2::date`,
+    [ids, stopDay]
+  );
+  return new Map(rows.map((r) => [r.erp_customer_id, r.d]));
+}
+
+/** The later of a last payment ({ date, amount } or null) and the Excel's own last payment day (amount unknown then: null). */
+export function laterOfExcelDay(last, excelDay) {
+  if (!excelDay || (last && last.date >= excelDay)) return last ?? null;
+  return { date: excelDay, amount: null };
+}
+
 /** The live debt's payments of ONE customer (one liveAdjustments entry) as history entries, a pair merged into her row. */
 export function liveEntries(adj) {
   if (!adj) return [];
@@ -119,6 +144,7 @@ export async function lastPayments(db, customerIds, { adj = null } = {}) {
   if (!stop) return out;
   const [live, erpOf, copy] = await Promise.all([adj ?? liveAdjustments(db, ids), erpIdsOf(db, ids), cashflowByCustomer(db)]);
   const erpIds = [...new Set([...erpOf.values()].filter(Boolean))];
+  const excelDays = await excelLastPaymentDays(db, erpIds, stop.day);
   let excelLast = new Map();
   if (copy) {
     for (const e of erpIds) {
@@ -137,7 +163,7 @@ export async function lastPayments(db, customerIds, { adj = null } = {}) {
   for (const id of ids) {
     const app = liveEntries(live.get(id)).find((e) => e.confirmed);
     const excel = excelLast.get(erpOf.get(id));
-    const last = app && (!excel || app.date >= excel.date) ? { date: app.date, amount: app.amount } : excel;
+    const last = laterOfExcelDay(app && (!excel || app.date >= excel.date) ? { date: app.date, amount: app.amount } : excel, excelDays.get(erpOf.get(id)));
     if (last) out.set(id, last);
   }
   return out;

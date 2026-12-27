@@ -11,8 +11,8 @@
 //   - a return the live debt takes off on its own (liveDebt.js RETURNS_AFTER_STOP_SQL: an order the Excel held) counts once decided by D.
 // The Excel's debt and its orders stay as they are (the Excel stopped before D). Customers without an ERP id are included (Excel debt 0).
 // Excel live, or D before the stop's day: null -- the callers keep their Excel history.
-import { liveAdjustments, liveDebtOf, LIVE_APP_ORDERS_SQL, RETURNS_AFTER_STOP_SQL } from "./liveDebt.js";
-import { liveEntries, paymentHistory } from "./customerPayments.js";
+import { frozenOf, liveAdjustments, liveDebtOf, LIVE_APP_ORDERS_SQL, RETURNS_AFTER_STOP_SQL } from "./liveDebt.js";
+import { excelLastPaymentDays, laterOfExcelDay, liveEntries, paidDay, paymentHistory } from "./customerPayments.js";
 import { loadOrdersNewestFirst } from "./debtAging.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
@@ -21,11 +21,12 @@ const YEREVAN_DAY = (col) => `to_char((${col} AT TIME ZONE 'Asia/Yerevan')::date
 // the decided returns of the live debt's app orders, each with its day (LIVE_APP_ORDERS_SQL `returned` is their undated sum)
 const ORDER_RETURNS_SQL = `SELECT r.order_id, r.credit_amd::float8 AS credit, ${YEREVAN_DAY("COALESCE(r.decided_at, r.requested_at)")} AS day
   FROM order_returns r WHERE r.order_id = ANY($1::int[]) AND r.kind = 'return' AND r.status IN ('approved', 'done')`;
-// the returns the live debt takes off on their own, with their day
-const RETURNS_AFTER_STOP_DATED_SQL = `SELECT a.customer_id, a.id, a.credit, ${YEREVAN_DAY("COALESCE(r.decided_at, r.requested_at)")} AS day
+// the returns the live debt takes off on their own, with their day ($1 customer ids; also creditLimitSuggest.js)
+export const RETURNS_AFTER_STOP_DATED_SQL = `SELECT a.customer_id, a.id, a.credit, ${YEREVAN_DAY("COALESCE(r.decided_at, r.requested_at)")} AS day
   FROM (${RETURNS_AFTER_STOP_SQL}) a JOIN order_returns r ON r.id = a.id`;
 
 /** The stop when `asOf` (YYYY-MM-DD) is on or after the Excel stop's day, else null (Excel live, or a day the Excel's history answers). */
+// (from the stop's DAY on, the stop day itself included: the Excel's last workbook holds that day's lines, the live debt holds the rest)
 export async function stopForAsOf(db, asOf) {
   if (!asOf) return null;
   const stop = await excelStopped(db);
@@ -47,7 +48,7 @@ function entryAsOf(entry, { orders, returnsOf, afterStop, asOf }) {
     out.orders_amd += net;
   }
   for (const e of liveEntries(entry)) {
-    if (e.date > asOf) continue;
+    if (paidDay(e) > asOf) continue; // on the day it was paid (review of X5c-A, L1)
     out.payments_amd += e.amount;
     out.payments_count += Math.max(1, e.parts?.length ?? 1);
   }
@@ -59,7 +60,8 @@ function entryAsOf(entry, { orders, returnsOf, afterStop, asOf }) {
 /**
  * Debt as of `asOf` once the Excel stopped, for many customers in one go. rows: [{ id, erp_customer_id, debt_amd (Excel, null = none),
  * credit_term_days }]. Map(id -> { live (liveDebtOf's result as of D: debt, advance, aging on D), adj (the liveAdjustments entry as of
- * D), last_payment ({ date, amount } of the newest confirmed payment by D, or null) }). Nothing frozen is taken off (a past figure).
+ * D), last_payment ({ date, amount } of the newest confirmed payment by D, or null) }). The frozen credit is taken off as on the live list
+ * (review of X5c-A, M1: a freeze has no date, so every day nets it, and as of today equals the live list's net figure).
  * null when the day is not after the stop (stopForAsOf).
  */
 export async function debtAsOfMap(db, rows, asOf, { today = yerevanToday() } = {}) {
@@ -74,9 +76,12 @@ export async function debtAsOfMap(db, rows, asOf, { today = yerevanToday() } = {
     cut ? db.query(LIVE_APP_ORDERS_SQL, [ids]) : { rows: [] },
     cut ? db.query(RETURNS_AFTER_STOP_DATED_SQL, [ids]) : { rows: [] },
   ]);
-  const [history, { rows: returns }] = await Promise.all([
+  const stop = await stopForAsOf(db, asOf);
+  const [history, { rows: returns }, frozen, excelDays] = await Promise.all([
     paymentHistory(db, ids, { adj }),
     orders.length ? db.query(ORDER_RETURNS_SQL, [orders.map((o) => o.id)]) : { rows: [] },
+    frozenOf(db, ids),
+    excelLastPaymentDays(db, rows.map((r) => r.erp_customer_id), stop.day),
   ]);
   const returnsOf = new Map();
   for (const r of returns) returnsOf.set(r.order_id, [...(returnsOf.get(r.order_id) ?? []), r]);
@@ -97,9 +102,9 @@ export async function debtAsOfMap(db, rows, asOf, { today = yerevanToday() } = {
   for (const r of rows) {
     const id = Number(r.id);
     const a = adjAsOf.get(id);
-    const live = liveDebtOf({ excelDebt: r.debt_amd ?? 0, excelOrders: excelOrders.get(r.erp_customer_id) ?? [], adj: a, today: String(asOf), termDays: r.credit_term_days ?? 45, frozenAmd: 0 });
-    const last = (history.get(id) ?? []).find((e) => e.confirmed && e.date <= asOf);
-    out.set(id, { live, adj: a, last_payment: last ? { date: last.date, amount: last.amount } : null });
+    const live = liveDebtOf({ excelDebt: r.debt_amd ?? 0, excelOrders: excelOrders.get(r.erp_customer_id) ?? [], adj: a, today: String(asOf), termDays: r.credit_term_days ?? 45, frozenAmd: frozen.get(id) ?? 0 });
+    const last = (history.get(id) ?? []).filter((e) => e.confirmed && paidDay(e) <= asOf).map((e) => ({ date: paidDay(e), amount: e.amount })).sort((x, y) => y.date.localeCompare(x.date))[0] ?? null;
+    out.set(id, { live, adj: a, last_payment: laterOfExcelDay(last, excelDays.get(r.erp_customer_id)) });
   }
   return out;
 }

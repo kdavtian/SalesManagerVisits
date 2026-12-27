@@ -155,7 +155,7 @@ export async function renderPaymentsTab(root, navigate) {
                 <span class="muted">${[r.erp_customer_id, r.sales_channel ? channelDisplayLabel(r.sales_channel) : "", place].filter(Boolean).map(escapeHtml).join(" · ")}</span>
                 <span class="text-amount sales-order-amount">${formatAmd(Number(r.amount_amd))}</span>
               </div>
-              <div class="sales-order-row"><strong>${escapeHtml(r.customer_name || "")}</strong>${kind}</div>
+              <div class="sales-order-row pay-name-row"><strong>${escapeHtml(r.customer_name || "")}</strong>${kind}</div>
             </div>`;
         })
         .join("");

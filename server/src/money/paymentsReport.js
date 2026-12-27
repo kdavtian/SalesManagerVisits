@@ -8,7 +8,8 @@
 // it waits for approval) -- plus the Excel's Cashflow lines up to the stop's day ('excel': the money the Excel's last debt holds). So the
 // report's total for a period is the money the debt counts for that period, and nothing is counted twice.
 import { pool } from "../db/pool.js";
-import { paymentHistory } from "./customerPayments.js";
+import { paidDay, paymentHistory } from "./customerPayments.js";
+import { excelStopped } from "../erp/excelStopped.js";
 import { exactErpId } from "../shared/searchQuery.js";
 
 export const PAYMENT_KINDS = ["cashflow", "bank", "card", "rep", "excel"];
@@ -28,53 +29,89 @@ const CHANNEL_SQL = "COALESCE(erp.assigned_sales_rep, c.sales_channel)";
  * { rows (newest first, at most `limit`), truncated, totals: { payment_count, total_amd, by_kind: { kind: { count, amount } } }, facets }.
  */
 export async function paymentsFromApp(db = pool, { from = null, to = null, q = "", channels = [], regionKeys = [], managerId = null, limit = 2000 } = {}) {
-  const scope = [HAS_PAYMENT_SQL];
-  const scopeParams = [];
-  if (managerId != null) {
-    scopeParams.push(managerId);
-    scope.push(`c.assigned_manager_id = $${scopeParams.length}`);
-  }
-  const conditions = [...scope];
-  const params = [...scopeParams];
-  const text = String(q ?? "").trim();
-  const exact = exactErpId(text);
-  if (text && !exact) {
-    params.push(`%${text.replace(/[\\%_]/g, "\\$&")}%`);
-    conditions.push(`(COALESCE(c.name, erp.customer_name, '') ILIKE $${params.length} OR c.erp_customer_id ILIKE $${params.length})`);
-  }
-  if (channels.length) {
-    params.push(channels);
-    conditions.push(`${CHANNEL_SQL} = ANY($${params.length})`);
-  }
-  if (regionKeys.length) {
-    const parts = regionKeys.map((key) => {
-      const [region, sub] = key.split("::");
-      params.push(region);
-      const r = `c.region = $${params.length}`;
-      if (!sub || sub === "__none__") return `(${r} AND COALESCE(c.subregion, '') = '')`;
-      params.push(sub);
-      return `(${r} AND c.subregion = $${params.length})`;
-    });
-    conditions.push(`(${parts.join(" OR ")})`);
-  }
+  // the filters over customers c / erp_customer_data erp; `idCol` is the ERP id column searched (the customer's, or the Excel line's)
+  const filtersOf = (idCol, base = [], amountCol = null) => {
+    const conditions = [...base];
+    const params = [];
+    if (managerId != null) {
+      params.push(managerId);
+      conditions.push(`c.assigned_manager_id = $${params.length}`);
+    }
+    const scopeLength = conditions.length;
+    const text = String(q ?? "").trim();
+    const exact = exactErpId(text);
+    if (exact && amountCol) {
+      params.push(exact);
+      conditions.push(`(${idCol} = $${params.length}::text OR abs(${amountCol}) = $${params.length}::numeric)`);
+    } else if (text && !exact) {
+      params.push(`%${text.replace(/[\\%_]/g, "\\$&")}%`);
+      conditions.push(`(COALESCE(c.name, erp.customer_name, '') ILIKE $${params.length} OR ${idCol} ILIKE $${params.length})`);
+    }
+    if (channels.length) {
+      params.push(channels);
+      conditions.push(`${CHANNEL_SQL} = ANY($${params.length})`);
+    }
+    if (regionKeys.length) {
+      const parts = regionKeys.map((key) => {
+        const [region, sub] = key.split("::");
+        params.push(region);
+        const r = `c.region = $${params.length}`;
+        if (!sub || sub === "__none__") return `(${r} AND COALESCE(c.subregion, '') = '')`;
+        params.push(sub);
+        return `(${r} AND c.subregion = $${params.length})`;
+      });
+      conditions.push(`(${parts.join(" OR ")})`);
+    }
+    return { conditions, params, scope: conditions.slice(0, scopeLength), exact };
+  };
+  const stop = await excelStopped(db);
+  const stopDay = stop?.day ?? "1900-01-01";
+  const app = filtersOf("c.erp_customer_id", [HAS_PAYMENT_SQL]);
   const FROM = "FROM customers c LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id";
-  const [{ rows: customers }, { rows: facetRows }] = await Promise.all([
+  // the Excel's own Cashflow lines up to the stop's day, every one as the old report listed it (review of X5c-A, L3: also the lines of an ERP
+  // id no app customer has, so a period up to the stop totals what the old report did); a sales manager's own customers only
+  const CF_FROM = `FROM erp_cashflow_lines cf LEFT JOIN customers c ON c.erp_customer_id = cf.erp_customer_id
+                   LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = cf.erp_customer_id`;
+  const cf = filtersOf("cf.erp_customer_id", [], "cf.amount_amd");
+  const cfWhere = [...cf.conditions];
+  const cfParams = [...cf.params];
+  cfParams.push(stopDay);
+  cfWhere.push(`cf.cashflow_date <= $${cfParams.length}::date`);
+  if (from) {
+    cfParams.push(from);
+    cfWhere.push(`cf.cashflow_date >= $${cfParams.length}::date`);
+  }
+  if (to) {
+    cfParams.push(to);
+    cfWhere.push(`cf.cashflow_date <= $${cfParams.length}::date`);
+  }
+  const [{ rows: customers }, { rows: facetRows }, { rows: excelRows }, { rows: cfFacets }] = await Promise.all([
     db.query(
       `SELECT c.id, NULLIF(btrim(c.erp_customer_id), '') AS erp_customer_id, COALESCE(c.name, erp.customer_name, c.erp_customer_id) AS customer_name,
               ${CHANNEL_SQL} AS sales_channel, c.region, c.subregion
-         ${FROM} WHERE ${conditions.join(" AND ")}`,
-      params
+         ${FROM} WHERE ${app.conditions.join(" AND ")}`,
+      app.params
     ),
-    db.query(`SELECT DISTINCT ${CHANNEL_SQL} AS sales_channel, c.region, c.subregion ${FROM} WHERE ${scope.join(" AND ")}`, scopeParams),
+    db.query(`SELECT DISTINCT ${CHANNEL_SQL} AS sales_channel, c.region, c.subregion ${FROM} WHERE ${app.scope.join(" AND ")}`, app.params.slice(0, managerId != null ? 1 : 0)),
+    db.query(
+      `SELECT to_char(cf.cashflow_date, 'YYYY-MM-DD') AS date, round(cf.amount_amd)::float8 AS amount_amd, cf.erp_customer_id, c.id AS customer_id,
+              COALESCE(c.name, erp.customer_name, cf.erp_customer_id) AS customer_name, ${CHANNEL_SQL} AS sales_channel, c.region, c.subregion
+         ${CF_FROM} WHERE ${cfWhere.join(" AND ")} AND cf.amount_amd <> 0`,
+      cfParams
+    ),
+    db.query(`SELECT DISTINCT ${CHANNEL_SQL} AS sales_channel, c.region, c.subregion ${CF_FROM} ${cf.scope.length ? `WHERE ${cf.scope.join(" AND ")}` : ""}`, cf.params.slice(0, managerId != null ? 1 : 0)),
   ]);
+  const exact = app.exact;
   const history = await paymentHistory(db, customers.map((c) => c.id));
-  const all = [];
+  const all = excelRows.map((r) => ({ ...r, kind: "excel", confirmed: true, at: null }));
   for (const c of customers) {
     for (const e of history.get(c.id) ?? []) {
-      if ((from && e.date < from) || (to && e.date > to)) continue;
+      if (e.source === "excel") continue; // (the Excel's lines: from the table above, each once)
+      const date = paidDay(e); // the day it was paid (review of X5c-A, L1; the debt as of a day uses the same)
+      if ((from && date < from) || (to && date > to)) continue;
       if (exact && c.erp_customer_id !== exact && Math.abs(e.amount) !== Number(exact)) continue;
       all.push({
-        date: e.date, amount_amd: e.amount, kind: e.source, confirmed: e.confirmed, at: e.at,
+        date, amount_amd: e.amount, kind: e.source, confirmed: e.confirmed, at: e.at,
         customer_id: c.id, erp_customer_id: c.erp_customer_id, customer_name: c.customer_name, sales_channel: c.sales_channel, region: c.region, subregion: c.subregion,
       });
     }
@@ -90,8 +127,8 @@ export async function paymentsFromApp(db = pool, { from = null, to = null, q = "
     truncated: all.length > limit,
     totals: { payment_count: all.length, total_amd: all.reduce((s, r) => s + r.amount_amd, 0), by_kind: byKind },
     facets: {
-      sales_channels: [...new Set(facetRows.map((r) => r.sales_channel).filter(Boolean))].sort(),
-      regions: [...new Map(facetRows.filter((r) => r.region).map((r) => [`${r.region}::${r.subregion ?? ""}`, { region: r.region, subregion: r.subregion }])).values()],
+      sales_channels: [...new Set([...facetRows, ...cfFacets].map((r) => r.sales_channel).filter(Boolean))].sort(),
+      regions: [...new Map([...facetRows, ...cfFacets].filter((r) => r.region).map((r) => [`${r.region}::${r.subregion ?? ""}`, { region: r.region, subregion: r.subregion }])).values()],
     },
   };
 }

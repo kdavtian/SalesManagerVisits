@@ -6397,9 +6397,32 @@ form select,
 }
 .pay-kind-total {
   white-space: nowrap;
+  min-width: 0;
 }
-.erp-pay-row .sales-order-row .badge {
-  flex-shrink: 0;
+/* the customer's name and the kind chip share a line while they fit; a long chip ("Rep · awaiting approval" in Armenian) wraps under
+   the name and never runs off the card (review of X5c-A, 320 px) */
+.erp-pay-row .pay-name-row {
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 4px;
+}
+.erp-pay-row .pay-name-row strong {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.erp-pay-row .pay-name-row .badge,
+.pay-kind-totals .badge {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.erp-pay-row .pay-name-row .badge {
+  margin-left: auto;
+}
+.pay-kind-total {
+  max-width: 100%;
 }
 
 /* ============================================================

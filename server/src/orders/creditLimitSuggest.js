@@ -9,6 +9,7 @@ import { liveDebtMap } from "../money/liveDebt.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { appSaleLines } from "../reports/appSaleLines.js";
+import { RETURNS_AFTER_STOP_DATED_SQL } from "../money/debtAsOf.js";
 
 const WINDOW_DAYS = 180;
 const shiftDay = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
@@ -57,7 +58,13 @@ export async function creditLimitSuggestions(db) {
   const app = stopped ? await appSaleLines({ from: shiftDay(today, -WINDOW_DAYS), to: today }, db, { withLines: false }) : null;
   const appSum = new Map();
   for (const o of app?.orders ?? []) appSum.set(o.customer_id, (appSum.get(o.customer_id) ?? 0) + o.amount);
-  for (const r of rows) r.monthly_avg += (appSum.get(r.customer_id) ?? 0) / 6;
+  // ... less the returns decided in the window on orders the Excel holds (review of X5c-A, L4): the Excel line above keeps the whole sale,
+  // the return the Excel can no longer book comes off here (the live debt's own rule, liveDebt.js RETURNS_AFTER_STOP_SQL)
+  if (stopped && rows.length) {
+    const { rows: back } = await db.query(`SELECT x.customer_id, x.credit FROM (${RETURNS_AFTER_STOP_DATED_SQL}) x WHERE x.day >= $2`, [rows.map((r) => r.customer_id), shiftDay(today, -WINDOW_DAYS)]);
+    for (const x of back) appSum.set(x.customer_id, (appSum.get(x.customer_id) ?? 0) - Math.round(x.credit));
+  }
+  for (const r of rows) r.monthly_avg = Math.max(0, r.monthly_avg + (appSum.get(r.customer_id) ?? 0) / 6);
   // the current debt is the LIVE one (release 5): what the order check compares the limit with (orders/creditLimit.js)
   const live = await liveDebtMap(db, rows.map((r) => ({ id: r.customer_id, erp_customer_id: r.erp_customer_id, debt_amd: r.debt_amd, credit_term_days: r.term_days })), today);
   for (const r of rows) r.debt_amd = live.get(r.customer_id)?.debt_amd ?? r.debt_amd;
