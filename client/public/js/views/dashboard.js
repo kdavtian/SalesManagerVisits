@@ -87,6 +87,7 @@ function quickActionsHtml(ids) {
 // today's MTD Sales-vs-Plan and Collected, from the same leaderboard
 // Company Dashboard's own Overview reads (see GET /api/sales-performance,
 // now returning plan_amd instead of the old unreliable budget_amd).
+const planTotal = (rows) => (Array.isArray(rows) ? rows.reduce((n, r) => n + (Number(r.plan_amd) || 0), 0) : 0);
 function companyDashboardPreviewHtml(planPreview) {
   if (!Array.isArray(planPreview) || !planPreview.length) return "";
   const totals = planPreview.reduce(
@@ -118,7 +119,7 @@ function companyDashboardPreviewHtml(planPreview) {
         <span class="muted"> / ${formatAmd(Math.round(totals.plan))}${totals.plan ? ` (${pct}%)` : ""}</span>
       </div>
       <div class="progress-bar"><div class="progress-bar-fill" style="width:${pct}%"></div></div>
-      ${totals.app > 0 ? `<p class="muted" style="margin:8px 0 0;">${escapeHtml(t("sales_incl_app").replace("{amount}", formatAmd(Math.round(totals.app))).replace(" ({n})", ""))}</p>` : ""}
+      ${totals.app > 0 && !fromCashflow ? `<p class="muted" style="margin:8px 0 0;">${escapeHtml(t("sales_incl_app").replace("{amount}", formatAmd(Math.round(totals.app))).replace(" ({n})", ""))}</p>` : ""}
       <p class="muted" style="margin:8px 0 0;">${t("company_dashboard_collected_label")}${labelColon()}${formatAmd(Math.round(totals.collected))}${collectedPct !== null ? ` (${collectedPct}%)` : ""}</p>
     </button>
   `;
@@ -220,7 +221,7 @@ export async function renderDashboard(root, navigate) {
   const isManagementRole = homeShowsCompanyData(state.user.role);
 
   container.innerHTML = `
-    <div class="dashboard-grid">
+    <div class="dashboard-grid${seesHomeKpis(state.user.role) ? " dashboard-grid-kpi" : ""}">
     ${
       // The admin's own home is a control panel, not a daily plan -- the
       // "Good morning, <name>" greeting only takes space there.
@@ -391,7 +392,7 @@ export async function renderDashboard(root, navigate) {
   `;
 
   fitTileLabels(container.querySelector(".quick-actions-grid"));
-  renderHomeKpis(container.querySelector("#home-kpis"), { teamTodayPlans });
+  renderHomeKpis(container.querySelector("#home-kpis"), { teamTodayPlans, plan: planTotal(planPreview) });
   container.querySelector("#view-all-activity")?.addEventListener("click", () => navigate("#/activity"));
   container.querySelector("#company-dashboard-preview-card")?.addEventListener("click", () => navigate("#/company-dashboard"));
   // Every tile is optional now (an admin can hide any of them for any role),

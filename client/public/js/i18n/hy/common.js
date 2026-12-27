@@ -58,6 +58,7 @@ export const hyCommon = {
     kpi_title: "Ընկերությունը մի հայացքով",
     kpi_sales: "Այս ամսվա վաճառք",
     kpi_vs_last: "{pct}% անցած ամսվա նույն օրերի համեմատ",
+    kpi_plan: "Պլան՝ {amount} · {pct}%",
     kpi_last_month: "Անցած ամիսը ընդամենը՝ {amount}",
     sales_incl_app: "Որից հավելվածից, Excel-ում դեռ չկա՝ {amount} ({n})",
     kpi_debt: "Հաճախորդների պարտք",

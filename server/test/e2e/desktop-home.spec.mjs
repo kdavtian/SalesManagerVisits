@@ -3,6 +3,42 @@ import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 // docs/desktop-roadmap.md, step 7: on a desktop window management's Home shows the five numbers in one row, and under them
 // "Needs attention" (each row a link to the page where it is dealt with) beside "Today" (the field team's plan vs visits and
 // today's visits on a small map). A phone keeps its own Home without any of it.
+// Owner, 2026-12-24 (screenshot of the Mac app): Safari's engine drew the company card above the numbers and cut the sync line in half,
+// because the numbers block filled in after the first paint of a column layout. Runs in both engines (@iphone = the WebKit project), at a
+// computer's width, on the second opening (from the saved copy), as it happened.
+test("desktop Home keeps its order in Safari's engine too: numbers first, the sync line whole, the bell uncovered @iphone @smoke", async ({ page, fixtures }) => {
+  await page.setViewportSize({ width: 1506, height: 860 });
+  const admin = await fixtures.createUser("admin");
+  await loginViaUi(page, admin.email);
+  for (let i = 0; i < 2; i++) {
+    await page.goto("/#/dashboard");
+    await page.reload();
+    await expect(page.locator("#home-kpis .home-kpi")).toHaveCount(5, { timeout: 20000 });
+    await expect(page.locator("#erp-sync-slot .es-home")).toBeVisible({ timeout: 15000 });
+  }
+  const at = await page.evaluate(() => {
+    const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+    const shown = [...document.querySelectorAll(".dashboard-grid > *")].filter((e) => e.getBoundingClientRect().height > 1);
+    const values = [...document.querySelectorAll(".home-kpi-value")].map((e) => Math.round(e.getBoundingClientRect().bottom));
+    return { first: shown.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0].id, kpis: box("#home-kpis"), sync: box(".es-home"), pieces: document.querySelector(".es-home").getClientRects().length, values };
+  });
+  expect(at.first).toBe("home-kpis");
+  expect(at.pieces).toBe(1);
+  expect(at.sync.top).toBeGreaterThanOrEqual(at.kpis.bottom);
+  expect(Math.abs(at.sync.width - at.kpis.width)).toBeLessThan(2);
+  expect(new Set(at.values).size).toBe(1); // the five numbers on one line
+  // the count sits beside the bell, not over it
+  const covered = await page.evaluate(() => {
+    const badge = document.getElementById("topbar-bell-badge");
+    badge.hidden = false;
+    badge.textContent = "99+";
+    const b = badge.getBoundingClientRect();
+    const i = badge.parentElement.querySelector("svg").getBoundingClientRect();
+    return (Math.max(0, Math.min(b.right, i.right) - Math.max(b.left, i.left)) * Math.max(0, Math.min(b.bottom, i.bottom) - Math.max(b.top, i.top))) / (i.width * i.height);
+  });
+  expect(covered).toBeLessThan(0.25);
+});
+
 test("desktop Home: KPI row, Needs attention and Today side by side", async ({ page, fixtures }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const admin = await fixtures.createUser("admin");

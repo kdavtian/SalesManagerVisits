@@ -220,7 +220,7 @@ function renderPlanSalesSection(leaderboard) {
   return `
     <h2 class="section-title">${t("company_dashboard_sales")}</h2>
     ${comparisonBarHtml(t("company_dashboard_sales_label"), totals.sales_amd, totals.plan_amd, totals.collected_amd)}
-    ${totals.app_only_amd > 0 ? `<p class="muted company-dashboard-app-only">${escapeHtml(t("sales_incl_app").replace("{amount}", formatAmd(Math.round(totals.app_only_amd))).replace(" ({n})", ""))}</p>` : ""}
+    ${totals.app_only_amd > 0 && !leaderboard.some((r) => r.collected_from_cashflow) ? `<p class="muted company-dashboard-app-only">${escapeHtml(t("sales_incl_app").replace("{amount}", formatAmd(Math.round(totals.app_only_amd))).replace(" ({n})", ""))}</p>` : ""}
     <div class="stat-grid">
       <div class="stat-card">
         <span class="stat-value">${formatAmd(Math.round(totals.collected_amd))}${collectedPctSuffix(totals.collected_amd, totals.sales_amd - totals.app_only_amd)}</span>
