@@ -13,7 +13,7 @@ import { api } from "../api.js";
 import { escapeHtml, formatAmd, formatDateTime, formatDateDMY, activateDialog, channelDisplayLabel, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, bindAmdInput, downloadFromUrl, showToast } from "../util.js";
 import { t } from "../i18n.js";
 import { state } from "../state.js";
-import { validHandoffRecipientRoles, offersHandoffOnBehalf, seesExcelBalance, setsExcelBalanceMode, decidesAnyHandoff, correctsCashHandoffs } from "../shared/roles.js";
+import { validHandoffRecipientRoles, offersHandoffOnBehalf, seesExcelBalance, setsExcelBalanceMode, decidesAnyHandoff, correctsCashHandoffs, confirmsOwnDeclaredHandoff } from "../shared/roles.js";
 import { deskSelectChip } from "../deskTable.js";
 import { openHandoverSheet, channelBreakdownHtml, groupByDay, sumAmd } from "../handoverSheet.js";
 
@@ -589,7 +589,11 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
 
     // the receiver; admin and the CEO for anybody's, except one they sent or declared themselves (the server refuses both sides in one person)
     const isRecipient = handoff.to_user_id === state.user.id || (decidesAnyHandoff(state.user.role) && handoff.from_user_id !== state.user.id && handoff.submitted_by !== state.user.id);
-    const canDecide = isRecipient && handoff.status === "pending";
+    // admin: also one he declared for somebody else, with a note
+    const ownDeclared = !isRecipient && confirmsOwnDeclaredHandoff(state.user, handoff);
+    const canDecide = (isRecipient || ownDeclared) && handoff.status === "pending";
+    // sent or declared by themselves and not theirs to confirm: said in words, and refusing it stays possible (the server allows it)
+    const onlyReject = !canDecide && handoff.status === "pending" && decidesAnyHandoff(state.user.role);
     const canCorrect = correctsCashHandoffs(state.user.role) && handoff.status !== "rejected" && Array.isArray(handoff.corrections);
     const meta = HANDOFF_STATUS_META[handoff.status] ?? HANDOFF_STATUS_META.pending;
 
@@ -614,6 +618,8 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
       <h3 class="list-group-heading">${t("handoff_channel_breakdown")}</h3>
       ${channelBreakdownHtml(handoff.by_channel, handoff.total_amd)}
       ${canDecide ? `<p class="muted">${t("handoff_count_hint")}</p>` : ""}
+      ${onlyReject ? `<p class="handoff-diff-note">${t("handoff_own_blocked").replace("{name}", () => escapeHtml(handoff.to_user_name))}</p>` : ""}
+      ${handoff.confirm_note ? `<p class="handoff-diff-note">${t("handoff_confirmed_own").replace("{name}", () => escapeHtml(handoff.confirmed_by_name ?? "—"))}: ${escapeHtml(handoff.confirm_note)}</p>` : ""}
       <h3 class="list-group-heading">${t("handoff_items_title")}</h3>
       <div class="card-list handoff-items" id="handoff-item-list" style="margin:8px 0 12px;">
         ${handoff.payments
@@ -666,9 +672,12 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
               <label>${t("handoff_counted_label")}<input id="handoff-counted" value="${formatAmd(handoff.amount_amd).replace(/[^\d,]/g, "")}" /></label>
               <p class="handoff-diff" id="handoff-diff" hidden></p>
               <label id="handoff-note-wrap" hidden>${t("handoff_discrepancy_note")}<input id="handoff-note" maxlength="500" autocomplete="off" /></label>
+              ${ownDeclared ? `<label>${t("handoff_own_note")}<input id="handoff-own-note" maxlength="500" autocomplete="off" /></label>` : ""}
               <label id="handoff-reason-wrap" hidden>${t("handoff_reject_reason_label")}<input id="handoff-reason" maxlength="300" autocomplete="off" /></label>
             </form>`
-          : ""
+          : onlyReject
+            ? `<form class="handoff-decide" id="handoff-decide" novalidate><label id="handoff-reason-wrap" hidden>${t("handoff_reject_reason_label")}<input id="handoff-reason" maxlength="300" autocomplete="off" /></label></form>`
+            : ""
       }
       <p class="form-error" id="handoff-detail-error" hidden></p>
       <div class="sheet-actions sheet-actions-stack">
@@ -676,7 +685,9 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
           canDecide
             ? `<button type="button" class="btn btn-danger" id="handoff-reject-btn">${t("handoff_reject")}</button>
                <button type="button" class="btn btn-primary" id="handoff-confirm-btn">${t("handoff_confirm")}</button>`
-            : ""
+            : onlyReject
+              ? `<button type="button" class="btn btn-danger" id="handoff-reject-btn">${t("handoff_reject")}</button>`
+              : ""
         }
         ${canCorrect && handoff.status === "confirmed" ? `<button type="button" class="btn btn-danger" id="handoff-undo-btn">${t("hc_undo")}</button>` : ""}
       </div>
@@ -804,7 +815,13 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
         errorEl.hidden = false;
         return overlay.querySelector("#handoff-note").focus();
       }
-      act(() => api.confirmCashHandoff(handoff.id, { counted_amd: counted(), note: note || undefined }));
+      const own = overlay.querySelector("#handoff-own-note");
+      if (own && own.value.trim().length < 3) {
+        errorEl.textContent = t("handoff_own_note_needed");
+        errorEl.hidden = false;
+        return own.focus();
+      }
+      act(() => api.confirmCashHandoff(handoff.id, { counted_amd: counted(), note: note || undefined, ...(own ? { confirm_note: own.value.trim() } : {}) }));
     });
     overlay.querySelector("#handoff-reject-btn")?.addEventListener("click", () => {
       const wrap = overlay.querySelector("#handoff-reason-wrap");

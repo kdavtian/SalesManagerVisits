@@ -25,6 +25,7 @@ import {
   seesExcelBalance,
   setsExcelBalanceMode,
   correctsCashHandoffs,
+  confirmsOwnDeclaredHandoff,
   seesAllPayments,
   collectsCashInField,
   rolesWhere,
@@ -410,13 +411,21 @@ cashHandoffsRouter.post("/:id/confirm", async (req, res) => {
     // Nobody confirms a receipt for somebody else that they set up themselves (independent review, 2026-11-23): not the sender, and not
     // the person who declared it into another person's hands. Confirming means "the receiver counted it", and one person cannot say
     // both sides. Refusing it is still open to them (the cash only goes back to the sender).
-    if (handoff.to_user_id !== req.user.id && (handoff.from_user_id === req.user.id || handoff.submitted_by === req.user.id)) {
+    // Admin's way out (owner, 2026-12-27): a hand-over he declared for somebody else, with a note that stays on it.
+    const bothSides = handoff.to_user_id !== req.user.id && (handoff.from_user_id === req.user.id || handoff.submitted_by === req.user.id);
+    if (bothSides && !confirmsOwnDeclaredHandoff(req.user, handoff)) {
       await client.query("ROLLBACK");
       return res.status(403).json({ error: "You sent this hand-over: its receiver confirms it" });
     }
     if (handoff.status !== "pending") {
       await client.query("ROLLBACK");
       return res.status(409).json({ error: "This handoff has already been resolved" });
+    }
+
+    const confirmNote = String(req.body?.confirm_note ?? "").trim().slice(0, 500);
+    if (bothSides && confirmNote.length < 3) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "You declared this hand-over yourself: write why you also confirm it", code: "confirm_note_required" });
     }
 
     const expected = Math.round(Number(handoff.amount_amd));
@@ -427,6 +436,7 @@ cashHandoffsRouter.post("/:id/confirm", async (req, res) => {
     }
 
     const { recipient, sender, shortBy } = await confirmHandoffInTx(client, handoff, { confirmerId: req.user.id, counted, discrepancyNote });
+    if (bothSides) await client.query("UPDATE cash_handoffs SET confirm_note = $2 WHERE id = $1", [handoff.id, confirmNote]);
 
     await client.query("COMMIT");
     afterLedgerChange(); // plan X2: the books track sees the payments' Cashflow rows at once
@@ -448,7 +458,15 @@ cashHandoffsRouter.post("/:id/confirm", async (req, res) => {
       body: `${recipient.name} · ${Number(handoff.amount_amd).toLocaleString()} AMD`,
       url: `/#/cash-handoffs/${handoff.id}`,
     });
-    if (handoff.submitted_by !== handoff.from_user_id) {
+    // somebody else said "received" in the receiver's name: they are told, the cash now stands on them
+    if (handoff.to_user_id !== req.user.id) {
+      notifyHandoff(handoff.to_user_id, "cash_handoff_reviewed", {
+        title: "Քո փոխարեն հաստատվեց կանխիկի ստացումը",
+        body: [`${sender?.name ?? "—"} · ${Number(handoff.amount_amd).toLocaleString()} AMD`, bothSides ? confirmNote : null].filter(Boolean).join("\n"),
+        url: `/#/cash-handoffs/${handoff.id}`,
+      });
+    }
+    if (handoff.submitted_by !== handoff.from_user_id && handoff.submitted_by !== req.user.id) {
       notifyHandoff(handoff.submitted_by, "cash_handoff_reviewed", {
         title: "Կանխիկի հանձնումը հաստատվեց",
         body: `${recipient.name} · ${Number(handoff.amount_amd).toLocaleString()} AMD`,
