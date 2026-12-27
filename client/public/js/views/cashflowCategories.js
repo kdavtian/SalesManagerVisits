@@ -11,7 +11,7 @@ import { icons } from "../icons.js";
 
 const DIRECTIONS = ["in", "out", "both", "transfer"];
 const SECTIONS = ["operating", "investing", "financing", "owner", "internal"];
-const SYSTEM = new Set(["oil order", "salary", "goods & import"]); // used by the app itself: the English name stays, the Armenian one is free
+const SYSTEM = new Set(["oil order", "salary", "goods & import", "tender deposits", "bank guarantee fee", "lost tender deposit"]); // used by the app itself: the English name stays, the Armenian one is free
 
 function sheet(html, klass = "") {
   const overlay = document.createElement("div");

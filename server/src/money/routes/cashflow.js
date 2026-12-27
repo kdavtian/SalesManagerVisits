@@ -16,6 +16,8 @@ import { refreshBooksTrack } from "../payments2/books.js";
 import { afterLedgerIncome, afterLedgerChange } from "../ledgerIncome.js";
 import { refuseWhenSwitchedOff } from "../../erp/excelSwitches.js";
 import { bankRouter } from "./bankStatements.js";
+import { tendersRouter } from "./tenders.js";
+import { listTenders } from "../tenders.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { excelTwins, excelHasSame, markTwinChecked, paymentTwinOf, paymentTwinRefusal } from "../cashTwins.js";
 import { changeRight, insertEntry, logEntry, rowOf, isPaymentRow, FROM_PAYMENT_REFUSAL, CashRowRefused } from "../cashEntryStore.js";
@@ -34,6 +36,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 // Bank statements (phase 3): upload, reconcile with the ledger.
 cashflowRouter.use("/bank", bankRouter);
+cashflowRouter.use("/tenders", tendersRouter);
 
 // Accounts with their balance (as of `asOf`, default today) in their own currencies, the categories, and the last refresh.
 cashflowRouter.get("/meta", async (req, res) => {
@@ -69,6 +72,8 @@ cashflowRouter.get("/meta", async (req, res) => {
     no_rate: { n: noRate[0]?.total ?? 0, excel_rows: noRate.map((r) => r.excel_row).filter((x) => x != null) }, can_edit: canEditCashflow(req.user.role), excel_stopped: Boolean(await excelStopped(pool)),
     is_management: management, edit_window_days: CASH_EDIT_WINDOW_DAYS, pending_requests: pending.n, can_manage_categories: canManageCashCategories(req.user.role),
     purchase_link: purchaseLink,
+    // the tender deposits still to get back (tenders.js)
+    tenders: await listTenders().then((x) => ({ n: x.tenders.length, open: x.tenders.filter((v) => v.owed_amd > 0).length, owed_amd: x.owed_amd })),
   });
 });
 
@@ -217,6 +222,8 @@ cashflowRouter.post("/import", (req, res, next) => {
 // never touched by a refresh. The form sends a direction (in / out) and a positive amount; the ledger stores the signed amount.
 // a row an app payment made or adopted (plan X2, paymentCashRow.js): it changes through the payment only
 const fromPayment = (res) => res.status(409).json({ error: FROM_PAYMENT_REFUSAL, code: "from_payment" });
+// one of the two rows of a tender deposit that is not coming back: undone on the tender, both together (tenders.js)
+const ofTender = (res) => res.status(409).json({ error: "This row belongs to a tender: undo it there", code: "tender_kept" });
 const tooOld = (res) =>
   res.status(409).json({ error: `Rows older than ${CASH_EDIT_WINDOW_DAYS} days change only through a request to management`, needs_request: true });
 
@@ -310,9 +317,10 @@ cashflowRouter.get("/entries/:id", async (req, res) => {
     ),
   ]);
   if (!row) return log.length ? res.json({ entry: null, log, right: "none" }) : res.status(404).json({ error: "Not found" });
+  const { rows: [tender] } = await pool.query("SELECT t.id, t.code FROM cash_entries e JOIN tenders t ON t.id = e.tender_id WHERE e.id = $1", [id]);
   // the purchase cost this row paid (C6): "Purchase <no> · <kind>" opens the purchase
   const link = await linkOfEntry(pool, id);
-  res.json({ entry: row, log, pending_request: pending ?? null, right: changeRight(req.user, row), is_management: isCashflowManagement(req.user.role), purchase_link: link });
+  res.json({ entry: row, log, pending_request: pending ?? null, right: changeRight(req.user, row), is_management: isCashflowManagement(req.user.role), purchase_link: link, tender: tender ?? null });
 });
 
 cashflowRouter.put("/entries/:id", async (req, res) => {
@@ -322,8 +330,9 @@ cashflowRouter.put("/entries/:id", async (req, res) => {
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
   if (isPaymentRow(row)) return fromPayment(res);
+  if (row.tender_kept) return ofTender(res);
   if (changeRight(req.user, row) !== "now") return tooOld(res);
-  const c = await cleanEntry(req.body ?? {});
+  const c = await cleanEntry(req.body ?? {}, { tenderId: row.tender_id });
   if (c.error) return res.status(400).json({ error: c.error });
   // asked only when the money itself changes (customer, amount, day or category), not on an edit of the note or the account
   const moneyChanged = String(c.value.erp_customer_id ?? "").trim() !== String(row.erp_customer_id ?? "").trim()
@@ -348,6 +357,7 @@ cashflowRouter.delete("/entries/:id", async (req, res) => {
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
   if (isPaymentRow(row)) return fromPayment(res);
+  if (row.tender_kept) return ofTender(res);
   if (changeRight(req.user, row) !== "now") return tooOld(res);
   try {
     // ?partner=delete removes the purchase cost it paid too; anything else (an older app sends nothing) leaves the cost, unpaid (C6)
@@ -380,13 +390,14 @@ cashflowRouter.post("/entries/:id/requests", async (req, res) => {
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
   if (isPaymentRow(row)) return fromPayment(res);
+  if (row.tender_kept) return ofTender(res);
   const action = req.body?.action === "delete" ? "delete" : "update";
   // a row that paid a purchase cost: only who may change the cost asks (C6); a delete keeps the screen's choice for its cost
   const linked = await linkOfEntry(pool, id);
   if (linked && !mayLink(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   let payload = null;
   if (action === "update") {
-    const c = await cleanEntry(req.body?.data ?? {});
+    const c = await cleanEntry(req.body?.data ?? {}, { tenderId: row.tender_id });
     if (c.error) return res.status(400).json({ error: c.error });
     payload = c.value;
   } else if (linked) payload = { partner: req.body?.partner === "delete" ? "delete" : "unlink" };
@@ -520,7 +531,7 @@ const SECTIONS = ["operating", "investing", "financing", "owner", "internal"];
 // names the app itself reads (payroll: "Salary"; customer payments, commission, last payment: "Oil order"): they can be moved and noted,
 // not renamed or removed
 // "Goods & import": the purchase costs are found under it by name (money/purchaseCashLink.js)
-const SYSTEM_CATEGORIES = new Set(["oil order", "salary", "goods & import"]);
+const SYSTEM_CATEGORIES = new Set(["oil order", "salary", "goods & import", "tender deposits", "bank guarantee fee", "lost tender deposit"]);
 const hyName = (v) => String(v ?? "").trim().slice(0, 60) || null;
 const kindFor = (direction, section) => (section === "internal" || direction === "transfer" ? "internal" : section === "owner" ? "owner" : direction === "in" ? "income" : "expense");
 
@@ -627,6 +638,7 @@ cashflowRouter.delete("/categories/:id", async (req, res) => {
     if (moveTo === id) return res.status(400).json({ error: "Choose another category" });
     target = (await pool.query("SELECT * FROM cash_categories WHERE id = $1", [moveTo])).rows[0];
     if (!target) return res.status(400).json({ error: "Choose where its rows go" });
+    if (target.name.toLowerCase() === "tender deposits") return res.status(400).json({ error: "Tender deposits need their tender: choose another category" });
     if (children.length && !target.is_group) return res.status(400).json({ error: "The subcategories need a category to move to", code: "group_required" });
     if (!cat.is_group && target.parent_id === id) return res.status(400).json({ error: "Choose another category" });
   }

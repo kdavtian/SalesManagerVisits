@@ -15,6 +15,13 @@ export const moneyApi = {
   getCashMeta: (params = {}) => request(`/cashflow/meta?${new URLSearchParams(params)}`, { fresh: true }).then(rememberCategoryNames),
   getCashSummary: (params = {}) => request(`/cashflow/summary?${new URLSearchParams(params)}`, { fresh: true }).then(rememberCategoryNames),
   getCashEntries: (params = {}) => request(`/cashflow/entries?${new URLSearchParams(params)}`, { fresh: true }).then(rememberCategoryNames),
+  listTenders: () => request("/cashflow/tenders", { fresh: true }),
+  getTender: (id) => request(`/cashflow/tenders/${Number(id)}`, { fresh: true }).then(rememberCategoryNames),
+  addTender: (data) => json("/cashflow/tenders", "POST", data),
+  linkTender: (data) => json("/cashflow/tenders/link", "POST", data),
+  updateTender: (id, data) => json(`/cashflow/tenders/${Number(id)}`, "PATCH", data),
+  tenderMoney: (id, data) => json(`/cashflow/tenders/${Number(id)}/money`, "POST", data),
+  deleteTender: (id) => json(`/cashflow/tenders/${Number(id)}`, "DELETE", {}),
   addCashEntry: (data) => json("/cashflow/entries", "POST", data),
   updateCashEntry: (id, data) => json(`/cashflow/entries/${id}`, "PUT", data),
   // partner (plan step C6): a row that paid a purchase cost, "delete" removes the cost too, "unlink" leaves it unpaid

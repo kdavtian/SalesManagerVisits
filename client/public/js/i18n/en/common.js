@@ -1681,6 +1681,7 @@ export const enCommon = {
     job_payments_v2: "Payments: copy and match with Excel (every 10 min)",
     job_stock_count_close: "Stock count: close the day (20:00)",
     job_purchase_late: "Purchases: a task when an ordered purchase is late",
+    job_tender_late: "Tenders: a task when a deposit is not returned on time",
     job_stock_history: "Stock history: today's stock of every product (for the days-left estimate)",
     job_market_monthly_report: "Market: the monthly summary for admin and CEO (1st of the month)",
     job_cost_overhead_ledger: "Cost model: overhead items re-measured from the cash ledger (1st of the month)",
