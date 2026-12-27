@@ -97,13 +97,39 @@ function addsUp(list, total, value) {
   }
   return null;
 }
-const near = (o, e, after = DAYS_AFTER) => e.date >= shift(o.created, -DAYS_BEFORE) && e.date <= shift(o.date, after);
+// near() with each app order's window worked out once (pairing asks it for every Excel order of the customer, several times)
+function nearOnce() {
+  const windows = new Map();
+  return (o, e, after = DAYS_AFTER) => {
+    let w = windows.get(o);
+    if (!w) windows.set(o, (w = { from: shift(o.created, -DAYS_BEFORE), to: new Map() }));
+    if (!(e.date >= w.from)) return false; // as near(): the window's end is only worked out for an Excel order after its start
+    let to = w.to.get(after);
+    if (to === undefined) w.to.set(after, (to = shift(o.date, after)));
+    return e.date <= to;
+  };
+}
 
 // Pairs each app order with at most one free Excel order and the reverse, the most alike first, then the nearest day: the same sales, then
 // the groups that add up exactly (an app order typed as 2-3 Excel orders, 2-3 app orders typed as one), then the only alike ones. Map(app order id -> the Excel order(s) as one).
+// Orders and Excel orders are grouped by customer once: one customer's pairing never looks at another's orders (it used to re-filter every
+// open order for every customer, which grew with the square of the open orders; 22 s at 120k). Same pairs, order and tie-breaks as before
+// (test/appSalesPairing.test.js holds the old version and compares both on random data).
 export function pairAlike(orders, excelOrders) {
+  const near = nearOnce();
   const byCustomer = new Map();
-  for (const e of excelOrders) byCustomer.set(e.erp_customer_id, [...(byCustomer.get(e.erp_customer_id) ?? []), e]);
+  for (const e of excelOrders) {
+    const list = byCustomer.get(e.erp_customer_id);
+    if (list) list.push(e);
+    else byCustomer.set(e.erp_customer_id, [e]);
+  }
+  const ordersOf = new Map(); // only the customers with Excel orders: the others have nothing to pair
+  for (const o of orders) {
+    if (!byCustomer.has(o.erp_customer_id)) continue;
+    const list = ordersOf.get(o.erp_customer_id);
+    if (list) list.push(o);
+    else ordersOf.set(o.erp_customer_id, [o]);
+  }
   const pairs = [];
   for (const o of orders) {
     for (const e of byCustomer.get(o.erp_customer_id) ?? []) {
@@ -124,8 +150,9 @@ export function pairAlike(orders, excelOrders) {
   };
   take(pairs.filter((p) => p.score === 0));
   for (const [customer, list] of byCustomer) {
+    const own = ordersOf.get(customer) ?? [];
     const free = () => list.filter((e) => !used.has(e) && e.total > 0);
-    const left = () => orders.filter((o) => o.erp_customer_id === customer && !result.has(o.id));
+    const left = () => own.filter((o) => !result.has(o.id));
     for (const o of left()) {
       const parts = addsUp(free().filter((e) => near(o, e)), o.amount, (e) => e.total);
       if (!parts) continue;
@@ -157,7 +184,11 @@ export async function appSales({ from, to }, db = pool) {
   if (!open.length) return none;
   const { rows: items } = await db.query(ITEMS_SQL, [open.map((o) => o.id)]);
   const itemsOf = new Map();
-  for (const i of items) itemsOf.set(i.order_id, [...(itemsOf.get(i.order_id) ?? []), i]);
+  for (const i of items) {
+    const list = itemsOf.get(i.order_id);
+    if (list) list.push(i);
+    else itemsOf.set(i.order_id, [i]);
+  }
   const orders = open
     .map((o) => {
       const own = itemsOf.get(o.id) ?? [];
