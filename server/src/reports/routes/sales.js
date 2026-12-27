@@ -7,7 +7,8 @@ import { seesFinancialExports } from "../../shared/roles.js";
 import { yerevanToday, yerevanMonthStart } from "../../utils/yerevanDate.js";
 import { erpSyncFreshness } from "../../erp/erpSyncFreshness.js";
 import { appSales } from "../appSales.js";
-import { compareWithExcel, parseOrdersWorkbook, CompareError } from "../excelCompare.js";
+import { compareWithExcel, loadWorkbook, parseOrdersSheet, CompareError } from "../excelCompare.js";
+import { comparePayments, parsePaymentsSheet } from "../excelComparePayments.js";
 import { loadUnpaidOrders, dueDays } from "../../money/debtAge.js";
 
 export const salesRouter = Router();
@@ -182,7 +183,8 @@ salesRouter.get("/", async (req, res) => {
   res.json({ from, to, searching, rows: all, to_check: toCheck, sync: await erpSyncFreshness("erp_customer_data") });
 });
 
-// "Compare with Excel": the workbook picked on the Sales screen next to the app's orders of ?from&to. Read only (excelCompare.js).
+// "Compare with Excel": the workbook picked on the Sales screen next to the app's orders and customer payments of ?from&to. Read only
+// (excelCompare.js, excelComparePayments.js). payments = null while the Excel is live, or { error } when the Cashflow sheet cannot be read.
 const workbookUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024, files: 1 } });
 salesRouter.post("/compare-excel", (req, res, next) => {
   workbookUpload.single("file")(req, res, (err) => {
@@ -193,8 +195,17 @@ salesRouter.post("/compare-excel", (req, res, next) => {
   if (!req.file) return res.status(400).json({ error: "Choose the Excel file" });
   const { from, to } = resolveDateRange(req.query);
   try {
-    const { orders, skipped } = await parseOrdersWorkbook(req.file.buffer);
-    res.json({ from, to, skipped, ...(await compareWithExcel(orders, { from, to })) });
+    const workbook = await loadWorkbook(req.file.buffer);
+    const { orders, skipped } = parseOrdersSheet(workbook);
+    const lists = await compareWithExcel(orders, { from, to });
+    let payments;
+    try {
+      payments = await comparePayments(parsePaymentsSheet(workbook), { from, to });
+    } catch (err) {
+      if (!(err instanceof CompareError)) throw err;
+      payments = { error: err.message }; // the orders are still worth showing
+    }
+    res.json({ from, to, skipped, ...lists, payments });
   } catch (err) {
     if (err instanceof CompareError) return res.status(400).json({ error: err.message });
     throw err;

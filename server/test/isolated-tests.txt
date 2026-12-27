@@ -88,3 +88,5 @@ test/integration/excelStoppedChasing.test.js
 test/integration/erpCodeRequired.test.js
 # plan step X4: stops / restarts the Excel and sets the opening stock count month (company-wide settings every stock number reads)
 test/integration/stockOpening.test.js
+# sets the company-wide "Excel stopped" setting
+test/integration/excelComparePayments.test.js

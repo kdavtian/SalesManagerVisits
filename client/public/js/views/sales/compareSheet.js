@@ -1,12 +1,13 @@
 // Sales > Compare with Excel (owner, 2026-12-24: "make the app data live and tell me what is missing compared with excel"): pick the Castrol
-// workbook, see which orders of the chosen period are only in the Excel, only in the app, or different. POST /api/sales/compare-excel only
-// reads the file: nothing is imported and no order changes.
+// workbook, see which orders and which customer payments (owner, 2026-12-27) of the chosen period are only in the Excel, only in the app, or
+// different. POST /api/sales/compare-excel only reads the file: nothing is imported and nothing changes.
 import { api } from "../../api.js";
 import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
 import { activateDialog, escapeHtml, formatAmd, formatDateDMY, leaveSheetTo, saveBlob } from "../../util.js";
 
 const LISTS = ["missing_in_app", "perhaps", "different", "not_delivered", "missing_in_excel"];
+const PAY_LISTS = ["missing_in_app", "perhaps", "not_approved", "missing_in_excel"];
 const sum = (rows, side) => rows.reduce((n, r) => n + r[side].reduce((m, o) => m + o.amount, 0), 0);
 
 export function openCompareSheet({ from, to, navigate }) {
@@ -62,39 +63,78 @@ export function openCompareSheet({ from, to, navigate }) {
       : `<div class="card sales-check-row">${inner}</div>`;
   }
 
+  const problemsOf = (lists, d) => lists.reduce((n, k) => n + d[k].length, 0);
+  const note = (text) => `<p class="muted">${escapeHtml(text)}</p>`;
+  const countNote = (key, x) => (x.count ? note(t(key).replace("{n}", x.count).replace("{amount}", formatAmd(x.amount))) : "");
+  const lastDayNote = (day) => (day && day < to ? note(t("sales_cmp_last_day").replace("{d}", formatDateDMY(day))) : "");
+
+  // Orders | Payments, each with how many lines need a look
+  let tab = "orders";
   function paint(d) {
-    const problems = LISTS.reduce((n, k) => n + d[k].length, 0);
+    const p = d.payments;
+    const counts = { orders: problemsOf(LISTS, d), payments: p && !p.error ? problemsOf(PAY_LISTS, p) : null };
+    const tabHtml = (id, label) => `<button type="button" role="tab" aria-selected="${tab === id}" data-tab="${id}" class="chip${tab === id ? " chip-active" : ""}">${label}${counts[id] == null ? "" : ` (${counts[id]})`}</button>`;
     resultEl.innerHTML = `
-      <p class="sales-cmp-same">${escapeHtml(t("sales_cmp_same").replace("{n}", d.same.count).replace("{total}", d.excel.count).replace("{amount}", formatAmd(d.same.amount)))}</p>
-      ${d.excel.last_day && d.excel.last_day < to ? `<p class="muted">${escapeHtml(t("sales_cmp_last_day").replace("{d}", formatDateDMY(d.excel.last_day)))}</p>` : ""}
-      ${d.in_copy.count ? `<p class="muted">${escapeHtml(t("sales_cmp_in_copy").replace("{n}", d.in_copy.count).replace("{amount}", formatAmd(d.in_copy.amount)))}</p>` : ""}
-      ${d.returns.count ? `<p class="muted">${escapeHtml(t("sales_cmp_returns").replace("{n}", d.returns.count).replace("{amount}", formatAmd(d.returns.amount)))}</p>` : ""}
-      ${d.skipped ? `<p class="muted">${escapeHtml(t("sales_cmp_skipped").replace("{n}", d.skipped))}</p>` : ""}
-      ${LISTS.filter((k) => d[k].length)
-        .map(
-          (k) => `<details class="sales-cmp-list"><summary><span>${t(`sales_cmp_${k}`)}</span><strong>${d[k].length} · ${formatAmd(sum(d[k], k === "missing_in_excel" ? "app" : "excel"))}</strong></summary>
-            <p class="muted">${t(`sales_cmp_${k}_hint`)}</p><div class="card-list">${d[k].map(rowHtml).join("")}</div></details>`
-        )
-        .join("")}
-      ${problems ? `<button type="button" class="btn sales-check-btn" id="sales-cmp-save">${t("sales_cmp_save")}</button>` : `<p>${t("sales_cmp_none")}</p>`}`;
+      <div class="segmented sales-cmp-tabs" role="tablist">${tabHtml("orders", t("sales_cmp_tab_orders"))}${tabHtml("payments", t("payments_title"))}</div>
+      <div role="tabpanel">${tab === "orders" ? ordersHtml(d) : paymentsHtml(p)}</div>
+      ${counts.orders + (counts.payments ?? 0) ? `<button type="button" class="btn sales-check-btn" id="sales-cmp-save">${t("sales_cmp_save")}</button>` : ""}`;
+    resultEl.querySelectorAll("[data-tab]").forEach((b) =>
+      b.addEventListener("click", () => {
+        if (b.dataset.tab === tab) return;
+        tab = b.dataset.tab;
+        paint(d);
+        resultEl.querySelector(`[data-tab="${tab}"]`)?.focus();
+      })
+    );
     resultEl.querySelectorAll("button.sales-check-row").forEach((b) => b.addEventListener("click", () => leaveSheetTo(overlay, navigate, `#/orders?open=${b.dataset.id}`)));
     resultEl.querySelector("#sales-cmp-save")?.addEventListener("click", () => save(d));
   }
 
+  // the app's side of a payment: where it is recorded, and whose it is when that is another customer
+  const payLine = (source, o) => orderLine(source, o.customer_name ? o.customer_name : (o.order_id ?? ""), o);
+  const payRowHtml = (r) => `<div class="card sales-check-row"><strong>${escapeHtml(r.customer_name || r.erp_customer_id)}${r.customer_name && r.erp_customer_id ? ` <span class="muted">${escapeHtml(r.erp_customer_id)}</span>` : ""}</strong>
+      ${r.excel.map((o) => payLine(t("sales_src_excel"), o)).join("")}${r.app.map((o) => payLine(t(`sales_pay_src_${o.source}`), o)).join("")}</div>`;
+  const listHtml = (key, list, amount, row) =>
+    `<details class="sales-cmp-list"><summary><span>${t(key)}</span><strong>${list.length} · ${formatAmd(amount)}</strong></summary>
+      <p class="muted">${t(`${key}_hint`)}</p><div class="card-list">${list.map(row).join("")}</div></details>`;
+  function paymentsHtml(p) {
+    if (!p) return note(t("sales_pay_live"));
+    if (p.error) return `<p class="form-error">${escapeHtml(p.error)}</p>`;
+    return `
+      <p class="sales-cmp-same">${escapeHtml(t("sales_pay_same").replace("{n}", p.same.count).replace("{total}", p.excel.count).replace("{amount}", formatAmd(p.same.amount)))}</p>
+      ${lastDayNote(p.excel.last_day)}${countNote("sales_cmp_in_copy", p.in_copy)}${countNote("sales_pay_refunds", p.refunds)}
+      ${p.skipped ? note(t("sales_pay_skipped").replace("{n}", p.skipped)) : ""}
+      ${PAY_LISTS.filter((k) => p[k].length).map((k) => listHtml(`sales_pay_${k}`, p[k], sum(p[k], k === "missing_in_excel" ? "app" : "excel"), payRowHtml)).join("")}
+      ${problemsOf(PAY_LISTS, p) ? "" : `<p>${t("sales_cmp_none")}</p>`}`;
+  }
+
+  function ordersHtml(d) {
+    return `
+      <p class="sales-cmp-same">${escapeHtml(t("sales_cmp_same").replace("{n}", d.same.count).replace("{total}", d.excel.count).replace("{amount}", formatAmd(d.same.amount)))}</p>
+      ${lastDayNote(d.excel.last_day)}${countNote("sales_cmp_in_copy", d.in_copy)}${countNote("sales_cmp_returns", d.returns)}
+      ${d.skipped ? note(t("sales_cmp_skipped").replace("{n}", d.skipped)) : ""}
+      ${LISTS.filter((k) => d[k].length).map((k) => listHtml(`sales_cmp_${k}`, d[k], sum(d[k], k === "missing_in_excel" ? "app" : "excel"), rowHtml)).join("")}
+      ${problemsOf(LISTS, d) ? "" : `<p>${t("sales_cmp_none")}</p>`}`;
+  }
+
   async function save(d) {
     const columns = [
+      { header: t("sales_cmp_col_kind"), width: 12 },
       { header: t("sales_cmp_col_what"), width: 30 },
       { header: t("xl_customer_id"), width: 14 },
       { header: t("xl_customer_name"), width: 34 },
-      { header: `Excel: ${t("xl_order_id")}`, width: 20 },
+      { header: `Excel: ${t("sales_cmp_col_no")}`, width: 20 },
       { header: `Excel: ${t("xl_date")}`, width: 12 },
       { header: `Excel: ${t("xl_amount")}`, type: "number", width: 14 },
-      { header: `App: ${t("xl_order_id")}`, width: 20 },
+      { header: `App: ${t("sales_cmp_col_no")}`, width: 20 },
       { header: `App: ${t("xl_date")}`, width: 12 },
       { header: `App: ${t("xl_amount")}`, type: "number", width: 14 },
     ];
     const side = (list, no) => (list.length ? [list.map((o) => o[no]).join(" + "), list[0].date, list.reduce((n, o) => n + o.amount, 0)] : ["", "", null]);
-    const rows = LISTS.flatMap((k) => d[k].map((r) => [t(`sales_cmp_${k}`), r.erp_customer_id, r.customer_name, ...side(r.excel, "order_id"), ...side(r.app, "order_code")]));
+    const orders = LISTS.flatMap((k) => d[k].map((r) => [t("sales_cmp_tab_orders"), t(`sales_cmp_${k}`), r.erp_customer_id, r.customer_name, ...side(r.excel, "order_id"), ...side(r.app, "order_code")]));
+    const appPay = (o) => ({ ...o, no: [t(`sales_pay_src_${o.source}`), o.customer_name].filter(Boolean).join(" · ") });
+    const pays = !d.payments || d.payments.error ? [] : PAY_LISTS.flatMap((k) => d.payments[k].map((r) => [t("payments_title"), t(`sales_pay_${k}`), r.erp_customer_id, r.customer_name ?? "", ...side(r.excel, "order_id"), ...side(r.app.map(appPay), "no")]));
+    const rows = [...orders, ...pays];
     const filename = `app-excel-${d.from}_${d.to}`;
     try {
       await saveBlob(await api.buildXlsx({ filename, sheet: "App - Excel", columns, rows }), `${filename}.xlsx`);
