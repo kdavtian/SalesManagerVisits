@@ -372,6 +372,43 @@ test("pending collected is netted per customer against her free rows, oldest pay
   assert.ok(kpis.payments.pending_approval_amd >= 300000 + 100000, "the held 300,000 and the uncovered 100,000 are on the tile");
 });
 
+test("one free row is shared out once across months: 31 Dec + 1 Jan payments of 100,000, one 100,000 row -> 100,000 pending in all, as Home", async () => {
+  await setStopped(true);
+  const c = (cust.n4 = await createCustomer({ created_by: users.rep.id, erp_customer_id: `X5N4${stamp}`, sales_channel: CH_N }));
+  await payment(c, "2026-12-31", 100000);
+  const jan1 = await payment(c, "2027-01-01", 100000);
+  await pool.query(
+    `INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, erp_customer_id, origin, created_by)
+     VALUES ('2027-01-01', 100000, 'AMD', 100000, $1, $2, 'manual', $3)`,
+    [oilCat, c.erp_customer_id, users.accountant.id]
+  );
+  const pendingOf = async (from, to) =>
+    (await pool.query(`SELECT COALESCE(sum(s.amount), 0)::float8 AS n FROM ${PENDING_COLLECTED_SQL} s WHERE s.customer_id = $3`, [from, to, c.id])).rows[0].n;
+  const dec = await pendingOf(DEC, "2026-12-31");
+  const jan = await pendingOf(JAN, "2027-01-31");
+  const home = await pendingOf("2000-01-01", "2027-01-02"); // Home's range
+  assert.deepEqual([dec, jan], [0, 100000], "the oldest (31 Dec) is covered, 1 Jan stays pending");
+  assert.equal(dec + jan, 100000);
+  assert.equal(dec + jan, home);
+  const rows = (await pool.query(`SELECT s.id FROM ${PENDING_COLLECTED_SQL} s WHERE s.customer_id = $3 AND s.amount > 0`, [JAN, "2027-01-31", c.id])).rows;
+  assert.deepEqual(rows.map((r) => r.id), [jan1]);
+});
+
+test("Home's tile link: the payments list's 'Not in Cashflow' filter shows a held-only payment (status=pending does not)", async () => {
+  const { rows: [held] } = await pool.query(
+    "SELECT k.payment_id AS id FROM payment_cash_checks k JOIN payments p ON p.id = k.payment_id WHERE k.decision IS NULL AND p.status = 'approved' AND p.amount_amd = 300000 AND p.customer_id = $1",
+    [cust.c3.id]
+  );
+  assert.ok(held, "the held 300,000 payment of the earlier test");
+  const ids = async (query) => {
+    const r = await get(`/api/payments?${query}&customer_id=${cust.c3.id}`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    return (r.data.rows ?? r.data).map((p) => p.id);
+  };
+  assert.ok((await ids("waiting=1")).includes(held.id));
+  assert.ok(!(await ids("status=pending")).includes(held.id));
+});
+
 test("a manager's position never borrows another manager's direction", async () => {
   const other = await createUser("sales_manager");
   const me = await createUser("sales_manager");

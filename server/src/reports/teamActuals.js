@@ -15,7 +15,7 @@ import { pool } from "../db/pool.js";
 import { PAY_SALES_SOURCE_SQL, PAY_COLLECTED_SOURCE_SQL, LIVE_SALES_SOURCE_SQL } from "../money/paySales.js";
 import { DELIVERED_ON, INTERNAL_STOCK_ACCOUNT, NOT_IN_EXCEL_SQL } from "./appSales.js";
 import { inLiveOrderWindowSql } from "../money/liveDebt.js";
-import { CANDIDATE_ROWS_SQL, HELD_FOR_CASHFLOW_CHECK_SQL } from "../money/paymentCashRow.js";
+import { CANDIDATE_ROWS_SQL, HELD_FOR_CASHFLOW_CHECK_SQL, heldForCashflowCheckSql } from "../money/paymentCashRow.js";
 import { EXCEL_LAST_ORDER_DAY_SQL, afterExcelLastOrderDaySql, excelStopped } from "../erp/excelStopped.js";
 
 const YEREVAN_DAY = (col) => `((${col}) AT TIME ZONE 'Asia/Yerevan')::date`;
@@ -57,7 +57,10 @@ export const PENDING_SALES_SQL = `(
 // candidate Cashflow rows around those payments still hold free (the "Check with Cashflow" candidates, each row once) is already in
 // "collected", so it comes off the customer's waiting payments, oldest first -- one 150,000 row against 100,000 + 50,000 leaves nothing
 // pending; one 100,000 row against two of 100,000 leaves one; 60,000 + 40,000 rows against one 100,000 leave nothing. amount = the part
-// of the payment still pending (0 when covered).
+// of the payment still pending (0 when covered). The rows are shared out ONCE over ALL the customer's waiting payments, whatever their
+// date (Codex on #836: one row covered 31 Dec and 1 Jan separately); only then are the payments of the days asked for kept, so the
+// months add up to Home's figure.
+const IN_DAYS = (col) => `${col} >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan') AND ${col} < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Yerevan')`;
 export const PENDING_COLLECTED_SQL = `(
   WITH w AS MATERIALIZED (
     SELECT p.id, p.customer_id, COALESCE(c.name, p.customer_name_snapshot) AS customer_name, p.sales_manager_name_snapshot AS logged_by,
@@ -65,8 +68,10 @@ export const PENDING_COLLECTED_SQL = `(
            customer_channel_on(p.customer_id, ${YEREVAN_DAY("p.payment_date")}) AS rep, p.amount_amd::float8 AS full_amount
       FROM payments p JOIN customers c ON c.id = p.customer_id
      WHERE (p.status = 'pending' OR ${HELD_FOR_CASHFLOW_CHECK_SQL})
-       AND p.payment_date >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan')
-       AND p.payment_date < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Yerevan')),
+       -- the customers with a waiting payment in the days asked for (each with all its waiting payments)
+       AND p.customer_id IN (SELECT q.customer_id FROM payments q
+                              WHERE ${IN_DAYS("q.payment_date")}
+                                AND (q.status = 'pending' OR ${heldForCashflowCheckSql("q")}))),
   cover AS (
     SELECT r.customer_id, SUM(r.free) AS free
       FROM (SELECT DISTINCT ON (x.id) w.customer_id, x.id, x.free
@@ -77,6 +82,7 @@ export const PENDING_COLLECTED_SQL = `(
   SELECT run.id, run.customer_id, run.customer_name, run.logged_by, run.day, run.at, run.status, run.rep, run.full_amount,
          GREATEST(0, LEAST(run.full_amount, run.upto - COALESCE(cover.free, 0)))::float8 AS amount
     FROM run LEFT JOIN cover ON cover.customer_id = run.customer_id
+   WHERE ${IN_DAYS("run.at")}
   OFFSET 0)`;
 
 /** The first month counted from the app (YYYY-MM-01: the month of the day after the Excel's last order day) for excelStopped()'s

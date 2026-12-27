@@ -431,7 +431,8 @@ Owner decisions (2026-12-24):
         lines up to its last order day + recorded app orders on the delivery day by the customer's channel that day, returns in the
         return's month, the replacement rule); collected = the Cashflow "Oil order" rows. Delivered-not-recorded orders show apart as
         "pending sales", rep payments no Cashflow row holds yet (waiting for approval, or held on "Check with Cashflow"), netted per customer against
-        the free part of her candidate Cashflow rows around them, oldest payment first, as "pending collected" (also Home's tile) (both with a drill-down list). One Map per month
+        the free part of her candidate Cashflow rows around them, shared out once over all the customer's waiting payments, oldest
+        first, as "pending collected" (also Home's tile, which opens the payments list on "Not in Cashflow": pending or held) (both with a drill-down list). One Map per month
         and request (`reports/teamActuals.js`, five grouped queries, never one per channel). Only months from the Excel stop month on,
         while stopped; earlier months and live mode read `sales_performance` as before. The stop month says "Excel to {last day} + app
         from {next day}". The month close stores the Map's sales / collected, the Excel and app parts and the "Not in this total" directions

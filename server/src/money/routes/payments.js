@@ -24,7 +24,7 @@ import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
 import { warmUploadCopies } from "../../utils/imageThumbs.js";
 import { createPaymentSlip, saveOwnSignature } from "../../orders/signedActs.js";
 import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
-import { ensurePaymentCashRow, dropPaymentCashRow } from "../paymentCashRow.js";
+import { ensurePaymentCashRow, dropPaymentCashRow, HELD_FOR_CASHFLOW_CHECK_SQL } from "../paymentCashRow.js";
 import { afterLedgerChange } from "../ledgerIncome.js";
 import { canSeeHandoff } from "./cashHandoffs.js";
 
@@ -394,7 +394,7 @@ paymentsRouter.get("/pending-count", async (req, res) => {
 });
 
 paymentsRouter.get("/", async (req, res) => {
-  const { status, sales_channel, sales_manager_id, customer_id, month, from, to, q, sort, order, offset, excel, confirmation, place, received } = req.query;
+  const { status, sales_channel, sales_manager_id, customer_id, month, from, to, q, sort, order, offset, excel, confirmation, place, received, waiting } = req.query;
 
   const conditions = [];
   const params = [];
@@ -427,6 +427,8 @@ paymentsRouter.get("/", async (req, res) => {
   if (excel === "missing") {
     conditions.push(EXCEL_MISSING_SQL);
   }
+  // "Not in Cashflow" (plan X5a, Home's tile while the Excel is stopped): waiting for approval, or approved and held on "Check with Cashflow"
+  if (waiting === "1") conditions.push(`(p.status = 'pending' OR ${HELD_FOR_CASHFLOW_CHECK_SQL})`);
   // How the customer confirmed money collected at a visit (migration 163): signed / photo / none (saved after the warning, unconfirmed).
   if (["signed", "photo", "none"].includes(confirmation)) {
     params.push(confirmation);

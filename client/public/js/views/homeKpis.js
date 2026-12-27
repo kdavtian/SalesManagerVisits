@@ -59,7 +59,7 @@ function html(k) {
         tone: k.debt.overdue_amd > 0 ? "warn" : "",
       })}
       ${tile({
-        href: p.excel_stopped ? "#/payments?status=pending" : "#/payments",
+        href: p.excel_stopped ? "#/payments?status=waiting" : "#/payments", // pending and held on "Check with Cashflow": the tile's own payments
         label: payTile.label,
         value: escapeHtml(formatAmd(payTile.amd)),
         sub: `<span class="${payTile.warn ? "trend-down" : "muted"}">${escapeHtml(payTile.sub)}</span>`,
