@@ -56,6 +56,7 @@ export async function renderCashflow(root, navigate) {
         <label>${t("date_to")}<input type="date" id="cf-to" /></label>
       </div>
       <div id="cf-summary"></div>
+      <button type="button" class="card cf-tenders" id="cf-tenders" hidden></button>
       <div id="cf-twins" role="status" hidden></div>
       <div id="cf-paychecks" role="status" hidden></div>
       <div class="cf-body">
@@ -258,6 +259,9 @@ export async function renderCashflow(root, navigate) {
       paintAccounts();
       paintFoot();
       $("#cf-add").hidden = !meta.can_edit;
+      // the tender deposits still to get back: always there for who edits (a new one starts here)
+      $("#cf-tenders").hidden = !meta.tenders || (!meta.can_edit && !meta.tenders.n);
+      $("#cf-tenders").innerHTML = `<span>${escapeHtml(t("tn_title"))}${meta.tenders?.owed_amd ? ` <small class="muted">${escapeHtml(t("tn_owed"))}</small>` : ""}</span><strong>${meta.tenders?.owed_amd ? escapeHtml(nf(meta.tenders.owed_amd)) : "›"}</strong>`;
       $("#cf-settings").hidden = !meta.can_manage_categories && !meta.can_edit;
       $("#cf-bank").hidden = !meta.can_edit;
       $("#cf-requests").hidden = !meta.pending_requests;
@@ -283,6 +287,8 @@ export async function renderCashflow(root, navigate) {
     }
   }
   $("#cf-bank").addEventListener("click", () => openBankSheet(meta, () => reload()));
+  const openTenders = async (start = {}) => (await import("./tenders.js")).openTenders({ meta, start, onChanged: () => reload() });
+  $("#cf-tenders").addEventListener("click", () => openTenders());
 
   // ---- "Check with Cashflow" (plan X2): approved rep payments the app did not record, because the customer has rows she typed herself
   // near the day. She answers each: these rows of mine hold it ("Already in Cashflow"), or it is other money ("Add a row").
@@ -402,6 +408,8 @@ export async function renderCashflow(root, navigate) {
         ${e.payment_id ? `<p class="muted cf-d-hint">${escapeHtml(t("cf_from_payment_hint"))}</p><button type="button" class="btn btn-block" id="cf-d-payment">${t("cf_open_payment")}</button>` : ""}
         ${e.customer_id ? `<button type="button" class="btn btn-block" id="cf-d-customer">${t("cf_open_customer")}</button>` : ""}
         ${d.purchase_link ? `<button type="button" class="btn btn-block cf-d-purchase" id="cf-d-purchase" aria-label="${escapeHtml(`${t("pcl_open_purchase")}: ${purchaseLineText(d.purchase_link)}`)}">${escapeHtml(purchaseLineText(d.purchase_link))}</button>` : ""}
+        ${d.tender ? `<button type="button" class="btn btn-block" id="cf-d-tender">${escapeHtml(t("tn_one"))} ${escapeHtml(d.tender.code)}</button>` : ""}
+        ${!d.tender && e.origin === "excel" && meta.excel_stopped && meta.is_management && !e.payment_id && e.currency === "AMD" ? `<button type="button" class="btn btn-block" id="cf-d-to-tender">${escapeHtml(t("tn_link"))}</button>` : ""}
         ${d.pending_request ? `<p class="cf-d-pending">${escapeHtml(fill("cf_request_waiting", { a: t(`cf_req_${d.pending_request.action}`) }))}${d.pending_request.reason ? ` · ${escapeHtml(d.pending_request.reason)}` : ""}</p>` : ""}
         ${d.right === "request" && !d.pending_request ? `<p class="muted cf-d-hint">${escapeHtml(fill("cf_too_old_hint", { n: meta.edit_window_days }))}</p>` : ""}
         <h3 class="cf-d-subtitle">${t("cf_history")}</h3>
@@ -429,6 +437,14 @@ export async function renderCashflow(root, navigate) {
     overlay.querySelector("#cf-d-customer")?.addEventListener("click", () => {
       overlay.remove();
       navigate(`#/customers/${e.customer_id}`);
+    });
+    overlay.querySelector("#cf-d-tender")?.addEventListener("click", () => {
+      overlay.remove();
+      openTenders({ id: d.tender.id });
+    });
+    overlay.querySelector("#cf-d-to-tender")?.addEventListener("click", () => {
+      overlay.remove();
+      openTenders({ entry: e });
     });
     overlay.querySelector("#cf-d-purchase")?.addEventListener("click", () => {
       overlay.remove();
@@ -602,7 +618,8 @@ export async function renderCashflow(root, navigate) {
     const cash = meta.accounts.find((a) => a.name.toLowerCase() === "cash") ?? meta.accounts[0];
     // IN / OUT / Transfer -> category (a group) -> subcategory (owner, 2026-11-07). Groups say which way their money goes; "both" groups
     // (owner, loans) are offered under IN and OUT. A subcategory the Excel invented and nobody sorted yet sits under "Unsorted".
-    const cats = meta.categories.filter((c) => c.active !== false || String(c.id) === String(e?.category_id));
+    // (a request to change an old row cannot name a tender, so it is not offered there)
+    const cats = meta.categories.filter((c) => (c.active !== false && (mode !== "request" || c.name.toLowerCase() !== "tender deposits")) || String(c.id) === String(e?.category_id));
     const groupOk = (g, dir) => (dir === "transfer" ? g.direction === "transfer" : g.direction === dir || g.direction === "both");
     const groupsFor = (dir) => {
       const list = cats.filter((c) => c.is_group && groupOk(c, dir));
@@ -805,6 +822,12 @@ export async function renderCashflow(root, navigate) {
       const groups = groupsFor(f.dir);
       const v = await pickOne(t("cf_pick_category"), groups.map((g) => ({ value: String(g.id), label: catName(g.name) })), f.group);
       if (v == null) return;
+      // a tender deposit is made (or this row put on a tender) in its own sheet: it needs the tender's ID
+      if (mode !== "request" && catById.get(v)?.name.toLowerCase() === "tender deposits") {
+        overlay.remove();
+        openTenders(e ? { entry: e } : f.dir === "out" ? { create: true } : {});
+        return;
+      }
       f.group = v;
       const subs = subsOf(v);
       f.category = subs.length === 1 ? String(subs[0].id) : subs.length ? "" : v;

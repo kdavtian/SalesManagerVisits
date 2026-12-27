@@ -16,6 +16,8 @@ import { refreshBooksTrack } from "../payments2/books.js";
 import { afterLedgerIncome, afterLedgerChange } from "../ledgerIncome.js";
 import { refuseWhenSwitchedOff } from "../../erp/excelSwitches.js";
 import { bankRouter } from "./bankStatements.js";
+import { tendersRouter } from "./tenders.js";
+import { listTenders } from "../tenders.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { excelTwins, excelHasSame, markTwinChecked, paymentTwinOf, paymentTwinRefusal } from "../cashTwins.js";
 import { changeRight, insertEntry, logEntry, rowOf, isPaymentRow, FROM_PAYMENT_REFUSAL, CashRowRefused } from "../cashEntryStore.js";
@@ -34,6 +36,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 // Bank statements (phase 3): upload, reconcile with the ledger.
 cashflowRouter.use("/bank", bankRouter);
+cashflowRouter.use("/tenders", tendersRouter);
 
 // Accounts with their balance (as of `asOf`, default today) in their own currencies, the categories, and the last refresh.
 cashflowRouter.get("/meta", async (req, res) => {
@@ -69,6 +72,8 @@ cashflowRouter.get("/meta", async (req, res) => {
     no_rate: { n: noRate[0]?.total ?? 0, excel_rows: noRate.map((r) => r.excel_row).filter((x) => x != null) }, can_edit: canEditCashflow(req.user.role), excel_stopped: Boolean(await excelStopped(pool)),
     is_management: management, edit_window_days: CASH_EDIT_WINDOW_DAYS, pending_requests: pending.n, can_manage_categories: canManageCashCategories(req.user.role),
     purchase_link: purchaseLink,
+    // the tender deposits still to get back (tenders.js)
+    tenders: await listTenders().then((x) => ({ n: x.tenders.length, open: x.tenders.filter((v) => v.owed_amd > 0).length, owed_amd: x.owed_amd })),
   });
 });
 
@@ -310,9 +315,10 @@ cashflowRouter.get("/entries/:id", async (req, res) => {
     ),
   ]);
   if (!row) return log.length ? res.json({ entry: null, log, right: "none" }) : res.status(404).json({ error: "Not found" });
+  const { rows: [tender] } = await pool.query("SELECT t.id, t.code FROM cash_entries e JOIN tenders t ON t.id = e.tender_id WHERE e.id = $1", [id]);
   // the purchase cost this row paid (C6): "Purchase <no> · <kind>" opens the purchase
   const link = await linkOfEntry(pool, id);
-  res.json({ entry: row, log, pending_request: pending ?? null, right: changeRight(req.user, row), is_management: isCashflowManagement(req.user.role), purchase_link: link });
+  res.json({ entry: row, log, pending_request: pending ?? null, right: changeRight(req.user, row), is_management: isCashflowManagement(req.user.role), purchase_link: link, tender: tender ?? null });
 });
 
 cashflowRouter.put("/entries/:id", async (req, res) => {
@@ -520,7 +526,7 @@ const SECTIONS = ["operating", "investing", "financing", "owner", "internal"];
 // names the app itself reads (payroll: "Salary"; customer payments, commission, last payment: "Oil order"): they can be moved and noted,
 // not renamed or removed
 // "Goods & import": the purchase costs are found under it by name (money/purchaseCashLink.js)
-const SYSTEM_CATEGORIES = new Set(["oil order", "salary", "goods & import"]);
+const SYSTEM_CATEGORIES = new Set(["oil order", "salary", "goods & import", "tender deposits", "bank guarantee fee", "lost tender deposit"]);
 const hyName = (v) => String(v ?? "").trim().slice(0, 60) || null;
 const kindFor = (direction, section) => (section === "internal" || direction === "transfer" ? "internal" : section === "owner" ? "owner" : direction === "in" ? "income" : "expense");
 
