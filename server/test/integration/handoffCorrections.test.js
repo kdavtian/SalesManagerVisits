@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
+import { correctPayment, returnPayments } from "../../src/money/handoffCorrections.js";
 import { autoApprovePaymentsFromErp } from "../../src/erp/erpAutoMatch.js";
 import { cashSheetText, loadCashSheet, closeSheetsFoundInExcel } from "../../src/money/cashSheets.js";
 
@@ -330,4 +331,44 @@ test("admin confirms a hand-over he declared for somebody else only with a note,
   // somebody else's declaration: admin confirms it as before, no note
   const theirs = await declared("accountant");
   assert.equal((await post("admin", `/${theirs.h}/confirm`)).status, 200);
+});
+
+test("several payments returned at once: all or none, one note; the rep hands them over again in the right group", async () => {
+  const [a, b, c] = [await pay(1000), await pay(2000), await pay(3000)];
+  const h = await hand("rep", accountant, [a, b, c]);
+  await confirm("accountant", h);
+  const back = (who, body) => post(who, `/${h}/return-payments`, body);
+  assert.equal((await back("ceo", { payment_ids: [a], reason: "wrong group" })).status, 403);
+  assert.equal((await back("admin", { payment_ids: [a] })).data.code, "reason_required");
+  assert.equal((await back("admin", { payment_ids: [], reason: "wrong group" })).status, 400);
+  assert.equal((await back("admin", { payment_ids: [a, await pay(9)], reason: "wrong group" })).status, 404);
+  assert.equal((await payment(a)).status, "approved", "one that is not in it: none goes back");
+  const r = await back("admin", { payment_ids: [b, a, a], reason: "wrong group" });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  for (const id of [a, b]) assert.deepEqual([(await payment(id)).status, (await payment(id)).holder, (await payment(id)).inside], ["pending", rep.id, null]);
+  assert.deepEqual(await handoff(h), { status: "confirmed", amd: 3000, counted: 3000 });
+  assert.equal(r.data.corrections.length, 2);
+  const again = await hand("rep", accountant, [a, b]);
+  assert.deepEqual(await handoff(again), { status: "pending", amd: 3000, counted: null });
+});
+
+test("a returned payment the Excel holds: nobody is told to correct the Excel (the customer paid what it says); a changed amount: they are", async () => {
+  const held = async () => {
+    const id = await pay(21000);
+    await pool.query("UPDATE payments SET status = 'approved', approved_at = now(), approved_from_erp = true WHERE id = $1", [id]);
+    return id;
+  };
+  const [a, b, c] = [await held(), await held(), await held()];
+  const h = await hand("rep", director, [a, b, c]);
+  const c1 = await pool.connect();
+  try {
+    await c1.query("BEGIN");
+    const base = { handoffId: h, reason: "wrong group", userId: admin.id };
+    assert.equal((await correctPayment(c1, { ...base, paymentId: a, action: "not_handed" })).inExcel, false);
+    assert.equal((await returnPayments(c1, { ...base, paymentIds: [b] })).inExcel, false);
+    assert.equal((await correctPayment(c1, { ...base, paymentId: c, action: "amount", amount: 20000 })).inExcel, true);
+  } finally {
+    await c1.query("ROLLBACK");
+    c1.release();
+  }
 });
