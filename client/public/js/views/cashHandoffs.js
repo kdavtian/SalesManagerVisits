@@ -13,7 +13,7 @@ import { api } from "../api.js";
 import { escapeHtml, formatAmd, formatDateTime, formatDateDMY, activateDialog, channelDisplayLabel, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, bindAmdInput, downloadFromUrl, showToast } from "../util.js";
 import { t } from "../i18n.js";
 import { state } from "../state.js";
-import { validHandoffRecipientRoles, offersHandoffOnBehalf, seesExcelBalance, setsExcelBalanceMode, decidesAnyHandoff } from "../shared/roles.js";
+import { validHandoffRecipientRoles, offersHandoffOnBehalf, seesExcelBalance, setsExcelBalanceMode, decidesAnyHandoff, correctsCashHandoffs } from "../shared/roles.js";
 import { deskSelectChip } from "../deskTable.js";
 import { openHandoverSheet, channelBreakdownHtml, groupByDay, sumAmd } from "../handoverSheet.js";
 
@@ -590,6 +590,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
     // the receiver; admin and the CEO for anybody's, except one they sent or declared themselves (the server refuses both sides in one person)
     const isRecipient = handoff.to_user_id === state.user.id || (decidesAnyHandoff(state.user.role) && handoff.from_user_id !== state.user.id && handoff.submitted_by !== state.user.id);
     const canDecide = isRecipient && handoff.status === "pending";
+    const canCorrect = correctsCashHandoffs(state.user.role) && handoff.status !== "rejected" && Array.isArray(handoff.corrections);
     const meta = HANDOFF_STATUS_META[handoff.status] ?? HANDOFF_STATUS_META.pending;
 
     overlay.querySelector(".sheet").innerHTML = `
@@ -614,7 +615,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
       ${channelBreakdownHtml(handoff.by_channel, handoff.total_amd)}
       ${canDecide ? `<p class="muted">${t("handoff_count_hint")}</p>` : ""}
       <h3 class="list-group-heading">${t("handoff_items_title")}</h3>
-      <div class="card-list" id="handoff-item-list" style="margin:8px 0 12px;">
+      <div class="card-list handoff-items" id="handoff-item-list" style="margin:8px 0 12px;">
         ${handoff.payments
           .map(
             (p) => `
@@ -626,10 +627,24 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
             <span class="order-line-meta">${escapeHtml(p.sales_channel ? channelDisplayLabel(p.sales_channel) : "—")} · ${escapeHtml(
               p.sales_manager_name_snapshot
             )} · ${formatDateTime(p.payment_date)}</span>
+            ${canCorrect && p.status !== "rejected" ? `<button type="button" class="link-btn hc-open" data-correct="${p.id}" aria-expanded="false">${t("hc_open")}</button>` : ""}
           </div>`
           )
           .join("")}
       </div>
+      ${
+        handoff.corrections?.length
+          ? `<h3 class="list-group-heading">${t("hc_history")}</h3><ul class="hc-history">${handoff.corrections
+              .map((k) => {
+                const what =
+                  k.action === "undo"
+                    ? t("hc_did_undo")
+                    : `${k.customer_name ?? ""} · ${k.action === "amount" ? `${formatAmd(k.old_amd)} → ${formatAmd(k.new_amd)}` : `${formatAmd(k.old_amd)} · ${t(`hc_${k.action}`)}`}`;
+                return `<li><strong>${escapeHtml(what)}</strong><span class="muted">${escapeHtml(k.reason)} · ${escapeHtml(k.by_name ?? "—")} · ${formatDateTime(k.created_at)}</span></li>`;
+              })
+              .join("")}</ul>`
+          : ""
+      }
       ${handoff.rejection_reason ? `<p class="form-error" style="position:static;">${escapeHtml(handoff.rejection_reason)}</p>` : ""}
       ${
         handoff.status === "confirmed" && handoff.counted_amd !== null && handoff.counted_amd !== handoff.amount_amd
@@ -663,11 +678,91 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
                <button type="button" class="btn btn-primary" id="handoff-confirm-btn">${t("handoff_confirm")}</button>`
             : ""
         }
+        ${canCorrect && handoff.status === "confirmed" ? `<button type="button" class="btn btn-danger" id="handoff-undo-btn">${t("hc_undo")}</button>` : ""}
       </div>
     `;
 
     const errorEl = overlay.querySelector("#handoff-detail-error");
     activateCustomerNameLinks(overlay, (hash) => leaveSheetTo(overlay, navigate, hash));
+
+    // ---- Corrections (owner, 2026-12-27: admin, with a note): one small form under the payment, or under the whole hand-over ----
+    const fixForm = (choices) => `<form class="hc-form" novalidate>
+        ${choices}
+        <label>${t("hc_reason")}<input class="hc-reason" maxlength="300" autocomplete="off" /></label>
+        <p class="form-error hc-error" hidden></p>
+        <div class="sheet-actions"><button type="button" class="btn hc-cancel">${t("cancel")}</button><button type="submit" class="btn btn-primary">${t("hc_save")}</button></div>
+      </form>`;
+    function openFix(host, choices, send, opener) {
+      overlay.querySelector(".hc-form")?.remove();
+      overlay.querySelectorAll(".hc-open").forEach((b) => b.setAttribute("aria-expanded", String(b === opener)));
+      host.insertAdjacentHTML("beforeend", fixForm(choices));
+      const form = host.querySelector(".hc-form");
+      const err = form.querySelector(".hc-error");
+      form.querySelector(".hc-cancel").addEventListener("click", () => {
+        form.remove();
+        opener.setAttribute("aria-expanded", "false");
+      });
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const reason = form.querySelector(".hc-reason");
+        const say = (text, el) => {
+          err.textContent = text;
+          err.hidden = false;
+          el?.focus();
+        };
+        if (reason.value.trim().length < 3) return say(t("hc_reason_needed"), reason);
+        const btn = form.querySelector('[type="submit"]');
+        btn.disabled = true;
+        try {
+          if ((await send(form, reason.value.trim(), say)) === false) return void (btn.disabled = false);
+          overlay.remove();
+          window.dispatchEvent(new Event("payments-changed"));
+          showToast(t("hc_saved"));
+          await Promise.all([loadInbox(), loadAvailable(), loadSheets(), loadShortfalls()]);
+          openHandoffSheet(handoff.id);
+        } catch (ex) {
+          const known = ["in_stopped_excel", "shortfall_closed", "handed_on", "moved_on", "changed"].includes(ex.code);
+          say(known ? t(`hc_err_${ex.code}`) : ex.message);
+          btn.disabled = false;
+        }
+      });
+      form.addEventListener("input", () => (err.hidden = true));
+      form.scrollIntoView({ block: "nearest" });
+      return form;
+    }
+    overlay.querySelectorAll("[data-correct]").forEach((opener) =>
+      opener.addEventListener("click", () => {
+        const p = handoff.payments.find((x) => x.id === Number(opener.dataset.correct));
+        const form = openFix(
+          opener.closest(".order-line-row"),
+          `<div class="hc-choices" role="radiogroup" aria-label="${t("hc_open")}">${["amount", "not_collected", "not_handed"]
+            .map((a) => `<label class="hc-choice"><input type="radio" name="hc-action" value="${a}" /><span><strong>${t(`hc_${a}`)}</strong><span class="muted">${t(`hc_${a}_hint`)}</span></span></label>`)
+            .join("")}</div>
+          <label class="hc-amount-wrap" hidden>${t("hc_real_amount")}<input class="hc-amount" value="${formatAmd(p.amount_amd).replace(/[^\d,]/g, "")}" /></label>
+          ${p.in_excel ? `<p class="handoff-diff-note">${t("hc_in_excel")}</p>` : ""}`,
+          async (f, reason, say) => {
+            const action = f.querySelector('[name="hc-action"]:checked')?.value;
+            if (!action) return say(t("hc_choose")), false;
+            const amount = Number(f.querySelector(".hc-amount").value.replace(/\D/g, ""));
+            if (action === "amount" && (!amount || amount === Number(p.amount_amd))) return say(t("hc_amount_needed"), f.querySelector(".hc-amount")), false;
+            await api.correctHandoffPayment(handoff.id, p.id, { action, reason, ...(action === "amount" ? { amount } : {}) });
+          },
+          opener
+        );
+        bindAmdInput(form.querySelector(".hc-amount"), () => {});
+        form.addEventListener("change", (e) => {
+          if (e.target.name === "hc-action") form.querySelector(".hc-amount-wrap").hidden = e.target.value !== "amount";
+        });
+      })
+    );
+    overlay.querySelector("#handoff-undo-btn")?.addEventListener("click", (e) =>
+      openFix(
+        overlay.querySelector("#handoff-item-list").parentElement,
+        `<p class="muted">${t("hc_undo_hint")}</p>`,
+        (_f, reason) => api.undoHandoffConfirm(handoff.id, reason),
+        e.currentTarget
+      )
+    );
 
     async function act(fn) {
       overlay.querySelectorAll("button").forEach((b) => (b.disabled = true));

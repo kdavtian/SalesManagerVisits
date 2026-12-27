@@ -90,3 +90,7 @@ test/integration/erpCodeRequired.test.js
 test/integration/stockOpening.test.js
 # sets the company-wide "Excel stopped" setting
 test/integration/excelComparePayments.test.js
+# sets the company-wide "Excel stopped" setting
+test/integration/handoffCorrections.test.js
+# compares two readings of the company-wide collected money of a month: another file adding or deleting October rows between them broke it
+test/integration/staff.test.js
