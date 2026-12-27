@@ -53,6 +53,9 @@ function turnHtml(o) {
       })
     );
   }
+  for (const r of o.me.returned ?? []) {
+    rows.push(rowHtml({ label: r.by_me ? t("cash_turn_taken_back") : escapeHtml(fill("cash_turn_returned", { name: r.by_name ?? "—" })), sub: escapeHtml(r.note ?? ""), amd: r.amd, href: `#/cash-handoffs/${r.id}`, action: t("cash_turn_fix") }));
+  }
   for (const w of o.me.waiting) {
     rows.push(rowHtml({ label: escapeHtml(fill("cash_turn_waiting", { name: w.to_name })), sub: t("cash_turn_waiting_sub"), amd: w.amd, href: `#/cash-handoffs/${w.id}` }));
   }

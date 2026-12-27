@@ -14,11 +14,7 @@ test("hand-over: the director records a rep's cash, counts it there, and nothing
   await who.selectOption(String(rep.id));
   await page.locator("#handoff-submit-all:not([disabled])").click();
   const sheet = page.locator("#handoff-confirm-overlay .sheet");
-  await expect(sheet.locator("#handover-counted")).toHaveValue("100,000");
-  await sheet.locator("#handover-counted").fill("90000");
-  await expect(sheet.locator("#handover-note")).toBeVisible();
-  await sheet.locator("#handover-counted").fill("100000");
-  await expect(sheet.locator("#handover-note")).toBeHidden();
+  await expect(sheet.locator("#handoff-confirm-go")).toHaveText("Հաստատել ստացումը");
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });
     expect(await sheet.evaluate((el) => el.scrollWidth <= el.clientWidth), `no sideways scroll at ${width}`).toBe(true);

@@ -136,7 +136,7 @@ async function decide(client, pair, repId, accountantId, { lock, mode, early = f
     [repId, pair.luma, pair.day, early ? 0 : 1]
   );
   if (handled) return { outcome: "already", handoff: handled };
-  // Waiting for a director while the Excel already shows exactly this money in the office: acted on only when ONE hand-over fits and its
+  // Waiting for a director (or the CEO: he did not confirm it, and the money is in the accountant's box) while the Excel already shows exactly this money in the office: acted on only when ONE hand-over fits and its
   // payments really add up to it.
   const { rows: atDirectors } = await client.query(
     `SELECT h.*, COALESCE(u.name_hy, u.name) AS to_name FROM cash_handoffs h JOIN users u ON u.id = h.to_user_id

@@ -8,7 +8,7 @@ const SYNC = { "x-e2e-rate-limit-bypass": "itest-bypass", "X-Sync-Key": "itest-s
 import test from "node:test";
 import assert from "node:assert/strict";
 import ExcelJS from "exceljs";
-import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, trackPayment, trackHandoff } from "./helpers.js";
+import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, trackPayment, trackHandoff, confirmWithDifference } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { closeSheetsFoundInExcel, runCashSheetJobs } from "../../src/money/cashSheets.js";
 import { isWorkingDay } from "../../src/team/vaghinak/engine.js";
@@ -82,29 +82,15 @@ test("the director confirms with the counted amount; the sheet is made and the b
   assert.ok(!again.data.sheets.some((s) => s.id === mine.id), "a posted sheet is not offered again");
 });
 
-test("a different counted amount needs a note, then tells the owner", async () => {
+test("a different counted amount is not approved: the hand-over goes back; an old sheet with a difference still says so", async () => {
   await seedPayment(100000);
   const h = await handOver();
-  const noNote = await confirm(h.id, { counted_amd: 90000 });
-  assert.equal(noNote.status, 400);
-  assert.equal(noNote.data.code, "discrepancy_note_required");
-  const res = await confirm(h.id, { counted_amd: 90000, note: "10,000 short, rep brings it tomorrow" });
-  assert.equal(res.status, 200);
-  assert.equal(res.data.discrepancy_note, "10,000 short, rep brings it tomorrow");
-  let told = [];
-  for (let i = 0; i < 20 && !told.length; i++) {
-    ({ rows: told } = await pool.query("SELECT title FROM notifications WHERE user_id = $1 AND type = 'fraud_alert'", [owner.id]));
-    if (!told.length) await new Promise((r) => setTimeout(r, 100));
-  }
-  assert.match(told[0].title, /−10,000 AMD/);
-  let tasks = [];
-  for (let i = 0; i < 20 && !tasks.length; i++) {
-    ({ rows: tasks } = await pool.query("SELECT id FROM tasks WHERE assignee_id = $1 AND auto_kind = 'cash_discrepancy' AND status = 'open'", [owner.id]));
-    if (!tasks.length) await new Promise((r) => setTimeout(r, 100));
-  }
-  assert.equal(tasks.length, 1, "and a task to check it");
+  const res = await confirm(h.id, { counted_amd: 90000, note: "10,000 short" });
+  assert.deepEqual([res.status, res.data.code], [409, "count_differs"]);
+  await confirmWithDifference(h.id, director.id, 90000, "10,000 short, rep brings it tomorrow");
+  const { rows: [sheet] } = await pool.query("SELECT id FROM cash_sheets WHERE handoff_id = $1", [h.id]);
   const pending = await apiRequest("/api/erp-sync/cash-sheets/pending", { headers: SYNC });
-  assert.match(pending.data.sheets.find((s) => s.id === res.data.cash_sheet.id).text, /⚠️ .*90,000 AMD .*−10,000.*short/);
+  assert.match(pending.data.sheets.find((s) => s.id === sheet.id).text, /⚠️ .*90,000 AMD .*−10,000.*short/);
 });
 
 test("the accountant marks a sheet recorded (and can undo); a rep sees only his own, a rep cannot mark", async () => {

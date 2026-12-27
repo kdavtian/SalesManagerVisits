@@ -15,6 +15,7 @@
 // let the same payment be handed off twice.
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
+import { handoffRecipients } from "../handoffRecipients.js";
 import { requireAuth } from "../../middleware/auth.js";
 import {
   validHandoffRecipientRoles,
@@ -33,12 +34,12 @@ import {
 import { excelBalanceOverview, setExcelBalanceMode } from "../excelBalanceHandoffs.js";
 import { notifyUser } from "../../shared/notifications.js";
 import { confirmHandoffInTx } from "../handoffConfirm.js";
+import { ReviseError, addHandoffEvent, deleteHandoff, giveBack, handoffEvents, mayRevise, sendAgain, takeBack, takeCash } from "../handoffRevise.js";
 import { oldHandoffs, oldHandoffView, closeOldHandoffs } from "../oldHandoffs.js";
 import { correctPayment, returnPayments, undoConfirmation, CorrectionError } from "../handoffCorrections.js";
 import { WORKBOOK_HAS_SQL } from "../paymentExcelMatch.js";
 import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
 import { afterLedgerChange } from "../ledgerIncome.js";
-import { reportDiscrepancy } from "../cashSheets.js";
 import { CASH_IN_HAND_SQL } from "../cashCustody.js";
 import { shortfallCloseBlock, mayCloseShortfall } from "../cashRoute.js";
 
@@ -180,17 +181,7 @@ cashHandoffsRouter.get("/available", async (req, res) => {
 
   const { rows } = await pool.query(AVAILABLE_SQL, [holderId]);
   const recipientRoles = validHandoffRecipientRoles(holder.role);
-  const { rows: recipients } = recipientRoles.length
-    ? await pool.query(
-        // The holder's own boss in Staff ("reports to") first, then the sales directors, then the rest -- the first one is what the
-        // one-tap "Hand over today's cash" uses, so a rep's cash goes to his director, never straight past him (document flow 2026-10-28).
-        `SELECT u.id, u.name, u.role, u.position FROM users u
-         WHERE u.role = ANY($1) AND u.status = 'active'
-         ORDER BY (u.id = (SELECT boss.user_id FROM staff_members me JOIN staff_members boss ON boss.id = me.reports_to WHERE me.user_id = $2 LIMIT 1)) DESC NULLS LAST,
-                  (u.role = 'sales_director') DESC, u.role, u.name`,
-        [recipientRoles, holderId]
-      )
-    : { rows: [] };
+  const recipients = await handoffRecipients(holder);
 
   const { rows: [short] } = await pool.query("SELECT COALESCE(sum(amount_amd), 0)::float8 AS amd, count(*)::int AS n FROM cash_shortfalls WHERE user_id = $1 AND status = 'open'", [holderId]);
   res.json({
@@ -227,6 +218,28 @@ cashHandoffsRouter.get("/senders", async (req, res) => {
   res.json(rows);
 });
 
+// No approving with a difference (owner, 2026-12-27): what is on the table is what the hand-over says, or it goes back and is corrected.
+const COUNT_DIFFERS = { error: "The counted amount differs: return the hand-over so it can be corrected", code: "count_differs" };
+
+// Who hands to whom, checked the same way for a new hand-over and one sent again. -> { sender, recipient } or { error: { status, message } }
+// revising: admin may change anybody's returned hand-over (handoffRevise.js mayRevise), not only a rep's.
+async function parties(actor, senderId, recipientId, { revising = false } = {}) {
+  const no = (status, message) => ({ error: { status, message } });
+  const recipient = await getUser(recipientId);
+  if (!recipient) return no(400, "Recipient not found");
+  const { rows: [{ status }] } = await pool.query("SELECT status FROM users WHERE id = $1", [recipient.id]);
+  if (status !== "active") return no(400, `${recipient.name} no longer works here: choose another receiver`);
+  const sender = await getUser(senderId);
+  if (!sender) return no(400, "Sender not found");
+  if (sender.id === recipient.id) return no(400, "Cannot hand cash to yourself");
+  const onBehalfError = revising && actor.role === "admin" ? null : checkOnBehalf(actor, sender, recipient);
+  if (onBehalfError) return no(403, onBehalfError);
+  const allowedRoles = validHandoffRecipientRoles(sender.role);
+  if (!allowedRoles.length) return no(403, "This role cannot hand cash onward");
+  if (!allowedRoles.includes(recipient.role)) return no(400, `Cash from a ${sender.role} can only go to: ${allowedRoles.join(", ")}`);
+  return { sender, recipient };
+}
+
 // POST / -- submit a handoff.
 // Body: { to_user_id, payment_ids: [...] } or { to_user_id, all: true },
 // plus optional on_behalf_of_user_id (first hop) and note.
@@ -240,67 +253,26 @@ cashHandoffsRouter.post("/", async (req, res) => {
     return res.status(400).json({ error: "Select at least one payment, or pass all: true" });
   }
 
-  const recipient = await getUser(Number(to_user_id));
-  if (!recipient) return res.status(400).json({ error: "Recipient not found" });
-
-  const senderId = on_behalf_of_user_id ? Number(on_behalf_of_user_id) : req.user.id;
-  const sender = await getUser(senderId);
-  if (!sender) return res.status(400).json({ error: "Sender not found" });
-  if (sender.id === recipient.id) return res.status(400).json({ error: "Cannot hand cash to yourself" });
-
-  const onBehalfError = checkOnBehalf(req.user, sender, recipient);
-  if (onBehalfError) return res.status(403).json({ error: onBehalfError });
+  const { error, sender, recipient } = await parties(req.user, on_behalf_of_user_id ? Number(on_behalf_of_user_id) : req.user.id, Number(to_user_id));
+  if (error) return res.status(error.status).json({ error: error.message });
 
   // The receiver records the cash he is taking himself (owner, 2026-12-27: hand-overs piled up because the same person had to come back and
   // confirm them): what he counted comes with it and it is confirmed in the same step. An older app sends no count: it waits, as before.
   const receivedNow = recipient.id === req.user.id && sender.id !== req.user.id && req.body?.counted_amd !== undefined && req.body.counted_amd !== null && req.body.counted_amd !== "";
   const counted = receivedNow ? Number(req.body.counted_amd) : null;
   if (receivedNow && (!Number.isFinite(counted) || counted < 0 || counted >= 100000000000)) return res.status(400).json({ error: "counted_amd must be an amount" });
-  const discrepancyNote = String(req.body?.discrepancy_note ?? "").trim().slice(0, 500) || null;
-
-  const allowedRoles = validHandoffRecipientRoles(sender.role);
-  if (!allowedRoles.length) {
-    return res.status(403).json({ error: "This role cannot hand cash onward" });
-  }
-  if (!allowedRoles.includes(recipient.role)) {
-    return res.status(400).json({ error: `Cash from a ${sender.role} can only go to: ${allowedRoles.join(", ")}` });
-  }
 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
 
-    // FOR UPDATE on the payment rows is what makes two simultaneous
-    // "Submit all" taps safe: the second one blocks, then re-reads the
-    // rows with pending_handoff_id already set and finds nothing left.
-    const selection = all
-      ? await client.query(
-          `SELECT p.id, p.amount_amd, p.sales_channel FROM payments p
-           WHERE p.current_holder_id = $1 AND p.pending_handoff_id IS NULL AND ${CASH_IN_HAND_SQL}
-           ORDER BY p.id FOR UPDATE OF p`,
-          [sender.id]
-        )
-      : await client.query(
-          `SELECT p.id, p.amount_amd, p.sales_channel FROM payments p
-           WHERE p.id = ANY($1::int[]) AND p.current_holder_id = $2
-             AND p.pending_handoff_id IS NULL AND ${CASH_IN_HAND_SQL}
-           ORDER BY p.id FOR UPDATE OF p`,
-          [payment_ids.map(Number), sender.id]
-        );
-
-    if (!selection.rows.length) {
+    // FOR UPDATE on the payment rows is what makes two simultaneous "Submit all" taps safe: the second one blocks, then finds nothing left.
+    const cash = await takeCash(client, sender.id, all ? null : payment_ids.map(Number));
+    const total = cash.reduce((sum, r) => sum + Number(r.amount_amd), 0);
+    if (receivedNow && Math.round(counted) !== Math.round(total)) {
       await client.query("ROLLBACK");
-      return res.status(409).json({ error: "Nothing available to hand off" });
+      return res.status(409).json(COUNT_DIFFERS);
     }
-    if (!all && selection.rows.length !== new Set(payment_ids.map(Number)).size) {
-      // Some requested payment is not (or no longer) this sender's to give
-      // -- refuse the whole batch rather than silently handing off a subset
-      // of what the user saw on screen.
-      await client.query("ROLLBACK");
-      return res.status(409).json({ error: "Some of those payments are no longer available to hand off" });
-    }
-
-    const total = selection.rows.reduce((sum, r) => sum + Number(r.amount_amd), 0);
     const { rows: created } = await client.query(
       `INSERT INTO cash_handoffs (from_user_id, to_user_id, amount_amd, status, submitted_by, note)
        VALUES ($1, $2, $3, 'pending', $4, $5)
@@ -308,7 +280,7 @@ cashHandoffsRouter.post("/", async (req, res) => {
       [sender.id, recipient.id, total, req.user.id, note?.trim() || null]
     );
     const handoffId = created[0].id;
-    const ids = selection.rows.map((r) => r.id);
+    const ids = cash.map((r) => r.id);
 
     await client.query(
       `INSERT INTO cash_handoff_items (handoff_id, payment_id)
@@ -316,17 +288,12 @@ cashHandoffsRouter.post("/", async (req, res) => {
       [handoffId, ids]
     );
     await client.query("UPDATE payments SET pending_handoff_id = $1 WHERE id = ANY($2::int[])", [handoffId, ids]);
+    await addHandoffEvent(client, created[0], "sent", req.user.id, note?.trim());
 
     if (receivedNow) {
-      const expected = Math.round(total);
-      const discrepancy = Math.round(counted) !== expected;
-      if (discrepancy && !discrepancyNote) {
-        await client.query("ROLLBACK");
-        return res.status(400).json({ error: "The counted amount differs: write what happened", code: "discrepancy_note_required" });
-      }
-      const { shortBy } = await confirmHandoffInTx(client, created[0], { confirmerId: req.user.id, counted, discrepancyNote });
+      await confirmHandoffInTx(client, created[0], { confirmerId: req.user.id, counted });
       await client.query("COMMIT");
-      tellConfirmed(req.user, created[0], { recipient, sender, shortBy, expected, counted, discrepancy, discrepancyNote });
+      tellConfirmed(req.user, created[0], { recipient, sender });
       return res.status(201).json(await loadHandoff(handoffId));
     }
 
@@ -341,6 +308,7 @@ cashHandoffsRouter.post("/", async (req, res) => {
     res.status(201).json(await loadHandoff(handoffId));
   } catch (err) {
     await client.query("ROLLBACK");
+    if (err instanceof ReviseError) return res.status(err.status).json({ error: err.message, code: err.code });
     throw err;
   } finally {
     client.release();
@@ -362,7 +330,7 @@ cashHandoffsRouter.get("/", async (req, res) => {
   const { rows: history } = await pool.query(
     `${HANDOFF_SELECT}
      WHERE (h.from_user_id = $1 OR h.to_user_id = $1 OR h.submitted_by = $1)
-       AND NOT (h.to_user_id = $1 AND h.status = 'pending')
+       AND NOT (h.to_user_id = $1 AND h.status = 'pending') AND h.deleted_at IS NULL
      ORDER BY h.submitted_at DESC
      LIMIT $2 OFFSET $3`,
     [req.user.id, PAGE_SIZE + 1, offset]
@@ -440,26 +408,16 @@ cashHandoffsRouter.get("/:id", async (req, res) => {
   const handoff = await loadHandoff(Number(req.params.id));
   if (!handoff) return res.status(404).json({ error: "Handoff not found" });
   if (!canSeeHandoff(req.user, handoff)) return res.status(403).json({ error: "Not allowed to view this handoff" });
-  res.json(handoff);
+  // what its sender may do with it now, as the server will accept it
+  const mine = mayRevise(req.user, handoff) && !handoff.deleted_at;
+  res.json({ ...handoff, can_take_back: mine && handoff.status === "pending", can_change: mine && handoff.status === "rejected" });
 });
 
 // After a confirmation is saved: the books track looks again, and everybody it concerns is told (the confirm button and the receiver who
 // records and counts in one step, POST /).
-function tellConfirmed(user, handoff, { recipient, sender, shortBy, expected, counted, discrepancy, discrepancyNote, ownNote = null }) {
+function tellConfirmed(user, handoff, { recipient, sender, ownNote = null }) {
   afterLedgerChange(); // plan X2: the books track sees the payments' Cashflow rows at once
 
-  if (shortBy > 0) {
-    notifyHandoff(handoff.from_user_id, "cash_handoff_reviewed", {
-      title: "Կանխիկի պակասորդ",
-      body: `${Number(shortBy).toLocaleString()} AMD · ${recipient.name}`,
-      url: "/#/cash-handoffs",
-    });
-  }
-  if (discrepancy) {
-    reportDiscrepancy({ handoffId: handoff.id, repName: sender?.name ?? "—", directorName: recipient.name, expected, counted, note: discrepancyNote }).catch((err) =>
-      console.error("Discrepancy report failed:", err.message)
-    );
-  }
   notifyHandoff(handoff.from_user_id, "cash_handoff_reviewed", {
     title: "Կանխիկի հանձնումը հաստատվեց",
     body: `${recipient.name} · ${Number(handoff.amount_amd).toLocaleString()} AMD`,
@@ -482,15 +440,13 @@ function tellConfirmed(user, handoff, { recipient, sender, shortBy, expected, co
   }
 }
 
-// Body (optional): counted_amd = what the receiver counted on the table; a different amount than the hand-off is a DISCREPANCY and needs a
-// note (document flow 2026-10-28). The custody still moves (the money is in the receiver's hands); the owner's side is told at once.
+// Body (optional): counted_amd = what the receiver counted on the table; an amount different from the hand-over's is refused (return it).
 cashHandoffsRouter.post("/:id/confirm", async (req, res) => {
   const countedRaw = req.body?.counted_amd;
   const counted = countedRaw === undefined || countedRaw === null || countedRaw === "" ? null : Number(countedRaw);
   if (counted !== null && (!Number.isFinite(counted) || counted < 0 || counted >= 100000000000)) {
     return res.status(400).json({ error: "counted_amd must be an amount" });
   }
-  const discrepancyNote = String(req.body?.note ?? "").trim().slice(0, 500) || null;
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -525,18 +481,23 @@ cashHandoffsRouter.post("/:id/confirm", async (req, res) => {
       return res.status(400).json({ error: "You declared this hand-over yourself: write why you also confirm it", code: "confirm_note_required" });
     }
 
-    const expected = Math.round(Number(handoff.amount_amd));
-    const discrepancy = counted !== null && Math.round(counted) !== expected;
-    if (discrepancy && !discrepancyNote) {
+    // changed and sent again while it was open on the receiver's screen: he approves only what he saw (the same sum of other payments too)
+    if (req.body?.seen_at && new Date(req.body.seen_at).getTime() !== new Date(handoff.submitted_at).getTime()) {
       await client.query("ROLLBACK");
-      return res.status(400).json({ error: "The counted amount differs: write what happened", code: "discrepancy_note_required" });
+      return res.status(409).json({ error: "This hand-over was changed meanwhile: look at it again", code: "changed" });
     }
 
-    const { recipient, sender, shortBy } = await confirmHandoffInTx(client, handoff, { confirmerId: req.user.id, counted, discrepancyNote });
+    const expected = Math.round(Number(handoff.amount_amd));
+    if (counted !== null && Math.round(counted) !== expected) {
+      await client.query("ROLLBACK");
+      return res.status(409).json(COUNT_DIFFERS);
+    }
+
+    const { recipient, sender } = await confirmHandoffInTx(client, handoff, { confirmerId: req.user.id, counted });
     if (bothSides) await client.query("UPDATE cash_handoffs SET confirm_note = $2 WHERE id = $1", [handoff.id, confirmNote]);
 
     await client.query("COMMIT");
-    tellConfirmed(req.user, handoff, { recipient, sender, shortBy, expected, counted, discrepancy, discrepancyNote, ownNote: bothSides ? confirmNote : null });
+    tellConfirmed(req.user, handoff, { recipient, sender, ownNote: bothSides ? confirmNote : null });
 
     res.json(await loadHandoff(handoff.id));
   } catch (err) {
@@ -549,7 +510,7 @@ cashHandoffsRouter.post("/:id/confirm", async (req, res) => {
 
 cashHandoffsRouter.post("/:id/reject", async (req, res) => {
   const reason = (req.body?.reason ?? "").trim();
-  if (!reason) return res.status(400).json({ error: "A rejection reason is required" });
+  if (!reason) return res.status(400).json({ error: "Write why it is returned", code: "reason_required" });
 
   const client = await pool.connect();
   try {
@@ -569,25 +530,15 @@ cashHandoffsRouter.post("/:id/reject", async (req, res) => {
       return res.status(409).json({ error: "This handoff has already been resolved" });
     }
 
-    await client.query(
-      `UPDATE cash_handoffs SET status = 'rejected', rejected_by = $1, rejected_at = now(), rejection_reason = $2
-       WHERE id = $3`,
-      [req.user.id, reason, handoff.id]
-    );
-    // The receiver refused the cash, so it never left the sender's hands:
-    // current_holder_id deliberately stays put and only the in-flight lock
-    // clears, making these payments available for the sender to re-declare.
-    await client.query(
-      `UPDATE payments SET pending_handoff_id = NULL
-       WHERE id IN (SELECT payment_id FROM cash_handoff_items WHERE handoff_id = $1)`,
-      [handoff.id]
-    );
+    // Returned to its sender (owner, 2026-12-27: not refused for good): the cash never left the sender's hands, and he changes the hand-over
+    // and sends it again, or deletes it (PUT / DELETE below).
+    await giveBack(client, handoff, { kind: "returned", note: reason, userId: req.user.id });
     await client.query("COMMIT");
 
     const rejector = await getUser(req.user.id);
     for (const target of new Set([handoff.from_user_id, handoff.submitted_by])) {
       notifyHandoff(target, "cash_handoff_reviewed", {
-        title: "Կանխիկի հանձնումը մերժվեց",
+        title: "Կանխիկի հանձնումը վերադարձվեց",
         body: `${rejector.name} · ${reason}`,
         url: `/#/cash-handoffs/${handoff.id}`,
       });
@@ -600,6 +551,60 @@ cashHandoffsRouter.post("/:id/reject", async (req, res) => {
   } finally {
     client.release();
   }
+});
+
+// ---- Not approved yet: its sender takes it back, changes it and sends it again, or deletes it (money/handoffRevise.js) ----
+async function revise(req, res, step, tell) {
+  const note = String(req.body?.note ?? "").trim().slice(0, 500);
+  let h;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    h = await step(client, { id: Number(req.params.id), user: req.user, note });
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (err instanceof ReviseError) return res.status(err.status).json({ error: err.message, code: err.code });
+    throw err;
+  } finally {
+    client.release();
+  }
+  const told = tell(h);
+  if (!told) return res.json(await loadHandoff(h.id)); // the caller tells it another way
+  const { title, to } = told;
+  const actor = await getUser(req.user.id);
+  for (const id of new Set(to)) {
+    if (id !== req.user.id) notifyHandoff(id, "cash_handoff_submitted", { title, body: [`${actor?.name ?? ""} · ${Math.round(Number(h.amount_amd)).toLocaleString("en-US")} AMD`, note].filter(Boolean).join("\n"), url: `/#/cash-handoffs/${h.id}` });
+  }
+  res.json(await loadHandoff(h.id));
+}
+cashHandoffsRouter.post("/:id/take-back", (req, res) => revise(req, res, takeBack, (h) => ({ title: "Կանխիկի հանձնումը հետ է վերցվել", to: [h.to_user_id, h.from_user_id] })));
+cashHandoffsRouter.delete("/:id", (req, res) => revise(req, res, deleteHandoff, (h) => ({ title: "Կանխիկի հանձնումը ջնջվել է", to: [h.from_user_id] })));
+// Body: { to_user_id, payment_ids, note, counted_amd? }
+cashHandoffsRouter.put("/:id", async (req, res) => {
+  const ids = Array.isArray(req.body?.payment_ids) ? req.body.payment_ids.map(Number) : [];
+  if (!ids.length || ids.some((id) => !Number.isInteger(id))) return res.status(400).json({ error: "Select at least one payment" });
+  const { rows: [h] } = await pool.query("SELECT * FROM cash_handoffs WHERE id = $1 AND deleted_at IS NULL", [Number(req.params.id)]);
+  if (!h) return res.status(404).json({ error: "Handoff not found" });
+  if (!mayRevise(req.user, h)) return res.status(403).json({ error: "Only its sender can change this hand-over" });
+  const { error, sender, recipient } = await parties(req.user, h.from_user_id, Number(req.body?.to_user_id), { revising: true });
+  if (error) return res.status(error.status).json({ error: error.message });
+  // the receiver who recorded it for a rep changes it and takes the cash now: counted and approved in the same step, as in POST /
+  const counted = recipient.id === req.user.id && sender.id !== req.user.id && Number.isFinite(req.body?.counted_amd) ? Math.round(req.body.counted_amd) : null;
+  if (counted !== null) {
+    return revise(
+      req,
+      res,
+      async (client, base) => {
+        const now = await sendAgain(client, { ...base, recipientId: recipient.id, paymentIds: ids });
+        if (counted !== Math.round(Number(now.amount_amd))) throw new ReviseError(409, COUNT_DIFFERS.error, COUNT_DIFFERS.code);
+        await confirmHandoffInTx(client, now, { confirmerId: req.user.id, counted });
+        return now;
+      },
+      (now) => void tellConfirmed(req.user, now, { recipient, sender })
+    );
+  }
+  await revise(req, res, (client, base) => sendAgain(client, { ...base, recipientId: recipient.id, paymentIds: ids }), (now) => ({ title: "Կանխիկի հանձնում (ուղղված)", to: [now.to_user_id, now.from_user_id] }));
 });
 
 // ---- Corrections after a mistake (owner, 2026-12-27): admin only, always with a note (money/handoffCorrections.js) ----
@@ -686,6 +691,7 @@ async function loadHandoff(id) {
     counted_amd: handoff.counted_amd === null ? null : Number(handoff.counted_amd),
     cash_sheet: sheet[0] ?? null,
     corrections,
+    events: await handoffEvents(pool, id),
     payments: items,
     ...summarize(items),
   };
