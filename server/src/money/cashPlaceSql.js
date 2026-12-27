@@ -36,6 +36,6 @@ export function addCashPlace(row) {
 const TODAY_SQL = (col) => `(${col} AT TIME ZONE 'Asia/Yerevan')::date = (now() AT TIME ZONE 'Asia/Yerevan')::date`;
 export const RECEIVED_TODAY_SQL = `(p.status = 'approved' AND (
   EXISTS (SELECT 1 FROM cash_handoff_items ri JOIN cash_handoffs rh ON rh.id = ri.handoff_id JOIN users ru ON ru.id = rh.to_user_id
-          WHERE ri.payment_id = p.id AND rh.status = 'confirmed' AND ru.role = 'accountant' AND ${TODAY_SQL("rh.confirmed_at")})
+          WHERE ri.payment_id = p.id AND rh.status = 'confirmed' AND NOT rh.closed_old AND ru.role = 'accountant' AND ${TODAY_SQL("rh.confirmed_at")})
   OR EXISTS (SELECT 1 FROM payment_status_history rs WHERE rs.payment_id = p.id AND rs.new_status = 'approved' AND rs.reason = 'Approved'
              AND ${TODAY_SQL("rs.changed_at")})))`;

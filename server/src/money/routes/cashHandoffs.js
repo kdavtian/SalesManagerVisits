@@ -33,6 +33,7 @@ import {
 import { excelBalanceOverview, setExcelBalanceMode } from "../excelBalanceHandoffs.js";
 import { notifyUser } from "../../shared/notifications.js";
 import { confirmHandoffInTx } from "../handoffConfirm.js";
+import { oldHandoffs, oldHandoffView, closeOldHandoffs } from "../oldHandoffs.js";
 import { correctPayment, returnPayments, undoConfirmation, CorrectionError } from "../handoffCorrections.js";
 import { WORKBOOK_HAS_SQL } from "../paymentExcelMatch.js";
 import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
@@ -116,6 +117,43 @@ export function checkOnBehalf(actor, sender, recipient) {
 cashHandoffsRouter.get("/excel-balance", async (req, res) => {
   if (!seesExcelBalance(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   res.json(await excelBalanceOverview());
+});
+
+// Old hand-overs nobody confirmed (money/oldHandoffs.js; owner, 2026-12-27): admin sees them with what the Excel holds, and closes the
+// complete ones together with one note. Body: { handoff_ids, reason }
+cashHandoffsRouter.get("/old", async (req, res) => {
+  if (!correctsCashHandoffs(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  res.json({ handoffs: (await oldHandoffs(pool, { userId: req.user.id })).map(oldHandoffView) });
+});
+cashHandoffsRouter.post("/old/close", async (req, res) => {
+  if (!correctsCashHandoffs(req.user.role)) return res.status(403).json({ error: "Only an admin can close old hand-overs" });
+  const reason = String(req.body?.reason ?? "").trim().slice(0, 300);
+  if (reason.length < 3) return res.status(400).json({ error: "Write why they are closed", code: "reason_required" });
+  let done;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    done = await closeOldHandoffs(client, { handoffIds: req.body?.handoff_ids, reason, userId: req.user.id });
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (err instanceof CorrectionError) return res.status(err.status).json({ error: err.message, code: err.code });
+    throw err;
+  } finally {
+    client.release();
+  }
+  afterLedgerChange();
+  // one notice per person, not one per hand-over
+  const people = new Map();
+  for (const h of done.closed) for (const id of new Set([h.from_user_id, h.to_user_id, done.accountantId])) if (id && id !== req.user.id) people.set(id, [...(people.get(id) ?? []), h]);
+  for (const [id, list] of people) {
+    notifyHandoff(id, "cash_handoff_reviewed", {
+      title: "Հին կանխիկի հանձնումները փակվեցին",
+      body: `${list.length} հանձնում · ${Math.round(list.reduce((s, h) => s + Number(h.amount_amd), 0)).toLocaleString("en-US")} AMD\n${reason}`,
+      url: "/#/cash-handoffs",
+    });
+  }
+  res.json({ closed: done.closed.map((h) => h.id) });
 });
 cashHandoffsRouter.put("/excel-balance/mode", async (req, res) => {
   if (!setsExcelBalanceMode(req.user.role)) return res.status(403).json({ error: "Not allowed" });

@@ -28,7 +28,9 @@ export async function moneyBoard(db = pool, day) {
        FROM cash_handoffs h JOIN users fu ON fu.id = h.from_user_id JOIN users tu ON tu.id = h.to_user_id
        WHERE h.status = 'confirmed' AND ${onDay("h.confirmed_at")}
          -- closed by the Excel Balance while its director never counted it: not a count (its onward step is "received at the office")
-         AND NOT (h.from_excel AND h.confirmed_by <> h.to_user_id) ORDER BY h.confirmed_at`,
+         AND NOT (h.from_excel AND h.confirmed_by <> h.to_user_id)
+         -- old ones closed because the Excel holds them (oldHandoffs.js): no cash moved that day
+         AND NOT h.closed_old ORDER BY h.confirmed_at`,
       [day]
     ),
     db.query(
