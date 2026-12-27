@@ -125,6 +125,11 @@ export function fillMissingRates(rows, fallback = null) {
 export async function readCashWorkbook(buffer) {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer);
+  return readCashSheet(wb);
+}
+
+/** The same from a workbook already loaded. */
+export function readCashSheet(wb) {
   const ws = wb.worksheets.find((s) => norm(s.name) === "cashflow") ?? wb.worksheets.find((s) => norm(s.name) === "cash");
   if (!ws) throw new Error('The workbook has no "Cashflow" sheet');
   let headerRow = null;

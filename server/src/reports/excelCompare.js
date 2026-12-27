@@ -38,8 +38,8 @@ const HEADERS = {
 const NEEDED = ["order_id", "date", "erp_customer_id", "total"];
 const norm = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 
-/** The ORDERS sheet of an .xlsx (a Buffer), one entry per order number + customer: { orders, skipped } (skipped = rows without a readable date, number, customer or amount). */
-export async function parseOrdersWorkbook(buffer) {
+/** The uploaded .xlsx (a Buffer) as an ExcelJS workbook. */
+export async function loadWorkbook(buffer) {
   if (!buffer || buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) throw new CompareError("This is not an Excel (.xlsx) file");
   const workbook = new ExcelJS.Workbook();
   try {
@@ -47,6 +47,13 @@ export async function parseOrdersWorkbook(buffer) {
   } catch {
     throw new CompareError("The Excel file could not be read");
   }
+  return workbook;
+}
+
+export const parseOrdersWorkbook = async (buffer) => parseOrdersSheet(await loadWorkbook(buffer));
+
+/** The ORDERS sheet, one entry per order number + customer: { orders, skipped } (skipped = rows without a readable date, number, customer or amount). */
+export function parseOrdersSheet(workbook) {
   const sheet = workbook.worksheets.find((w) => w.name.trim().toLowerCase() === "orders");
   const columns = {};
   let head = 0;
