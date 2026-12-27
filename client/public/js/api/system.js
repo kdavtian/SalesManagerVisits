@@ -9,6 +9,8 @@ export const systemApi = {
   wishBirthday: (staffId) => json(`/birthdays/${staffId}/wish`, "POST", {}),
   // usage analytics: the app's batch of screens / taps (answers { enabled }) and the admin's report (system/usageAnalytics.js)
   postUsageEvents: (events) => json("/usage/events", "POST", { events }),
+  getAudit: (params) => request(`/audit?${new URLSearchParams(params)}`),
+  getAuditPeople: () => request("/audit/people"),
   getUsageReport: (days) => request(`/usage/report?days=${days}`),
   login: (email, password) => json("/auth/login", "POST", { email, password }),
   logout: () => request("/auth/logout", { method: "POST" }),

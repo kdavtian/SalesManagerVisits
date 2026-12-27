@@ -61,6 +61,8 @@ import { birthdaysRouter } from "./team/routes/birthdays.js";
 import { ordersRouter } from "./orders/routes/orders.js";
 import { orderMetaRouter } from "./orders/routes/orderMeta.js";
 import { exportsRouter } from "./system/routes/exports.js";
+import { auditRouter } from "./system/routes/audit.js";
+import { auditTrail } from "./system/auditTrail.js";
 import { pushRouter } from "./system/routes/push.js";
 import { notificationSettingsRouter } from "./system/routes/notificationSettings.js";
 import { notificationsRouter } from "./system/routes/notifications.js";
@@ -230,6 +232,7 @@ app.use(lockdownGate);
 app.use(requestTiming);
 app.use(requireCsrf);
 app.use(requireCurrentApp);
+app.use(auditTrail); // who changed settings, people, deleted or downloaded something (system/auditTrail.js)
 
 app.use("/api/auth", express.json(), authRouter);
 app.use("/api/me", express.json(), meRouter);
@@ -278,6 +281,7 @@ app.use("/api/birthdays", express.json(), birthdaysRouter);
 app.use("/api/orders", express.json(), ordersRouter);
 app.use("/api/order-meta", express.json(), orderMetaRouter);
 app.use("/api/exports", exportsRouter);
+app.use("/api/audit", auditRouter);
 app.use("/api/push", express.json(), pushRouter);
 app.use("/api/notification-settings", express.json(), notificationSettingsRouter);
 app.use("/api/notifications", express.json(), notificationsRouter);

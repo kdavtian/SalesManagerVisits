@@ -2129,8 +2129,8 @@ ordersRouter.delete("/:id", async (req, res) => {
       [orderId]
     );
     await client.query(
-      `INSERT INTO deleted_orders_log (order_id, order_code, customer_id, customer_name, order_user_id, status, total_amd, items, deleted_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      `INSERT INTO deleted_orders_log (order_id, order_code, customer_id, customer_name, order_user_id, status, total_amd, items, deleted_by, history)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (SELECT jsonb_agg(to_jsonb(h) ORDER BY h.id) FROM order_status_history h WHERE h.order_id = $1))`,
       [order.id, order.order_code, order.customer_id, order.customer_name, order.user_id, order.status, order.total_amd, JSON.stringify(items), req.user.id]
     );
     // Guard against a confirm racing this delete: only an order still in the allowed status goes.
