@@ -20,7 +20,8 @@ const CHANNELS_SQL = `
 const ITEM_INFO_SQL = `
   SELECT oi.order_id, lower(btrim(p.erp_product_id)) AS pid, concat_ws(' ', oi.brand, oi.product_name, p.unit) AS label,
          max(oi.unit_price_amd)::float8 AS price, max(p.erp_product_id) AS erp_product_id, max(p.name) AS name,
-         COALESCE(max(p.brand), max(NULLIF(btrim(oi.brand), ''))) AS brand, max(p.family) AS family, max(p.landing_cost_amd)::float8 AS landing_cost
+         COALESCE(max(p.brand), max(NULLIF(btrim(oi.brand), ''))) AS brand, max(p.family) AS family, max(p.landing_cost_amd)::float8 AS landing_cost,
+         max(p.id) AS product_id, max(p.unit) AS unit, max(p.silver_price_amd)::float8 AS silver_price
     FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ANY($1::int[]) GROUP BY 1, 2, 3`;
 
 // The dashboard, the report screens and Ask KAD ask for the same days several times in a row: one answer is kept KEEP_MS per
@@ -37,7 +38,8 @@ export function forgetAppSaleLines() {
  * The app's sales delivered from..to (YYYY-MM-DD, both included) while the Excel is stopped, else null:
  *   { orders: [appSales counted row + { channel (on the delivery day), region }],
  *     lines:  [{ order_id, date, customer_id, erp_customer_id, channel, region, pid, erp_product_id, label, name, brand, family, qty,
- *                liters (qty x litres per piece), landing_cost (per piece, null when none), amount (the piece's share of the order) }] }
+ *                liters (qty x litres per piece), landing_cost (per piece, null when none), amount (the piece's share of the order),
+ *                product_id (the catalog product, null when none), unit (its pack, e.g. "4L"), silver_price (its Silver list price) }] }
  * An order with an amount but no piece kept (every piece returned, or no lines) has one line with no product holding its amount, so
  * the lines add up to the orders. `withLines: false` skips the pieces (a report of totals and directions only).
  * Read through a transaction client (a snapshot), the answer is that client's own and is not kept.
@@ -77,7 +79,7 @@ async function readLines(from, to, db, withLines) {
     const base = { order_id: o.id, date: o.date, customer_id: o.customer_id, erp_customer_id: o.erp_customer_id ?? null, channel: o.channel, region: o.region };
     const own = itemsOf.get(o.id) ?? [];
     if (!own.length) {
-      lines.push({ ...base, pid: null, erp_product_id: null, label: null, name: null, brand: null, family: null, qty: 0, liters: 0, landing_cost: null, amount: o.amount });
+      lines.push({ ...base, pid: null, erp_product_id: null, label: null, name: null, brand: null, family: null, qty: 0, liters: 0, landing_cost: null, amount: o.amount, product_id: null, unit: null, silver_price: null });
       continue;
     }
     const of = (i) => infoOf.get(`${o.id}|${i.pid ?? ""}|${i.label}`);
@@ -98,6 +100,9 @@ async function readLines(from, to, db, withLines) {
         liters: i.qty * i.liters,
         landing_cost: p?.landing_cost > 0 ? p.landing_cost : null,
         amount: o.amount * (total > 0 ? weight(i) / total : i.qty / pieces),
+        product_id: p?.product_id ?? null,
+        unit: p?.unit ?? null,
+        silver_price: p?.silver_price > 0 ? p.silver_price : null,
       });
     }
   }

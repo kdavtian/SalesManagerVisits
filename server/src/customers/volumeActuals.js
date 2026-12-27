@@ -8,6 +8,17 @@
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { DROP, followMerges } from "./volumePotentialLines.js";
+import { appSaleLines } from "../reports/appSaleLines.js";
+
+// Excel stopped (plan X5c, owner 2026-12-27): the app's delivered sales (reports/appSaleLines.js, the delivered basis of the management
+// figures) count next to the Excel's lines, keyed like them (SKU_KEY_SQL): the product's ERP id without case or spaces, else its brand +
+// name + pack. Live Excel: no app lines (null).
+export const appSkuKey = (l) => l.pid || `${l.brand ?? ""}${l.name ?? ""}${l.unit ?? ""}`.trim().toLowerCase();
+async function appVolumeLines(from, to, db) {
+  const app = await appSaleLines({ from, to }, db);
+  return app ? app.lines.filter((l) => l.qty > 0 && appSkuKey(l)) : null;
+}
+const dayText = (d) => (d instanceof Date ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : d == null ? null : String(d).slice(0, 10));
 
 // ---- the product -> line rules -----------------------------------------------------------------------------------------------------------
 const PCMO_RANGES = /\b(EDGE|MAGNATEC|GTX)\b/;
@@ -90,7 +101,8 @@ export async function skuMappings(db = pool) {
   return rows;
 }
 async function readSkuMappings(db) {
-  const [{ rows: skus }, { rows: lines }, { rows: decided }] = await Promise.all([
+  const today = yerevanToday();
+  const [{ rows: skus }, { rows: lines }, { rows: decided }, app] = await Promise.all([
     db.query(
       `SELECT k.sku_key, MAX(k.product_name) AS name, MAX(k.brand) AS brand, MAX(k.size_l) AS size_txt,
               MAX(p.family) AS family, MAX(p.size_l)::float8 AS p_size, SUM(COALESCE(k.qty, 0))::float8 AS qty_12m, MAX(k.order_date) AS last_sale
@@ -102,7 +114,23 @@ async function readSkuMappings(db) {
     ),
     db.query("SELECT id, code, unit, deleted_at, merged_into FROM volume_potential_lines"),
     db.query("SELECT sku_key, line_id, not_a_line, litres_per_unit::float8 AS litres_per_unit FROM volume_potential_sku_map"),
+    appVolumeLines(addMonths(today, -12), today, db),
   ]);
+  // Excel stopped: the app's products of the 12 months too (one sold only in the app is placed like any other)
+  if (app?.length) {
+    const byKey = new Map(skus.map((k) => [k.sku_key, k]));
+    for (const l of app) {
+      const key = appSkuKey(l);
+      let k = byKey.get(key);
+      if (!k) {
+        k = { sku_key: key, name: l.name, brand: l.brand, size_txt: l.unit, family: l.family, p_size: l.qty > 0 && l.liters > 0 ? l.liters / l.qty : null, qty_12m: 0, last_sale: null };
+        byKey.set(key, k);
+        skus.push(k);
+      }
+      k.qty_12m += l.qty;
+      if (!k.last_sale || l.date > dayText(k.last_sale)) k.last_sale = l.date;
+    }
+  }
   // a merged line's sales (deleted, or switched off with its customers moved) count on the line its customers' litres were moved to
   // (volumePotentialLines.js retireLine / followMerges); a line deleted with nothing to follow counts nowhere
   const merged = followMerges(lines);
@@ -206,13 +234,21 @@ export async function customerActuals(customerIds = null, db = pool, { mappings 
     params.push(customerIds);
     only = "AND c.id = ANY($3::int[])";
   }
-  const { rows } = await db.query(
-    `SELECT c.id AS customer_id, ${SKU_KEY_SQL("l")} AS sku_key, SUM(COALESCE(l.qty, 0))::float8 AS qty
-       FROM erp_order_lines l JOIN customers c ON c.erp_customer_id = l.erp_customer_id
-      WHERE l.order_date BETWEEN $1::date AND $2::date AND l.${NOT_INTERNAL} ${only}
-      GROUP BY 1, 2`,
-    params
-  );
+  const [{ rows }, app] = await Promise.all([
+    db.query(
+      `SELECT c.id AS customer_id, ${SKU_KEY_SQL("l")} AS sku_key, SUM(COALESCE(l.qty, 0))::float8 AS qty
+         FROM erp_order_lines l JOIN customers c ON c.erp_customer_id = l.erp_customer_id
+        WHERE l.order_date BETWEEN $1::date AND $2::date AND l.${NOT_INTERNAL} ${only}
+        GROUP BY 1, 2`,
+      params
+    ),
+    appVolumeLines(window.from, window.to, db),
+  ]);
+  // Excel stopped: + the app's delivered pieces of the window, by their own customer (also one without an ERP id)
+  if (app?.length) {
+    const wanted = customerIds ? new Set(customerIds.map(Number)) : null;
+    for (const l of app) if (!wanted || wanted.has(l.customer_id)) rows.push({ customer_id: l.customer_id, sku_key: appSkuKey(l), qty: l.qty });
+  }
   const out = new Map();
   for (const r of rows) {
     const m = maps.get(r.sku_key);

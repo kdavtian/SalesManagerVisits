@@ -44,6 +44,7 @@ import { canonicalSpelling, displayNames, nameKey } from "../../shared/nameKey.j
 import { excelLockedBody, excelLockedChanges, excelLockedFields, getExcelSwitches } from "../../erp/excelSwitches.js";
 import { EXCEL_STOPPED_AT_SQL, excelStopped } from "../../erp/excelStopped.js";
 import { lastPayments, paymentHistory } from "../../money/customerPayments.js";
+import { customerAppSales, appSaleHistoryRows, usualOrderAmd, listsAppSalesFor } from "../customerAppSales.js";
 
 export const customersRouter = Router();
 
@@ -901,6 +902,19 @@ customersRouter.get("/:id", async (req, res) => {
   const customer = rows[0];
   if (!customer) return res.status(404).json({ error: "Customer not found" });
   withReorderState(customer);
+  // Excel stopped (plan X5c): the usual order counts the delivered app sales too (customers/customerAppSales.js, read for this customer
+  // alone); live: the Excel's figure above. Only for a person who sees the customer's sales (the figures are withheld below otherwise).
+  // ?app=1 (the client that lists the app's sales in GET /:id/erp-orders?app=1): the "Last order" tile is the newest sale of that list
+  // and app_orders_not_in_excel holds only the orders on their way; an older client keeps the old shape (it lists the app orders itself).
+  const listsAppSales = listsAppSalesFor(req);
+  const cardAppSales = seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id) ? await customerAppSales(customer.id) : null;
+  if (cardAppSales) {
+    customer.usual_order_amd = await usualOrderAmd(customer, pool, { sales: cardAppSales });
+    const newestApp = cardAppSales[0]?.date ?? null;
+    const d = customer.erp_last_order_date;
+    const excelLast = d instanceof Date ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : d ? String(d).slice(0, 10) : null;
+    if (listsAppSales && newestApp && (!excelLast || newestApp > excelLast)) customer.erp_last_order_date = newestApp;
+  }
   // the fields the Excel sync is in charge of (the edit sheet shows the tier as "from Excel"; erp/excelSwitches.js)
   customer.excel_locked = excelLockedFields("customer", customer, await getExcelSwitches());
   // how this direction's debt is collected (sales_channels.debt_mode): "visit", "call" (OEM, CVO, PCO, SM B2B) or "none" (KF, CAS: never chased)
@@ -976,9 +990,11 @@ customersRouter.get("/:id", async (req, res) => {
           `SELECT id, order_code, status, total_amd::float8 AS total_amd, to_char(created_at AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS order_date
            FROM orders
            WHERE customer_id = $1 AND erp_matched_order_id IS NULL AND cancelled_at IS NULL AND NOT COALESCE(delivered_from_erp, false)
-             AND status IN ('submitted', 'confirmed', 'packed_stock_out', 'delivered', ${excelStop ? "'recorded'" : "'delivered'"})
+             AND status IN ('submitted', 'confirmed', 'packed_stock_out'${excelStop && listsAppSales ? "" : `, 'delivered', ${excelStop ? "'recorded'" : "'delivered'"}`})
            ORDER BY created_at DESC`, // no cap: the tiles sum these (a capped list under-counted a busy month)
-          // Excel stopped (plan X3): "recorded" no longer means "in the Excel": a recorded order is the newest order the card shows
+          // Excel stopped (plan X3): "recorded" no longer means "in the Excel": a recorded order is the newest order the card shows.
+          // Plan X5c, a client that lists the app's sales (?app=1): those delivered / recorded orders are in its order list itself (GET
+          // /:id/erp-orders?app=1), so only the orders still on their way are added here (the tiles never count a sale twice)
           [customer.id]
         )
       ).rows
@@ -1367,6 +1383,13 @@ customersRouter.delete("/:id", requireAdmin, async (req, res) => {
   }
 });
 
+// The day `n` calendar months before `day` (YYYY-MM-DD), like SQL's `now() - interval 'n months'` (the 31st of a short month: its last day).
+function monthsBefore(day, n) {
+  const [y, m, d] = day.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m - 1 - n + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 - n, Math.min(d, last))).toISOString().slice(0, 10);
+}
+
 // Order-level list for a customer's ERP order history: individual line
 // items grouped into real orders by order_id/order_date, with a summed
 // total per order. scope=recent (default) is the last 3 months for the
@@ -1379,8 +1402,15 @@ customersRouter.get("/:id/erp-orders", async (req, res) => {
     req.params.id,
   ]);
   const erpCustomerId = customerRows[0]?.erp_customer_id;
-  if (!erpCustomerId) return res.json([]);
+  if (!customerRows[0]) return res.json([]);
   if (!seesCustomerErpData(req.user.role, customerRows[0].assigned_manager_id, req.user.id)) return res.json([]);
+  // Excel stopped (plan X5c, owner 2026-12-27): the app's delivered sales join the list and its totals (customers/customerAppSales.js,
+  // net of returns, on the delivery day), flagged source "app"; also for a customer without an ERP id. Live: the Excel's orders only.
+  const today = yerevanToday();
+  const appFrom = scope === "recent" ? monthsBefore(today, 3) : scope === "year" ? `${today.slice(0, 4)}-01-01` : undefined;
+  // (only for a client that asks, ?app=1: an older one lists the app's orders on its own and would show them twice)
+  const appRows = listsAppSalesFor(req) ? await appSaleHistoryRows(await customerAppSales(Number(req.params.id), pool, { from: appFrom, today })) : [];
+  if (!erpCustomerId && !appRows.length) return res.json([]);
 
   const dateFilter =
     scope === "recent"
@@ -1389,7 +1419,7 @@ customersRouter.get("/:id/erp-orders", async (req, res) => {
         ? "AND order_date >= date_trunc('year', (now() AT TIME ZONE 'Asia/Yerevan'))::date"
         : "";
   // items, liters and brands per order (owner, 2026-11-07: the full list shows them; returns count negative)
-  const { rows } = await pool.query(
+  const { rows: excelRows } = !erpCustomerId ? { rows: [] } : await pool.query(
     `SELECT order_id, order_date, to_char(order_date, 'YYYY-MM-DD') AS date_key, sum(revenue_amd) AS total_amd,
             COALESCE(sum(qty), 0)::float8 AS items_qty,
             COALESCE(sum(qty * line_liters(size_l)), 0)::float8 AS liters, -- migration 255: one litre rule
@@ -1401,13 +1431,15 @@ customersRouter.get("/:id/erp-orders", async (req, res) => {
      LIMIT 10000`,
     [erpCustomerId]
   );
+  // the app's sales between the Excel's orders, newest first (a stable sort: the Excel's own order kept within a day)
+  const rows = appRows.length ? [...excelRows, ...appRows].sort((a, b) => b.date_key.localeCompare(a.date_key)) : excelRows;
   // FIFO on the live debt (release 3c): the oldest orders, Excel and app alike, are paid first; which of these are still (partly) unpaid.
   const unpaid = await liveUnpaid(Number(req.params.id), erpCustomerId);
   res.json(
     rows.map((r) => {
       const { date_key: date, ...row } = r;
       row.brands = displayNames(row.brands ?? []); // "Castrol" and "CASTROL" on one order are one brand (owner, 2026-12-11)
-      const u = unpaid?.byOrder.get(`${r.order_id}|${date}`);
+      const u = r.source === "app" ? unpaid?.byApp.get(r.app_order_id) : unpaid?.byOrder.get(`${r.order_id}|${date}`);
       return u ? { ...row, unpaid_amd: u.unpaid, due_days: u.due_days } : { ...row, unpaid_amd: 0, due_days: null };
     })
   );
@@ -1649,7 +1681,9 @@ customersRouter.get("/:id/recent-orders", async (req, res) => {
 });
 
 // Every active catalog product this customer has EVER ordered (Excel history + app orders the Excel does not hold yet), most-ordered first.
+// Excel stopped (plan X5c, owner 2026-12-27): the app's part is its delivered sales only (customers/customerAppSales.js), any day.
 export async function orderedProductIdsOf(customerId, erpCustomerId) {
+  const delivered = await customerAppSales(customerId);
   const { rows: found } = await pool.query(
     `WITH last_erp AS (SELECT max(order_date) AS d FROM erp_order_lines WHERE erp_customer_id = $2)
      SELECT product_id, sum(n)::int AS times, max(last_date)::text AS last_date FROM (
@@ -1660,11 +1694,13 @@ export async function orderedProductIdsOf(customerId, erpCustomerId) {
        UNION ALL
        SELECT oi.product_id, count(DISTINCT o.id), max((o.created_at AT TIME ZONE 'Asia/Yerevan')::date)
          FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN products p ON p.id = oi.product_id
-        WHERE o.customer_id = $1 AND o.status <> 'draft' AND p.active
-          AND ((SELECT d FROM last_erp) IS NULL OR (o.created_at AT TIME ZONE 'Asia/Yerevan')::date > (SELECT d FROM last_erp))
+        WHERE o.customer_id = $1 AND p.active
+          AND (CASE WHEN $3::int[] IS NULL
+                    THEN o.status <> 'draft' AND ((SELECT d FROM last_erp) IS NULL OR (o.created_at AT TIME ZONE 'Asia/Yerevan')::date > (SELECT d FROM last_erp))
+                    ELSE o.id = ANY($3::int[]) END)
         GROUP BY oi.product_id
      ) x GROUP BY product_id ORDER BY times DESC, max(last_date) DESC, product_id`,
-    [customerId, erpCustomerId]
+    [customerId, erpCustomerId, delivered ? delivered.map((o) => o.id) : null]
   );
   return found.map((r) => ({ product_id: r.product_id, times: r.times, last_date: r.last_date }));
 }
@@ -1689,13 +1725,15 @@ customersRouter.get("/:id/ordered-products", async (req, res) => {
   const customer = customerRows[0];
   if (!customer) return res.status(404).json({ error: "Customer not found" });
 
+  // Excel stopped (plan X5c): the app's part is its delivered sales only (customers/customerAppSales.js)
+  const delivered = await customerAppSales(Number(req.params.id));
   const { rows } = await pool.query(
     `SELECT DISTINCT brand, product_name FROM (
        SELECT p.brand AS brand, oi.product_name AS product_name
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
        LEFT JOIN products p ON p.id = oi.product_id
-       WHERE o.customer_id = $1
+       WHERE o.customer_id = $1 AND ($3::int[] IS NULL OR o.id = ANY($3::int[]))
 
        UNION ALL
 
@@ -1705,7 +1743,7 @@ customersRouter.get("/:id/ordered-products", async (req, res) => {
      ) combined
      WHERE product_name IS NOT NULL
      ORDER BY brand, product_name`,
-    [req.params.id, customer.erp_customer_id]
+    [req.params.id, customer.erp_customer_id, delivered ? delivered.map((o) => o.id) : null]
   );
   // one entry per product whatever the case or spacing of its brand and name, the brand written the way most lines write it (owner,
   // 2026-12-11: "Castrol and CASTROL are the same")

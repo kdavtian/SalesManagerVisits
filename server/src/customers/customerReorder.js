@@ -1,5 +1,7 @@
 // "Order usual / Reorder": what a customer normally buys, built from their order history (the synced
-// Excel lines plus app orders newer than the last sync) and the customer's own ordering rhythm.
+// Excel lines plus app orders newer than the last sync) and the customer's own ordering rhythm. Once the Excel stopped (plan X5c, owner
+// 2026-12-27) the app's part is its DELIVERED sales only (customerAppSales.js: no cancelled, rejected or undelivered order, none the
+// Excel holds), on the delivery day.
 //  - usual items: products in at least 2 of the last 6 orders (any product of the last order for a customer
 //    with fewer than 3 orders), typical quantity = the median, flagged "due" when the product's own gap passed
 //  - `from`: the lines of one past order ("erp:<order id>", "app:<order id>" or "last" = the newest) for the Reorder button
@@ -7,6 +9,8 @@
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { reorderState } from "../orders/orderRhythm.js";
+import { customerAppSales } from "./customerAppSales.js";
+import { ITEMS_SQL } from "../reports/appSales.js";
 
 const ORDERS_CONSIDERED = 6;
 const DAY_MS = 86400000;
@@ -38,6 +42,36 @@ async function loadHistory(customer) {
     orders.push(...byOrder.values());
     const { rows: [m] } = await pool.query("SELECT max(order_date) AS d FROM erp_order_lines WHERE erp_customer_id = $1", [customer.erp_customer_id]);
     lastErpDate = m?.d ?? null;
+  }
+  // Excel stopped: the delivered app sales the Excel does not hold, on their delivery day (also those before its last day)
+  const sales = await customerAppSales(customer.id);
+  if (sales) {
+    // the pieces kept, net of decided returns (appSales.js ITEMS_SQL, the sales totals' own rule), each with its line's product: matched by
+    // order and the rule's label (brand, name and pack of the line), so a product without an ERP id keeps its product too
+    const dayOf = new Map(sales.slice(0, 200).map((o) => [o.id, o.date]));
+    const ids = [...dayOf.keys()];
+    const [{ rows: kept }, { rows: own }] = ids.length
+      ? await Promise.all([
+          pool.query(ITEMS_SQL, [ids]),
+          pool.query(
+            `SELECT oi.order_id, concat_ws(' ', oi.brand, oi.product_name, p.unit) AS label, min(oi.product_id) AS product_id, min(oi.product_name) AS name, min(oi.id) AS first
+               FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ANY($1::int[]) GROUP BY 1, 2 ORDER BY 1, first`,
+            [ids]
+          ),
+        ])
+      : [{ rows: [] }, { rows: [] }];
+    const qtyOf = new Map();
+    for (const k of kept) qtyOf.set(`${k.order_id}|${k.label}`, (qtyOf.get(`${k.order_id}|${k.label}`) ?? 0) + k.qty);
+    const appOrders = new Map();
+    for (const r of own) {
+      const qty = qtyOf.get(`${r.order_id}|${r.label}`) ?? 0;
+      if (!(qty > 0)) continue; // every piece of the line returned
+      if (!appOrders.has(r.order_id)) appOrders.set(r.order_id, { key: `app:${r.order_id}`, date: dayOf.get(r.order_id), lines: [] });
+      appOrders.get(r.order_id).lines.push({ product_id: r.product_id, name: r.name, qty });
+    }
+    orders.push(...appOrders.values());
+    orders.sort((a, b) => dayNumber(b.date) - dayNumber(a.date) || b.key.localeCompare(a.key));
+    return orders.slice(0, ORDERS_CONSIDERED);
   }
   // App orders the sync has not brought back yet (placed after the last synced order day).
   const { rows: appRows } = await pool.query(

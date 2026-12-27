@@ -39,6 +39,7 @@ funnelRouter.get("/", async (_req, res) => {
   const sinceOf = new Map(since.map((r) => [r.customer_id, r.since]));
   res.json({
     settings: cfg,
+    app_sales: Boolean(funnel.app_sales), // Excel stopped (plan X5c): the app's delivered sales count too
     steps_mode: settings.salesStepsMode,
     week: mondayOf(yerevanToday()),
     picks,

@@ -121,6 +121,7 @@ export const customersApi = {
   },
   reviewEditRequest: (id, action, reason) => json(`/edit-requests/${id}`, "PATCH", { action, reason }),
   getCustomerPaymentsReceived: (customerId) => request(`/customers/${customerId}/payments-received`),
+  // from 1.713.0 the server also lists the app's delivered sales here, flagged source "app" (it reads X-App-Version; plan X5c)
   getErpOrders: (customerId, scope = "recent") => request(`/customers/${customerId}/erp-orders?scope=${scope}`),
   getErpOrderDetail: (customerId, orderId) =>
     request(`/customers/${customerId}/erp-orders/${encodeURIComponent(orderId)}`),

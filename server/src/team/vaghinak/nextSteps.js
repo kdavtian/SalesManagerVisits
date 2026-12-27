@@ -28,6 +28,17 @@ import { minuteOfDay, isWorkingDay } from "./engine.js";
 import { priceIndex } from "../../reports/market/priceIndex.js";
 import { SHELF_FRESH_DAYS } from "../../field/shelfData.js";
 import { freeStockSql } from "../../orders/appStock.js";
+import { funnelAppLines, appLinesSql, NO_APP_LINES } from "./funnelAppLines.js";
+
+// What each customer bought in the window: the Excel's lines of a catalog product (bought, not returned) and, once the Excel stopped (plan
+// X5c, funnelAppLines.js), the app's delivered pieces of a catalog product. $1 the customers, $2 the window's days, $3.. the app's arrays.
+const BOUGHT_SQL = `(SELECT c.id AS customer_id, p.id AS product_id, p.name, p.family
+     FROM customers c JOIN erp_order_lines l ON l.erp_customer_id = c.erp_customer_id
+     JOIN products p ON p.erp_product_id = l.product_id
+    WHERE c.id = ANY($1::int[]) AND l.qty > 0 AND l.order_date > (now() AT TIME ZONE 'Asia/Yerevan')::date - $2::int
+   UNION ALL
+   SELECT a.customer_id, p.id, p.name, p.family FROM ${appLinesSql(3)} JOIN products p ON p.id = a.product_id
+    WHERE a.customer_id = ANY($1::int[]))`;
 
 export const PICKS_PER_REP = 5;
 const REASSESS_DAYS = 60;
@@ -143,16 +154,15 @@ export async function computeNextSteps({ db = pool, now = new Date(), funnel = n
   const { cfg, customers } = funnel ?? (await computeFunnel({ db, settings: await getVaghinakSettings(db) }));
   const ids = customers.map((c) => c.id);
   if (!ids.length) return [];
+  const [appNow, appBefore] = await Promise.all([funnelAppLines(db, cfg.windowDays), funnelAppLines(db, cfg.windowDays, { toDaysAgo: cfg.windowDays })]);
   const [{ rows: facts }, { rows: groupsBought }, { rows: shelves }, { rows: before }, { rows: productBuyers }, { rows: castrolShelves }, index] = await Promise.all([
     db.query("SELECT id, counterfeit_flag, potential_updated_at FROM customers WHERE id = ANY($1::int[])", [ids]),
     // which product groups each customer bought in the window (to find the group its tier usually buys and it does not)
     db.query(
-      `SELECT c.id AS customer_id, c.customer_tier AS tier, ${PRODUCT_GROUP_SQL("p.family")} AS grp
-       FROM customers c JOIN erp_order_lines l ON l.erp_customer_id = c.erp_customer_id
-       JOIN products p ON p.erp_product_id = l.product_id
-       WHERE c.id = ANY($1::int[]) AND l.qty > 0 AND l.order_date > (now() AT TIME ZONE 'Asia/Yerevan')::date - $2::int
+      `SELECT c.id AS customer_id, c.customer_tier AS tier, ${PRODUCT_GROUP_SQL("b.family")} AS grp
+       FROM ${BOUGHT_SQL} b JOIN customers c ON c.id = b.customer_id
        GROUP BY 1, 2, 3`,
-      [ids, cfg.windowDays]
+      [ids, cfg.windowDays, ...(appNow ?? NO_APP_LINES)]
     ),
     // the competitor brands at the customer's last visit that recorded competitors (a visit sends only the groups it filled,
     // so a missing group is "not checked", not "gone"; same rule as the customer card's brand summary)
@@ -164,23 +174,25 @@ export async function computeNextSteps({ db = pool, now = new Date(), funnel = n
       [ids]
     ),
     // litres per month in the window before the current one (stage 4 loyalty check)
+    // (+ the app's delivered litres of those days once the Excel stopped, plan X5c)
     db.query(
-      `SELECT c.id AS customer_id, COALESCE(SUM(l.qty * line_liters(l.size_l)), 0)::float8 / ($2::float8 / 30) AS litres
-       FROM customers c JOIN erp_order_lines l ON l.erp_customer_id = c.erp_customer_id
-       WHERE c.id = ANY($1::int[]) AND l.order_date <= (now() AT TIME ZONE 'Asia/Yerevan')::date - $2::int
-         AND l.order_date > (now() AT TIME ZONE 'Asia/Yerevan')::date - 2 * $2::int
-       GROUP BY 1`,
-      [ids, cfg.windowDays]
+      `SELECT customer_id, COALESCE(SUM(litres), 0)::float8 / ($2::float8 / 30) AS litres FROM (
+         SELECT c.id AS customer_id, l.qty * line_liters(l.size_l) AS litres
+         FROM customers c JOIN erp_order_lines l ON l.erp_customer_id = c.erp_customer_id
+         WHERE c.id = ANY($1::int[]) AND l.order_date <= (now() AT TIME ZONE 'Asia/Yerevan')::date - $2::int
+           AND l.order_date > (now() AT TIME ZONE 'Asia/Yerevan')::date - 2 * $2::int
+         UNION ALL
+         SELECT a.customer_id, a.liters::numeric FROM ${appLinesSql(3)} WHERE a.customer_id = ANY($1::int[])
+       ) x GROUP BY 1`,
+      [ids, cfg.windowDays, ...(appBefore ?? NO_APP_LINES)]
     ),
     // "similar shops buy this": per tier and group, how many shops bought each product in the window (only products we can still sell)
     db.query(
-      `SELECT c.customer_tier AS tier, ${PRODUCT_GROUP_SQL("p.family")} AS grp, p.id, p.name, COUNT(DISTINCT c.id)::int AS shops
-       FROM customers c JOIN erp_order_lines l ON l.erp_customer_id = c.erp_customer_id
-       JOIN products p ON p.erp_product_id = l.product_id
-       WHERE c.id = ANY($1::int[]) AND l.qty > 0 AND l.order_date > (now() AT TIME ZONE 'Asia/Yerevan')::date - $2::int
-         AND p.id IN (SELECT p.id FROM products p WHERE p.active AND COALESCE(${freeStockSql()}, 1) > 0) -- free stock (plan X4: appStock.js)
+      `SELECT c.customer_tier AS tier, ${PRODUCT_GROUP_SQL("b.family")} AS grp, b.product_id AS id, b.name, COUNT(DISTINCT c.id)::int AS shops
+       FROM ${BOUGHT_SQL} b JOIN customers c ON c.id = b.customer_id
+       WHERE b.product_id IN (SELECT p.id FROM products p WHERE p.active AND COALESCE(${freeStockSql()}, 1) > 0) -- free stock (plan X4: appStock.js)
        GROUP BY 1, 2, 3, 4`,
-      [ids, cfg.windowDays]
+      [ids, cfg.windowDays, ...(appNow ?? NO_APP_LINES)]
     ),
     // the Castrol values of the latest visit that recorded the Castrol group (fake / grey-imported -> replace_grey)
     db.query(
