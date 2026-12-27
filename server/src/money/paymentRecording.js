@@ -70,12 +70,21 @@ export async function recordPayment(db, { paymentId, userId, answer = null, rowI
       action = "linked";
     }
   } else {
-    // money from before the stop: the Excel may hold it under another amount or day -- the person looks first (any answer goes on)
+    // the Excel holds it: the same rule as the card's "Recorded" (one rule: the button is never offered and then refused)
+    const { rows: [{ held }] } = await db.query(`SELECT ${WORKBOOK_HAS_SQL} AS held FROM payments p WHERE p.id = $1`, [p.id]);
+    if (held) throw new PaymentCheckError(409, "The Excel already holds this payment", "in_excel");
+    // money from before the stop: the Excel may hold it under another day or amount, or for another payment of the same sum -- whatever it has
+    // of this customer around the day is shown, and the person answers
     const excel = answer ? [] : await excelNearPayment(db, p.id);
-    const ask = async () => Object.assign(new PaymentCheckError(409, "Cashflow has other rows of this customer around that day", "held"), { rows: await rowsNearPayment(db, p.id), excel });
-    if (excel.length && !excel.some((r) => Math.round(r.amount) === Math.round(Number(p.amount_amd)))) throw await ask();
+    const ask = (rows) => Object.assign(new PaymentCheckError(409, "Cashflow has other rows of this customer around that day", "held"), { rows, excel });
+    if (excel.length) throw ask(await rowsNearPayment(db, p.id));
     ({ action } = await ensurePaymentCashRow(db, p.id, userId, { byHand: true, force: answer === "add_row" }));
-    if (action === "held") throw await ask();
+    if (action === "held") {
+      const near = await rowsNearPayment(db, p.id);
+      if (near.length) throw ask(near);
+      // it only waited for a person's word (approved just before the stop), and nothing looks like it: this is that word
+      ({ action } = await ensurePaymentCashRow(db, p.id, userId, { byHand: true, force: true }));
+    }
     if (action === "in_excel" || action === "not_eligible") throw new PaymentCheckError(409, "The Excel already holds this payment", "in_excel");
     if (action !== "created" && action !== "adopted") throw new PaymentCheckError(409, "The row could not be made for this payment", action);
     if (check && !check.decision) await db.query("UPDATE payment_cash_checks SET decision = 'add_row', decided_by = $2, decided_at = now() WHERE payment_id = $1", [p.id, userId]);

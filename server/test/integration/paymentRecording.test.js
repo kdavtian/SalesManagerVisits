@@ -186,10 +186,20 @@ test("any age: a payment from long before the stop is recorded by hand; the old 
   const p = await payment(15000);
   const old = await payment(16000);
   const held = await payment(17000);
-  await pool.query("UPDATE payments SET payment_date = now() - interval '90 days', status = 'approved', approved_at = now() - interval '89 days' WHERE id = ANY($1)", [[p.id, old.id, held.id]]);
+  const late = await payment(61000); // the Excel has the same sum, 8 days after
+  const waiting = await payment(18000);
+  await pool.query("UPDATE payments SET payment_date = now() - interval '90 days', status = 'approved', approved_at = now() - interval '89 days' WHERE id = ANY($1)", [[p.id, old.id, held.id, late.id]]);
   const line = (x, amount) => pool.query("INSERT INTO erp_cashflow_lines (erp_customer_id, cashflow_date, amount_amd) VALUES ($1, (now() - interval '88 days')::date, $2)", [x.customer.erp_customer_id, amount]);
   await line(old, 44000);
   await line(held, 17000);
+  await pool.query("INSERT INTO erp_cashflow_lines (erp_customer_id, cashflow_date, amount_amd) VALUES ($1, (now() - interval '82 days')::date, 61000)", [late.customer.erp_customer_id]);
+  const same = await record(late.id);
+  assert.deepEqual([same.data.code, same.data.excel.map((r) => r.amount)], ["held", [61000]], "the same sum on another day is asked about too");
+  // approved just before the stop, on the check list, nothing like it anywhere: recorded without an empty question
+  await pool.query("UPDATE payments SET payment_date = now() - interval '23 days', status = 'approved', approved_at = now() - interval '22 days' WHERE id = $1", [waiting.id]);
+  await pool.query("SELECT payment_cash_backfill()");
+  assert.equal((await pool.query("SELECT reason FROM payment_cash_checks WHERE payment_id = $1", [waiting.id])).rows[0]?.reason, "before_stop");
+  assert.equal((await record(waiting.id)).status, 200);
   assert.equal((await card(p.id)).can_record, true);
   assert.equal((await record(p.id)).status, 200);
   assert.equal((await card(p.id)).recorded, true);
