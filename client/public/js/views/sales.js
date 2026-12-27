@@ -3,6 +3,7 @@
 // orders" screen (customerOrders.js) but scoped by date range/channel/
 // customer search instead of a single customer. See server/src/routes/
 // sales.js: no write-back.
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { loadWithCache } from "../listCache.js";
 import { escapeHtml, saveBlob, openInfoPopup, formatAmd, formatLiters, channelDisplayLabel, activateDialog, syncBadgeHtml, parseDateOnly, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, monthShort, labelColon, formatDateDMY } from "../util.js";
@@ -461,6 +462,7 @@ async function renderSalesTab(root, navigate) {
     }, 300);
   });
 
+  refreshOnPull(root.closest(".detail-view"), load);
   load();
 
   return {

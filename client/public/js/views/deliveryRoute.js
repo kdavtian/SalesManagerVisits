@@ -1,3 +1,4 @@
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { composeStatement } from "../signStatement.js";
 import { cssColor, escapeHtml, formatAmd, formatDateDMY, getCurrentPosition, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, labelColon } from "../util.js";
@@ -480,5 +481,6 @@ export async function renderDelivery(root, navigate) {
     });
   }
 
+  refreshOnPull(root.firstElementChild, load);
   load();
 }

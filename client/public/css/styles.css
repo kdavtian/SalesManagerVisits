@@ -11219,3 +11219,17 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
 .sco-field { display: flex; flex-direction: column; gap: 4px; margin: 10px 0 0; font-weight: 600; }
 .sco-field input { min-height: 44px; font-weight: 400; }
 .sco-applied-note { margin: 6px 0 0; color: var(--warning); font-weight: 600; }
+
+/* Pull down to refresh (pullRefresh.js): the iPhone's grey spokes in the space the page leaves at the top */
+.pull-spinner { position: fixed; left: 50%; z-index: 1; width: 26px; height: 26px; margin-left: -13px; color: var(--text-dim); pointer-events: none; }
+.pull-spinner[hidden] { display: none; }
+.pull-spinner line { stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+.pull-spinner.is-spinning svg { animation: pull-spin 0.8s steps(8) infinite; }
+.pull-spinner.is-spinning line:nth-child(1) { opacity: 0.2; }
+.pull-spinner.is-spinning line:nth-child(2) { opacity: 0.3; }
+.pull-spinner.is-spinning line:nth-child(3) { opacity: 0.4; }
+.pull-spinner.is-spinning line:nth-child(4) { opacity: 0.5; }
+.pull-spinner.is-spinning line:nth-child(5) { opacity: 0.6; }
+.pull-spinner.is-spinning line:nth-child(6) { opacity: 0.75; }
+.pull-spinner.is-spinning line:nth-child(7) { opacity: 0.9; }
+@keyframes pull-spin { to { transform: rotate(360deg); } }

@@ -133,6 +133,7 @@ import { markFirstScreenShown } from "./launchTiming.js";
 import { loadOtherStylesSoon } from "./styles.js";
 import { dropTabTrails, switchTab } from "./shell/tabs.js";
 import { afterSheetStep, installSheetNavigation } from "./sheetNav.js";
+import { installPullRefresh } from "./pullRefresh.js";
 import { loadPins } from "./pins.js";
 import { installNavTiming, screenReady } from "./kit/navTiming.js";
 
@@ -168,6 +169,7 @@ installStatusBarTap();
 // Back closes the sheet on top first; a bottom sheet can be pulled down to close (sheetNav.js, the shared KAD kit). Installed before any
 // other popstate listener, since it must see Back first.
 installSheetNavigation();
+installPullRefresh({ app, getHash: () => ctx.lastRenderedHash || location.hash, getCleanup: () => ctx.currentCleanup, render: () => render() });
 // Esc closes the top-most sheet or docked panel, wherever the focus is (docs/desktop-roadmap.md, step 4). A sheet's own Esc
 // (activateDialog), a menu or the top-bar search handle it first and mark the event, so one press closes one thing.
 document.addEventListener("keydown", (e) => {

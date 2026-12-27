@@ -2,6 +2,7 @@
 // sheet (only "Oil order" customer-payment rows). Built like the Sales tab --
 // From/To pills, channel pills with counts, one search box, day groups with
 // totals -- plus a Region filter and the Excel export (via the page header).
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { escapeHtml, openInfoPopup, formatAmd, channelDisplayLabel, syncBadgeHtml, parseDateOnly, regionLabelHy, monthShort, labelColon } from "../util.js";
 import { t } from "../i18n.js";
@@ -203,6 +204,7 @@ export async function renderPaymentsTab(root, navigate) {
     });
   });
 
+  refreshOnPull(root.closest(".detail-view"), load);
   load();
 
   const hintBtn = $("#pay-sync-hint-btn");

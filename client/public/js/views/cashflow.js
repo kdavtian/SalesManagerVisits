@@ -1,6 +1,7 @@
 // Cashflow (owner, 2026-10-23): every money movement of the company, the Excel Cashflow sheet inside the app.
 // Phase 1: the ledger comes from Excel (bot push or the workbook uploaded here), shown structured and searchable: balances per account, money
 // in / out per category (moves between our own accounts are not counted), and the list of movements. Admin / CEO / accountant / operations director.
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { catName } from "../cashCategoryNames.js";
@@ -1098,6 +1099,7 @@ export async function renderCashflow(root, navigate) {
   // a link to one row (#/cashflow?entry=<id>: the "Paid" chip of a purchase cost, plan step C6): opened once, the address loses it
   const entryLink = new URLSearchParams(location.hash.split("?")[1] ?? "").get("entry");
   if (entryLink && /^\d{1,9}$/.test(entryLink)) history.replaceState(history.state, "", "#/cashflow");
+  refreshOnPull(root.firstElementChild, reload);
   await reload();
   if (entryLink && /^\d{1,9}$/.test(entryLink) && root.isConnected) openDetails(Number(entryLink));
 }

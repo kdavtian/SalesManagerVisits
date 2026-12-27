@@ -3,6 +3,7 @@
 // Metrics: visits, check-ins, customers; payments (count, amount, % of visits); orders (count, amount, % of visits,
 // liters, average order); hours worked (first to last check-in of each day, rounded UP to 0.25 h). Under it, the same
 // hours day by day.
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { escapeHtml, groupDigits } from "../util.js";
@@ -158,5 +159,6 @@ export async function renderRepProgress(root, navigate) {
       load();
     })
   );
+  refreshOnPull(root.firstElementChild, load);
   load();
 }
