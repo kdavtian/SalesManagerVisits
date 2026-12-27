@@ -12,15 +12,15 @@ const TARGETS = [
   // Only this app's own orders (numeric ids): ERP order rows reuse data-order-id with the workbook's
   // order number, which is not an /orders/:id -- the prefetch used to 404/500 on every tap.
   ["[data-order-id]", (el) => (/^\d+$/.test(el.dataset.orderId || "") && !el.hasAttribute("data-erp-customer-id") && !el.classList.contains("erp-order-row") ? `/orders/${el.dataset.orderId}` : null)],
-  [".customer-name-link[data-customer-id], .activity-customer-name-btn[data-customer-id], .list-row-icon[data-customer-id]", (el) => `/customers/${el.dataset.customerId}`],
-  ["button.list-row[data-id]", (el) => (location.hash === "#/customers" ? `/customers/${el.dataset.id}` : null)],
+  [".customer-name-link[data-customer-id], .activity-customer-name-btn[data-customer-id], .list-row-icon[data-customer-id]", (el) => `/customers/${el.dataset.customerId}?app=1`], // the path api.getCustomer asks for
+  ["button.list-row[data-id]", (el) => (location.hash === "#/customers" ? `/customers/${el.dataset.id}?app=1` : null)],
   // any product that opens its product card on tap (util.js activateProductOpen): Price list, Warehouse stock, size pills, To order
   ["[data-open-product]", (el) => `/products/${el.dataset.openProduct}`],
 ];
 
 // The customer card's whole bundle (customerCardLoader.js) is bigger than one request, so it starts after a short pause that a scroll or a
 // cancelled touch (pointercancel) cancels -- a finger that lands only to scroll a long list does not fire ten requests per row it crosses.
-const CARD_PATH = /^\/customers\/(\d+)$/;
+const CARD_PATH = /^\/customers\/(\d+)(?:\?app=1)?$/;
 const TOUCH_DELAY_MS = 60;
 const HOVER_DELAY_MS = 150; // a mouse resting on a row: the card is usually the next click on a desktop
 let cardTimer = null;

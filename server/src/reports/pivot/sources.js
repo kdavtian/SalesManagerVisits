@@ -77,6 +77,7 @@ async function pivotAppSales(db) {
     erp_customer_id: l.erp_customer_id, order_id: codeOf.get(l.order_id) || `#${l.order_id}`, order_date: l.date, product_id: l.erp_product_id,
     brand: l.brand, product_name: l.name, size_l: l.unit, qty: l.qty, revenue_amd: Math.round(l.amount * 100) / 100,
     unit_price_amd: l.qty > 0 ? Math.round((l.amount / l.qty) * 100) / 100 : null, sales_rep: l.channel, customer_id: l.customer_id, liters: l.liters,
+    app_product_id: l.product_id,
   }));
 }
 
@@ -140,15 +141,19 @@ export const SOURCES = [
     // of the order's amount, by the customer's channel on the delivery day), passed in :p0 as JSON. Each Excel line keeps its customer(s)
     // by Customer ID as before; an app line its own customer (also one without an ID). Live: no app rows.
     from: `FROM (SELECT x.erp_customer_id, x.order_id, x.order_date, x.product_id, x.brand, x.product_name, x.size_l, x.qty, x.revenue_amd,
-                        x.discount_amd, x.unit_price_amd, x.sales_rep, xc.id AS cust_id, NULL::float8 AS app_liters, 'excel' AS origin
+                        x.discount_amd, x.unit_price_amd, x.sales_rep, xc.id AS cust_id, NULL::float8 AS app_liters, NULL::int AS app_product_id, 'excel' AS origin
                    FROM erp_order_lines x LEFT JOIN customers xc ON xc.erp_customer_id = x.erp_customer_id
                  UNION ALL
                  SELECT a.erp_customer_id, a.order_id, a.order_date, a.product_id, a.brand, a.product_name, a.size_l, a.qty, a.revenue_amd,
-                        NULL, a.unit_price_amd, a.sales_rep, a.customer_id, a.liters, 'app'
+                        NULL, a.unit_price_amd, a.sales_rep, a.customer_id, a.liters, a.app_product_id, 'app'
                    FROM jsonb_to_recordset(:p0::jsonb) AS a(erp_customer_id text, order_id text, order_date date, product_id text, brand text,
-                        product_name text, size_l text, qty numeric, revenue_amd numeric, unit_price_amd numeric, sales_rep text, customer_id int, liters float8)) l
+                        product_name text, size_l text, qty numeric, revenue_amd numeric, unit_price_amd numeric, sales_rep text, customer_id int,
+                        liters float8, app_product_id int)) l
            LEFT JOIN customers c ON c.id = l.cust_id ${CUSTOMER_JOIN}
-           LEFT JOIN LATERAL (SELECT p.family, p.size_l, p.unit FROM products p WHERE p.erp_product_id = l.product_id ORDER BY p.id LIMIT 1) pp ON true`,
+           -- the line's product: an Excel line's by its ERP id (as before), an app line's own product (also one without an ERP id)
+           LEFT JOIN LATERAL (SELECT x.family, x.size_l, x.unit FROM (
+               SELECT p.id, p.family, p.size_l, p.unit FROM products p WHERE l.app_product_id IS NULL AND p.erp_product_id = l.product_id
+               UNION ALL SELECT p.id, p.family, p.size_l, p.unit FROM products p WHERE p.id = l.app_product_id) x ORDER BY x.id LIMIT 1) pp ON true`,
     prepare: async (db) => [JSON.stringify(await pivotAppSales(db))],
     // brand and product line as one spelling each: "Castrol" and "CASTROL" are one row (owner, 2026-12-11)
     joins: {

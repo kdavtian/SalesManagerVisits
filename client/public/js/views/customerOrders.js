@@ -4,7 +4,7 @@ import { t } from "../i18n.js";
 import { dueChipHtml, unpaidRowClass, unpaidChipHtml } from "../debtChip.js";
 import { loadWithCache } from "../listCache.js";
 import { allOrdersSource } from "../customerCardData.js";
-import { mountAppOrders, excelStoppedFor, appSaleBadge, isAppSaleRow, openAppSaleRow } from "./customer/appOrders.js";
+import { mountAppOrders, excelStoppedFor, appSaleBadge, isAppSaleRow, openAppSaleRow, appSaleIds } from "./customer/appOrders.js";
 
 // The first rows painted before "Show more": a customer can have 1,000+ orders and drawing them all at once froze the page.
 const FIRST_ROWS = 60;
@@ -40,9 +40,10 @@ export async function renderCustomerOrders(root, navigate, customerId) {
 
   // Orders placed in the app that Excel does not have yet, on top (views/customer/appOrders.js, shared with the card's orders sheet).
   // Excel stopped (plan X5c): only the orders not delivered yet; the delivered ones are rows of the list, marked "App"
-  customerPromise
-    .then((customer) => mountAppOrders(container.querySelector("#app-orders"), customerId, { navigate, stopped: excelStoppedFor(customer) }))
-    .catch(() => mountAppOrders(container.querySelector("#app-orders"), customerId, { navigate }));
+  let listed = null; // the app sale ids of the list below (the block is drawn again when they change)
+  let stopped = false;
+  const mountApp = () => mountAppOrders(container.querySelector("#app-orders"), customerId, { navigate, stopped, listed: () => listed });
+  customerPromise.then((customer) => (stopped = excelStoppedFor(customer))).catch(() => {}).finally(mountApp);
   const nameEl = container.querySelector("#orders-customer-name");
   customerPromise.then((customer) => {
     nameEl.textContent = customer.name;
@@ -52,6 +53,11 @@ export async function renderCustomerOrders(root, navigate, customerId) {
   let shown = FIRST_ROWS;
   let lastJson = "";
   const render = async (orders) => {
+    const ids = appSaleIds(orders);
+    if ([...ids].join() !== [...(listed ?? [])].join()) {
+      listed = ids;
+      mountApp();
+    }
     let customer;
     try {
       customer = await customerPromise;

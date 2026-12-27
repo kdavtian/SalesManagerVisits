@@ -1,5 +1,5 @@
-// The customer's orders placed in the app that the Excel does not have yet (drafts too, owner 2026-10-27; once the Excel stopped: the ones
-// not delivered yet, plan X5c), with their status: on top of
+// The customer's orders placed in the app that the Excel does not have yet (drafts too, owner 2026-10-27; once the Excel stopped, plan
+// X5c: not those the order list below already holds as app sales), with their status: on top of
 // every orders list of the customer (the "All orders" page AND the sheet the card's tiles open, owner 2026-12-11: "everything related
 // to a customer is visible on his card"). Once the accountant enters an order in the Excel it is matched and shows only once, in the
 // Excel list. One module, so the page and the sheet never drift apart.
@@ -9,11 +9,16 @@ import { t } from "../../i18n.js";
 import { dueChipHtml } from "../../debtChip.js";
 
 // The app orders still waiting for the Excel: not linked to an Excel order, not cancelled, not created from the Excel itself.
-// Excel stopped (plan X5c): a delivered / recorded order is in the customer's order list itself (server customerAppSales.js, marked "App"),
-// so only the orders not delivered yet stay here.
-export function appOrdersNotInExcel(rows, { stopped = false } = {}) {
-  return (rows ?? []).filter((o) => !o.erp_matched_order_id && !o.cancelled_at && !o.delivered_from_erp && !(stopped && ["delivered", "recorded"].includes(o.status)));
+// Excel stopped (plan X5c): a delivered / recorded order that the customer's order list holds itself (its rows' app_order_id: server
+// customerAppSales.js, marked "App") is not repeated here; `listed` = those ids (appSaleIds of the list).
+export function appOrdersNotInExcel(rows, { listed = null } = {}) {
+  return (rows ?? []).filter(
+    (o) => !o.erp_matched_order_id && !o.cancelled_at && !o.delivered_from_erp && !(listed?.has(Number(o.id)) && ["delivered", "recorded"].includes(o.status))
+  );
 }
+
+/** The app orders an order list (GET /customers/:id/erp-orders?app=1) holds as app sale rows: a Set of their ids. */
+export const appSaleIds = (rows) => new Set((Array.isArray(rows) ? rows : []).filter((r) => isAppSaleRow(r)).map((r) => Number(r.app_order_id)));
 
 /** The Excel is stopped for this customer card (GET /customers/:id: live_debt.excel_stopped_day). */
 export const excelStoppedFor = (customer) => Boolean(customer?.live_debt?.excel_stopped_day);
@@ -32,12 +37,12 @@ export async function openAppSaleRow(row, { navigate, onChanged } = {}) {
 
 // Fills `appEl` with the block (or leaves it empty when there is none). `navigate` is the router's, for the order sheet's links.
 // `detached`: the element is put on screen later (a sheet that repaints its body re-inserts it), so fill it even while it is off the page.
-// `stopped`: the Excel is stopped (excelStoppedFor): only the orders not delivered yet, with their own title.
-export function mountAppOrders(appEl, customerId, { navigate, onChanged, detached = false, stopped = false } = {}) {
+// `stopped`: the Excel is stopped (excelStoppedFor): the block's own title; `listed()`: the app sale ids the order list beside it holds.
+export function mountAppOrders(appEl, customerId, { navigate, onChanged, detached = false, stopped = false, listed = () => null } = {}) {
   return api
     .listOrders({ customer_id: customerId }, { fresh: true })
     .then(async (r) => {
-      const open = appOrdersNotInExcel(r.rows, { stopped });
+      const open = appOrdersNotInExcel(r.rows, { listed: listed() });
       if (!appEl.isConnected && !detached) return;
       if (!open.length) {
         appEl.innerHTML = ""; // a repaint after the last one was linked or cancelled

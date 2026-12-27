@@ -14,7 +14,7 @@ import { openFileReadySheet } from "../../fileReadySheet.js";
 import { loadWithCache } from "../../listCache.js";
 import { allOrdersSource, orderDetailSource, paymentsSource } from "../../customerCardData.js";
 import { dueChipHtml, unpaidChipHtml, unpaidRowClass } from "../../debtChip.js";
-import { mountAppOrders, excelStoppedFor, appSaleBadge, isAppSaleRow, openAppSaleRow } from "./appOrders.js";
+import { mountAppOrders, excelStoppedFor, appSaleBadge, isAppSaleRow, openAppSaleRow, appSaleIds } from "./appOrders.js";
 
 // Long lists (payments, orders, photos) paint this many rows first and the rest on "Show more": 1,000 rows at once froze a phone.
 export const FIRST_ROWS = 40;
@@ -153,12 +153,18 @@ export async function openOrdersSheet(customer, { navigate } = {}) {
   appEl.className = "orders-sheet-app";
   // Excel stopped (plan X5c): the delivered app sales are rows of the list below (marked "App"); the block keeps the ones on their way
   const stopped = excelStoppedFor(customer);
-  const mountApp = () => mountAppOrders(appEl, customer.id, { navigate, detached: true, stopped, onChanged: mountApp }); // a status change repaints it
+  let listed = null; // the app sale ids of the list below (drawn again when they change)
+  const mountApp = () => mountAppOrders(appEl, customer.id, { navigate, detached: true, stopped, listed: () => listed, onChanged: mountApp }); // a status change repaints it
   mountApp();
 
   let shown = FIRST_ROWS;
   let lastJson = "";
   const render = (orders) => {
+    const ids = appSaleIds(orders);
+    if ([...ids].join() !== [...(listed ?? [])].join()) {
+      listed = ids;
+      mountApp();
+    }
     const visible = orders.slice(0, shown);
     const hidden = orders.length - visible.length;
     const total = orders.reduce((sum, o) => sum + Number(o.total_amd || 0), 0);

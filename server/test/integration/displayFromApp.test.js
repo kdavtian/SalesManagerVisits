@@ -20,6 +20,7 @@ import { priceRealization } from "../../src/reports/opsReports.js";
 import { productMonthlyQty } from "../../src/products/productMonthlySales.js";
 import { customerActuals, skuMappings, clearSkuMappings } from "../../src/customers/volumeActuals.js";
 import { runSpec } from "../../src/reports/pivot/query.js";
+import { appSales, APP_SALES_FROM } from "../../src/reports/appSales.js";
 import { yerevanToday } from "../../src/utils/yerevanDate.js";
 
 const stamp = Date.now().toString(36).slice(-6);
@@ -124,6 +125,9 @@ test.after(async () => {
   const ids = Object.values(C).map((c) => c.id);
   await pool.query("DELETE FROM customer_funnel_moves WHERE customer_id = ANY($1)", [ids]);
   await pool.query("DELETE FROM customer_funnel_stage WHERE customer_id = ANY($1)", [ids]);
+  await pool.query("DELETE FROM order_return_items WHERE return_id IN (SELECT id FROM order_returns WHERE customer_id = ANY($1))", [ids]);
+  await pool.query("UPDATE orders SET replacement_for_return_id = NULL WHERE customer_id = ANY($1)", [ids]);
+  await pool.query("DELETE FROM order_returns WHERE customer_id = ANY($1)", [ids]);
   await pool.query("DELETE FROM order_status_history WHERE order_id IN (SELECT id FROM orders WHERE customer_id = ANY($1))", [ids]);
   await pool.query("DELETE FROM orders WHERE customer_id = ANY($1)", [ids]);
   await pool.query("DELETE FROM erp_order_lines WHERE order_id LIKE $1", [`X5BX-${stamp}-%`]);
@@ -186,7 +190,9 @@ test("funnel repair: deletes only the false downward moves since the stop, resto
   // the first run that counts the app's sales repairs, and logs no move of its own (a rule change)
   await setStopped(true);
   const first = await recordFunnelMoves();
-  assert.deepEqual(first.repaired, { deleted: 1, shortened: 1, restored: 2 });
+  assert.deepEqual(first.repaired, { deleted: 1, changed: 1, restored: 2 });
+  const marker = (await pool.query("SELECT rules ->> 'x5c_repaired_at' AS at FROM customer_funnel_meta WHERE id = 1")).rows[0].at;
+  assert.ok(marker, "the repair's marker is kept in the rules");
   assert.equal(first.moves, 0);
   const { rows: left } = await pool.query("SELECT id, from_stage, to_stage FROM customer_funnel_moves WHERE customer_id = ANY($1) ORDER BY id", [ids]);
   assert.deepEqual(left.map((r) => [r.id, r.from_stage, r.to_stage]), [
@@ -206,7 +212,7 @@ test("funnel repair: deletes only the false downward moves since the stop, resto
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    assert.deepEqual(await repairFalseDownMoves(client, new Map(f.customers.map((c) => [c.id, c.stage]))), { deleted: 0, shortened: 0, restored: 0 });
+    assert.deepEqual(await repairFalseDownMoves(client, new Map(f.customers.map((c) => [c.id, c.stage])), { before: marker }), { deleted: 0, changed: 0, restored: 0 });
     await client.query("COMMIT");
   } finally {
     client.release();
@@ -230,20 +236,32 @@ test("usual order / repeat last order / Frequent: live as before; stopped, deliv
 });
 
 test("customer sales history and usual order size: live the Excel's; stopped + the delivered app sales, flagged app", async () => {
-  const list = await both(async () => (await apiRequest(`/api/customers/${C.u.id}/erp-orders?scope=all`, { cookie })).data);
+  const list = await both(async () => (await apiRequest(`/api/customers/${C.u.id}/erp-orders?scope=all&app=1`, { cookie })).data);
   assert.deepEqual(list.live.map((r) => r.order_id), [3, 2, 1].map((i) => `X5BX-${stamp}-u${i}`));
   assert.equal(list.stopped.length, 4);
   assert.deepEqual([list.stopped[0].source, list.stopped[0].app_order_id, list.stopped[0].total_amd, list.stopped[0].order_date], ["app", O.u.id, 40000, shift(TODAY, -3)]);
   assert.ok(!list.stopped.some((r) => [O.ucancel.id, O.uconfirmed.id].includes(r.app_order_id)), "no cancelled or undelivered order");
   // a customer without an ERP id has a history too once stopped
-  const noId = await both(async () => (await apiRequest(`/api/customers/${C.f3.id}/erp-orders?scope=recent`, { cookie })).data);
+  const noId = await both(async () => (await apiRequest(`/api/customers/${C.f3.id}/erp-orders?scope=recent&app=1`, { cookie })).data);
   assert.deepEqual([noId.live.length, noId.stopped.length, noId.stopped[0]?.total_amd], [0, 1, 21000]);
-  const card = await both(async () => (await apiRequest(`/api/customers/${C.u.id}`, { cookie })).data);
+  const card = await both(async () => (await apiRequest(`/api/customers/${C.u.id}?app=1`, { cookie })).data);
   assert.equal(card.live.usual_order_amd, null, "live: 3 Excel order days, not enough");
   assert.equal(card.stopped.usual_order_amd, 40000, "stopped: 20k, 40k, 40k (app), 60k -> median 40k");
   assert.equal(String(card.stopped.erp_last_order_date).slice(0, 10), shift(TODAY, -3));
   assert.deepEqual(card.stopped.app_orders_not_in_excel.map((o) => o.id), [O.uconfirmed.id], "only the order on its way is added by the tiles");
   assert.ok(card.live.app_orders_not_in_excel.some((o) => o.id === O.u.id), "live: as before");
+  // an older client (no ?app=1): exactly the old shape while stopped -- no app row in its list, the delivered order among the app orders it
+  // lists itself, the Excel's last order day (no sale twice, no tap on an order code that is no Excel order)
+  const oldList = (await apiRequest(`/api/customers/${C.u.id}/erp-orders?scope=all`, { cookie })).data;
+  assert.deepEqual(oldList.map((r) => r.order_id), list.live.map((r) => r.order_id));
+  const oldCard = (await apiRequest(`/api/customers/${C.u.id}`, { cookie })).data;
+  assert.deepEqual(oldCard.app_orders_not_in_excel.map((o) => o.id).sort(), [O.u.id, O.uconfirmed.id].sort());
+  assert.equal(String(oldCard.erp_last_order_date).slice(0, 10), String(card.live.erp_last_order_date).slice(0, 10));
+  assert.equal(oldCard.usual_order_amd, 40000);
+  // a rep who does not see this customer's sales: nothing computed, nothing shown
+  const rep = await createUser("sales_manager");
+  const repRes = await apiRequest(`/api/customers/${C.u.id}?app=1`, { cookie: await loginAs(rep.email) });
+  assert.ok(repRes.status !== 200 || (repRes.data.usual_order_amd == null && repRes.data.erp_last_order_date == null), JSON.stringify([repRes.status, repRes.data?.usual_order_amd]));
 });
 
 test("price realization margin: live the Excel's; stopped + the app's pieces (below-landing app line listed)", async () => {
@@ -294,4 +312,136 @@ test("pivot sales source: live the Excel's lines; stopped + the delivered app pi
   assert.equal(cell(p.stopped, "app")[2], 3 + 2 + 4 + 1 + 2);
   const byCustomer = await runSpec(pool, { source: "sales", mode: "list", fields: ["cust_name", "order", "revenue", "origin"], filters: [{ field: "origin", op: "in", value: ["app"] }] });
   assert.ok(byCustomer.rows.some((r) => r[0] === C.f3.name && r[3] === "app"), "an app line keeps its customer without an ERP id");
+});
+
+// ---- the review's fixes (X5c-B review, 2026-12-27) ----
+
+// a return of `pieces` [[order item id, qty]] decided on an order
+async function giveBack(orderId, customer, credit, pieces, { resolution = "credit" } = {}) {
+  const { rows: [r] } = await pool.query(
+    `INSERT INTO order_returns (order_id, customer_id, kind, status, reason, order_status_at_request, credit_amd, resolution, requested_at, decided_at)
+     VALUES ($1, $2, 'return', 'approved', 'damaged', 'delivered', $3, $4, now(), now()) RETURNING id`,
+    [orderId, customer.id, credit, resolution]
+  );
+  for (const [itemId, qty] of pieces) {
+    await pool.query("INSERT INTO order_return_items (return_id, order_item_id, product_name, quantity) VALUES ($1, $2, 'x', $3)", [r.id, itemId, qty]);
+  }
+  return r.id;
+}
+const itemsOf = async (orderId) => (await pool.query("SELECT id, product_id FROM order_items WHERE order_id = $1 ORDER BY id", [orderId])).rows;
+
+test("funnel repair, scenarios C and E: an up move that only undoes a deleted fall goes with it; a higher one starts from the stage held; since = the newest move left", async () => {
+  await setStopped(true);
+  const mk = async (key, expected) => {
+    C[key] = await createCustomer({ created_by: admin.id, name: `X5B ${key} ${stamp}` });
+    await pool.query("UPDATE customers SET customer_tier = 'bronze', expected_volume_l = $2 WHERE id = $1", [C[key].id, expected]);
+    await order(C[key], shift(TODAY, -5), [[P.engine, 1, 20000], [P.brake, 1, 20000]]); // 2 groups, 5 L in the window
+  };
+  await mk("fc", 1000); // stage 3 now
+  await mk("fe", 1); // stage 4 now
+  await pool.query(
+    `INSERT INTO customer_funnel_stage (customer_id, stage, since) VALUES ($1, 3, '2026-12-15T10:00:00Z'), ($2, 4, '2026-12-18T10:00:00Z')
+     ON CONFLICT (customer_id) DO UPDATE SET stage = EXCLUDED.stage, since = EXCLUDED.since`,
+    [C.fc.id, C.fe.id]
+  );
+  const move = (c, from, to, at) => pool.query("INSERT INTO customer_funnel_moves (customer_id, from_stage, to_stage, moved_at) VALUES ($1, $2, $3, $4) RETURNING id", [c.id, from, to, at]).then((r) => r.rows[0].id);
+  const cBefore = await move(C.fc, 2, 3, "2026-11-25T10:00:00Z");
+  await move(C.fc, 3, 2, "2026-12-12T10:00:00Z"); // C: false fall ...
+  await move(C.fc, 2, 3, "2026-12-15T10:00:00Z"); // ... and the climb back: both go
+  const eBefore = await move(C.fe, 2, 3, "2026-11-25T10:00:00Z");
+  await move(C.fe, 3, 2, "2026-12-12T10:00:00Z"); // E: false fall: goes
+  const eUp = await move(C.fe, 2, 4, "2026-12-18T10:00:00Z"); // a real climb past it: 3 -> 4
+  const f = await computeFunnel();
+  const stages = new Map(f.customers.map((c) => [c.id, c.stage]));
+  assert.deepEqual([stages.get(C.fc.id), stages.get(C.fe.id)], [3, 4]);
+  const client = await pool.connect();
+  let out;
+  try {
+    await client.query("BEGIN");
+    out = await repairFalseDownMoves(client, stages);
+    await client.query("COMMIT");
+  } finally {
+    client.release();
+  }
+  assert.deepEqual(out, { deleted: 3, changed: 1, restored: 2 });
+  const { rows: left } = await pool.query("SELECT id, customer_id, from_stage, to_stage FROM customer_funnel_moves WHERE customer_id = ANY($1) ORDER BY id", [[C.fc.id, C.fe.id]]);
+  assert.deepEqual(left.map((r) => [r.id, r.from_stage, r.to_stage]), [[cBefore, 2, 3], [eBefore, 2, 3], [eUp, 3, 4]]);
+  const { rows: st } = await pool.query("SELECT customer_id, stage, since FROM customer_funnel_stage WHERE customer_id = ANY($1)", [[C.fc.id, C.fe.id]]);
+  const of = new Map(st.map((r) => [r.customer_id, r]));
+  assert.deepEqual([of.get(C.fc.id).stage, of.get(C.fc.id).since.toISOString()], [3, "2026-11-25T10:00:00.000Z"], "C: since its last real move");
+  assert.deepEqual([of.get(C.fe.id).stage, of.get(C.fe.id).since.toISOString()], [4, "2026-12-18T10:00:00.000Z"], "E: since 18 Dec, the newest move left");
+});
+
+test("funnel repair runs once for good: a real fall after it survives an Excel restart and a new stop", async () => {
+  const { rows: [{ at: marker }] } = await pool.query("SELECT rules ->> 'x5c_repaired_at' AS at FROM customer_funnel_meta WHERE id = 1");
+  assert.ok(marker);
+  // a fall logged after the repair that the repair's rule alone would call false (f1 stands at 3 now)
+  const real = (await pool.query("INSERT INTO customer_funnel_moves (customer_id, from_stage, to_stage, moved_at) VALUES ($1, 3, 2, now()) RETURNING id", [C.f1.id])).rows[0].id;
+  await setStopped(false);
+  assert.equal((await recordFunnelMoves()).repaired, undefined);
+  assert.equal((await pool.query("SELECT rules ->> 'x5c_repaired_at' AS at FROM customer_funnel_meta WHERE id = 1")).rows[0].at, marker, "the marker survives a live run");
+  await setStopped(true);
+  assert.equal((await recordFunnelMoves()).repaired, undefined, "a new stop does not repair again");
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM customer_funnel_moves WHERE id = $1", [real])).rows[0].n, 1, "the real fall is kept");
+  // and the repair itself only reads moves logged before its run
+  const f = await computeFunnel();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    assert.equal((await repairFalseDownMoves(client, new Map(f.customers.map((c) => [c.id, c.stage])), { before: marker })).deleted, 0);
+    await client.query("ROLLBACK");
+  } finally {
+    client.release();
+  }
+});
+
+test("appSales for one customer = the company-wide run's rows of that customer (pairs, a shared Customer ID, a replacement, to_check)", async () => {
+  await setStopped(true);
+  const E = `X5BS${stamp}`;
+  const s1 = (C.s1 = await createCustomer({ created_by: admin.id, erp_customer_id: E, name: `X5B s1 ${stamp}` }));
+  const s2 = (C.s2 = await createCustomer({ created_by: admin.id, erp_customer_id: `${E} `, name: `X5B s2 ${stamp}` })); // the same Customer ID, typed with a space
+  const s3 = (C.s3 = await createCustomer({ created_by: admin.id, erp_customer_id: `X5BT${stamp}`, name: `X5B s3 ${stamp}` }));
+  const paired = await order(s1, shift(TODAY, -5), [[P.brake, 2, 25000]]); // the Excel holds the same sale: to_check
+  await pool.query(
+    "INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, product_id, brand, product_name, size_l, qty, revenue_amd, sales_rep) VALUES ($1, $2, $3, $4, 'Castrol', 'x', '1', 2, 50000, 'retail')",
+    [E, `X5BX-${stamp}-s1`, shift(TODAY, -5), P.brake.erp]
+  );
+  const shared = await order(s2, shift(TODAY, -4), [[P.anti, 3, 10000]]);
+  const original = await order(s1, shift(TODAY, -6), [[P.brake, 3, 20000]]);
+  const ret = await giveBack(original.id, s1, 20000, [[(await itemsOf(original.id))[0].id, 1]], { resolution: "replacement" });
+  const replacement = await order(s1, shift(TODAY, -2), [[P.brake, 1, 20000]]);
+  await pool.query("UPDATE orders SET replacement_for_return_id = $2 WHERE id = $1", [replacement.id, ret]);
+  await order(s3, shift(TODAY, -3), [[P.engine, 1, 20000]]);
+  const all = await appSales({ from: APP_SALES_FROM, to: TODAY });
+  for (const c of [s1, s2, s3]) {
+    const one = await appSales({ from: APP_SALES_FROM, to: TODAY }, pool, { customerId: c.id });
+    const mine = (rows) => rows.filter((r) => r.customer_id === c.id);
+    assert.deepEqual(mine(one.counted), mine(all.counted), `counted of ${c.name}`);
+    assert.deepEqual(mine(one.to_check), mine(all.to_check), `to_check of ${c.name}`);
+  }
+  assert.ok(all.to_check.some((r) => r.id === paired.id));
+  assert.ok(all.counted.some((r) => r.id === shared.id) && all.counted.some((r) => r.id === original.id && r.amount === 40000));
+});
+
+test("repeat last order: the pieces kept, net of a partial return (stopped)", async () => {
+  await setStopped(true);
+  const r = (C.r = await createCustomer({ created_by: admin.id, name: `X5B r ${stamp}` }));
+  const o = await order(r, shift(TODAY, -3), [[P.brake, 3, 20000], [P.anti, 1, 20000]]);
+  const [brakeItem, antiItem] = await itemsOf(o.id);
+  await giveBack(o.id, r, 40000, [[brakeItem.id, 1], [antiItem.id, 1]]);
+  const last = await buildReorderProfile(r.id, { from: "last" });
+  assert.deepEqual([last.lines.source, last.lines.lines.map((l) => [l.product_id, l.quantity])], [`app:${o.id}`, [[P.brake.id, 2]]]);
+  const list = (await apiRequest(`/api/customers/${r.id}/erp-orders?scope=all&app=1`, { cookie })).data;
+  assert.equal(list[0].total_amd, 40000, "the sale net of its return");
+});
+
+test("pivot: an app line of a product without an ERP id keeps its product's family", async () => {
+  await setStopped(true);
+  const grease = (P.grease = (await pool.query(
+    "INSERT INTO products (name, brand, family, unit, size_l, unit_price_amd, landing_cost_amd, active) VALUES ($1, 'Castrol', 'Grease', '1L', 1, 9000, 3000, true) RETURNING id, name",
+    [`Spheerol ${stamp}`]
+  )).rows[0]);
+  await order(C.f3, shift(TODAY, -2), [[grease, 2, 9000]]);
+  const p = await runSpec(pool, { source: "sales", mode: "list", fields: ["product", "family", "origin"], filters: [{ field: "origin", op: "in", value: ["app"] }] });
+  assert.ok(p.rows.some((r) => r[0] === grease.name && r[1] === "Grease"));
 });

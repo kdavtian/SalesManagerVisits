@@ -176,11 +176,13 @@ test("card of a customer with no Excel row shows the live debt; the Excel's 'Dat
   // a recorded app order is the card's newest order (it is not "in the Excel" any more)
   const rec = await order(c, shift(today, -1), 1000, { status: "recorded" });
   forgetAppSaleLines();
-  const again = (await apiRequest(`/api/customers/${c.id}`, { cookie: cookies.admin })).data;
+  // an older client (no ?app=1): the old shape, the recorded order among the app orders it lists itself
+  assert.ok((await apiRequest(`/api/customers/${c.id}`, { cookie: cookies.admin })).data.app_orders_not_in_excel.some((o) => o.id === rec));
+  const again = (await apiRequest(`/api/customers/${c.id}?app=1`, { cookie: cookies.admin })).data;
   // plan X5c: a delivered / recorded sale is in the order list itself (flagged "app"), so the on-the-way list does not add it a second time
   assert.equal(String(again.erp_last_order_date).slice(0, 10), shift(today, -1));
   assert.ok(!again.app_orders_not_in_excel.some((o) => o.id === rec));
-  const list = (await apiRequest(`/api/customers/${c.id}/erp-orders?scope=all`, { cookie: cookies.admin })).data;
+  const list = (await apiRequest(`/api/customers/${c.id}/erp-orders?scope=all&app=1`, { cookie: cookies.admin })).data;
   assert.ok(list.some((o) => o.source === "app" && o.app_order_id === rec && o.total_amd === 1000));
   // the statement: the app's own id names the file when there is no ERP id
   const res = await fetch(`${testBaseUrl()}/api/customers/${c.id}/debt-statement`, { headers: { Cookie: cookies.accountant } });

@@ -42,7 +42,8 @@ export const customersApi = {
     return normalizeCustomer(created);
   },
   getCustomer: async (id) => {
-    const c = normalizeCustomer(await request(`/customers/${id}`));
+    // app=1: this client lists the app's delivered sales among the customer's orders (Excel stopped, plan X5c; erp-orders below)
+    const c = normalizeCustomer(await request(`/customers/${id}?app=1`));
     rememberCompetitors(c);
     return competitorNotDue(c);
   },
@@ -121,7 +122,8 @@ export const customersApi = {
   },
   reviewEditRequest: (id, action, reason) => json(`/edit-requests/${id}`, "PATCH", { action, reason }),
   getCustomerPaymentsReceived: (customerId) => request(`/customers/${customerId}/payments-received`),
-  getErpOrders: (customerId, scope = "recent") => request(`/customers/${customerId}/erp-orders?scope=${scope}`),
+  // app=1: also the app's delivered sales, flagged source "app" (Excel stopped, plan X5c; views/customer/appOrders.js)
+  getErpOrders: (customerId, scope = "recent") => request(`/customers/${customerId}/erp-orders?scope=${scope}&app=1`),
   getErpOrderDetail: (customerId, orderId) =>
     request(`/customers/${customerId}/erp-orders/${encodeURIComponent(orderId)}`),
   reverseGeocode: (lat, lng) => request(`/geocode/reverse?lat=${lat}&lng=${lng}`),

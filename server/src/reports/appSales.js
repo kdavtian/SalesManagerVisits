@@ -52,7 +52,13 @@ const ORDERS_SQL = `
        AND o.updated_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan') -- a delivery is never later than the order's last change
        AND COALESCE(btrim(c.erp_customer_id), '') <> '${INTERNAL_STOCK_ACCOUNT}'
        AND ${NOT_IN_EXCEL_SQL}
+       %SCOPE%
   ) x WHERE date::date >= $1::date ORDER BY date, id`;
+// One customer's run (plan X5c, the customer card): only the orders that can compete with theirs for an Excel order -- their own and
+// those of every customer with the same Customer ID (pairing is per Customer ID). A replacement order and its original are the same
+// customer's (orders/returnReplacement.js), so `sameMoney` sees the same orders. The result for that customer is the company-wide one.
+const ORDERS_ALL_SQL = ORDERS_SQL.replace("%SCOPE%", "");
+const ORDERS_ONE_SQL = ORDERS_SQL.replace("%SCOPE%", "AND (c.id = $2 OR ($3::text <> '' AND btrim(c.erp_customer_id) = $3))");
 
 // the pieces kept: ordered less returned
 export const ITEMS_SQL = `
@@ -176,11 +182,14 @@ export function pairAlike(orders, excelOrders) {
  * A row: { id, order_code, customer_id, customer_name, erp_customer_id, channel, date, amount, liters, qty, labels, excel }, where
  * excel = { order_id, date, total } on a to_check row.
  */
-export async function appSales({ from, to }, db = pool) {
+//  { customerId }: only that customer's rows (and those of the customers sharing its Customer ID), read without the rest of the company.
+export async function appSales({ from, to }, db = pool, { customerId = null } = {}) {
   const none = { counted: [], to_check: [], amount: 0 };
   if (to < APP_SALES_FROM || from > to) return none;
   // every open order, not only the period's: which Excel order answers for which app order must not depend on the dates asked for
-  const { rows: open } = await db.query(ORDERS_SQL, [APP_SALES_FROM]);
+  const { rows: open } = customerId == null
+    ? await db.query(ORDERS_ALL_SQL, [APP_SALES_FROM])
+    : await db.query(ORDERS_ONE_SQL, [APP_SALES_FROM, customerId, (await db.query("SELECT btrim(COALESCE(erp_customer_id, '')) AS e FROM customers WHERE id = $1", [customerId])).rows[0]?.e ?? ""]);
   if (!open.length) return none;
   const { rows: items } = await db.query(ITEMS_SQL, [open.map((o) => o.id)]);
   const itemsOf = new Map();

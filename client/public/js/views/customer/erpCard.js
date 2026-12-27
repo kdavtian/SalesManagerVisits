@@ -42,7 +42,7 @@ export function renderErpCard(customer, erpOrders) {
     const d = parseDateOnly(value);
     return d ? formatDayMonth(d, { year: true }) : null;
   };
-  const app = appOrderFacts(customer, customer.erp_last_order_date ?? orders[0]?.order_date ?? null);
+  const app = appOrderFacts(customer, customer.erp_last_order_date ?? orders[0]?.order_date ?? null, orders);
   const lastOrderDate = dayMonthYear(app.lastOrderDay);
 
   return statTilesHtml({
@@ -166,7 +166,7 @@ export function renderErpOrdersOnlyCard(customer, erpOrders) {
       return d && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
     })
     .reduce((sum, o) => sum + Number(o.total_amd), 0);
-  const app = appOrderFacts(customer, customer.erp_last_order_date ?? null);
+  const app = appOrderFacts(customer, customer.erp_last_order_date ?? null, orders);
   const d = parseDateOnly(app.lastOrderDay);
   const lastOrderDate = d ? formatDayMonth(d, { year: true }) : null;
   return statTilesHtml({
@@ -194,17 +194,23 @@ export function newestAppOrder(customer, excelLastDay) {
 // What the app's orders add to the tiles (owner, 2026-12-11: an order placed on the 10th showed "last order 20 Nov, sales this month 0"
 // until the accountant typed it into the Excel): this month's confirmed-or-later orders join the sales, the newest order the last-order
 // date, each with a small "in the app" line so the Excel figure is still readable.
-function appOrderFacts(customer, excelLastDay) {
+// Excel stopped (plan X5c, owner 2026-12-27: sales are delivered orders, as the year's total): the delivered app sales are rows of the
+// order list (`orders`, source "app") and already in its month; an order still on its way adds nothing; the "in the app" line is the
+// month's app sales of the list.
+function appOrderFacts(customer, excelLastDay, orders = []) {
   const now = new Date();
-  const thisMonth = appOrdersOf(customer).filter((o) => {
-    const d = parseDateOnly(o.order_date);
-    return o.status !== "submitted" && d && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
-  });
+  const inMonth = (day) => {
+    const d = parseDateOnly(day);
+    return d && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+  };
+  const stopped = Boolean(customer.live_debt?.excel_stopped_day);
+  const thisMonth = stopped ? [] : appOrdersOf(customer).filter((o) => o.status !== "submitted" && inMonth(o.order_date));
   const sales = thisMonth.reduce((sum, o) => sum + (Number(o.total_amd) || 0), 0);
+  const appInList = stopped ? orders.filter((o) => o.source === "app" && inMonth(o.order_date)).reduce((sum, o) => sum + (Number(o.total_amd) || 0), 0) : sales;
   const newest = newestAppOrder(customer, excelLastDay);
   return {
     salesThisMonth: sales,
-    salesSub: sales > 0 ? escapeHtml(t("cd_in_app_amount").replace("{amount}", formatAmd(sales))) : "",
+    salesSub: appInList > 0 ? escapeHtml(t("cd_in_app_amount").replace("{amount}", formatAmd(appInList))) : "",
     lastOrderDay: newest ? newest.order_date : excelLastDay,
     lastOrderSub: newest ? escapeHtml(t("cd_in_app")) : "",
   };

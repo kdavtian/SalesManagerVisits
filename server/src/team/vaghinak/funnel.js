@@ -107,55 +107,75 @@ export async function computeFunnel({ db = pool, settings } = {}) {
 
 // The one-off repair of the moves the Excel stop faked (owner, 2026-12-27: "delete wrong moves"). From the last Excel day on, the job counted
 // no app sale, so every 3 hours customers fell a stage as their Excel lines left the window, and each fall reset their "since". With the
-// fixed count (`stages`: customer id -> stage now) a downward move logged from REPAIR_FROM_DAY on is
-//   - deleted when the customer stands at or above its `from` stage now (the fixed count would not have moved it);
-//   - shortened to the stage now when that lies between `to` and `from` (4 -> 2 but 3 now: the fall was 4 -> 3);
-//   - kept otherwise (a real fall: a tier change, an expected volume raised ...).
-// A customer whose stored stage is below the fixed one gets the fixed stage back with the `since` it had before the first deleted move: the
-// newest move still logged before it, else (no move before) when the funnel first recorded it (stage 1: the customer's creation; later
-// stages: FUNNEL_START_DAY, the funnel's first run, or the creation when later). Up moves are never touched. Idempotent: a second run finds
-// nothing to delete or shorten and every stored stage already the fixed one. Runs inside the caller's transaction.
+// fixed count (`stages`: customer id -> stage now), each customer's moves logged from REPAIR_FROM_DAY (Yerevan) up to `before` (the first
+// run that counts the app's sales; later moves are the fixed count's own) are walked oldest first, keeping the stage the customer really
+// held while a deleted fall stands undone ("held"):
+//   - a downward move from a stage the customer still stands at or above now (from = held when a fall before it was deleted) is deleted:
+//     the fixed count would not have moved it;
+//   - one to a stage below the stage now, but from above it, is shortened to the stage now (4 -> 2 but 3 now: the fall was 4 -> 3);
+//   - any other downward move is a real fall and kept (its from becomes the stage really held);
+//   - an up move after a deleted fall that only climbs back (to <= held) is deleted with it; one that climbs higher starts from the stage
+//     really held (2 -> 4 after a deleted 3 -> 2 becomes 3 -> 4).
+// Every customer with a change gets the stage now back (when its stored stage is not above it) and, as `since`, its newest move left;
+// with no move left, when the funnel first recorded it (stage 1: the customer's creation; later stages: FUNNEL_START_DAY, the funnel's
+// first run, or the creation when later). Idempotent: a second run finds nothing to change. Runs inside the caller's transaction; the job
+// runs it once (recordFunnelMoves: the marker x5c_repaired_at kept in the rules for good, whatever the mode later).
 export const REPAIR_FROM_DAY = "2026-12-10";
 export const FUNNEL_START_DAY = "2026-11-15";
-export async function repairFalseDownMoves(db, stages, { fromDay = REPAIR_FROM_DAY } = {}) {
+export async function repairFalseDownMoves(db, stages, { fromDay = REPAIR_FROM_DAY, before = new Date() } = {}) {
+  const WINDOW = "m.moved_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan') AND m.moved_at < $2::timestamptz";
   const { rows: moves } = await db.query(
-    `SELECT m.id, m.customer_id, m.from_stage, m.to_stage, m.moved_at,
-            m.from_stage > m.to_stage AND m.moved_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan') AS candidate
+    `SELECT m.id, m.customer_id, m.from_stage, m.to_stage, m.moved_at, (${WINDOW}) AS in_window
        FROM customer_funnel_moves m
-      WHERE m.customer_id IN (SELECT customer_id FROM customer_funnel_moves
-                               WHERE from_stage > to_stage AND moved_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan'))
+      WHERE m.customer_id IN (SELECT m.customer_id FROM customer_funnel_moves m WHERE m.from_stage > m.to_stage AND ${WINDOW})
       ORDER BY m.customer_id, m.moved_at, m.id`,
-    [fromDay]
+    [fromDay, before]
   );
   const byCustomer = new Map();
   for (const m of moves) byCustomer.set(m.customer_id, [...(byCustomer.get(m.customer_id) ?? []), m]);
   const del = [];
-  const shorten = []; // [move id, new to_stage]
+  const fix = new Map(); // move id -> { from_stage, to_stage }
   const restore = []; // [customer id, stage, since or null]
   for (const [customerId, list] of byCustomer) {
     const now = stages.get(customerId);
     if (!now) continue; // not on the funnel any more
     const gone = new Set();
-    let lastShortened = null;
+    let held = null; // the stage really held while a deleted fall stands undone
     for (const m of list) {
-      if (!m.candidate) continue;
-      if (now >= m.from_stage) gone.add(m.id);
-      else if (now > m.to_stage) {
-        shorten.push([m.id, now]);
-        lastShortened = m;
+      if (!m.in_window) continue;
+      const from = held ?? m.from_stage;
+      if (m.from_stage > m.to_stage) {
+        if (now >= from) {
+          gone.add(m.id);
+          held = from;
+        } else if (now > m.to_stage) {
+          fix.set(m.id, { from_stage: from, to_stage: now });
+          held = null;
+        } else {
+          if (held != null) fix.set(m.id, { from_stage: held, to_stage: m.to_stage });
+          held = null;
+        }
+      } else if (m.to_stage > m.from_stage && held != null) {
+        if (m.to_stage <= held) gone.add(m.id);
+        else {
+          fix.set(m.id, { from_stage: held, to_stage: m.to_stage });
+          held = null;
+        }
       }
     }
-    if (!gone.size && !lastShortened) continue;
+    const changed = list.filter((m) => gone.has(m.id) || fix.has(m.id));
+    if (!changed.length) continue;
     del.push(...gone);
-    const firstGone = list.find((m) => gone.has(m.id));
-    const before = firstGone ? list.filter((m) => !gone.has(m.id) && m.moved_at < firstGone.moved_at).at(-1) : lastShortened;
-    restore.push([customerId, now, before ? before.moved_at : null]);
+    const left = list.filter((m) => !gone.has(m.id));
+    restore.push([customerId, now, left.length ? left.at(-1).moved_at : null]);
   }
   if (del.length) await db.query("DELETE FROM customer_funnel_moves WHERE id = ANY($1::int[])", [del]);
-  if (shorten.length) {
+  const fixes = [...fix].filter(([id]) => !del.includes(id));
+  if (fixes.length) {
     await db.query(
-      "UPDATE customer_funnel_moves m SET to_stage = x.to_stage FROM unnest($1::int[], $2::smallint[]) AS x(id, to_stage) WHERE m.id = x.id",
-      [shorten.map((x) => x[0]), shorten.map((x) => x[1])]
+      `UPDATE customer_funnel_moves m SET from_stage = x.from_stage, to_stage = x.to_stage
+         FROM unnest($1::int[], $2::smallint[], $3::smallint[]) AS x(id, from_stage, to_stage) WHERE m.id = x.id`,
+      [fixes.map(([id]) => id), fixes.map(([, f]) => f.from_stage), fixes.map(([, f]) => f.to_stage)]
     );
   }
   let restored = 0;
@@ -167,11 +187,11 @@ export async function repairFalseDownMoves(db, stages, { fromDay = REPAIR_FROM_D
                                              ELSE LEAST(GREATEST(COALESCE(c.created_at, $4::date::timestamptz), ($4::date::timestamp AT TIME ZONE 'Asia/Yerevan')), now()) END)
          FROM unnest($1::int[], $2::smallint[], $3::timestamptz[]) AS x(customer_id, stage, since)
          JOIN customers c ON c.id = x.customer_id
-        WHERE s.customer_id = x.customer_id AND s.stage < x.stage`,
+        WHERE s.customer_id = x.customer_id AND s.stage <= x.stage`,
       [restore.map((x) => x[0]), restore.map((x) => x[1]), restore.map((x) => x[2]), FUNNEL_START_DAY]
     ));
   }
-  return { deleted: del.length, shortened: shorten.length, restored };
+  return { deleted: del.length, changed: fixes.length, restored };
 }
 
 // The job: remember the stage of every customer and log each move (up or down) so the screen can show this month's movement and how long a
@@ -190,11 +210,22 @@ export async function recordFunnelMoves({ db = pool } = {}) {
   try {
     await client.query("BEGIN");
     // compared as JSON by the database (jsonb stores its keys in its own order, so the text would never match)
-    const { rows: [meta] } = await client.query("SELECT rules = $1::jsonb AS same, rules ? 'sales' AS had_app FROM customer_funnel_meta WHERE id = 1 FOR UPDATE", [rules]);
+    // (the repair's marker x5c_repaired_at is not a rule: compared without it)
+    const { rows: [meta] } = await client.query(
+      "SELECT (rules - 'x5c_repaired_at') = $1::jsonb AS same, rules ->> 'x5c_repaired_at' AS repaired_at, now() AS run_at FROM customer_funnel_meta WHERE id = 1 FOR UPDATE",
+      [rules]
+    );
     const rulesChanged = Boolean(meta) && !meta.same;
-    // the first run that counts the app's sales (the deploy of plan X5c, once): the false falls logged since the Excel stopped go first
+    // the first run that counts the app's sales (the deploy of plan X5c): the false falls logged since the Excel stopped go first. Once
+    // only, for good: the marker (this run's time) is kept in the rules by every later run, Excel live or stopped, so a restart and a new
+    // stop never repair again (it would delete real falls); the repair itself only reads moves logged before this run.
     let repaired = null;
-    if (meta && appSales && !meta.had_app) repaired = await repairFalseDownMoves(client, new Map(customers.map((c) => [c.id, c.stage])));
+    let repairedAt = meta?.repaired_at ?? null;
+    if (meta && appSales && !repairedAt) {
+      repaired = await repairFalseDownMoves(client, new Map(customers.map((c) => [c.id, c.stage])), { before: meta.run_at });
+      repairedAt = meta.run_at.toISOString();
+    }
+    const storedRules = repairedAt ? JSON.stringify({ ...JSON.parse(rules), x5c_repaired_at: repairedAt }) : rules;
     await client.query("DELETE FROM customer_funnel_stage WHERE customer_id <> ALL($1::int[])", [ids]);
     const { rows: moved } = await client.query(
       `WITH next AS (SELECT * FROM unnest($1::int[], $2::smallint[]) AS t(customer_id, stage)),
@@ -221,7 +252,7 @@ export async function recordFunnelMoves({ db = pool } = {}) {
     }
     await client.query(
       `INSERT INTO customer_funnel_meta (id, rules) VALUES (1, $1::jsonb) ON CONFLICT (id) DO UPDATE SET rules = EXCLUDED.rules`,
-      [rules]
+      [storedRules]
     );
     await client.query("COMMIT");
     return { customers: customers.length, moves: rulesChanged ? 0 : moved.length, ...(repaired ? { repaired } : {}) };

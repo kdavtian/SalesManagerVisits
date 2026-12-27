@@ -902,15 +902,18 @@ customersRouter.get("/:id", async (req, res) => {
   const customer = rows[0];
   if (!customer) return res.status(404).json({ error: "Customer not found" });
   withReorderState(customer);
-  // Excel stopped (plan X5c): the usual order counts the delivered app sales too (customers/customerAppSales.js); live: the Excel's figure above
-  const usual = await usualOrderAmd(customer);
-  if (usual !== undefined) {
-    customer.usual_order_amd = usual;
-    // and the "Last order" tile is the newest sale of the list, Excel or app (the app's are in GET /:id/erp-orders now)
-    const newestApp = (await customerAppSales(customer.id))?.[0]?.date ?? null;
+  // Excel stopped (plan X5c): the usual order counts the delivered app sales too (customers/customerAppSales.js, read for this customer
+  // alone); live: the Excel's figure above. Only for a person who sees the customer's sales (the figures are withheld below otherwise).
+  // ?app=1 (the client that lists the app's sales in GET /:id/erp-orders?app=1): the "Last order" tile is the newest sale of that list
+  // and app_orders_not_in_excel holds only the orders on their way; an older client keeps the old shape (it lists the app orders itself).
+  const listsAppSales = req.query.app === "1";
+  const cardAppSales = seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id) ? await customerAppSales(customer.id) : null;
+  if (cardAppSales) {
+    customer.usual_order_amd = await usualOrderAmd(customer, pool, { sales: cardAppSales });
+    const newestApp = cardAppSales[0]?.date ?? null;
     const d = customer.erp_last_order_date;
     const excelLast = d instanceof Date ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : d ? String(d).slice(0, 10) : null;
-    if (newestApp && (!excelLast || newestApp > excelLast)) customer.erp_last_order_date = newestApp;
+    if (listsAppSales && newestApp && (!excelLast || newestApp > excelLast)) customer.erp_last_order_date = newestApp;
   }
   // the fields the Excel sync is in charge of (the edit sheet shows the tier as "from Excel"; erp/excelSwitches.js)
   customer.excel_locked = excelLockedFields("customer", customer, await getExcelSwitches());
@@ -987,10 +990,11 @@ customersRouter.get("/:id", async (req, res) => {
           `SELECT id, order_code, status, total_amd::float8 AS total_amd, to_char(created_at AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS order_date
            FROM orders
            WHERE customer_id = $1 AND erp_matched_order_id IS NULL AND cancelled_at IS NULL AND NOT COALESCE(delivered_from_erp, false)
-             AND status IN ('submitted', 'confirmed', 'packed_stock_out'${excelStop ? "" : ", 'delivered'"})
+             AND status IN ('submitted', 'confirmed', 'packed_stock_out'${excelStop && listsAppSales ? "" : `, 'delivered', ${excelStop ? "'recorded'" : "'delivered'"}`})
            ORDER BY created_at DESC`, // no cap: the tiles sum these (a capped list under-counted a busy month)
-          // Excel stopped (plan X5c): the delivered / recorded app orders are in the order list itself (GET /:id/erp-orders, customerAppSales.js),
-          // so only the orders still on their way are added here (the tiles never count a sale twice)
+          // Excel stopped (plan X3): "recorded" no longer means "in the Excel": a recorded order is the newest order the card shows.
+          // Plan X5c, a client that lists the app's sales (?app=1): those delivered / recorded orders are in its order list itself (GET
+          // /:id/erp-orders?app=1), so only the orders still on their way are added here (the tiles never count a sale twice)
           [customer.id]
         )
       ).rows
@@ -1404,7 +1408,8 @@ customersRouter.get("/:id/erp-orders", async (req, res) => {
   // net of returns, on the delivery day), flagged source "app"; also for a customer without an ERP id. Live: the Excel's orders only.
   const today = yerevanToday();
   const appFrom = scope === "recent" ? monthsBefore(today, 3) : scope === "year" ? `${today.slice(0, 4)}-01-01` : undefined;
-  const appRows = await appSaleHistoryRows(await customerAppSales(Number(req.params.id), pool, { from: appFrom, today }));
+  // (only for a client that asks, ?app=1: an older one lists the app's orders on its own and would show them twice)
+  const appRows = req.query.app === "1" ? await appSaleHistoryRows(await customerAppSales(Number(req.params.id), pool, { from: appFrom, today })) : [];
   if (!erpCustomerId && !appRows.length) return res.json([]);
 
   const dateFilter =
