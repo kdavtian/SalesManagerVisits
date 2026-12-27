@@ -99,3 +99,5 @@ test/integration/staff.test.js
 test/integration/reportsFromApp.test.js
 # plan step X5c-B: stops / restarts the Excel (one company-wide setting), runs the funnel job over the whole database and sums company-wide report figures
 test/integration/displayFromApp.test.js
+# plan step X5c-A: stops / restarts the Excel (one company-wide setting) and compares company-wide debt lists and the credit-limit count
+test/integration/moneyFromApp.test.js

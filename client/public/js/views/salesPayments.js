@@ -2,10 +2,16 @@
 // sheet (only "Oil order" customer-payment rows). Built like the Sales tab --
 // From/To pills, channel pills with counts, one search box, day groups with
 // totals -- plus a Region filter and the Excel export (via the page header).
+// Excel stopped (plan X5c-A, owner 2026-12-27): the server lists every payment the customer debt counts (from_app), each with its kind
+// (the accountant's Cashflow row, bank, card, a rep payment not in Cashflow yet, the Excel's line up to the stop); the subtotal splits the
+// total by kind and each row names its kind.
 import { api } from "../api.js";
 import { escapeHtml, openInfoPopup, formatAmd, channelDisplayLabel, syncBadgeHtml, parseDateOnly, regionLabelHy, monthShort, labelColon } from "../util.js";
 import { t } from "../i18n.js";
 import { openTriStateTreeSheet, buildRegionSubregionTree } from "../regionTree.js";
+
+const KINDS = ["cashflow", "bank", "card", "rep", "excel"];
+const kindLabel = (kind) => t(`report_erp_payments_kind_${kind}`);
 
 function dateInput(date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -66,12 +72,14 @@ export async function renderPaymentsTab(root, navigate) {
       <button type="button" class="settings-hint-icon" id="pay-sync-hint-btn" aria-label="${t("more_info")}">!</button>
       <p class="sales-subtotal-bar" id="pay-subtotal"></p>
     </div>
+    <p class="pay-kind-totals" id="pay-kinds" hidden></p>
     <div id="pay-list" class="card-list"></div>
   `;
   const $ = (sel) => root.querySelector(sel);
   const listEl = $("#pay-list");
   const errorEl = $("#pay-error");
   const subtotalEl = $("#pay-subtotal");
+  const kindsEl = $("#pay-kinds");
   const hintEl = $("#pay-sync-hint-text");
   const regionsBtn = $("#pay-regions-btn");
 
@@ -106,10 +114,18 @@ export async function renderPaymentsTab(root, navigate) {
     const rows = data.rows;
     if (!rows.length) {
       subtotalEl.textContent = "";
+      kindsEl.hidden = true;
       listEl.innerHTML = `<p class="empty-state">${t("no_data")}</p>`;
       return;
     }
     subtotalEl.textContent = `${t("sales_subtotal")}${labelColon()}${formatAmd(Number(data.totals.total_amd))} (${data.totals.payment_count} ${t("report_erp_payments_count")})`;
+    const byKind = data.totals.by_kind;
+    kindsEl.hidden = !byKind;
+    kindsEl.innerHTML = byKind
+      ? KINDS.filter((k) => byKind[k]?.count > 0)
+          .map((k) => `<span class="pay-kind-total"><span class="badge badge-neutral">${escapeHtml(kindLabel(k))}</span> ${formatAmd(Number(byKind[k].amount))}</span>`)
+          .join("")
+      : "";
     const days = new Map();
     for (const r of rows) {
       const d = days.get(r.date) ?? { total: 0, count: 0 };
@@ -130,13 +146,16 @@ export async function renderPaymentsTab(root, navigate) {
             heading = `<div class="order-date-heading"><span class="order-date-heading-label">${dayHeading(r.date)}</span><span class="order-date-heading-stats">${formatAmd(d.total)} | ${d.count} ${t("report_erp_payments_count")}</span></div>`;
           }
           const place = r.region ? `${regionLabelHy(r.region)}${r.subregion ? `, ${r.subregion}` : ""}` : "";
+          const kind = r.kind
+            ? `<span class="badge ${r.confirmed === false ? "badge-warning" : "badge-neutral"}">${escapeHtml(kindLabel(r.kind))}${r.confirmed === false ? ` · ${escapeHtml(t("report_erp_payments_kind_pending"))}` : ""}</span>`
+            : "";
           return `${heading}
             <div class="card sales-order-card erp-pay-row">
               <div class="sales-order-row">
                 <span class="muted">${[r.erp_customer_id, r.sales_channel ? channelDisplayLabel(r.sales_channel) : "", place].filter(Boolean).map(escapeHtml).join(" · ")}</span>
                 <span class="text-amount sales-order-amount">${formatAmd(Number(r.amount_amd))}</span>
               </div>
-              <strong>${escapeHtml(r.customer_name || "")}</strong>
+              <div class="sales-order-row"><strong>${escapeHtml(r.customer_name || "")}</strong>${kind}</div>
             </div>`;
         })
         .join("");
@@ -154,6 +173,7 @@ export async function renderPaymentsTab(root, navigate) {
       facets = data.facets;
       lastRows = data.rows;
       $("#pay-sync-badge").innerHTML = data.sync ? syncBadgeHtml(data.sync) : "";
+      hintEl.querySelector(".sales-source-hint").textContent = t(data.from_app ? "sales_payments_source_hint_app" : "sales_payments_source_hint");
       // Pill counts always come from the same filters minus the channel one,
       // so choosing a channel does not zero out the other pills.
       const counted = channels.size ? await api.getErpPaymentsReport(params(false)) : data;
@@ -172,6 +192,7 @@ export async function renderPaymentsTab(root, navigate) {
       errorEl.hidden = false;
       listEl.innerHTML = "";
       subtotalEl.textContent = "";
+      kindsEl.hidden = true;
     }
   }
 
@@ -220,8 +241,12 @@ export async function renderPaymentsTab(root, navigate) {
         { header: t("xl_channel"), width: 18 },
         { header: t("report_erp_payments_regions"), width: 18 },
         { header: t("xl_subregion"), width: 18 },
+        ...(lastRows.some((r) => r.kind) ? [{ header: t("xl_kind"), width: 24 }] : []),
       ],
-      rows: lastRows.map((r) => [r.date, r.amount_amd, r.erp_customer_id, r.customer_name, r.sales_channel ? channelDisplayLabel(r.sales_channel) : "", r.region ? regionLabelHy(r.region) : "", r.subregion || ""]),
+      rows: lastRows.map((r) => [
+        r.date, r.amount_amd, r.erp_customer_id, r.customer_name, r.sales_channel ? channelDisplayLabel(r.sales_channel) : "", r.region ? regionLabelHy(r.region) : "", r.subregion || "",
+        ...(r.kind ? [`${kindLabel(r.kind)}${r.confirmed === false ? ` (${t("report_erp_payments_kind_pending")})` : ""}`] : []),
+      ]),
     }),
   };
 }

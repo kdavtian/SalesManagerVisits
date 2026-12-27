@@ -6387,6 +6387,21 @@ form select,
   font-weight: 600;
 }
 
+/* Payments tab once the Excel stopped (plan X5c-A): the total split by kind (Cashflow, bank, card, rep, Excel), wrapping on a phone. */
+.pay-kind-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0 16px 8px;
+  font-size: 0.875rem;
+}
+.pay-kind-total {
+  white-space: nowrap;
+}
+.erp-pay-row .sales-order-row .badge {
+  flex-shrink: 0;
+}
+
 /* ============================================================
    Desktop shell (desktop-layout project, Step 2)
 

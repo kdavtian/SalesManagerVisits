@@ -4,6 +4,7 @@
 // opening balance of the paper era). Each unpaid piece ages by its own due date = order date +
 // the customer's credit term, so the buckets count days PAST DUE, not days since the last payment.
 import { ERP_OPENING_DATE, dueDays } from "./debtAge.js";
+import { appSaleLines } from "../reports/appSaleLines.js";
 
 export const AGING_BUCKETS = ["not_due", "d1_30", "d31_60", "d61_90", "d90_plus", "opening"];
 const AMOUNT_EPSILON = 1; // AMD
@@ -122,4 +123,21 @@ export async function loadOrdersNewestFirst(db, erpIds, { asOf = null } = {}) {
     params
   );
   return groupOrders(rows);
+}
+
+// Excel stopped (plan X5c-A): the app's DELIVERED sales of the customers (internal ids) delivered from..to, as orders newest first --
+// reports/appSales.js through appSaleLines (delivered / recorded app orders the Excel does not hold, less their decided returns, on the
+// delivery day), so "last order" and "orders of 12 months" count what Home counts. Map(customerId -> [{ order_id: 'app-<id>', code,
+// date, total }]); empty while the Excel is live (the Excel's order lines are the whole story then).
+export async function appOrdersNewestFirst(db, customerIds, { from, to }) {
+  const map = new Map();
+  const ids = new Set((customerIds ?? []).map(Number).filter(Number.isInteger));
+  if (!ids.size) return map;
+  const app = await appSaleLines({ from, to }, db, { withLines: false });
+  for (const o of app?.orders ?? []) {
+    if (!ids.has(o.customer_id)) continue;
+    map.set(o.customer_id, [...(map.get(o.customer_id) ?? []), { order_id: `app-${o.id}`, code: o.order_code, date: o.date, total: o.amount }]);
+  }
+  for (const list of map.values()) list.sort((a, b) => b.date.localeCompare(a.date) || String(b.order_id).localeCompare(String(a.order_id)));
+  return map;
 }

@@ -1,12 +1,32 @@
 // Suggested credit limits for customers that have NONE (a customer without a limit is never checked: unlimited credit).
 // Suggestion = what the customer normally owes at any time if they pay on time, with a safety margin:
-//   average monthly purchases of the last 6 months (Excel order lines) x payment term / 30 x 1.25,
+//   average monthly purchases of the last 6 months (Excel order lines; Excel stopped, plan X5c-A / owner 2026-12-27: + the app's DELIVERED
+//   sales of those months net of returns, reports/appSales.js through appSaleLines, the basis Home counts) x payment term / 30 x 1.25,
 //   rounded UP to 100,000 AMD, never below 300,000. Cash customers count a 7 day term.
 // Customers whose current (live) debt already exceeds the suggestion are flagged (over_now): the limit would put every new
 // order of theirs into the director's approval queue straight away -- management decides, they start unticked.
 import { liveDebtMap } from "../money/liveDebt.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { appSaleLines } from "../reports/appSaleLines.js";
+
+const WINDOW_DAYS = 180;
+const shiftDay = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+// the customers the suggestions are for (alias c): no limit, open, not the internal stock account or a check-in-for-all customer; Excel live
+// only customers with an ERP code (their purchases are the Excel's), Excel stopped also those without one (plan X1, second review M3)
+const candidateSql = (stopped) => `${stopped ? "COALESCE(c.erp_customer_id, '') <> '10000'" : "c.erp_customer_id IS NOT NULL AND c.erp_customer_id <> '10000'"}
+       AND NOT COALESCE(c.checkin_for_all, false) AND c.closed_at IS NULL`;
+
+/** Operations control's credit-limit counts: { without_limit (the customers the suggestions are for), with_limit }. */
+export async function creditLimitCounts(db) {
+  const stopped = await excelStopped(db);
+  const { rows } = await db.query(
+    `SELECT count(*) FILTER (WHERE c.credit_limit_amd IS NULL AND ${candidateSql(stopped)})::int AS without_limit,
+            count(*) FILTER (WHERE c.credit_limit_amd IS NOT NULL)::int AS with_limit
+     FROM customers c`
+  );
+  return rows[0];
+}
 
 export const LIMIT_FLOOR_AMD = 300_000;
 export const LIMIT_SAFETY = 1.25;
@@ -25,16 +45,21 @@ export async function creditLimitSuggestions(db) {
     `SELECT c.id AS customer_id, c.erp_customer_id, c.name, c.sales_channel, c.payment_method, COALESCE(c.credit_term_days, 45) AS term_days,
             COALESCE(erp.debt_amd, 0)::float8 AS debt_amd, u.name AS rep_name,
             COALESCE((SELECT SUM(l.revenue_amd) FROM erp_order_lines l
-                       WHERE l.erp_customer_id = c.erp_customer_id AND l.order_date >= (now() AT TIME ZONE 'Asia/Yerevan')::date - 180), 0)::float8 / 6 AS monthly_avg
+                       WHERE l.erp_customer_id = c.erp_customer_id AND l.order_date >= (now() AT TIME ZONE 'Asia/Yerevan')::date - ${WINDOW_DAYS}), 0)::float8 / 6 AS monthly_avg
      FROM customers c
      LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
      LEFT JOIN users u ON u.id = c.assigned_manager_id
-     WHERE c.credit_limit_amd IS NULL AND ${stopped ? "COALESCE(c.erp_customer_id, '') <> '10000'" : "c.erp_customer_id IS NOT NULL AND c.erp_customer_id <> '10000'"}
-       AND NOT COALESCE(c.checkin_for_all, false) AND c.closed_at IS NULL -- a closed customer takes no orders: no limit to set
+     WHERE c.credit_limit_amd IS NULL AND ${candidateSql(stopped)} -- a closed customer takes no orders: no limit to set
      ORDER BY COALESCE(erp.debt_amd, 0) DESC, c.name`
   );
+  // Excel stopped: + the app's delivered sales of the same 180 days (the Excel holds none of them), per customer
+  const today = yerevanToday();
+  const app = stopped ? await appSaleLines({ from: shiftDay(today, -WINDOW_DAYS), to: today }, db, { withLines: false }) : null;
+  const appSum = new Map();
+  for (const o of app?.orders ?? []) appSum.set(o.customer_id, (appSum.get(o.customer_id) ?? 0) + o.amount);
+  for (const r of rows) r.monthly_avg += (appSum.get(r.customer_id) ?? 0) / 6;
   // the current debt is the LIVE one (release 5): what the order check compares the limit with (orders/creditLimit.js)
-  const live = await liveDebtMap(db, rows.map((r) => ({ id: r.customer_id, erp_customer_id: r.erp_customer_id, debt_amd: r.debt_amd, credit_term_days: r.term_days })), yerevanToday());
+  const live = await liveDebtMap(db, rows.map((r) => ({ id: r.customer_id, erp_customer_id: r.erp_customer_id, debt_amd: r.debt_amd, credit_term_days: r.term_days })), today);
   for (const r of rows) r.debt_amd = live.get(r.customer_id)?.debt_amd ?? r.debt_amd;
   rows.sort((a, b) => b.debt_amd - a.debt_amd || String(a.name).localeCompare(String(b.name)));
   return rows.map((r) => {

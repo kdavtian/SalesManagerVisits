@@ -3,12 +3,13 @@ import { cashflowByCustomer, lastPayment } from "../cashflowCopy.js";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { erpSyncFreshness } from "../../erp/erpSyncFreshness.js";
-import { loadOrdersNewestFirst } from "../debtAging.js";
+import { appOrdersNewestFirst, loadOrdersNewestFirst } from "../debtAging.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { repVisitSql } from "../../field/visitCount.js";
 import { NO_ROW_DEBT_CANDIDATE_SQL, liveAdjustments, liveDebtOf } from "../liveDebt.js";
 import { excelStopped } from "../../erp/excelStopped.js";
 import { lastPayments } from "../customerPayments.js";
+import { debtAsOfMap, stopForAsOf } from "../debtAsOf.js";
 
 export const debtBalancesRouter = Router();
 
@@ -146,11 +147,33 @@ function lastPaymentAmount(row, hist, app) {
   return null;
 }
 
+const shiftOne = (day) => new Date(Date.parse(`${day}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+
+// The Excel's last order / 12 months of a customer (h) joined with the app's (a, Excel stopped): the newer last order, the sum of both.
+function withAppOrders(h, a) {
+  if (!a) return h;
+  const appNewer = !h.last_order_date || a.last_order_date >= h.last_order_date;
+  return {
+    ...h,
+    last_order_date: appNewer ? a.last_order_date : h.last_order_date,
+    last_order_amount: appNewer ? a.last_order_amount : h.last_order_amount,
+    orders_12m_amd: (h.orders_12m_amd ?? 0) + a.orders_12m_amd,
+  };
+}
+
 // One round trip per fact for ALL listed customers (never a query per row): last workbook payment, last order and its size,
 // the last 12 months of orders, and the newest approved in-app payment. `asOf` bounds everything for a past date.
-async function loadCustomerHistory(rows, today, asOf, db = pool) {
+// Excel stopped (plan X5c-A): the last order and the 12 months also hold the app's delivered sales (debtAging.js appOrdersNewestFirst, the
+// delivered basis of Home), keyed by the internal id in result.appOrders; a customer without an ERP id has those only.
+async function loadCustomerHistory(rows, today, asOf, db = pool, { stopped = false } = {}) {
   const result = new Map();
   result.appPayments = new Map();
+  result.appOrders = new Map();
+  const yearAgo = new Date(Date.parse(`${String(today).slice(0, 10)}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10);
+  if (stopped) {
+    const app = await appOrdersNewestFirst(db, rows.map((r) => r.internal_customer_id), { from: shiftOne(yearAgo), to: String(today).slice(0, 10) });
+    for (const [id, list] of app) result.appOrders.set(id, { last_order_date: list[0].date, last_order_amount: list[0].total, orders_12m_amd: list.reduce((s, o) => s + o.total, 0) });
+  }
   const erpIds = rows.map((r) => r.customer_id).filter(Boolean);
   if (!erpIds.length) return result;
   const bound = asOf ?? null;
@@ -178,7 +201,6 @@ async function loadCustomerHistory(rows, today, asOf, db = pool) {
   for (const r of pay.rows) result.set(r.erp_customer_id, { last_erp_payment_date: r.d, last_erp_payment_amount: Number(r.amount_amd) });
   // the last order and the last 12 months, from the server's copy of the order lines (debtAging.js): one order = one order id, dated by
   // its first day
-  const yearAgo = new Date(Date.parse(`${String(today).slice(0, 10)}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10);
   for (const [erpId, list] of ord) {
     const byOrder = new Map();
     for (const o of list) {
@@ -206,7 +228,11 @@ debtBalancesRouter.get("/", async (req, res) => {
   const asOfDate = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null;
 
   const params = [];
-  const stopped = asOfDate ? null : await excelStopped(pool);
+  // Excel stopped (plan X5c-A): a day from the stop's day on is the live debt with what came after it undone (money/debtAsOf.js), over the
+  // same customers as the live list (also those without an ERP id); an earlier day keeps the Excel's history below
+  const stopAsOf = asOfDate ? await stopForAsOf(pool, asOfDate) : null;
+  const stopped = asOfDate ? stopAsOf : await excelStopped(pool);
+  const excelAsOf = asOfDate && !stopAsOf ? asOfDate : null;
   // Live mode drives from erp_customer_data (today's synced snapshot) same
   // as always. As-of mode must NOT: that table is TRUNCATE-and-replaced on
   // every sync and silently drops a customer once their debt is fully
@@ -224,10 +250,10 @@ debtBalancesRouter.get("/", async (req, res) => {
      FROM erp_customer_data ecd
      JOIN customers c ON c.erp_customer_id = ecd.erp_customer_id`;
   // live (release 5): also a customer at zero in the Excel with a delivered app order it does not have yet -- they owe on the live debt
-  let where = asOfDate
+  let where = excelAsOf
     ? "WHERE c.erp_customer_id IS NOT NULL"
     : `WHERE ecd.debt_amd IS NOT NULL AND (ecd.debt_amd <> 0 OR EXISTS (SELECT 1 FROM orders lo WHERE lo.customer_id = c.id AND lo.status IN ('delivered', 'recorded') AND lo.erp_matched_order_id IS NULL))`;
-  if (asOfDate) {
+  if (excelAsOf) {
     fromClause = `
      FROM customers c
      LEFT JOIN erp_customer_data ecd ON ecd.erp_customer_id = c.erp_customer_id`;
@@ -269,7 +295,7 @@ debtBalancesRouter.get("/", async (req, res) => {
     lastErpPaymentSql = lastErpPaymentAsOfSql = "cfl.d";
   }
   let lastPaymentExpr = `GREATEST(ecd.last_payment_date, ${LAST_APP_PAYMENT_SUBQUERY}, ${lastErpPaymentSql})`;
-  if (asOfDate) {
+  if (excelAsOf) {
     params.push(asOfDate);
     const dateParam = `$${params.length}`;
     balanceJoin = asOfBalanceJoin.replaceAll("$__AS_OF_DATE__", dateParam);
@@ -303,22 +329,27 @@ debtBalancesRouter.get("/", async (req, res) => {
   const today = asOfDate ?? yerevanToday();
   // The four follow-up reads depend only on the rows: they run at the same time (owner, 2026-10-29: the slowest screen to load).
   // Excel stopped (plan X3): the last payment of the one history (money/customerPayments.js), not the Excel's or approved app payments alone
-  const [orders, adjustments, history, sync] = await Promise.all([
-    loadOrdersNewestFirst(pool, rows.filter((r) => Number(r.remaining_balance) > 0).map((r) => r.customer_id), { asOf: asOfDate }),
+  const asOfRows = stopAsOf ? rows.map((r) => ({ id: r.internal_customer_id, erp_customer_id: r.customer_id, debt_amd: r.remaining_balance, credit_term_days: r.credit_term_days })) : [];
+  const [orders, adjustments, history, sync, asOfMap] = await Promise.all([
+    stopAsOf ? new Map() : loadOrdersNewestFirst(pool, rows.filter((r) => Number(r.remaining_balance) > 0).map((r) => r.customer_id), { asOf: asOfDate }),
     // The app's delivered orders and payments the Excel (ERP) does not hold yet (live view only -- a past date has no "yet"): the live
     // debt of release 3c (owner, 2026-11-02: "everywhere, show the gap"), the same rule as the customer card and the signed acts.
     asOfDate ? new Map() : liveAdjustments(pool, rows.map((r) => r.internal_customer_id)),
-    loadCustomerHistory(rows, today, asOfDate),
+    loadCustomerHistory(rows, today, asOfDate, pool, { stopped: Boolean(stopped) }),
     erpSyncFreshness("erp_customer_data"),
+    stopAsOf ? debtAsOfMap(pool, asOfRows, asOfDate) : null,
   ]);
-  // (the live debt's own payments, computed once above: confirmed payments only)
-  const stoppedLast = stopped ? await lastPayments(pool, rows.map((r) => r.internal_customer_id), { adj: adjustments }) : null;
+  // (the live debt's own payments, computed once above: confirmed payments only; as of a day after the stop: the newest one by that day)
+  const stoppedLast = asOfMap
+    ? new Map([...asOfMap].filter(([, v]) => v.last_payment).map(([id, v]) => [id, v.last_payment]))
+    : stopped ? await lastPayments(pool, rows.map((r) => r.internal_customer_id), { adj: adjustments }) : null;
   const withAging = rows.map(({ credit_term_days, frozen_credit_amd, ...r }) => {
     const excel = Number(r.remaining_balance);
-    const adj = adjustments.get(r.internal_customer_id);
-    const live = liveDebtOf({ excelDebt: excel, excelOrders: orders.get(r.customer_id) ?? [], adj, today, termDays: credit_term_days ?? 45, frozenAmd: asOfDate ? 0 : frozen_credit_amd });
+    const asOfOne = asOfMap?.get(r.internal_customer_id);
+    const adj = asOfOne ? asOfOne.adj : adjustments.get(r.internal_customer_id);
+    const live = asOfOne?.live ?? liveDebtOf({ excelDebt: excel, excelOrders: orders.get(r.customer_id) ?? [], adj, today, termDays: credit_term_days ?? 45, frozenAmd: asOfDate ? 0 : frozen_credit_amd });
     const a = live.aging;
-    const h = history.get(r.customer_id) ?? {};
+    const h = withAppOrders(history.get(r.customer_id) ?? {}, history.appOrders.get(r.internal_customer_id));
     const debt = live.debt_amd;
     return {
       ...r,
