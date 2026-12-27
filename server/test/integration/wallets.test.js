@@ -72,6 +72,7 @@ test("last month's money at the office is not this month's; a period of its own 
   const p = await pay(500000);
   await confirm("accountant", await send("sales_manager", "accountant", [p]));
   await pool.query("UPDATE payments SET payment_date = now() - interval '40 days', approved_at = now() - interval '40 days' WHERE id = $1", [p]);
+  await pool.query("UPDATE cash_handoffs SET confirmed_at = now() - interval '40 days' WHERE id IN (SELECT handoff_id FROM cash_handoff_items WHERE payment_id = $1)", [p]);
   assert.ok(!(await listOf("admin", "office")).rows.some((r) => r.id === p));
   const from = new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10);
   assert.ok((await listOf("admin", "office", `&from=${from}`)).rows.some((r) => r.id === p));
@@ -118,6 +119,8 @@ test("the office's month is the month it received the money; a search or \"not i
   await pool.query("UPDATE payments SET payment_date = now() - interval '40 days' WHERE id = $1", [p]);
   assert.ok((await listOf("admin", "office")).rows.some((r) => r.id === p), "paid last month, received now");
   await pool.query("UPDATE payments SET approved_at = now() - interval '40 days' WHERE id = $1", [p]);
+  assert.ok((await listOf("admin", "office")).rows.some((r) => r.id === p), "the Excel approved it last month, the office got the cash now");
+  await pool.query("UPDATE cash_handoffs SET confirmed_at = now() - interval '40 days' WHERE id IN (SELECT handoff_id FROM cash_handoff_items WHERE payment_id = $1)", [p]);
   assert.ok(!(await listOf("admin", "office")).rows.some((r) => r.id === p));
   assert.ok((await listOf("admin", "office", "&q=Shop")).rows.some((r) => r.id === p));
 });

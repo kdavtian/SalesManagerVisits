@@ -11,7 +11,13 @@ import { seesAllPayments } from "../shared/roles.js";
 
 const OFFICE = "cpt.role IN ('accountant', 'ceo', 'admin')"; // roles.js isTerminalHandoffRole
 // the day the office received it, not the day the customer paid: November's cash handed in on 2 December is December's
-const THIS_MONTH = "date_trunc('month', COALESCE(p.approved_at, p.payment_date) AT TIME ZONE 'Asia/Yerevan') = date_trunc('month', now() AT TIME ZONE 'Asia/Yerevan')";
+// (its hand-over to the office was approved; the Excel's own approval may be weeks older, the notes were still with the rep). An old hand-over
+// closed in the clean-up is no receipt of this month: its payment keeps its own approval day (oldHandoffs.js).
+const MONTH_OF = (at) => `date_trunc('month', ${at} AT TIME ZONE 'Asia/Yerevan') = date_trunc('month', now() AT TIME ZONE 'Asia/Yerevan')`;
+// whole lists, each read once, not a look-up per payment (80,000 payments: 0.45 s that way)
+const HANDED_IN = `SELECT ri.payment_id FROM cash_handoff_items ri JOIN cash_handoffs rh ON rh.id = ri.handoff_id JOIN users ru ON ru.id = rh.to_user_id
+  WHERE rh.status = 'confirmed' AND NOT rh.closed_old AND ru.role IN ('accountant', 'ceo', 'admin')`;
+const THIS_MONTH = `(p.id IN (${HANDED_IN} AND ${MONTH_OF("rh.confirmed_at")}) OR (${MONTH_OF("COALESCE(p.approved_at, p.payment_date)")} AND p.id NOT IN (${HANDED_IN})))`;
 const HELD = `(${CASH_PLACE_SQL} IN ('with_rep', 'with_director') AND ${CASH_IN_HAND_SQL})`;
 const ON_THE_WAY = `(${CASH_PLACE_SQL} = 'on_the_way' AND ${CASH_IN_HAND_SQL})`;
 
