@@ -14,6 +14,7 @@ import { periodTimestampCondition, periodDateCondition, PERIOD_KEYS } from "../.
 import { CASH_IN_HAND_SQL } from "../../money/cashCustody.js";
 import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
 import { excelStopped } from "../../erp/excelStopped.js";
+import { appDayWeek, monthOf, stoppedSalesBudget, withAppBrandVolume } from "../appMonthReports.js";
 
 export const reportsRouter = Router();
 
@@ -835,6 +836,9 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
 reportsRouter.get("/sales-budget", requireReportAccess("sales_budget"), async (req, res) => {
   const { month } = req.query;
   const monthDate = /^\d{4}-\d{2}$/.test(month || "") ? `${month}-01` : null;
+  // Excel stopped, a month from the stop month on (plan X5b): the team results' month, recorded basis as plan vs actual
+  const stopped = await stoppedSalesBudget(monthOf(month));
+  if (stopped) return res.json({ rows: stopped.rows, totals: stopped.totals, basis: stopped.basis, recorded_basis: true, sync: await erpSyncFreshness("sales_performance") });
 
   const { rows } = await pool.query(
     `SELECT sp.rep_name, sc.name AS channel_name, sp.sales_amd, sp.budget_amd, sp.collected_amd
@@ -893,7 +897,9 @@ reportsRouter.get("/brand-volume", requireReportAccess("brand_volume"), async (r
     params
   );
 
-  res.json({ rows, by_brand: byBrand, sync: await erpSyncFreshness("perf_actuals_brand_monthly") });
+  // Excel stopped, a month from the stop month on (plan X5b): + the app's delivered litres by channel and brand
+  const withApp = await withAppBrandVolume({ rows, byBrand }, monthOf(month), sales_channel || null);
+  res.json({ rows: withApp.rows, by_brand: withApp.byBrand, sync: await erpSyncFreshness("perf_actuals_brand_monthly") });
 });
 
 const REPORT_PERIODS = new Set(["daily", "weekly", "monthly", "quarterly", "annual"]);
@@ -907,6 +913,11 @@ const REPORT_PERIODS = new Set(["daily", "weekly", "monthly", "quarterly", "annu
 reportsRouter.get("/daily-management", requireReportAccess("daily_management"), async (req, res) => {
   const { date } = req.query;
   const period = REPORT_PERIODS.has(req.query.period) ? req.query.period : "daily";
+  // the Company dashboard's Today / This week while the Excel is stopped (plan X5b): computed from the app, the snapshot's field names
+  if (req.query.dashboard && period === "daily") {
+    const computed = await appDayWeek(date);
+    if (computed) return res.json(computed);
+  }
   const { rows } = await pool.query(
     `SELECT *, report_date::text AS report_date, prev_report_date::text AS prev_report_date
      FROM erp_daily_report

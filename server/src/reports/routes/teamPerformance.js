@@ -12,6 +12,7 @@ import { buildRecommendations, buildNeedsAttention } from "../perfRecommendation
 import { channelCodesForUser } from "../channelsOfUser.js";
 import { SALES_DIRECTOR_REP_NAME } from "./salesPerformance.js";
 import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
+import { withAppBrandSummary } from "../appMonthReports.js";
 import { actualsOf, monthActuals, monthBasis, outsidePlanRows, pendingRows, stoppedMonthActuals } from "../teamActuals.js";
 import { excelStopped } from "../../erp/excelStopped.js";
 
@@ -1043,5 +1044,5 @@ teamPerformanceRouter.get("/brand-actuals-summary", async (req, res) => {
      GROUP BY f.month, bc.shown
      ORDER BY f.month, bc.shown`
   );
-  res.json(rows);
+  res.json(await withAppBrandSummary(rows)); // Excel stopped (plan X5b): + the app's delivered litres of the months from the stop on
 });

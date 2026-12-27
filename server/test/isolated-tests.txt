@@ -95,3 +95,5 @@ test/integration/teamActuals.test.js
 test/integration/handoffCorrections.test.js
 # compares two readings of the company-wide collected money of a month: another file adding or deleting October rows between them broke it
 test/integration/staff.test.js
+# plan step X5b: stops / restarts the Excel (one company-wide setting) and sums company-wide report figures
+test/integration/reportsFromApp.test.js

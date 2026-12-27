@@ -8,6 +8,9 @@ import { customerCode, repCode } from "./anonymize.js";
 import { repVisitSql } from "../../field/visitCount.js";
 import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
 import { monthActuals, monthBasis } from "../../reports/teamActuals.js";
+import { appSaleLines } from "../../reports/appSaleLines.js";
+import { excelStopped } from "../../erp/excelStopped.js";
+import { appOrderDaysSql } from "../../orders/orderRhythm.js";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_DAYS = 366 * 5;
@@ -121,13 +124,26 @@ const RUNNERS = {
         conds.push(eqCi(col, params.length));
       }
     }
+    // Excel stopped (plan X5b): + the app's delivered sales the Excel does not hold, on the delivery day, by the customer's channel that day;
+    // each piece with its product's brand and litres and its share of the order's amount (reports/appSaleLines.js). Live: none.
+    const app = await appSaleLines({ from, to }, db);
+    const appRows = (app?.lines ?? []).map((l) => ({
+      d: l.date, erp_customer_id: l.erp_customer_id || `c${l.customer_id}`, order_id: `a:${l.order_id}`, brand: l.brand, product_name: l.name,
+      revenue_amd: l.amount, channel: l.channel, region: l.region, liters: l.liters,
+    }));
+    params.push(JSON.stringify(appRows));
+    const appParam = `$${params.length}`;
     const base = `
       WITH l AS (
         SELECT eol.order_date AS d, eol.erp_customer_id, eol.order_id, eol.brand, eol.product_name, eol.size_l,
                eol.revenue_amd, eol.sales_rep AS channel, c.region,
                eol.qty * ${SIZE("eol.size_l")} AS liters
           FROM erp_order_lines eol LEFT JOIN customers c ON c.erp_customer_id = eol.erp_customer_id
-         WHERE eol.order_date BETWEEN $1 AND $2 AND eol.erp_customer_id <> '10000')
+         WHERE eol.order_date BETWEEN $1 AND $2 AND eol.erp_customer_id <> '10000'
+        UNION ALL
+        SELECT x.d, x.erp_customer_id, x.order_id, x.brand, x.product_name, NULL, x.revenue_amd, x.channel, x.region, x.liters
+          FROM jsonb_to_recordset(${appParam}::jsonb) AS x(d date, erp_customer_id text, order_id text, brand text, product_name text,
+                                                        revenue_amd numeric, channel text, region text, liters numeric))
       SELECT %KEY% COALESCE(sum(revenue_amd), 0) AS revenue_amd, COALESCE(sum(liters), 0) AS liters,
              count(DISTINCT erp_customer_id || ':' || order_id) AS orders, count(DISTINCT erp_customer_id) AS customers
         FROM l ${conds.length ? `WHERE ${conds.join(" AND ")}` : ""}`;
@@ -210,15 +226,25 @@ const RUNNERS = {
       params.push(String(input.region).trim());
       regionCond = `AND ${eqCi("c.region", params.length)}`;
     }
+    // Excel stopped (plan X5b): the customer's last order is also its last app order (orders/orderRhythm.js appOrderDaysSql), so a
+    // customer ordering in the app after the stop is not lapsed. Live: the Excel's lines only, as before.
+    const stopped = !!(await excelStopped(db));
+    const appCte = stopped
+      ? `WITH app AS (SELECT btrim(ac.erp_customer_id) AS erp, max(a.order_date) AS last
+                        FROM (${appOrderDaysSql("$2::date - 400")}) a JOIN customers ac ON ac.id = a.customer_id GROUP BY 1)`
+      : "";
+    const last = stopped ? "GREATEST(max(eol.order_date), max(app.last))" : "max(eol.order_date)";
     const { rows } = await db.query(
-      `SELECT eol.erp_customer_id, max(eol.order_date) AS last_order,
+      `${appCte}
+       SELECT eol.erp_customer_id, ${last} AS last_order,
               sum(eol.revenue_amd) FILTER (WHERE eol.order_date > $2::date) AS revenue_before,
               count(DISTINCT eol.order_id) FILTER (WHERE eol.order_date > $2::date) AS orders_before,
               (array_agg(eol.sales_rep ORDER BY eol.order_date DESC))[1] AS channel, max(c.region) AS region
          FROM erp_order_lines eol LEFT JOIN customers c ON c.erp_customer_id = eol.erp_customer_id
+         ${stopped ? "LEFT JOIN app ON app.erp = eol.erp_customer_id" : ""}
         WHERE eol.erp_customer_id <> '10000' ${regionCond}
         GROUP BY eol.erp_customer_id
-       HAVING max(eol.order_date) <= $1::date AND COALESCE(sum(eol.revenue_amd) FILTER (WHERE eol.order_date > $2::date), 0) > 0
+       HAVING ${last} <= $1::date AND COALESCE(sum(eol.revenue_amd) FILTER (WHERE eol.order_date > $2::date), 0) > 0
         ORDER BY revenue_before DESC LIMIT ${limitOf(input?.limit, 15)}`,
       params
     );

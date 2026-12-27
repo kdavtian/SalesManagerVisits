@@ -15,6 +15,8 @@ import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
 import { refreshChannelRules } from "../shared/salesChannelRules.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { excelStopped } from "../erp/excelStopped.js";
+import { appSaleLines, byMonth } from "../reports/appSaleLines.js";
 import { commissionSegmentsOf, commissionSpans, monthBounds, onPayrollOf } from "../money/payroll.js";
 import { rulesOf, ruleOn, ruleFieldsOf } from "../money/payRules.js";
 import { getCostModel, setCostModel } from "./costModelStore.js";
@@ -114,7 +116,9 @@ export async function fxMissingByItem(resolved, { from, to }, db = pool) {
  * Has last month (the window's last) landed? A scheduled run must not measure a month whose data is not in yet:
  *   ledger: at least one cash_entries row on or after the month's 25th (the accountant's month-end rows came in);
  *   sales:  an Excel order line dated in the month's last 4 days or later, or an Excel sync that ran after the month ended (Yerevan).
- * -> { ok, ledger, sales, ledger_last, sales_last, synced_at }
+ *           Once the Excel stopped (plan X5b) the app is the only source of sales and holds them as they are delivered: landed, no Excel
+ *           line or sync is waited for (the 1 Jan run after the 11 Dec stop would otherwise wait until the 7th and give up).
+ * -> { ok, ledger, sales, ledger_last, sales_last, synced_at, excel_stopped }
  */
 export async function monthLanded({ to }, db = pool) {
   const from25 = `${to.slice(0, 7)}-25`;
@@ -124,22 +128,34 @@ export async function monthLanded({ to }, db = pool) {
             (SELECT max(at) FROM erp_sync_runs WHERE at >= (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Yerevan')) AS synced_at`,
     [from25, to]
   );
+  const stopped = !!(await excelStopped(db));
   const ledger = r.ledger_last != null;
-  const sales = r.sales_last != null || r.synced_at != null;
-  return { ok: ledger && sales, ledger, sales, ledger_last: r.ledger_last, sales_last: r.sales_last, synced_at: r.synced_at };
+  const sales = stopped || r.sales_last != null || r.synced_at != null;
+  return { ok: ledger && sales, ledger, sales, ledger_last: r.ledger_last, sales_last: r.sales_last, synced_at: r.synced_at, excel_stopped: stopped };
 }
 
 /**
  * Sales and litres per month, exactly as the Sales report counts them (reports/routes/sales.js): every Excel order line
  * (erp_order_lines) by its order date, revenue_amd (VAT-inclusive selling prices) and qty x line_liters(size_l) (migration 255).
+ * Once the Excel stopped (plan X5b): + the app's delivered sales the Excel does not hold, on the delivery day (reports/appSales.js);
+ * `app` = appSaleLines' answer for the window when the caller already has it.
  */
-export async function salesByMonth({ from, to }, db = pool) {
-  const { rows } = await db.query(
-    `SELECT to_char(order_date, 'YYYY-MM') AS month, COALESCE(SUM(revenue_amd), 0)::float8 AS sales, COALESCE(SUM(qty * line_liters(size_l)), 0)::float8 AS liters
-       FROM erp_order_lines WHERE order_date BETWEEN $1 AND $2 GROUP BY 1`,
-    [from, to]
-  );
-  return { sales: Object.fromEntries(rows.map((r) => [r.month, r.sales])), liters: Object.fromEntries(rows.map((r) => [r.month, r.liters])) };
+export async function salesByMonth({ from, to }, db = pool, app) {
+  const [{ rows }, a] = await Promise.all([
+    db.query(
+      `SELECT to_char(order_date, 'YYYY-MM') AS month, COALESCE(SUM(revenue_amd), 0)::float8 AS sales, COALESCE(SUM(qty * line_liters(size_l)), 0)::float8 AS liters
+         FROM erp_order_lines WHERE order_date BETWEEN $1 AND $2 GROUP BY 1`,
+      [from, to]
+    ),
+    app === undefined ? appSaleLines({ from, to }, db, { withLines: false }) : app,
+  ]);
+  const sales = Object.fromEntries(rows.map((r) => [r.month, r.sales]));
+  const liters = Object.fromEntries(rows.map((r) => [r.month, r.liters]));
+  for (const [month, m] of Object.entries(byMonth(a?.orders ?? []))) {
+    sales[month] = (sales[month] ?? 0) + m.amount;
+    liters[month] = (liters[month] ?? 0) + m.liters;
+  }
+  return { sales, liters };
 }
 
 /** Months of the window with at least one ledger row (any category). */
@@ -148,16 +164,23 @@ export async function ledgerMonths({ from, to }, db = pool) {
   return rows.map((r) => r.month);
 }
 
-/** The month's sales by direction (the line's Sales Rep column, else the customer's channel), for the commission at the model's rates. */
-export async function salesByChannel({ from, to }, db = pool) {
-  const { rows } = await db.query(
-    `SELECT to_char(l.order_date, 'YYYY-MM') AS month, COALESCE(NULLIF(trim(l.sales_rep), ''), c.sales_channel, '') AS channel, SUM(l.revenue_amd)::float8 AS amd
-       FROM erp_order_lines l LEFT JOIN customers c ON c.erp_customer_id = l.erp_customer_id
-      WHERE l.order_date BETWEEN $1 AND $2 GROUP BY 1, 2`,
-    [from, to]
-  );
+/**
+ * The month's sales by direction (the line's Sales Rep column, else the customer's channel), for the commission at the model's rates.
+ * Once the Excel stopped (plan X5b): + the app's delivered sales, by the customer's channel on the delivery day (reports/appSaleLines.js).
+ */
+export async function salesByChannel({ from, to }, db = pool, app) {
+  const [{ rows }, a] = await Promise.all([
+    db.query(
+      `SELECT to_char(l.order_date, 'YYYY-MM') AS month, COALESCE(NULLIF(trim(l.sales_rep), ''), c.sales_channel, '') AS channel, SUM(l.revenue_amd)::float8 AS amd
+         FROM erp_order_lines l LEFT JOIN customers c ON c.erp_customer_id = l.erp_customer_id
+        WHERE l.order_date BETWEEN $1 AND $2 GROUP BY 1, 2`,
+      [from, to]
+    ),
+    app === undefined ? appSaleLines({ from, to }, db, { withLines: false }) : app,
+  ]);
   const out = {};
   for (const r of rows) (out[r.month] ??= []).push({ channel: r.channel, amd: r.amd });
+  for (const o of a?.orders ?? []) (out[o.date.slice(0, 7)] ??= []).push({ channel: o.channel ?? "", amd: o.amount });
   return out;
 }
 
@@ -223,13 +246,14 @@ async function measureInSnapshot(today, db) {
   const resolved = await resolveCategories(rules, db);
   const needsCommission = [...rules.values()].some((r) => r.subtract_commission && isMapped(r));
   await refreshChannelRules(db).catch(() => {}); // the directions' commission kinds for the rates (a failure keeps the last copy)
+  const app = await appSaleLines(window, db, { withLines: false }); // once for both: the same snapshot, one read of the app's sales
   const [spend, fxMissing, { sales, liters }, months, payroll, byChannel] = await Promise.all([
     spendByItem(resolved, window, db),
     fxMissingByItem(resolved, window, db),
-    salesByMonth(window, db),
+    salesByMonth(window, db, app),
     ledgerMonths(window, db),
     needsCommission ? payrollCommission(window.months, db) : {},
-    needsCommission ? salesByChannel(window, db) : {},
+    needsCommission ? salesByChannel(window, db, app) : {},
   ]);
   const commission = needsCommission ? commissionByMonth(window.months, { payroll, salesByChannel: byChannel, model }) : {};
   const measurement = measureOverhead({ months: window.months, items: model.items, rules, resolved, spend, sales, liters, ledgerMonths: months, commission, fxMissing });

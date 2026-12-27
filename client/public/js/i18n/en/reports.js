@@ -305,6 +305,8 @@ export const enReports = {
     vol_tap_hint: "Tap a row to filter by it.",
     vol_periods_title: "All periods at a glance (same filters)",
     vol_last_order: "Latest order in Excel: {d}",
+    vol_data_through: "Sales up to {d}: the Excel stopped, the orders delivered in the app count.",
+    vol_pending_stopped: "Confirmed or packed in the app, not delivered yet: +{l} in {n} orders (not included above).",
     vol_info_1: "Source: the Excel order lines (invoiced sales), synced from the bot. Today's sales appear after the next Excel sync; orders made in the app but not in Excel yet are shown separately and never added.",
     vol_info_2: "Liters = pack size × quantity (returns count negative). Channel = the channel that made the sale (the line's Sales_Rep); until the first sync with it, the customer's own channel is used. The internal stock account (pre-ERP write-outs) is not a sale and is excluded.",
     vol_info_3: "This report shows liters only; amounts and margin will be in a separate report. A sales manager sees only their own customers.",

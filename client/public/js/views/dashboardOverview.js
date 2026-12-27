@@ -147,16 +147,17 @@ export async function renderDashboardOverview(root, navigate) {
   }
 
   // Today / This week: the snapshot of the day. Yesterday / Last week: the snapshot stored for that day (for last week: the last
-  // day of that week that has one, whose week-to-date IS the whole week) -- null when the bot stored none.
+  // day of that week that has one, whose week-to-date IS the whole week) -- null when the bot stored none. While the Excel is stopped the
+  // server computes the same fields from the app's sales and the Cashflow for any of the last 30 days (dashboard=1, plan X5b).
   async function loadDailySnapshot() {
-    const latest = await api.getDailyManagementReport({ period: "daily" });
+    const latest = await api.getDailyManagementReport({ period: "daily", dashboard: 1 });
     if (!previous) return latest.report;
     const now = new Date();
     const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     const w = periodDates(periodKey(period, true), localToday);
     const day = (latest.available_dates ?? []).filter((d) => d >= w.from && d <= w.to).sort().pop();
     if (!day) return null;
-    return (await api.getDailyManagementReport({ period: "daily", date: day })).report;
+    return (await api.getDailyManagementReport({ period: "daily", date: day, dashboard: 1 })).report;
   }
 
   async function loadSales() {
