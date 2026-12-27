@@ -3,7 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
-import { cashSheetText, loadCashSheet } from "../../src/money/cashSheets.js";
+import { autoApprovePaymentsFromErp } from "../../src/erp/erpAutoMatch.js";
+import { cashSheetText, loadCashSheet, closeSheetsFoundInExcel } from "../../src/money/cashSheets.js";
 
 let rep, director, accountant, admin, ceo, customer;
 const cookies = {};
@@ -140,14 +141,14 @@ test("a confirmation undone: the later hand-over first; then it waits again and 
   assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM cash_sheets WHERE handoff_id = $1", [h1])).rows[0].n, 1);
 });
 
-test("a payment the Excel holds: it stays marked so with the new amount (never taken off the debt twice), its old row link goes", async () => {
+test("a payment the Excel holds: it stays marked so with the new amount (never taken off the debt twice), its old row stays taken", async () => {
   const p = await pay(33000);
   await pool.query("UPDATE payments SET status = 'approved', approved_at = now(), approved_from_erp = true, erp_match_key = 'k' WHERE id = $1", [p]);
   const h = await hand("rep", director, [p]);
   assert.equal((await apiRequest(`/api/cash-handoffs/${h}`, { cookie: cookies.admin })).data.payments[0].in_excel, true);
   assert.equal((await fix("admin", h, p, { action: "amount", amount: 30000, reason: "typing mistake" })).status, 200);
   const { rows: [now] } = await pool.query("SELECT status, approved_from_erp, erp_match_key, pending_handoff_id FROM payments WHERE id = $1", [p]);
-  assert.deepEqual(now, { status: "approved", approved_from_erp: true, erp_match_key: null, pending_handoff_id: h });
+  assert.deepEqual(now, { status: "approved", approved_from_erp: true, erp_match_key: "k", pending_handoff_id: h });
 });
 
 test("missing cash is never lost: two corrections in a row keep the real count; a shortfall somebody paid in is not reopened silently", async () => {
@@ -225,4 +226,80 @@ test("a hand-over the Excel Balance closed: after a correction its new pair may 
   assert.equal((await fix("admin", h, p, { action: "amount", amount: 67000, reason: "typing mistake" })).status, 200);
   const { rows: [l] } = await pool.query("DELETE FROM excel_balance_links WHERE pair_key = 'hc-test' RETURNING outcome, handoff_id");
   assert.deepEqual(l, { outcome: "confirmed_existing", handoff_id: null });
+});
+
+test("the Excel still has the old amount: the sheet stays open and the row approves nobody else; corrected there, the payment takes the new row and the sheet closes", async () => {
+  const line = (amount) => pool.query("INSERT INTO erp_cashflow_lines (erp_customer_id, cashflow_date, amount_amd) VALUES ('HC-2', (now() AT TIME ZONE 'Asia/Yerevan')::date, $1)", [amount]);
+  const inExcel = async (amount) => {
+    const id = await pay(amount);
+    await pool.query("UPDATE payments SET erp_customer_id_snapshot = 'HC-2' WHERE id = $1", [id]);
+    return id;
+  };
+  const sync = async () => {
+    const c = await pool.connect();
+    try {
+      await autoApprovePaymentsFromErp(c);
+    } finally {
+      c.release();
+    }
+    await closeSheetsFoundInExcel();
+  };
+  const recorded = async (h) => Boolean((await pool.query("SELECT recorded_at FROM cash_sheets WHERE handoff_id = $1", [h])).rows[0].recorded_at);
+  try {
+    await line(30000);
+    const p = await inExcel(30000);
+    await sync();
+    const other = await inExcel(30000);
+    const h = await hand("rep", director, [p]);
+    await confirm("director", h);
+    await sync();
+    assert.equal(await recorded(h), true);
+    assert.equal((await fix("admin", h, p, { action: "amount", amount: 20000, reason: "typing mistake" })).status, 200);
+    await sync();
+    assert.equal(await recorded(h), false, "the Excel has the old amount");
+    assert.equal((await payment(other)).status, "pending", "not approved from the corrected payment's row");
+    await pool.query("DELETE FROM erp_cashflow_lines WHERE erp_customer_id = 'HC-2'");
+    await line(20000);
+    await sync();
+    assert.match((await pool.query("SELECT erp_match_key AS k FROM payments WHERE id = $1", [p])).rows[0].k, /\|20000$/);
+    assert.equal(await recorded(h), true);
+  } finally {
+    await pool.query("DELETE FROM erp_cashflow_lines WHERE erp_customer_id = 'HC-2'");
+  }
+});
+
+test("a row the books track gave to another payment does not put this one in the Excel; 'already in Excel' survives an undone confirmation", async () => {
+  await pool.query("INSERT INTO erp_cashflow_lines (erp_customer_id, cashflow_date, amount_amd) VALUES ('HC-3', (now() AT TIME ZONE 'Asia/Yerevan')::date, 50000)");
+  try {
+    const p = await pay(50000);
+    await pool.query("UPDATE payments SET erp_customer_id_snapshot = 'HC-3' WHERE id = $1", [p]);
+    const h = await hand("rep", accountant, [p]);
+    const has = async () => (await apiRequest(`/api/cash-handoffs/${h}`, { cookie: cookies.admin, headers: { "cache-control": "no-cache" } })).data.payments[0].in_excel;
+    assert.equal(await has(), true, "no books answer yet: the one-line rule");
+    // the books track looked (its Excel rows reach this day) and left it open: the row is another payment's
+    const { rows: [cat] } = await pool.query("SELECT id FROM cash_categories LIMIT 1");
+    const { rows: [acc] } = await pool.query("SELECT id FROM cash_accounts LIMIT 1");
+    const { rows: [e] } = await pool.query("INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, account_id, origin) VALUES ((now() AT TIME ZONE 'Asia/Yerevan')::date, 1, 'AMD', 1, $1, $2, 'excel') RETURNING id", [cat.id, acc.id]);
+    await pool.query(
+      `INSERT INTO customer_payments (customer_id, customer_name_snapshot, amount_amd, paid_at, pay_day, method, collected_by, sales_manager_id, cash_state, holder_id, source, legacy_payment_id, created_by)
+       VALUES ($1, 'Shop', 50000, now(), (now() AT TIME ZONE 'Asia/Yerevan')::date, 'cash', $2, $2, 'collected', $2, 'bridge', $3, $2)`,
+      [customer.id, rep.id, p]
+    );
+    assert.equal(await has(), false);
+    await pool.query("DELETE FROM cash_entries WHERE id = $1", [e.id]);
+
+    // still waiting for approval, but its money is in the Excel: corrected, it stays out of what the live debt takes off
+    const q = await pay(50000);
+    await pool.query("UPDATE payments SET erp_customer_id_snapshot = 'HC-3' WHERE id = $1", [q]);
+    const hq = await hand("rep", director, [q]);
+    assert.equal((await fix("admin", hq, q, { action: "amount", amount: 44000, reason: "typing mistake" })).status, 200);
+    assert.deepEqual((await pool.query("SELECT status, approved_from_erp FROM payments WHERE id = $1", [q])).rows[0], { status: "pending", approved_from_erp: true });
+
+    await confirm("accountant", h);
+    await pool.query("INSERT INTO payment_cash_checks (payment_id, reason, decision, decided_at) VALUES ($1, 'before_stop', 'in_excel', now())", [p]);
+    assert.equal((await post("admin", `/${h}/undo-confirm`, { reason: "not received" })).status, 200);
+    assert.equal((await pool.query("SELECT decision FROM payment_cash_checks WHERE payment_id = $1", [p])).rows[0]?.decision, "in_excel");
+  } finally {
+    await pool.query("DELETE FROM erp_cashflow_lines WHERE erp_customer_id = 'HC-3'");
+  }
 });

@@ -8,7 +8,7 @@ import { cashSourceOf } from "../shared/salesChannelRules.js";
 import ExcelJS from "exceljs";
 import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
-import { IN_EXCEL_SQL } from "./paymentExcelMatch.js";
+import { IN_EXCEL_SQL, WORKBOOK_OLD_AMOUNT_SQL } from "./paymentExcelMatch.js";
 import { createOpsTask, closeOpsTasks, usersWithRole } from "../team/opsTasks.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { isWorkingDay, minuteOfDay } from "../team/vaghinak/engine.js";
@@ -170,8 +170,9 @@ export async function cashSheetXlsx({ sheet, payments, sales }) {
 
 // A payment of a sheet is "in the Excel" by the exact rule (customer, amount, 3 days) OR by the books rule, which also accepts sums
 // (several payments = one Excel row, one payment = several rows, payments2/matching.js). Since 2026-11-23 the sheets close only by
-// themselves, so a day the accountant booked as one row must close too. `p` = payments.
-export const SHEET_PAYMENT_IN_EXCEL_SQL = `(${IN_EXCEL_SQL} OR EXISTS (SELECT 1 FROM customer_payments cp
+// themselves, so a day the accountant booked as one row must close too. A corrected
+// payment counts only once the Excel shows its new amount. `p` = payments.
+export const SHEET_PAYMENT_IN_EXCEL_SQL = `((${IN_EXCEL_SQL} AND NOT ${WORKBOOK_OLD_AMOUNT_SQL}) OR EXISTS (SELECT 1 FROM customer_payments cp
   WHERE cp.legacy_payment_id = p.id AND cp.voided_at IS NULL AND cp.books_state IN ('matched', 'linked')))`;
 
 // After an Excel sync (and with every books run): a sheet whose payments are all in the Excel is recorded (by the sync). Returns the closed sheet ids.

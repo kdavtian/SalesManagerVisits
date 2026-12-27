@@ -128,6 +128,20 @@ export async function autoApprovePaymentsFromErp(client) {
     return true;
   }
 
+  // A payment whose amount was corrected in a hand-over (money/handoffCorrections.js) still names the row of its OLD amount. When
+  // that row is gone (the accountant corrected it), the payment takes the row of its new amount, before anything else could.
+  await client.query(
+    `UPDATE payments p SET erp_match_key = (
+       SELECT ${CF_KEY_SQL} FROM erp_cashflow_lines cf
+        WHERE cf.erp_customer_id = p.erp_customer_id_snapshot AND cf.amount_amd > 0 AND ROUND(cf.amount_amd) = ROUND(p.amount_amd)
+          AND cf.cashflow_date BETWEEN ${YEREVAN_DAY.replace("%s", "p.payment_date")} - ${EXCEL_MATCH_DAYS} AND ${YEREVAN_DAY.replace("%s", "p.payment_date")} + ${EXCEL_MATCH_DAYS}
+          AND NOT EXISTS (SELECT 1 FROM payments u WHERE u.id <> p.id AND u.erp_match_key = ${CF_KEY_SQL})
+        ORDER BY ABS(cf.cashflow_date - ${YEREVAN_DAY.replace("%s", "p.payment_date")}) LIMIT 1)
+     WHERE p.status <> 'rejected' AND p.approved_from_erp AND split_part(COALESCE(p.erp_match_key, ''), '|', 3) <> ROUND(p.amount_amd)::text
+       AND EXISTS (SELECT 1 FROM cash_handoff_corrections k WHERE k.payment_id = p.id AND k.action = 'amount')
+       AND NOT EXISTS (SELECT 1 FROM erp_cashflow_lines cf WHERE cf.amount_amd > 0 AND ${CF_KEY_SQL} = p.erp_match_key)`
+  );
+
   // (a) pending payments an earlier sync already linked to an Excel row. A link whose row is gone from the workbook (edited or deleted) is
   // dropped, so (b) can match the payment again. A row still there approves at most as many payments as it has copies left (two copies
   // linked two payments, one copy deleted: only one is approved).

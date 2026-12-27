@@ -128,11 +128,12 @@ export async function correctPayment(db, { handoffId, paymentId, action, amount,
     if (amount === old) throw new CorrectionError(400, "The amount is the same");
     // the Excel holds this payment with the OLD amount until the accountant corrects it there. That it is in the Excel stays written on the
     // payment (approved_from_erp), else the live debt would take the new amount off on top of the old one, and a later approval would book it
-    // in Cashflow a second time. The link to the old row goes: the next sync finds the corrected row.
-    const held = inExcel && status === "approved";
+    // in Cashflow a second time. It keeps the old row (erp_match_key) while the workbook has it, so no other payment is approved from it; the
+    // sync moves it to the corrected row (erp/erpAutoMatch.js).
+    const held = Boolean(inExcel); // also while it still waits for approval (two payments booked as one Excel row)
     await dropPaymentCashRow(db, paymentId, userId, reason);
     await db.query(
-      "UPDATE payments SET amount_amd = $2, approved_from_erp = $3, erp_match_key = NULL WHERE id = $1",
+      "UPDATE payments SET amount_amd = $2, approved_from_erp = $3, erp_match_key = CASE WHEN $3 THEN erp_match_key END WHERE id = $1",
       [paymentId, amount, held]
     );
     if (status === "approved") await ensurePaymentCashRow(db, paymentId, userId);
@@ -154,7 +155,7 @@ export async function correctPayment(db, { handoffId, paymentId, action, amount,
   } else {
     // the notes never left the sender of THIS hand-over; the ones before it stand (they were handed over and counted). What the Excel approved stays approved, what a person received by this chain does not
     if (!payment.approved_from_erp) status = "pending";
-    if (status === "pending" && payment.status === "approved") await dropPaymentCashRow(db, paymentId, userId, reason);
+    if (status === "pending" && payment.status === "approved") await dropPaymentCashRow(db, paymentId, userId, reason, { keepInExcel: true });
     handoffs = handoffs.filter((h) => h.id >= handoffId);
     await db.query(
       `UPDATE payments SET status = $2, approved_by = NULL, approved_at = CASE WHEN $2 = 'approved' THEN approved_at END, pending_handoff_id = NULL, current_holder_id = $3 WHERE id = $1`,
@@ -201,7 +202,7 @@ export async function undoConfirmation(db, { handoffId, reason, userId }) {
     // approved because a person received it: not received any more. Approved by the Excel: the books still have it.
     const status = p.status === "approved" && !p.approved_from_erp ? "pending" : p.status;
     if (status !== p.status) {
-      await dropPaymentCashRow(db, p.id, userId, reason);
+      await dropPaymentCashRow(db, p.id, userId, reason, { keepInExcel: true });
       await history(db, p.id, p.status, status, `Hand-over #${handoffId} confirmation undone: ${reason}`, userId);
       leftApproved.push(p.id);
     }
