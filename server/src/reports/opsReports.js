@@ -9,6 +9,8 @@ import { createOpsTask, closeOpsTasks, usersWithRole } from "../team/opsTasks.js
 import { getAppOrderSettings } from "../orders/appOrders.js";
 import { NAME_KEY_SQL } from "../products/nameKeySql.js";
 import { excelStopped, presentExcelStopped } from "../erp/excelStopped.js";
+import { appDemandLines, demandArrays } from "../products/appDemandLines.js";
+import { appOrderDaysSql } from "../orders/orderRhythm.js";
 
 // "Merch", "MERCH" or "merch " are all the Merch line (owner, 2026-12-11: names are not case sensitive)
 const NOT_MERCH_SQL = `${NAME_KEY_SQL("COALESCE(family, '')")} <> 'merch'`;
@@ -117,13 +119,20 @@ export async function fxReviewDone(userId, db = pool) {
 }
 
 // ---------- dead stock ----------
+// The last sale: the Excel's order lines, and once the Excel stopped also the app's delivered sales (products/appDemandLines.js, plan
+// X5b: the same demand lines as the warehouse screens), so a product sold in the app after the stop is not dead.
 export const DEAD_STOCK_DAYS = 180;
 export async function deadStock(db = pool) {
   const today = yerevanToday();
+  const [pids, days] = demandArrays((await appDemandLines(db, today)).lines); // empty while the Excel is live
   const { rows } = await db.query(
     `WITH last_sale AS (
-       SELECT lower(product_id) AS pid, MAX(order_date) AS last_sale FROM erp_order_lines
-       WHERE COALESCE(qty, 0) > 0 AND erp_customer_id <> '10000' AND product_id IS NOT NULL GROUP BY 1
+       SELECT pid, MAX(last_sale) AS last_sale FROM (
+         SELECT lower(product_id) AS pid, MAX(order_date) AS last_sale FROM erp_order_lines
+          WHERE COALESCE(qty, 0) > 0 AND erp_customer_id <> '10000' AND product_id IS NOT NULL GROUP BY 1
+         UNION ALL
+         SELECT lower(x.pid), MAX(x.d) FROM unnest($2::text[], $3::date[]) AS x(pid, d) GROUP BY 1) s
+       GROUP BY 1
      )
      SELECT p.id AS product_id, p.name, p.brand, p.unit, p.stock_qty, p.landing_cost_amd::float8 AS landing, p.silver_price_amd::float8 AS silver,
             to_char(ls.last_sale, 'YYYY-MM-DD') AS last_sale, ($1::date - ls.last_sale) AS days_since_sale,
@@ -135,7 +144,7 @@ export async function deadStock(db = pool) {
      WHERE p.active AND p.stock_qty > 0 AND p.created_at < now() - interval '60 days'
        AND (ls.last_sale IS NULL OR ls.last_sale < $1::date - ${DEAD_STOCK_DAYS})
      ORDER BY p.stock_qty * COALESCE(p.landing_cost_amd, 0) DESC`,
-    [today]
+    [today, pids, days]
   );
   const items = rows.map((r) => ({
     ...r,
@@ -212,9 +221,17 @@ export async function winback(db = pool, weeks = 8) {
     }
   }
   const today = yerevanToday();
+  // lapsed: the last order day of each customer -- the Excel's, and once the Excel stopped also the app's own orders (orderRhythm.js
+  // appOrderDaysSql, plan X5b), so a customer ordering in the app after the stop is not lapsed
+  const appDays = (await excelStopped(db))
+    ? `UNION ALL SELECT btrim(c.erp_customer_id), a.order_date, NULL FROM (${appOrderDaysSql("$1::date - 400")}) a JOIN customers c ON c.id = a.customer_id
+        WHERE COALESCE(btrim(c.erp_customer_id), '') NOT IN ('', '10000')`
+    : "";
   const { rows: lapsed } = await db.query(
     `WITH last AS (SELECT erp_customer_id, MAX(order_date) AS last_order, SUM(revenue_amd) FILTER (WHERE order_date >= $1::date - 365)::float8 AS last_year
-                   FROM erp_order_lines WHERE COALESCE(qty, 0) > 0 AND erp_customer_id <> '10000' GROUP BY 1)
+                   FROM (SELECT erp_customer_id, order_date, revenue_amd FROM erp_order_lines WHERE COALESCE(qty, 0) > 0 AND erp_customer_id <> '10000'
+                         ${appDays}) x
+                  GROUP BY 1)
      SELECT count(*) FILTER (WHERE last_order < $1::date - 90)::int AS lapsed, count(*) FILTER (WHERE last_order >= $1::date - 90)::int AS active,
             COALESCE(sum(last_year) FILTER (WHERE last_order < $1::date - 90), 0)::float8 AS lapsed_year_amd
      FROM last`,

@@ -442,10 +442,23 @@ Owner decisions (2026-12-24):
         approval"; the company dashboard keeps the delivered sales, its collected is the Cashflow's for stopped months (the preview
         card's % against all sales). Data quality: no 45-day "no Excel sync" alarm while stopped. No close guard (owner waits to
         close December until this ships).
-  - [ ] **X5b** Volume, opsFeed KPI, sales budget / brand volume, Today / Week, overhead before the 1 Jan run, expenseWatch, opsReports,
-        Ask KAD sales / lapsed. Also check on production data (review of X5a): the "Sales Director" exclusion (outside-plan list,
-        leaderboard) and the director's `/me` = every direction the sales director owns -- what the Excel's "Sales Director" block
-        really summed (the owner does not know).
+  - [x] **X5b** Management reports from app data, only while the Excel is stopped (live mode unchanged). Sales / volume / demand on
+        the DELIVERED basis (owner 2026-12-24: `reports/appSales.js`, imported, unchanged), each counted order with the customer's
+        channel on the delivery day, its pieces (`ITEMS_SQL`) with the product's brand and landing cost (`reports/appSaleLines.js`, the one
+        helper); collected = the Cashflow "Oil order" rows (`PAY_COLLECTED_SOURCE_SQL`). Overhead: the 1 Jan run no longer waits for an
+        Excel line (sales "landed" while stopped), sales / litres / sales by direction per month + the app. Expense watch: month sales +
+        the app. Products & litres: app deliveries are sold (month, channel, brand); only confirmed / packed stay "pending"; "Sales up
+        to {today}". Monday brief KPI: sales, litres, orders, active customers + the app, profit at the current landing cost (an order
+        with a piece without one is left out, like such an Excel line), collections from the Cashflow, data through today. Sales vs
+        budget: stopped months from the team results' month (`teamActuals.js` monthActuals, recorded basis as plan vs actual; budget =
+        the Excel's, else the approved plan's target). Brand volume and the Company dashboard's brand litres: + the app's litres by
+        channel and brand. Today / This week on the Company dashboard: computed from the Excel lines + app deliveries + the Cashflow
+        (`dashboard=1`, the snapshot's field names; the Daily management report itself still reads the bot's snapshots). Dead stock: last
+        sale also from the app's demand lines; win-back lapsed and Ask KAD lapsed customers count app orders (`appOrderDaysSql`); Ask KAD
+        sales + the app (money split over the pieces by quantity x unit price). `reports/appMonthReports.js` holds the month / day
+        reports. Not done: price realization (needs a per-line price; stays on the Excel's lines). Still to check on production data
+        (review of X5a): the "Sales Director" exclusion (outside-plan list, leaderboard) and the director's `/me` = every direction the
+        sales director owns -- what the Excel's "Sales Director" block really summed (the owner does not know).
   - [ ] **X5c** Usual order, sales history sheet, credit-limit suggestion, Vaghinak funnel / next steps, opsControl, product card
         monthly quantity, volumeActuals, debt as-of after the stop, ERP payments report, pivot.
 
@@ -497,3 +510,4 @@ Owner decisions (2026-12-24):
 - 2026-12-26 X3b ERP code required: no Submit or Confirm without a code (409 erp_id_required, the reason and "Give a code" next to the button); while the Excel is stopped the next free 5-digit code is offered after an order (give / type another / later), while it runs the Excel's code is typed; codes are 5 digits or known to the Excel (create, edit, give); giving a code submits the waiting drafts the giver could submit by hand (credit never self-approved; other placers told), the office is told once a day when a rep cannot give one; "No Excel code" on the card; every code given or changed logged (migration 268), PR #830, 1.697.0
 - 2026-12-26 X4 the opening stock count sets the stock (Apply by admin / CEO / accountant, recount above the limits, logged; migration 269) and demand from app deliveries while Excel is stopped, PR #831, 1.698.0
 - 2026-12-27 X5a team results from app data (plan vs actual, month close with Excel / app parts, my progress, Ask KAD plan_vs_actual on the recorded basis as pay; pending sales and pending rep payments apart; Home collected from the Cashflow; migration 270), PR #836, 1.707.0
+- 2026-12-27 X5b management reports from app data while the Excel is stopped (overhead 1 Jan run does not wait, expense watch, Products & litres, Monday brief KPI, Sales vs budget, Brand volume / brand litres, Today / This week, dead stock, win-back, Ask KAD sales / lapsed; delivered basis, collected from the Cashflow), PR #845, 1.711.0

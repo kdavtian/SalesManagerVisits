@@ -9,6 +9,7 @@ import { notifyUser } from "../shared/notifications.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { bullets } from "../utils/bullets.js";
 import { rolesWhere, seesExpenseWatch } from "../shared/roles.js";
+import { appSaleLines, byMonth } from "../reports/appSaleLines.js";
 
 export const EXPENSE_ROLES = rolesWhere(seesExpenseWatch);
 export const MATCH_DAYS = 5;
@@ -31,11 +32,13 @@ const median = (xs) => {
   return s.length ? s[Math.floor((s.length - 1) / 2)] : 0;
 };
 
-// All spend per month and category for the last 7 months (this one included), plus the sales of those months.
+// All spend per month and category for the last 7 months (this one included), plus the sales of those months. Once the Excel stopped
+// (plan X5b) the sales also hold the app's delivered sales the Excel does not hold (reports/appSales.js), so the spend / sales share has
+// no false spike when the Excel's lines end.
 export async function expenseSummary(now = new Date(), db = pool) {
   const today = yerevanToday(now);
   const from = addMonths(today, -6);
-  const [{ rows: spend }, { rows: sales }] = await Promise.all([
+  const [{ rows: spend }, { rows: sales }, app] = await Promise.all([
     db.query(
       `SELECT to_char(e.entry_date, 'YYYY-MM') AS m, c.name AS category, SUM(-e.amount_amd) AS spend, count(*)::int AS n
          FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id
@@ -48,6 +51,7 @@ export async function expenseSummary(now = new Date(), db = pool) {
          FROM erp_order_lines WHERE order_date >= $1::date AND order_date <= $2::date GROUP BY 1`,
       [from, today]
     ),
+    appSaleLines({ from, to: today }, db, { withLines: false }),
   ]);
   const months = [];
   for (let i = -6; i <= 0; i++) months.push(addMonths(today, i).slice(0, 7));
@@ -55,6 +59,7 @@ export async function expenseSummary(now = new Date(), db = pool) {
   const dom = +today.slice(8, 10);
   const factor = daysInMonth(today) / dom;
   const salesBy = new Map(sales.map((r) => [r.m, Number(r.sales)]));
+  for (const [m, a] of Object.entries(byMonth(app?.orders ?? []))) salesBy.set(m, (salesBy.get(m) ?? 0) + a.amount);
   const byCat = new Map();
   for (const r of spend) {
     if (!byCat.has(r.category)) byCat.set(r.category, new Map());

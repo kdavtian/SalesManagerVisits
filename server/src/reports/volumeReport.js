@@ -7,7 +7,11 @@
 // are deliberately not part of this report (a separate amounts report is planned). Orders made in
 // the app that the Excel does not hold yet (confirmed / packed / delivered, newer than the last ERP order day)
 // are kept apart ("pending"), never added into the sold numbers, so nothing is counted twice.
+// Once the Excel stopped (plan X5b) the app's DELIVERED sales the Excel does not hold are sold (reports/appSales.js, by the delivery day,
+// pieces net of returns, the customer's channel on that day: reports/appSaleLines.js); only confirmed / packed orders stay "pending", and
+// the data reaches today.
 import { exactErpId } from "../shared/searchQuery.js";
+import { appSaleLines } from "./appSaleLines.js";
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { nameKey } from "../shared/nameKey.js";
@@ -192,6 +196,25 @@ const shape = (r, prefix = "") => ({
   customers: num(r[`${prefix}customers`]),
 });
 
+// The app's pieces as rows of the report, summed in JS before they go to the database as one parameter: per day, customer, direction,
+// product and brand. Only the selected window and its comparison count orders (count DISTINCT order_key), so only their rows keep the
+// order; every other day (the standard periods, the months, the filter options: litres only) is one row per customer and product.
+// A line without a piece (an order whose pieces were all returned) carries no litres and is no row.
+export function volumeAppLines(lines, countWindows) {
+  const counts = (d) => countWindows.some((x) => d >= x.from && d <= x.to);
+  const out = new Map();
+  for (const l of lines) {
+    if (!(l.qty > 0)) continue;
+    const order_key = counts(l.date) ? `a:${l.order_id}` : "a:sum";
+    const own_liters = l.liters / l.qty;
+    const key = [l.date, order_key, l.customer_id, l.channel, l.erp_product_id, l.brand, l.family, l.name, own_liters].join("|");
+    const cur = out.get(key);
+    if (cur) cur.qty += l.qty;
+    else out.set(key, { d: l.date, order_key, erp_customer_id: l.erp_customer_id, cid: l.customer_id, brand: l.brand, product_name: l.name, product_id: l.erp_product_id, family: l.family, own_liters, qty: l.qty, line_channel: l.channel });
+  }
+  return [...out.values()];
+}
+
 // opts: { query, scopeUserId (sales manager: only their customers) }
 export async function buildVolumeReport({ query, scopeUserId = null }) {
   const w = resolveWindows(query);
@@ -199,36 +222,47 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
   const winStart = [`${+w.today.slice(0, 4) - 2}-01-01`, w.from, w.prev?.from ?? w.from].sort()[0];
   const winEnd = [w.today, w.to].sort().pop();
   const { where, params: filterParams } = buildFilters(query);
+  // the app's delivered sales while the Excel is stopped (null while it is live: the report exactly as before)
+  const app = await appSaleLines({ from: winStart, to: winEnd });
+  const appLines = volumeAppLines(app?.lines ?? [], [w, w.prev].filter(Boolean));
+  const pendingStatuses = app ? "('confirmed', 'packed_stock_out')" : "('confirmed', 'packed_stock_out', 'delivered', 'recorded')";
 
   const client = await pool.connect();
   let releaseErr;
   try {
     await client.query("BEGIN");
     const scope = scopeUserId ? "AND c.assigned_manager_id = $3" : "";
+    const appParam = `$${scopeUserId ? 4 : 3}`;
     // Every line in the window, enriched once: product line/viscosity/size, selling channel, place, liters.
     await client.query(
       `CREATE TEMP TABLE vf ON COMMIT DROP AS
        WITH src AS (
          SELECT 'erp'::text AS src, eol.order_date AS d, 'e:' || eol.erp_customer_id || ':' || eol.order_id AS order_key,
                 eol.erp_customer_id, c1.id AS cid,
-                eol.brand, eol.product_name, eol.product_id, eol.size_l, NULL::numeric AS own_liters, eol.qty, eol.sales_rep AS line_channel
+                eol.brand, eol.product_name, eol.product_id, eol.size_l, NULL::numeric AS own_liters, eol.qty, eol.sales_rep AS line_channel,
+                NULL::text AS own_family
            FROM erp_order_lines eol
            LEFT JOIN customers c1 ON c1.erp_customer_id = eol.erp_customer_id
           WHERE eol.order_date BETWEEN $1 AND $2 AND eol.erp_customer_id <> '10000'
          UNION ALL
+         -- Excel stopped: the app's delivered sales, sold like an Excel line (an empty list while the Excel is live)
+         SELECT 'erp', x.d, x.order_key, x.erp_customer_id, x.cid, x.brand, x.product_name, x.product_id, NULL, x.own_liters, x.qty, x.line_channel, x.family
+           FROM jsonb_to_recordset(${appParam}::jsonb) AS x(d date, order_key text, erp_customer_id text, cid int, brand text, product_name text,
+                                                         product_id text, family text, own_liters numeric, qty numeric, line_channel text)
+         UNION ALL
          SELECT 'app', (o.created_at AT TIME ZONE 'Asia/Yerevan')::date, 'a:' || o.id, c0.erp_customer_id, c0.id,
-                oi.brand, oi.product_name, p0.erp_product_id, p0.unit, product_liters(p0.size_l, p0.unit), oi.quantity, NULL
+                oi.brand, oi.product_name, p0.erp_product_id, p0.unit, product_liters(p0.size_l, p0.unit), oi.quantity, NULL, p0.family
            FROM order_items oi
            JOIN orders o ON o.id = oi.order_id
            JOIN customers c0 ON c0.id = o.customer_id
            LEFT JOIN products p0 ON p0.id = oi.product_id
-          WHERE o.status IN ('confirmed', 'packed_stock_out', 'delivered', 'recorded')
+          WHERE o.status IN ${pendingStatuses}
             AND o.erp_matched_order_id IS NULL AND NOT COALESCE(o.delivered_from_erp, false)
             AND (o.created_at AT TIME ZONE 'Asia/Yerevan')::date > COALESCE((SELECT max(order_date) FROM erp_order_lines), DATE '1900-01-01')
             AND (o.created_at AT TIME ZONE 'Asia/Yerevan')::date BETWEEN $1 AND $2
        ), j AS (
          SELECT s.*, c.id AS c_id, c.name AS c_name, c.sales_channel, c.region, c.subregion, c.customer_tier,
-                ecd.customer_name AS ecd_name, ecd.assigned_sales_rep, p.family,
+                ecd.customer_name AS ecd_name, ecd.assigned_sales_rep, COALESCE(p.family, s.own_family) AS family,
                 -- litres by the one rule of migration 255 (plan step B4): the product's own litres (size field, else unit text), else the
                 -- line's own size text (an ERP line whose product the app does not know)
                 COALESCE(NULLIF(product_liters(p.size_l, p.unit), 0), NULLIF(s.own_liters, 0), line_liters(s.size_l)) AS size_n
@@ -256,7 +290,7 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
          FROM j
          LEFT JOIN bc ON bc.k = ${NAME_KEY_SQL("j.brand")}
          LEFT JOIN fc ON fc.k = ${NAME_KEY_SQL("j.family")}`,
-      scopeUserId ? [winStart, winEnd, scopeUserId] : [winStart, winEnd]
+      [winStart, winEnd, ...(scopeUserId ? [scopeUserId] : []), JSON.stringify(appLines)]
     );
     await client.query(`CREATE TEMP TABLE vl ON COMMIT DROP AS SELECT * FROM vf ${where}`, filterParams);
 
@@ -342,6 +376,8 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
       today: w.today,
       group_by: groupBy,
       last_erp_order_date: lastRows[0]?.last_order_date ?? null,
+      // Excel stopped: the app's deliveries are in, the data reaches today
+      ...(app ? { excel_stopped: true, data_through: w.today } : {}),
       totals: { ...totals, all_liters: num(allRows[0].main) },
       prev_totals: w.prev ? { ...shape(t, "prev_"), all_liters: num(allRows[0].prev) } : null,
       pending: shape(t, "pend_"),
