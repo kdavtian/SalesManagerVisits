@@ -194,7 +194,7 @@ export async function undoConfirmation(db, { handoffId, reason, userId }) {
   if (short) await db.query("DELETE FROM cash_shortfalls WHERE id = $1", [short.id]);
   await voidSheet(db, handoffId, reason);
   await db.query(
-    "UPDATE cash_handoffs SET status = 'pending', confirmed_by = NULL, confirmed_at = NULL, counted_amd = NULL, discrepancy_note = NULL, from_excel = false WHERE id = $1",
+    "UPDATE cash_handoffs SET status = 'pending', confirmed_by = NULL, confirmed_at = NULL, counted_amd = NULL, discrepancy_note = NULL, confirm_note = NULL, from_excel = false WHERE id = $1",
     [handoffId]
   );
   const leftApproved = [];

@@ -304,3 +304,27 @@ test("a row the books track gave to another payment does not put this one in the
     await pool.query("DELETE FROM erp_cashflow_lines WHERE erp_customer_id = 'HC-3'");
   }
 });
+
+test("admin confirms a hand-over he declared for somebody else only with a note, never one of his own cash; the CEO still not", async () => {
+  const declared = async (who) => {
+    const p = await pay(5000);
+    const r = await post(who, "", { on_behalf_of_user_id: rep.id, to_user_id: accountant.id, payment_ids: [p] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return { h: r.data.id, p };
+  };
+  const mine = await declared("admin");
+  assert.equal((await post("admin", `/${mine.h}/confirm`)).data.code, "confirm_note_required");
+  assert.equal((await payment(mine.p)).status, "pending");
+  const done = await post("admin", `/${mine.h}/confirm`, { confirm_note: "Lilit counted it, checked with her" });
+  assert.deepEqual([done.status, done.data.confirm_note, done.data.confirmed_by], [200, "Lilit counted it, checked with her", admin.id]);
+  assert.deepEqual(await payment(mine.p), { status: "approved", amd: 5000, holder: accountant.id, inside: null, approved_by: admin.id });
+  // undone: the note of the undone confirmation goes with it
+  assert.equal((await post("admin", `/${mine.h}/undo-confirm`, { reason: "too early" })).data.confirm_note, null);
+
+  const ceos = await declared("ceo");
+  assert.equal((await post("ceo", `/${ceos.h}/confirm`, { confirm_note: "me too" })).status, 403);
+  assert.equal((await post("ceo", `/${ceos.h}/reject`, { reason: "wrong one" })).status, 200, "refusing it stays possible");
+  // somebody else's declaration: admin confirms it as before, no note
+  const theirs = await declared("accountant");
+  assert.equal((await post("admin", `/${theirs.h}/confirm`)).status, 200);
+});

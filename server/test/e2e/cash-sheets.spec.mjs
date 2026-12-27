@@ -72,7 +72,7 @@ test("hand over from Home, count with a difference, the daily sheet for the acco
   await expect(sheet.locator("[data-sheet-record]")).toBeVisible({ timeout: 10000 });
   await sheet.locator("[data-sheet-record]").click();
   await expect(acc.page.locator(`.cash-sheet-row[data-sheet="${rows[0].sheet_id}"]`)).toContainText("Recorded in Excel");
-  const { rows: rec } = await pool.query("SELECT recorded_by FROM cash_sheets WHERE id = $1", [rows[0].sheet_id]);
-  expect(rec[0].recorded_by).toBe(accountant.id);
+  // the button carries the same words as the saved state: wait for the save itself
+  await expect.poll(async () => (await pool.query("SELECT recorded_by FROM cash_sheets WHERE id = $1", [rows[0].sheet_id])).rows[0].recorded_by).toBe(accountant.id);
   await acc.context.close();
 });

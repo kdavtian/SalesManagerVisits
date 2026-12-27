@@ -443,6 +443,11 @@ export function canSubmitPaymentsForOthers(role) {
 export function canDeletePayments(role) {
   return role === "admin";
 }
+// Confirm a hand-over they declared themselves for somebody else (never one of their own cash), with a note (owner, 2026-12-27). Everybody else:
+// "the receiver counted it" and "I set it up" are never said by one person.
+export function confirmsOwnDeclaredHandoff(user, handoff) {
+  return user.role === "admin" && handoff.submitted_by === user.id && handoff.from_user_id !== user.id;
+}
 // Correct a cash hand-over after a mistake: a payment's amount, a payment not collected or not handed over, a confirmation undone -- always
 // with a note (owner, 2026-12-27: admin; money/handoffCorrections.js).
 export function correctsCashHandoffs(role) {
