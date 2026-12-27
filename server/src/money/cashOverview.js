@@ -10,7 +10,7 @@ import { pool } from "../db/pool.js";
 import { CASH_IN_HAND_SQL } from "./cashCustody.js";
 import { CASH_PLACE_JOINS, CASH_PLACE_SQL, RECEIVED_TODAY_SQL } from "./cashPlaceSql.js";
 import { EXCEL_MISSING_SQL } from "./paymentExcelMatch.js";
-import { decidesAnyHandoff, seesAllPayments, validHandoffRecipientRoles, canRecordBankPayments } from "../shared/roles.js";
+import { confirmsOwnDeclaredHandoff, decidesAnyHandoff, seesAllPayments, validHandoffRecipientRoles, canRecordBankPayments } from "../shared/roles.js";
 
 const n = (v) => Math.round(Number(v) || 0);
 
@@ -32,8 +32,9 @@ export async function cashOverview(user, db = pool) {
       `SELECT h.id, fu.name AS from_name, tu.name AS to_name, h.to_user_id, h.amount_amd::float8 AS amd, h.submitted_at,
               (SELECT count(*)::int FROM cash_handoff_items i WHERE i.handoff_id = h.id) AS n
        FROM cash_handoffs h JOIN users fu ON fu.id = h.from_user_id JOIN users tu ON tu.id = h.to_user_id
-       WHERE h.status = 'pending' AND (h.to_user_id = $1 OR ($2 AND h.from_user_id <> $1 AND h.submitted_by <> $1)) ORDER BY h.submitted_at`,
-      [user.id, decidesAnyHandoff(user.role)]
+       WHERE h.status = 'pending' AND (h.to_user_id = $1 OR ($2 AND h.from_user_id <> $1 AND (h.submitted_by <> $1 OR $3))) ORDER BY h.submitted_at`,
+      // $3: admin also those he declared for somebody else (he may confirm them, with a note)
+      [user.id, decidesAnyHandoff(user.role), confirmsOwnDeclaredHandoff(user, { submitted_by: user.id, from_user_id: null })]
     ),
     sendsTo.length
       ? db.query(

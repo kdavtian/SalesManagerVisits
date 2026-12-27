@@ -599,6 +599,10 @@ export const enMoney = {
     hc_err_handed_on: "This cash was already handed on. Undo the later hand-over first.",
     hc_err_moved_on: "Some of this cash is no longer with the receiver. Correct its payments one by one.",
     hc_err_changed: "This cash was handed on just now. Open the hand-over again.",
+    handoff_own_blocked: "You sent or declared this hand-over yourself: {name} confirms it.",
+    handoff_own_note: "You declared it yourself. Why do you confirm it too?",
+    handoff_own_note_needed: "You declared this hand-over yourself: write why you confirm it",
+    handoff_confirmed_own: "Declared and confirmed by {name}",
     xb_d_twin: "the same amount was already recorded a day around: check it is not a repeat",
     xb_saved: "Saved",
   // payment history steps (2026-12-07)
