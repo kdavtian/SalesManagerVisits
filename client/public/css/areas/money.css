@@ -1955,7 +1955,7 @@ button.bk-line { display: block; width: 100%; text-align: left; font: inherit; c
 }
 @media (min-width: 1024px) and (max-width: 1279px) {
   /* a narrow window: the day stands in the group heading, so its column gives its room to the names */
-  .pay-desk-list { --desk-cols-pay: var(--pay-lead, 8px) minmax(0, 2fr) minmax(0, 1.1fr) minmax(0, 2.2fr) 150px 116px var(--pay-approve, 104px) 0; }
+  .pay-desk-list { --desk-cols-pay: var(--pay-lead, 8px) minmax(0, 2.4fr) minmax(0, 1fr) minmax(0, 1.6fr) 150px 116px var(--pay-approve, 132px) 0; }
   .pay-desk-list :is(.desk-thead, .dtl-row) > :nth-child(2) { display: none; }
 }
 
@@ -2037,3 +2037,22 @@ button.cash-row:active { background: var(--bg-card-pressed); }
 .pay-fix label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; }
 .pay-fix input { width: 100%; }
 .pay-fix .muted { margin: 0; font-size: 0.85rem; }
+/* Who holds the cash now (owner, 2026-12-27): one card per person and one for the office, above the filters. A phone scrolls them sideways,
+   a computer wraps them. What is on its way to somebody is a line of its own on the receiver's card, not in anybody's amount. */
+.pay-wallets { display: flex; gap: 8px; margin: 10px -16px 0; padding: 2px 16px 4px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.pay-wallets[hidden] { display: none; }
+.pay-wallets::-webkit-scrollbar { display: none; }
+.pay-wallet { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 132px; max-width: 240px; min-height: 60px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.pay-wallet.is-on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--bg-card)); box-shadow: inset 0 0 0 1px var(--accent); }
+.pay-wallet-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85rem; }
+.pay-wallet > .text-amount { font-size: 1.05rem; white-space: nowrap; }
+.pay-wallet-line { max-width: 100%; font-size: 0.8rem; font-weight: 600; color: var(--accent-dark, var(--accent)); overflow-wrap: anywhere; }
+.pay-btn-text { display: none; }
+@media (min-width: 1024px) {
+  .pay-wallets { flex-wrap: wrap; margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; overflow: visible; }
+  .pay-wallet { min-width: 150px; }
+  .pay-head > .icon-btn:has(.pay-btn-text) { width: auto; padding: 0 14px; gap: 8px; display: inline-flex; align-items: center; }
+  .pay-btn-text { display: inline; font-size: 0.95rem; font-weight: 600; white-space: nowrap; }
+}
+/* a person's name with its Armenian ending ("Artakի մոտ") is not written in capitals */
+.pay-view .list-group-heading { text-transform: none; letter-spacing: 0; font-size: 0.95rem; color: var(--text); }

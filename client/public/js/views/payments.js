@@ -11,15 +11,15 @@ const CAMERA_ICON = `<svg viewBox="0 0 24 24" width="26" height="26" fill="none"
 </svg>`;
 import { deskHeadHtml, wireDeskHead, paintDeskHead } from "../deskTable.js";
 import { periodDates, periodKeyLabel } from "../periodButtons.js";
-import { t } from "../i18n.js";
+import { hasText, t } from "../i18n.js";
 import { state } from "../state.js";
 import { CASH_PLACES } from "../shared/cashPlace.js";
-import { cashPlaceChipHtml } from "../cashPlaceChip.js";
+import { cashPlaceChipHtml, cashPlaceText, withName } from "../cashPlaceChip.js";
 import { canReviewPayments, canSubmitPaymentsForOthers, seesAllPayments, canDeletePayments, validHandoffRecipientRoles } from "../shared/roles.js";
 import { loadWithCache } from "../listCache.js";
 import { pickDate } from "../activityDatePicker.js";
 import { icons } from "../icons.js";
-import { SEARCH_ICONS, installClearButton, installInlineClearButton } from "../searchBar.js";
+import { installClearButton, installInlineClearButton } from "../searchBar.js";
 import { openHandoverSheet, groupByDay, sumAmd } from "../handoverSheet.js";
 
 
@@ -29,16 +29,22 @@ const STATUS_META = {
   rejected: { key: "payment_status_rejected", cls: "badge-danger" },
 };
 
-const QUICK_FILTERS = ["", "pending", "approved", "rejected", "today", "this_month", "excel_missing", "waiting"];
+// Where the cash is = the cards on top (owner, 2026-12-27: only people and the office); these narrow the list by time, by the Excel, or show
+// the refused ones, which nobody holds.
+const QUICK_FILTERS = ["", "today", "this_month", "excel_missing", "rejected"];
 const QUICK_FILTER_KEY = {
-  "": "all_statuses",
-  pending: "filter_pending",
-  approved: "filter_approved",
-  rejected: "filter_rejected",
+  "": "filter_all",
   today: "filter_today",
   this_month: "filter_this_month",
   excel_missing: "filter_excel_missing",
-  waiting: "filter_waiting_cashflow",
+  rejected: "filter_rejected",
+};
+// asked by a link only ("waiting" = "Not in Cashflow", plan X5a: waiting for approval or held on "Check with Cashflow", Home's tile)
+const QUICK_STATUS_KEY = { pending: "filter_pending", approved: "filter_approved", waiting: "filter_waiting_cashflow" };
+const clockOf = (iso) => {
+  const d = new Date(iso);
+  // added with a date only ("+"): kept as midnight UTC, which is no time anybody chose
+  return Number.isNaN(d.getTime()) || d.getTime() % 86400000 === 0 ? "" : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
 // A drill-down link from the Payments report (see reports.js's
@@ -137,13 +143,14 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
         </button>
         <h1>${t("payments_title")}</h1>
-        <button type="button" class="icon-btn" id="payments-select-btn" aria-pressed="false" aria-label="${t("pay_select")}" title="${t("pay_select")}">${icons.checkCircle}</button>
+        <button type="button" class="icon-btn" id="payments-select-btn" aria-pressed="false" aria-label="${t("pay_select")}" title="${t("pay_select")}">${icons.checkCircle}<span class="pay-btn-text">${t("pay_select_short")}</span></button>
         <button type="button" class="icon-btn" id="payments-new-btn" aria-label="${t("add_payment")}">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg><span class="pay-btn-text">${t("pay_new_short")}</span>
         </button>
         <p class="muted" id="payments-pending-summary" hidden></p>
         <button type="button" class="btn btn-block desk-inline" id="payments-handoffs-btn">${t("cash_handoffs_open")}<span id="payments-handoffs-count"></span></button>
       </div>
+      <div class="pay-wallets" id="payments-wallets" role="group" aria-label="${t("wallets_label")}" hidden></div>
       <div class="pay-tools">
       <div class="order-status-filter-row" id="payment-quick-filters"></div>
       <div class="order-status-filter-row pay-active-filters" id="payment-active-filters" hidden></div>
@@ -171,26 +178,25 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   const filterRow = root.querySelector("#payment-quick-filters");
   const activeFiltersRow = root.querySelector("#payment-active-filters");
   const listEl = root.querySelector("#payments-list");
+  const walletsEl = root.querySelector("#payments-wallets");
   const searchInput = root.querySelector("#payment-search");
   const filterBtn = root.querySelector("#payment-filter-btn");
   const filterMenu = root.querySelector("#payment-filter-menu");
 
-  // Pending is the default view -- that's the queue someone opening this
-  // page almost always cares about (what still needs review/collecting),
-  // not the full history. A caller can still deep-link a specific status
-  // (or "all", via status=all) if it needs to.
-  const initialStatusFilter = initialQuery?.get("status") === "all"
-    ? ""
-    : ["pending", "approved", "rejected", "excel_missing", "waiting"].includes(initialQuery?.get("status"))
-      ? initialQuery.get("status")
-      : "pending";
+  // Everything not refused, in the groups of who holds it, is the default. A link may ask for one status (Reports, Home): "pending",
+  // "approved" and "waiting" are no filters of this screen any more, they come as a chip with an x.
+  const asked = initialQuery?.get("status");
+  const initialStatusFilter = ["rejected", "excel_missing"].includes(asked) ? asked : "";
   // "Not in Excel" is for people who see everybody's payments; a rep's own list has no use for it.
-  // "Not in Cashflow" (plan X5a: waiting for approval or held on "Check with Cashflow"): only as a link from Home's tile, for the same people
-  filterRow.innerHTML = QUICK_FILTERS.filter((f) => (f !== "excel_missing" || canSeeAll) && (f !== "waiting" || (canSeeAll && initialStatusFilter === "waiting"))).map(
+  filterRow.innerHTML = QUICK_FILTERS.filter((f) => f !== "excel_missing" || canSeeAll).map(
     (f) => `<button class="map-filter-chip ${f === initialStatusFilter ? "chip-active" : ""}" data-filter="${f}" aria-pressed="${f === initialStatusFilter ? "true" : "false"}">${t(QUICK_FILTER_KEY[f])}</button>`
   ).join("");
 
   let activeFilter = initialStatusFilter;
+  let statusFilter = ["pending", "approved", ...(canSeeAll ? ["waiting"] : [])].includes(asked) ? asked : "";
+  let wallet = initialQuery?.get("holder") ?? ""; // the chosen card: a user id, "0" (holder deleted) or "office"
+  let walletData = null;
+  const cardNames = new Map(); // id -> name of every card seen, for the chip when a card goes away
   let channelFilter = initialQuery?.get("sales_channel") || "";
   let managerFilter = initialQuery?.get("sales_manager_id") || "";
   // signed / photo / none (owner, 2026-10-27: unconfirmed payments must be findable)
@@ -201,56 +207,85 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   // Only ever arrives via a Reports drill-down (no on-page control sets
   // this) -- see PERIOD_LABEL_KEY/periodFilterParams above.
   let periodFilter = PERIOD_KEYS.includes(initialQuery?.get("period")) ? initialQuery.get("period") : "";
-  let sort = canSeeAll ? "" : "date";
+  let sort = canSeeAll ? "holder" : "date";
   // Tapping the already-active sort option again reverses the payment-date
   // direction (oldest-first instead of newest-first) -- same convention as
-  // every other list's sort menu. The channel grouping itself has no
-  // direction to reverse, only the date ordering within/across it does.
+  // every other list's sort menu. The groups themselves have no direction
+  // to reverse, only the date ordering within them does.
   let orderReversed = false;
   let selectMode = false;
   const selected = new Map(); // id -> the payment row as it was ticked
   let payments = [];
   let hasMore = false;
-  let totals = null; // [{ sales_channel, count, amd }] of the whole filtered list, not only the loaded pages (an older server sends none)
+  let totals = null; // [{ place, name, to, count, amd }] (sorted by date: per direction, only added up) of the whole filtered list, not only the loaded pages (an older server sends none)
   let loadingMore = false;
   let searchDebounce = null;
 
-  // Arriving already scoped by a Reports drill-down (period/channel/
-  // manager) is the one case where this unscoped "N awaiting approval"
-  // banner actively contradicts the page: it's the total across
-  // everything, sitting right above a list that's deliberately showing
-  // fewer rows than that. Elsewhere it's a useful standing reminder, so it
-  // only skips itself for that one specific entry point.
-  const arrivedViaDrillDown = Boolean(periodFilter || channelFilter || managerFilter);
-
-  // a narrowed list says its own count and money there instead
+  // The line under the title: how many payments and how much money are in the list below it, whatever it is filtered by.
   function paintListTotal() {
     summaryEl.hidden = !totals?.length;
-    if (totals?.length) summaryEl.textContent = totalText(totals.reduce((n, g) => n + g.count, 0), totals.reduce((n, g) => n + g.amd, 0));
+    if (totals?.length) summaryEl.textContent = `${t("handoff_items_n").replace("{n}", totals.reduce((n, g) => n + g.count, 0))} · ${formatAmd(totals.reduce((n, g) => n + g.amd, 0))}`;
   }
-  const totalText = (count, amd) => `${t("handoff_items_n").replace("{n}", count)} · ${formatAmd(amd)}`;
 
-  async function refreshPendingSummary() {
-    // the same for a list opened from a tile of the Cash screen ("Handed over, not counted yet"), until its chip is cleared
-    if (arrivedViaDrillDown || placeFilter || receivedToday) {
-      paintListTotal();
-      return;
-    }
+  // ---- The cards: who holds the cash now ----
+  let walletSeq = 0;
+  async function loadWallets() {
+    const mine = ++walletSeq; // a slow older answer never replaces a newer one
     try {
-      const { count, total_amd, oldest_days } = await api.getPaymentsPendingCount();
-      if (count > 0) {
-        // how many, how much money, how long the oldest has waited: what decides what to review first
-        summaryEl.textContent =
-          t("payments_pending_summary").replace("{n}", count) +
-          (total_amd > 0 ? ` · ${formatAmd(Number(total_amd))}` : "") +
-          (oldest_days >= 1 ? ` · ${t("payments_pending_oldest").replace("{d}", oldest_days)}` : "");
-        summaryEl.hidden = false;
-      } else {
-        summaryEl.hidden = true;
-      }
+      const data = await api.getWallets();
+      if (mine !== walletSeq || !walletsEl.isConnected) return;
+      walletData = data;
+      paintWallets();
+      paintActiveFilters();
     } catch {
-      summaryEl.hidden = true;
+      /* the list works without the cards */
     }
+  }
+  function paintWallets() {
+    const { people = [], office } = walletData ?? {};
+    for (const c of people) cardNames.set(String(c.id), c.name);
+    // right after an update the page may not have these texts yet: t() fetches them, meanwhile the line says it without words
+    const line = (key, x) => {
+      const text = t(key);
+      const pattern = hasText(key) ? text : key === "wallet_from" ? "+{amount} · {name}" : "{amount} → {name}";
+      return `<span class="pay-wallet-line">${withName(pattern, escapeHtml(x.name)).replace("{amount}", () => formatAmd(x.amd))}</span>`;
+    };
+    const card = (id, name, sub, c) => {
+      const on = String(id) === wallet;
+      return `<button type="button" class="pay-wallet${on ? " is-on" : ""}" data-wallet="${id}" aria-pressed="${on}">
+        <span class="pay-wallet-name">${escapeHtml(name)}${sub ? ` <span class="muted">· ${sub}</span>` : ""}</span>
+        <strong class="text-amount">${formatAmd(c.amd)}</strong>
+        ${(c.incoming ?? []).map((x) => line("wallet_from", x)).join("")}${(c.outgoing ?? []).map((x) => line("wallet_to", x)).join("")}
+      </button>`;
+    };
+    const html = people.map((c) => card(c.id, c.name, "", c)).join("") + (office ? card("office", t("wallet_office"), t("wallet_month"), office) : "");
+    walletsEl.hidden = !html;
+    if (walletsEl.dataset.sig === html) return;
+    walletsEl.dataset.sig = html;
+    const left = walletsEl.scrollLeft;
+    walletsEl.innerHTML = html;
+    walletsEl.scrollLeft = left;
+    walletsEl.querySelectorAll("[data-wallet]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        wallet = wallet === btn.dataset.wallet ? "" : btn.dataset.wallet;
+        // the card's number is what is there now, whatever the status in a link said; nobody holds a refused payment
+        statusFilter = "";
+        placeFilter = "";
+        receivedToday = false;
+        if (activeFilter === "rejected") activeFilter = "";
+        paintQuickFilters();
+        paintWallets();
+        load();
+      })
+    );
+  }
+  function paintQuickFilters() {
+    const nothing = !wallet && !statusFilter && !placeFilter && !receivedToday && !periodFilter && !channelFilter && !managerFilter && !confirmationFilter;
+    filterRow.querySelectorAll("[data-filter]").forEach((b) => {
+      const on = b.dataset.filter ? b.dataset.filter === activeFilter : !activeFilter && nothing;
+      b.setAttribute("aria-pressed", String(on));
+      b.classList.toggle("chip-active", on);
+    });
   }
 
   function buildParams(extra = {}) {
@@ -262,17 +297,19 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     if (confirmationFilter) params.confirmation = confirmationFilter;
     if (placeFilter) params.place = placeFilter;
     if (receivedToday) params.received = "today";
-    if (activeFilter === "pending" || activeFilter === "approved" || activeFilter === "rejected") {
-      params.status = activeFilter;
-    } else if (activeFilter === "today") {
+    if (wallet) params.holder = wallet;
+    if (statusFilter === "waiting") params.waiting = "1";
+    else if (statusFilter) params.status = statusFilter;
+    // refused payments only under their own filter (and where a link asks for that place)
+    if (activeFilter === "rejected") params.status = "rejected";
+    else if (placeFilter !== "rejected") params.rejected = "0";
+    if (activeFilter === "today") {
       params.from = formatDateInput(new Date());
       params.to = formatDateInput(new Date());
     } else if (activeFilter === "this_month") {
       params.month = formatDateInput(new Date()).slice(0, 7);
     } else if (activeFilter === "excel_missing") {
       params.excel = "missing";
-    } else if (activeFilter === "waiting") {
-      params.waiting = "1";
     }
     // The quick-filter row above already covers "today"/"this month" as a
     // status-exclusive chip; a drilled-in periodFilter only ever combines
@@ -294,7 +331,14 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   // display string); manager only has an id, so its name is read off
   // whatever's already loaded rather than firing an extra request for it.
   function paintActiveFilters() {
+    paintQuickFilters();
     const chips = [];
+    // the chosen person's card went away (his last payment was approved) or the cards did not load: still said, with a way out
+    if (wallet && ![...walletsEl.querySelectorAll("[data-wallet]")].some((c) => c.dataset.wallet === wallet)) {
+      const label = wallet === "office" ? t("wallet_office") : cardNames.get(wallet) ?? payments.find((p) => String(p.current_holder_id) === wallet)?.current_holder_name ?? "—";
+      chips.push({ label, clear: () => (wallet = "") });
+    }
+    if (statusFilter) chips.push({ label: t(QUICK_STATUS_KEY[statusFilter]), clear: () => (statusFilter = "") });
     // Shown (and clearable) for the same reason channel/manager are below --
     // a drilled-in period has no home in the quick-filter row above (that
     // row's own "today"/"this month" chips are status-exclusive), so
@@ -305,7 +349,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     }
     if (receivedToday) chips.push({ label: t("cash_now_office_today"), clear: () => (receivedToday = false) });
     if (placeFilter) chips.push({ label: t(`cash_now_${placeFilter === "office" ? "office" : placeFilter}`), clear: () => (placeFilter = "") });
-    if (channelFilter) chips.push({ label: channelFilter, clear: () => (channelFilter = "") });
+    if (channelFilter) chips.push({ label: channelDisplayLabel(channelFilter), clear: () => (channelFilter = "") });
     if (confirmationFilter) chips.push({ label: t(`pay_conf_${confirmationFilter}`), clear: () => (confirmationFilter = "") });
     if (managerFilter) {
       const managerName = payments.find((p) => String(p.sales_manager_id) === String(managerFilter))?.sales_manager_name_snapshot;
@@ -324,7 +368,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       btn.addEventListener("click", () => {
         chips[Number(btn.dataset.clearFilter)].clear();
         load();
-        refreshPendingSummary();
+        loadWallets();
       });
     });
   }
@@ -384,10 +428,10 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   }
 
   function refreshIfStale(maxAgeMs) {
-    if (!listEl.isConnected || document.visibilityState === "hidden" || pagesLoaded > 1 || selectMode) return;
-    if (Date.now() - lastLoadedAt < maxAgeMs) return;
+    if (!listEl.isConnected || document.visibilityState === "hidden" || Date.now() - lastLoadedAt < maxAgeMs) return;
+    loadWallets(); // the cards also when the list itself is left alone (more pages loaded, payments being ticked)
+    if (pagesLoaded > 1 || selectMode) return;
     load({ silent: true });
-    refreshPendingSummary();
   }
   const onVisible = () => document.visibilityState === "visible" && refreshIfStale(8000);
   document.addEventListener("visibilitychange", onVisible);
@@ -398,7 +442,9 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     const btn = listEl.querySelector("#payments-load-more");
     if (btn) btn.disabled = true;
     try {
+      const list = loadSeq;
       const result = await api.listPayments(buildParams({ offset: payments.length }));
+      if (list !== loadSeq) return; // another card or filter was chosen meanwhile: these rows are not of that list
       payments = payments.concat(result.rows);
       hasMore = result.has_more;
       pagesLoaded += 1;
@@ -409,11 +455,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   }
 
   function renderFilterMenu() {
-    const channels = [...new Set(payments.map((p) => p.sales_channel).filter(Boolean))].sort();
     filterMenu.innerHTML = `
-      <button role="menuitemradio" aria-checked="${channelFilter === ""}" data-channel="">${t("all_channels")}</button>
-      ${channels.map((c) => `<button role="menuitemradio" aria-checked="${c === channelFilter}" data-channel="${escapeHtml(c)}">${escapeHtml(channelDisplayLabel(c))}</button>`).join("")}
-      <hr />
       <span class="dropdown-menu-label muted">${t("pay_confirmation")}</span>
       <button role="menuitemradio" aria-checked="${confirmationFilter === ""}" data-confirmation="">${t("filter_all")}</button>
       ${CONFIRMATIONS.map((c) => `<button role="menuitemradio" aria-checked="${c === confirmationFilter}" data-confirmation="${c}">${t(`pay_conf_${c}`)}</button>`).join("")}
@@ -421,18 +463,10 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         canSeeAll
           ? `<hr />
       <button class="sort-menu-item" role="menuitemradio" aria-checked="${sort === "date"}" data-sort="date"><span>${t("sort_by_date")}</span><span class="sort-menu-arrow" aria-hidden="true">${sort === "date" ? (orderReversed ? "▲" : "▼") : ""}</span></button>
-      <button class="sort-menu-item" role="menuitemradio" aria-checked="${sort === ""}" data-sort=""><span>${t("sort_by_channel")}</span><span class="sort-menu-arrow" aria-hidden="true">${sort === "" ? (orderReversed ? "▲" : "▼") : ""}</span></button>`
+      <button class="sort-menu-item" role="menuitemradio" aria-checked="${sort === "holder"}" data-sort="holder"><span>${t("sort_by_holder")}</span><span class="sort-menu-arrow" aria-hidden="true">${sort === "holder" ? (orderReversed ? "▲" : "▼") : ""}</span></button>`
           : ""
       }
     `;
-    filterMenu.querySelectorAll("[data-channel]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        channelFilter = btn.dataset.channel;
-        filterMenu.hidden = true;
-        filterBtn.setAttribute("aria-expanded", "false");
-        load();
-      });
-    });
     filterMenu.querySelectorAll("[data-confirmation]").forEach((btn) => {
       btn.addEventListener("click", () => {
         confirmationFilter = btn.dataset.confirmation;
@@ -467,13 +501,17 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
 
   filterRow.querySelectorAll("[data-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      filterRow.querySelectorAll("[data-filter]").forEach((b) => {
-        b.setAttribute("aria-pressed", "false");
-        b.classList.remove("chip-active");
-      });
-      btn.setAttribute("aria-pressed", "true");
-      btn.classList.add("chip-active");
-      activeFilter = btn.dataset.filter;
+      activeFilter = activeFilter === btn.dataset.filter ? "" : btn.dataset.filter;
+      // "All" is everything: the card and what came with a link go too
+      if (!btn.dataset.filter) {
+        activeFilter = wallet = statusFilter = placeFilter = periodFilter = channelFilter = managerFilter = confirmationFilter = "";
+        receivedToday = false;
+      }
+      if (activeFilter === "rejected") {
+        wallet = statusFilter = placeFilter = "";
+        receivedToday = false;
+      }
+      paintWallets();
       // A manual "today"/"this month" tap is the user overriding whatever
       // period a Reports drill-down landed them on -- never stack both.
       if (activeFilter === "today" || activeFilter === "this_month") periodFilter = "";
@@ -506,7 +544,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
               <span class="list-row-trailing-text text-amount">${formatAmd(Number(p.amount_amd))}</span>
             </div>
             <div class="muted list-row-meta">
-              ${p.erp_customer_id_snapshot ? `${t("customer_id_label")}${labelColon()}${escapeHtml(p.erp_customer_id_snapshot)} · ` : ""}${escapeHtml(p.sales_manager_name_snapshot)}${p.sales_channel ? ` · ${escapeHtml(channelDisplayLabel(p.sales_channel))}` : ""} · ${formatDateTime(p.payment_date)}
+              ${p.erp_customer_id_snapshot ? `${t("customer_id_label")}${labelColon()}${escapeHtml(p.erp_customer_id_snapshot)} · ` : ""}${[escapeHtml(p.sales_manager_name_snapshot), clockOf(p.payment_date)].filter(Boolean).join(" · ")}
             </div>
           </button>
           ${chips || approve ? `<div class="payment-row-bottom-line"><span class="pay-row-chips">${chips}</span>${approve}</div>` : ""}
@@ -523,8 +561,9 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     paint();
   };
   deskQuery.addEventListener("change", onDeskChange);
-  const DESK_CELLS = [
-    { items: [{ label: t("desk_col_date"), key: "date" }] },
+  // read when the table is drawn, not when the screen opens: a text that arrives a moment later must not stay as its name ("DESK_COL_EXCEL")
+  const deskCells = () => [
+    { items: [{ label: t("desk_col_time"), key: "date" }] },
     { items: [{ label: t("desk_col_customer") }] },
     { items: [{ label: t("desk_col_collected") }] },
     { items: [{ label: t("desk_col_status") }] },
@@ -538,9 +577,9 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     const on = selected.has(p.id);
     return `<div class="list-row dtl-row pay-desk-row${on ? " pay-row-selected" : ""}" role="${selectMode ? "checkbox" : "button"}" ${selectMode ? `aria-checked="${on}"` : ""} tabindex="0" data-payment-id="${p.id}">
       ${selectMode ? `<span class="pay-desk-check"><span class="order-select-check${on ? " is-on" : ""}"></span></span>` : "<span></span>"}
-      ${cell(escapeHtml(formatDateDMY(String(p.payment_date))), "")}
+      ${cell(clockOf(p.payment_date), "")}
       ${cell(`<strong>${escapeHtml(p.customer_name_snapshot)}</strong>`, p.erp_customer_id_snapshot ? `ID ${escapeHtml(p.erp_customer_id_snapshot)}` : "", "dtl-name")}
-      ${cell(escapeHtml(p.sales_manager_name_snapshot || ""), p.sales_channel ? escapeHtml(channelDisplayLabel(p.sales_channel)) : "")}
+      ${cell(escapeHtml(p.sales_manager_name_snapshot || ""), "")}
       ${cell(`<span class="pay-desk-chips">${statusChipShown(p) ? placeBadgeHtml(p) : ""}${confirmationBadgeHtml(p)}${backdatedBadgeHtml(p)}</span>`, "")}
       ${cell(excel || `<span class="muted">&mdash;</span>`, "")}
       ${cell(`<strong class="text-amount">${formatAmd(Number(p.amount_amd))}</strong>`, "", "dtl-end")}
@@ -555,7 +594,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     listEl.classList.toggle("pay-selecting", selectMode);
     // no row to approve: its column closes and the amounts stand at the right edge
     listEl.classList.toggle("pay-no-approve", selectMode || !payments.some(canApprove));
-    listEl.innerHTML = `${deskHeadHtml("desk-thead-pay", DESK_CELLS)}<div>${groups
+    listEl.innerHTML = `${deskHeadHtml("desk-thead-pay", deskCells())}<div>${groups
       .map(
         (g) =>
           (g.label === null ? "" : `<div class="dtl-group"><strong>${escapeHtml(g.label)}</strong><span class="muted">${groupSumText(g)}</span></div>`) +
@@ -589,7 +628,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   }
 
   // "3 · 1,250,000 AMD" next to a group's name: how many payments and how much money are in it (the desktop table already did this)
-  // A direction's numbers are the server's (the whole list); the last day may go on below "Load more": "2+", without a sum that is not final.
+  // A group's numbers are the server's (the whole list); the last day may go on below "Load more": "2+", without a sum that is not final.
   function groupSumText(group) {
     if (group.totals) return `${group.totals.count} &middot; ${formatAmd(group.totals.amd)}`;
     if (hasMore && group.rows.at(-1) === payments.at(-1)) return `${group.rows.length}+`;
@@ -597,14 +636,19 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   }
   const groupSumHtml = (group) => `<span class="muted list-group-sum">${groupSumText(group)}</span>`;
 
-  // The top level of the list: the direction (sorted by direction, people who see everyone) or nothing (sorted by date: the days are the
-  // groups). label null = no heading.
+  // The top level of the list: who holds the cash (people who see everyone) or nothing (sorted by date: the days are the groups).
+  // label null = no heading.
   function topGroups() {
-    if (sort === "date" || !canSeeAll) return [{ label: null, rows: payments }];
+    if (sort === "date" || !canSeeAll || payments.some((p) => !p.cash_place)) return [{ label: null, rows: payments }];
     const groups = [];
     for (const p of payments) {
-      const label = p.sales_channel ? channelDisplayLabel(p.sales_channel) : t("all_channels");
-      if (groups.at(-1)?.label !== label) groups.push({ label, rows: [], totals: totals?.find((x) => (x.sales_channel || null) === (p.sales_channel || null)) });
+      const at = p.cash_place;
+      const place = at.place === "with_director" ? "with_rep" : at.place;
+      const name = place === "office" || place === "rejected" ? null : (at.name ?? "");
+      const to = place === "on_the_way" ? (at.to ?? null) : null;
+      const holder = name === null ? null : (p.current_holder_id ?? null);
+      const key = JSON.stringify([place, holder, name, to]);
+      if (groups.at(-1)?.key !== key) groups.push({ key, label: cashPlaceText(at), rows: [], totals: totals?.find((x) => x.place === place && x.name === name && x.to === to && (x.holder_id ?? null) === holder) });
       groups.at(-1).rows.push(p);
     }
     return groups;
@@ -730,7 +774,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         close();
         setSelectMode(false);
         notifyPaymentsChanged();
-        refreshPendingSummary();
+        loadWallets();
         load();
         showToast(
           failed.length
@@ -757,7 +801,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       },
       onDone: async () => {
         setSelectMode(false);
-        refreshPendingSummary();
+        loadWallets();
         await load();
         showToast(t("pay_handed_over_n").replace("{n}", String(rows.length)));
       },
@@ -765,7 +809,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   }
 
   function paint() {
-    if (arrivedViaDrillDown || placeFilter || receivedToday) paintListTotal();
+    paintListTotal();
     // the selection follows the list: a ticked payment no longer shown (another filter, approved meanwhile) is dropped, the others are
     // replaced by their fresh row, so the bar's count, money and buttons are always what is on screen
     if (selected.size) {
@@ -779,15 +823,15 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     if (!payments.length) {
       listEl.classList.remove("dtl-list", "pay-desk-list", "pay-no-approve");
       listEl.innerHTML = `<p class="empty-state">${
-        canReview ? t("no_payments_pending_accountant") : t("no_payments_yet_manager")
+        canSeeAll ? t("pay_none_here") : t("no_payments_yet_manager")
       }</p>`;
       return;
     }
     if (deskQuery.matches) return paintDesk();
     listEl.classList.remove("dtl-list", "pay-desk-list", "pay-selecting", "pay-no-approve");
 
-    // Grouped by day (owner, 2026-11-13: "group also by day"): sorted by date, one heading per day; sorted by direction, the direction
-    // and under it its days. Every heading has its count and money.
+    // Grouped by day (owner, 2026-11-13: "group also by day"): sorted by date, one heading per day; else who holds the cash and under it
+    // the days. Every heading has its count and money.
     listEl.innerHTML = topGroups()
       .map(
         (g) =>
@@ -824,7 +868,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       try {
         await api.approvePayment(paymentId, payments.find((p) => p.id === paymentId)?.amount_amd);
         notifyPaymentsChanged();
-        refreshPendingSummary();
+        loadWallets();
         load();
       } catch (err) {
         const changed = err.body?.code === "changed";
@@ -889,7 +933,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
             <span class="order-line-meta">${p.erp_customer_id_snapshot ? `${t("customer_id_label")}${labelColon()}${escapeHtml(p.erp_customer_id_snapshot)} · ` : ""}${formatDateTime(p.payment_date)}</span>
           </div>
         </div>
-        <p class="muted">${t("payment_manager_label")}${labelColon()}${escapeHtml(p.sales_manager_name_snapshot)}${p.sales_channel ? ` · ${escapeHtml(channelDisplayLabel(p.sales_channel))}` : ""}</p>
+        <p class="muted">${t("payment_manager_label")}${labelColon()}${escapeHtml(p.sales_manager_name_snapshot)}</p>
         ${
           // under the mark: the approval state in words (a reopened payment at the office still waits for approval) and who holds
           // the notes right now (the mark of a hand-over names the receiver, "At the office" names nobody)
@@ -981,7 +1025,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
           try {
             await api.correctPaymentAmount(p.id, amount, reasonEl.value.trim());
             notifyPaymentsChanged();
-            refreshPendingSummary();
+            loadWallets();
             load();
             payment = await api.getPayment(p.id);
             renderDetail(payment);
@@ -1017,7 +1061,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
               try {
                 await api.deletePayment(p.id, actionsEl.querySelector("#payment-delete-reason").value.trim());
                 notifyPaymentsChanged();
-                refreshPendingSummary();
+                loadWallets();
                 overlay.remove();
                 load();
               } catch (err) {
@@ -1035,7 +1079,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
               try {
                 await api.approvePayment(p.id, p.amount_amd);
                 notifyPaymentsChanged();
-                refreshPendingSummary();
+                loadWallets();
                 load();
                 payment = await api.getPayment(p.id);
                 renderDetail(payment);
@@ -1069,7 +1113,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
                 if (action === "reject") await api.rejectPayment(p.id, reason);
                 else await api.returnPaymentToPending(p.id, reason);
                 notifyPaymentsChanged();
-                refreshPendingSummary();
+                loadWallets();
                 load();
                 payment = await api.getPayment(p.id);
                 renderDetail(payment);
@@ -1201,7 +1245,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
               </select>
             </label>`
               : `<label>${t("payment_manager_label")}
-              <p class="muted">${escapeHtml(state.user.name)}${state.user.position ? ` · ${escapeHtml(state.user.position)}` : ""}</p>
+              <p class="muted">${escapeHtml(state.user.name)}</p>
             </label>`
           }
           <label for="payment-amount-input">${t("payment_amount_amd")}
@@ -1265,7 +1309,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
           managerSelect.innerHTML =
             `<option value="">—</option>` +
             (managers || [])
-              .map((m) => `<option value="${m.id}" ${selectedManager?.id === m.id ? "selected" : ""}>${escapeHtml(m.name)}${m.position ? ` · ${escapeHtml(m.position)}` : ""}</option>`)
+              .map((m) => `<option value="${m.id}" ${selectedManager?.id === m.id ? "selected" : ""}>${escapeHtml(m.name)}</option>`)
               .join("");
         });
         managerSelect.addEventListener("change", () => {
@@ -1416,7 +1460,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         // without signal the list keeps what it shows (a reload would only fail); it refreshes once the payment is sent
         if (!navigator.onLine) return;
         notifyPaymentsChanged();
-        refreshPendingSummary();
+        loadWallets();
         load();
       };
       try {
@@ -1466,7 +1510,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   }
 
   load();
-  refreshPendingSummary();
+  loadWallets();
 
   if (focusPaymentId) openPaymentDetail(Number(focusPaymentId));
 
@@ -1512,7 +1556,7 @@ function enhancePayments(root) {
       wrap.append(filterBtn, filterMenu);
       filterBtn.classList.remove("icon-btn");
       filterBtn.classList.add("activity-search-filter-btn");
-      filterBtn.innerHTML = SEARCH_ICONS.manager;
+      filterBtn.innerHTML = icons.filter; // the menu filters by receipt and sorts; it chooses no people
       filterMenu.classList.remove("dropdown-menu");
       filterMenu.classList.add("activity-search-menu", "payments-search-menu");
     }

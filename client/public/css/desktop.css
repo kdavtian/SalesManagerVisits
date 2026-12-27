@@ -1135,7 +1135,7 @@
   .sales-desk-list > .desk-thead,
   .sales-desk-list .dtl-row { grid-template-columns: var(--desk-cols-sales); }
   /* every column may shrink, so the amount and Approve are never pushed out of a narrow window (1024 px cut them off) */
-  .pay-desk-list { --desk-cols-pay: var(--pay-lead, 8px) 92px minmax(0, 2.2fr) minmax(0, 1.2fr) minmax(0, 1.9fr) 156px 124px var(--pay-approve, 104px) 0; }
+  .pay-desk-list { --desk-cols-pay: var(--pay-lead, 8px) 64px minmax(0, 3fr) minmax(0, 1.1fr) minmax(0, 1.5fr) 150px 124px var(--pay-approve, 132px) 0; }
   .pay-desk-list.pay-no-approve { --pay-approve: 0; }
   .pay-desk-list > .desk-thead,
   .pay-desk-list .dtl-group,

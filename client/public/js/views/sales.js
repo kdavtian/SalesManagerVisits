@@ -229,7 +229,8 @@ async function renderSalesTab(root, navigate) {
   const deskQuery = window.matchMedia("(min-width: 1024px)");
   let deskSort = "date";
   let deskReversed = false;
-  const DESK_CELLS = [
+  // read when the table is drawn, not when the screen opens: a text that arrives a moment later must not stay as its name
+  const deskCells = () => [
     { items: [{ label: t("desk_col_date"), key: "date" }] },
     { items: [{ label: t("desk_col_customer"), key: "customer" }] },
     { items: [{ label: t("desk_col_order"), key: "order" }] },
@@ -290,7 +291,7 @@ async function renderSalesTab(root, navigate) {
       body = sorted.map(deskRowHtml).join("");
     }
     listEl.classList.add("dtl-list", "sales-desk-list");
-    listEl.innerHTML = `${deskHeadHtml("desk-thead-sales", DESK_CELLS)}<div>${body}</div>`;
+    listEl.innerHTML = `${deskHeadHtml("desk-thead-sales", deskCells())}<div>${body}</div>`;
     const headEl = listEl.querySelector(".desk-thead");
     paintDeskHead(headEl, deskSort, deskReversed);
     wireDeskHead(headEl, (key) => {

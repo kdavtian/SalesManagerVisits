@@ -66,6 +66,7 @@ export const moneyApi = {
     return request(`/payments${qs ? `?${qs}` : ""}`);
   },
   getPayment: (id) => request(`/payments/${id}`),
+  getWallets: () => request("/payments/wallets"),
   getPaymentsPendingCount: () => request("/payments/pending-count"),
   getEligiblePaymentManagers: () => request("/payments/eligible-managers"),
   // with the amount on the screen: corrected meanwhile = refused, never approved unseen

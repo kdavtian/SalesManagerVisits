@@ -15,13 +15,14 @@ test("Payments page: banner, group totals, two-tap approve, inline reason, wheel
   await page.setViewportSize({ width: 390, height: 844 });
   await loginViaUi(page, accountant.email);
   await page.goto("/#/payments");
+  await Promise.all([page.waitForResponse((res) => res.url().includes("/api/payments?") && res.url().includes("q=")), page.locator("#payment-search").fill(customer.name)]);
   await expect(page.locator(`[data-payment-id="${first.id}"]`).first()).toBeVisible({ timeout: 10000 });
 
-  // the banner says how many, how much and how long the oldest waits
+  // the line under the title: how many and how much of the list below it
   const banner = page.locator("#payments-pending-summary");
   await expect(banner).toBeVisible();
   await expect(banner).toContainText(/65,000/);
-  await expect(banner).toContainText(/6/);
+  await expect(banner).toContainText(/^2 /);
   // group heading: count and money
   await expect(page.locator(".list-group-heading .list-group-sum").first()).toContainText(/2 · 65,000/);
   await page.screenshot({ path: "/tmp/payments-list.png" });
