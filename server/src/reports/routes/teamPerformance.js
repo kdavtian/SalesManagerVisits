@@ -9,9 +9,11 @@ import { PERF_APPROVER_ROLES } from "../../shared/notificationPreferences.js";
 import { workingDaysForMonth } from "../../shared/workingDays.js";
 import { kpiProgress } from "../perfCalc.js";
 import { buildRecommendations, buildNeedsAttention } from "../perfRecommendations.js";
-import { channelFromPosition } from "../../customers/salesChannelAutofill.js";
+import { channelCodesForUser } from "../channelsOfUser.js";
 import { SALES_DIRECTOR_REP_NAME } from "./salesPerformance.js";
 import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
+import { actualsOf, monthActuals, monthBasis, outsidePlanRows, pendingRows, stoppedMonthActuals } from "../teamActuals.js";
+import { excelStopped } from "../../erp/excelStopped.js";
 
 export const teamPerformanceRouter = Router();
 
@@ -75,7 +77,22 @@ async function loadPlanDetail(planId) {
 // along with their targets -- Collections has no target of its own either,
 // it's shown purely as an actual against Sales' own target, see
 // buildChannelDashboardRow).
-async function loadChannelActuals(channelCode, monthStr) {
+async function loadChannelActuals(channelCode, monthStr, stopped = null) {
+  // plan X5a: from the Excel stop month on (while stopped) the month's Map from reports/teamActuals.js -- recorded sales as pay, the
+  // Cashflow's collected, rep payments waiting for approval as pending, delivered-not-recorded orders as pending sales
+  if (stopped) {
+    const a = actualsOf(stopped.map, channelCode);
+    return {
+      sales_actual: a.sales,
+      sales_pending: a.pending_sales,
+      collected_confirmed: a.collected,
+      collected_pending: a.pending_collected,
+      collected_synced_at: null,
+      excel_part: a.excel_part,
+      app_part: a.app_part,
+      basis: stopped.basis,
+    };
+  }
   const { rows: perfRows } = await pool.query(
     "SELECT sales_amd, collected_amd, synced_at FROM sales_performance WHERE rep_name = $1 AND month = $2",
     [channelCode, monthStr]
@@ -103,6 +120,9 @@ async function loadChannelActuals(channelCode, monthStr) {
   };
 }
 
+// The basis label of a stopped month, on every row and dashboard: recorded sales (as pay), and for the stop month "Excel to {last} + app from {next}".
+const basisOf = (b) => (b?.stopped ? { recorded: true, mixed: b.mixed, excel_last_order_day: b.excel_last_order_day, app_from: b.app_from } : null);
+
 // Combines one channel's Sales plan target with its actuals into the shape
 // every dashboard (management, Sales Director, personal) renders. Only
 // Sales carries a target/pace/forecast (from the single perfCalc.js
@@ -125,7 +145,15 @@ function buildChannelDashboardRow(target, actuals, wd) {
       confirmed_synced_at: actuals.collected_synced_at,
     },
   };
+  if (actuals.basis) {
+    row.sales.pending_amd = actuals.sales_pending;
+    row.sales.excel_part = actuals.excel_part;
+    row.sales.app_part = actuals.app_part;
+    row.basis = basisOf(actuals.basis);
+  }
   row.recommendations = buildRecommendations(row);
+  // while the Excel is stopped the pending money is rep payments waiting for approval, not "not yet in Excel"
+  if (actuals.basis) for (const r of row.recommendations) if (r.kind === "collections_pending") r.kind = "payments_waiting";
   return row;
 }
 
@@ -150,6 +178,11 @@ function buildClosedChannelRow(snapshot, wd) {
       confirmed_synced_at: null,
     },
   };
+  // a month closed from the app's numbers (plan X5a) keeps its Excel / app parts
+  if (snapshot.excel_part_amd != null) {
+    row.sales.excel_part = Number(snapshot.excel_part_amd);
+    row.sales.app_part = Number(snapshot.app_part_amd);
+  }
   row.recommendations = [];
   return row;
 }
@@ -194,30 +227,6 @@ teamPerformanceRouter.patch("/channels/:id", requireAdmin, async (req, res) => {
   res.json(rows[0]);
 });
 
-// A Sales Manager can own more than one channel -- sales_channels.
-// manager_user_id (see migration 055) is the canonical channel<->manager
-// mapping and is not one-channel-per-manager (e.g. Artak owns both
-// "SM Davtashen" and "SM B2B"), so this resolves every channel a manager
-// owns there, not just one. Falls back to the legacy `position` free-text
-// heuristic (same one salesChannelAutofill.js uses) only for a manager not
-// yet wired up in sales_channels, so someone mid-migration still sees
-// their one inferred channel instead of nothing. A Sales Director has no
-// channel of their own here -- they see every channel they own via the
-// full plan endpoints above, gated by canEditChannelPlan.
-async function channelCodesForUser(user) {
-  if (user.role !== "sales_manager") return [];
-  const { rows } = await pool.query(
-    "SELECT code FROM sales_channels WHERE manager_user_id = $1 AND active = true ORDER BY display_order",
-    [user.id]
-  );
-  if (rows.length) return rows.map((r) => r.code);
-  // a position that IS a direction's code ("SM Gyumri") before the old word guesses (which read "Gyumri" as SM Shirak)
-  const { rows: exact } = await pool.query("SELECT code FROM sales_channels WHERE active = true AND lower(code) = lower($1)", [String(user.position ?? "").trim()]);
-  if (exact[0]) return [exact[0].code];
-  const fallback = channelFromPosition(user.position);
-  return fallback ? [fallback] : [];
-}
-
 // Every channel a Sales Manager owns, each with its own approved plan for
 // the month combined with its actuals and pacing -- a Sales Manager's own
 // "My Performance" view. Never exposes any other manager's channel (see
@@ -236,6 +245,7 @@ teamPerformanceRouter.get("/my-performance", async (req, res) => {
 
   const monthDate = new Date(`${month}T00:00:00Z`);
   const wd = await workingDaysForMonth(monthDate);
+  const stopped = await stoppedMonthActuals(month); // one Map for every channel of the request (plan X5a), null = sales_performance
   const rows = await Promise.all(
     channelCodes.map(async (channelCode) => {
       const { rows: targetRows } = await pool.query(
@@ -255,7 +265,7 @@ teamPerformanceRouter.get("/my-performance", async (req, res) => {
         const { rows: snap } = await pool.query("SELECT * FROM perf_plan_closed_snapshot WHERE plan_id = $1 AND channel_id = $2", [target.plan_id, target.channel_id]);
         if (snap[0]) return buildClosedChannelRow(snap[0], wd);
       }
-      const actuals = await loadChannelActuals(channelCode, month);
+      const actuals = await loadChannelActuals(channelCode, month, stopped);
       return buildChannelDashboardRow(target, actuals, wd);
     })
   );
@@ -279,6 +289,7 @@ teamPerformanceRouter.get("/plans/:id/dashboard", async (req, res) => {
   const wd = await workingDaysForMonth(monthDate);
 
   let rows;
+  let stopped = null;
   if (detail.status === "closed") {
     // A closed month reads from its frozen snapshot, never from live
     // actuals -- see migration 040. This is what makes "closed" mean
@@ -289,9 +300,10 @@ teamPerformanceRouter.get("/plans/:id/dashboard", async (req, res) => {
     );
     rows = snapshot.map((s) => buildClosedChannelRow(s, wd));
   } else {
+    stopped = await stoppedMonthActuals(monthStr);
     rows = await Promise.all(
       detail.targets.map(async (target) => {
-        const actuals = await loadChannelActuals(target.channel_code, monthStr);
+        const actuals = await loadChannelActuals(target.channel_code, monthStr, stopped);
         return buildChannelDashboardRow(target, actuals, wd);
       })
     );
@@ -300,15 +312,34 @@ teamPerformanceRouter.get("/plans/:id/dashboard", async (req, res) => {
   // Directions Excel has numbers for this month that are not a channel of this plan: they are in no card and so not in the total
   // (owner, 2026-12-05: "SM CAS" collected 70,000 and the total was 70,000 under Excel). The shared "Sales Director" block is a sum of
   // other directions, not a direction.
-  const { rows: outsidePlan } = await pool.query(
-    `SELECT rep_name, sales_amd::float8 AS sales_amd, collected_amd::float8 AS collected_amd
-       FROM sales_performance
-      WHERE month = $1 AND rep_name <> ALL($2::text[]) AND rep_name <> $3 AND (sales_amd <> 0 OR collected_amd <> 0)
-      ORDER BY rep_name`,
-    [monthStr, rows.map((r) => r.channel_code), SALES_DIRECTOR_REP_NAME]
-  );
+  // A stopped month (plan X5a): the same Map, its channels outside the plan (money with no channel shows as "—"). A closed month keeps
+  // the basis of its own cards: closed from the app's numbers -> the rows frozen at its close (or the Map, closed before they were kept);
+  // closed on the Excel's figures (before X5a: no Excel / app parts, nothing frozen) -> sales_performance, with no app label.
+  let outsidePlan;
+  const closed = detail.status === "closed";
+  const closedBasis = closed ? await monthBasis(pool, monthStr) : null;
+  const closedFromApp = closed && (detail.closed_outside_plan != null || rows.some((r) => r.sales.excel_part != null));
+  const closedOnExcel = closed && !closedFromApp && !!closedBasis?.stopped;
+  const planCodes = rows.map((r) => r.channel_code);
+  if (closed && detail.closed_outside_plan) {
+    outsidePlan = detail.closed_outside_plan;
+  } else if (stopped || (closedFromApp && closedBasis?.stopped)) {
+    outsidePlan = outsidePlanRows(stopped?.map ?? (await monthActuals(pool, monthStr)), planCodes, [SALES_DIRECTOR_REP_NAME]);
+  } else {
+    ({ rows: outsidePlan } = await pool.query(
+      `SELECT rep_name, sales_amd::float8 AS sales_amd, collected_amd::float8 AS collected_amd
+         FROM sales_performance
+        WHERE month = $1 AND rep_name <> ALL($2::text[]) AND rep_name <> $3 AND (sales_amd <> 0 OR collected_amd <> 0)
+        ORDER BY rep_name`,
+      [monthStr, planCodes, SALES_DIRECTOR_REP_NAME]
+    ));
+  }
 
+  // the label of a month counted from the app (plan X5a); absent in live mode, for months before the stop and for a month closed on the Excel
+  const basis = basisOf(stopped?.basis ?? (closedFromApp ? closedBasis : null));
   res.json({
+    ...(basis ? { basis } : {}),
+    ...(closedOnExcel ? { closed_on_excel: true } : {}),
     plan_id: detail.id,
     month: detail.month,
     status: detail.status,
@@ -332,8 +363,8 @@ teamPerformanceRouter.get("/plans/:id/channels/:channelId/drilldown", async (req
     return res.status(403).json({ error: "Not allowed" });
   }
   const { kpi } = req.query;
-  if (kpi !== "collections_pending") {
-    return res.status(400).json({ error: "kpi must be collections_pending (the only drill-down Field Visits has transaction-level data for)" });
+  if (kpi !== "collections_pending" && kpi !== "sales_pending") {
+    return res.status(400).json({ error: "kpi must be collections_pending or sales_pending" });
   }
 
   const { rows: planRows } = await pool.query("SELECT month FROM perf_plans WHERE id = $1", [req.params.id]);
@@ -344,9 +375,18 @@ teamPerformanceRouter.get("/plans/:id/channels/:channelId/drilldown", async (req
   const channel = channelRows[0];
   if (!channel) return res.status(404).json({ error: "Channel not found" });
 
-  if (req.user.role === "sales_manager" && req.user.position !== channel.code) {
+  // a manager opens the lists of every direction of his My performance (the same rule, review of X5a: a second direction was refused)
+  if (req.user.role === "sales_manager" && !(await channelCodesForUser(req.user)).some((c) => c.toLowerCase() === channel.code.toLowerCase())) {
     return res.status(403).json({ error: "Not allowed to view another channel's data" });
   }
+
+  // plan X5a: a stopped month lists the rep payments waiting for approval, or the delivered orders not recorded yet, of the channel
+  // (the customer's channel on the day) -- the same rows as the dashboard's pending figures (reports/teamActuals.js)
+  const basis = await monthBasis(pool, monthStr);
+  if (basis.stopped) {
+    return res.json(await pendingRows(pool, kpi, monthStr, channel.code));
+  }
+  if (kpi === "sales_pending") return res.json([]);
 
   const { rows: perfRows } = await pool.query("SELECT synced_at FROM sales_performance WHERE rep_name = $1 AND month = $2", [
     channel.code,
@@ -866,13 +906,14 @@ teamPerformanceRouter.post("/plans/:id/close", async (req, res) => {
   if (detail.status !== "approved") return res.status(409).json({ error: "Only an approved plan can be closed" });
 
   const monthStr = detail.month.toISOString().slice(0, 10);
+  const stopped = await stoppedMonthActuals(monthStr); // plan X5a: the month's Map once, not a query per channel
 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
 
     for (const target of detail.targets) {
-      const actuals = await loadChannelActuals(target.channel_code, monthStr);
+      const actuals = await loadChannelActuals(target.channel_code, monthStr, stopped);
 
       // new_customers_target/actual and brand_actuals are vestigial NOT
       // NULL columns from when Team Performance also planned/tracked those
@@ -881,8 +922,8 @@ teamPerformanceRouter.post("/plans/:id/close", async (req, res) => {
       await client.query(
         `INSERT INTO perf_plan_closed_snapshot
            (plan_id, channel_id, channel_code, channel_name, sales_target_amd, sales_actual_amd,
-            collection_target_amd, collection_actual_amd, new_customers_target, new_customers_actual, brand_actuals)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, '[]')
+            collection_target_amd, collection_actual_amd, new_customers_target, new_customers_actual, brand_actuals, excel_part_amd, app_part_amd)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, '[]', $9, $10)
          ON CONFLICT (plan_id, channel_id) DO NOTHING`,
         [
           detail.id,
@@ -893,15 +934,25 @@ teamPerformanceRouter.post("/plans/:id/close", async (req, res) => {
           actuals.sales_actual,
           target.collection_target_amd,
           actuals.collected_confirmed,
+          actuals.excel_part ?? null,
+          actuals.app_part ?? null,
         ]
       );
     }
 
+    // plan X5a: a month counted from the app freezes its "Not in this total" directions with it
+    const outside = stopped ? outsidePlanRows(stopped.map, detail.targets.map((t) => t.channel_code), [SALES_DIRECTOR_REP_NAME]) : null;
     const { rows: updated } = await client.query(
-      `UPDATE perf_plans SET status = 'closed', closed_by = $1, closed_at = now(), lock_version = lock_version + 1, updated_at = now()
-       WHERE id = $2 RETURNING *`,
-      [req.user.id, detail.id]
+      `UPDATE perf_plans SET status = 'closed', closed_by = $1, closed_at = now(), lock_version = lock_version + 1, updated_at = now(),
+              closed_outside_plan = $3
+       WHERE id = $2 AND status = 'approved' RETURNING *`,
+      [req.user.id, detail.id, outside ? JSON.stringify(outside) : null]
     );
+    // closed (or changed) by someone else since it was read: nothing of this close stays (second review of X5a)
+    if (!updated[0]) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Only an approved plan can be closed" });
+    }
     await writeAudit(client, detail.id, req.user.id, "close", { status: "approved" }, { status: "closed" });
 
     await client.query("COMMIT");
@@ -921,6 +972,8 @@ teamPerformanceRouter.post("/plans/:id/close", async (req, res) => {
 // read-only query against small tables; nothing here recomputes actuals.
 teamPerformanceRouter.get("/data-quality", async (req, res) => {
   if (!seesAllPerformance(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  // plan X5a: while the Excel is stopped no channel gets a sales_performance sync again; the numbers come from the app, so "stale" is not a gap
+  const stopped = !!(await excelStopped(pool));
 
   const [
     { rows: unmappedSalesReps },
@@ -952,7 +1005,7 @@ teamPerformanceRouter.get("/data-quality", async (req, res) => {
     // 45 days -- the Excel pipeline may have stopped sending this channel's
     // numbers, which would otherwise look identical to "genuinely zero"
     // sales on the dashboard.
-    pool.query(
+    stopped ? { rows: [] } : pool.query(
       `SELECT c.id, c.code, c.name, max(sp.synced_at) AS latest_sync
        FROM sales_channels c
        LEFT JOIN sales_performance sp ON sp.rep_name = c.code

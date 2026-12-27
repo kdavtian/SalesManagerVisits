@@ -29,7 +29,7 @@ const STATUS_META = {
   rejected: { key: "payment_status_rejected", cls: "badge-danger" },
 };
 
-const QUICK_FILTERS = ["", "pending", "approved", "rejected", "today", "this_month", "excel_missing"];
+const QUICK_FILTERS = ["", "pending", "approved", "rejected", "today", "this_month", "excel_missing", "waiting"];
 const QUICK_FILTER_KEY = {
   "": "all_statuses",
   pending: "filter_pending",
@@ -38,6 +38,7 @@ const QUICK_FILTER_KEY = {
   today: "filter_today",
   this_month: "filter_this_month",
   excel_missing: "filter_excel_missing",
+  waiting: "filter_waiting_cashflow",
 };
 
 // A drill-down link from the Payments report (see reports.js's
@@ -180,11 +181,12 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   // (or "all", via status=all) if it needs to.
   const initialStatusFilter = initialQuery?.get("status") === "all"
     ? ""
-    : ["pending", "approved", "rejected", "excel_missing"].includes(initialQuery?.get("status"))
+    : ["pending", "approved", "rejected", "excel_missing", "waiting"].includes(initialQuery?.get("status"))
       ? initialQuery.get("status")
       : "pending";
   // "Not in Excel" is for people who see everybody's payments; a rep's own list has no use for it.
-  filterRow.innerHTML = QUICK_FILTERS.filter((f) => f !== "excel_missing" || canSeeAll).map(
+  // "Not in Cashflow" (plan X5a: waiting for approval or held on "Check with Cashflow"): only as a link from Home's tile, for the same people
+  filterRow.innerHTML = QUICK_FILTERS.filter((f) => (f !== "excel_missing" || canSeeAll) && (f !== "waiting" || (canSeeAll && initialStatusFilter === "waiting"))).map(
     (f) => `<button class="map-filter-chip ${f === initialStatusFilter ? "chip-active" : ""}" data-filter="${f}" aria-pressed="${f === initialStatusFilter ? "true" : "false"}">${t(QUICK_FILTER_KEY[f])}</button>`
   ).join("");
 
@@ -269,6 +271,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       params.month = formatDateInput(new Date()).slice(0, 7);
     } else if (activeFilter === "excel_missing") {
       params.excel = "missing";
+    } else if (activeFilter === "waiting") {
+      params.waiting = "1";
     }
     // The quick-filter row above already covers "today"/"this month" as a
     // status-exclusive chip; a drilled-in periodFilter only ever combines

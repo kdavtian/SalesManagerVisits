@@ -37,6 +37,7 @@ export const enMoney = {
     payment_amount_required: "Enter a valid amount",
     payment_manager_required: "Select a sales manager",
     filter_excel_missing: "Not in Excel",
+    filter_waiting_cashflow: "Not in Cashflow",
     pay_select: "Select several",
     pay_select_all: "Select all",
     pay_selected: "{n} selected · {amount}",

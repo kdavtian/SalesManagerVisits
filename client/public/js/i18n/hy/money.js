@@ -37,6 +37,7 @@ export const hyMoney = {
     payment_amount_required: "Մուտքագրեք վավեր գումար",
     payment_manager_required: "Ընտրեք վաճառքի մենեջեր",
     filter_excel_missing: "Excel-ում չկա",
+    filter_waiting_cashflow: "Cashflow-ում չկա",
     pay_select: "Ընտրել մի քանիսը",
     pay_select_all: "Ընտրել բոլորը",
     pay_selected: "{n} ընտրված · {amount}",
