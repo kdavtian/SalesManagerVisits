@@ -6,6 +6,9 @@ import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { syncExcelBalance } from "../../src/money/excelBalanceHandoffs.js";
+import { confirmHandoffInTx } from "../../src/money/handoffConfirm.js";
+import { cashSheetText, loadCashSheet } from "../../src/money/cashSheets.js";
+import { moneyBoard } from "../../src/money/payments2/board.js";
 import { yerevanDateOf } from "../../src/utils/yerevanDate.js";
 
 const tag = `EB${Date.now()}`;
@@ -183,6 +186,136 @@ test("payments with fractions: a hand-over is created only when they add up exac
     await pool.query("DELETE FROM payments WHERE sales_manager_id = $1", [rep4.id]);
     await pool.query("DELETE FROM cash_desk_holders WHERE account_id = $1", [box4]);
     await pool.query("DELETE FROM cash_accounts WHERE id = $1", [box4]);
+  }
+});
+
+// Owner, 2026-12-27: "close the hand-over when the Excel Balance matches exactly".
+test("a hand-over waiting for a director: closed by the exact Balance pair and on to the accountant, also from before the switch; not by another amount, not when two fit", async () => {
+  const rep5 = await createUser("sales_manager", { name: `Rep5 ${tag}` });
+  const cookie5 = await loginAs(rep5.email);
+  const name5 = `Cash R5 ${tag}`;
+  const box5 = (await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'cash') RETURNING id", [name5])).rows[0].id;
+  await pool.query("INSERT INTO cash_desk_holders (account_id, user_id) VALUES ($1, $2)", [box5, rep5.id]);
+  const hand = async (amounts, daysAgo) => {
+    const ids = [];
+    for (const a of amounts) ids.push(await pay(rep5.id, a, daysAgo));
+    const h = await apiRequest("/api/cash-handoffs", { method: "POST", cookie: cookie5, body: { to_user_id: director.id, payment_ids: ids } });
+    assert.equal(h.status, 201, JSON.stringify(h.data));
+    await pool.query("UPDATE cash_handoffs SET submitted_at = now() - $2::int * interval '1 day' WHERE id = $1", [h.data.id, daysAgo]);
+    return { id: h.data.id, ids };
+  };
+  const handoff = async (id) => (await pool.query("SELECT status, from_excel, confirmed_by FROM cash_handoffs WHERE id = $1", [id])).rows[0];
+  const link = async (mode, amount) => (await pool.query("SELECT outcome, detail, handoff_id FROM excel_balance_links WHERE from_account = $1 AND mode = $2 AND amount_amd = $3 ORDER BY id DESC LIMIT 1", [name5, mode, amount])).rows[0];
+  const openLines = async () => (await pool.query("SELECT i.text FROM task_items i JOIN tasks t ON t.id = i.task_id WHERE t.auto_kind = 'cash_balance_check' AND t.assignee_id = $1 AND NOT i.done AND i.text LIKE $2", [accountant.id, `%${name5}%`])).rows.length;
+  try {
+    await pool.query("UPDATE app_settings SET excel_balance_mode = 'shadow', excel_balance_live_since = NULL WHERE id = 1");
+    const a = await hand([60000, 40000], 6);
+    const other = await hand([33000], 6);
+    await pairRow(box5, 100000, day(-5)); // exactly hand-over a
+    await pairRow(box5, 33001, day(-5)); // 1 AMD off: not `other`
+
+    // test mode: says what it would do, changes nothing
+    await syncExcelBalance();
+    assert.equal((await link("shadow", 100000)).outcome, "confirmed_existing");
+    assert.equal((await handoff(a.id)).status, "pending");
+
+    // live from TODAY: the pair is from before, the hand-over still waits -> closed; the other old pair stays untouched
+    assert.equal((await apiRequest("/api/cash-handoffs/excel-balance/mode", { method: "PUT", cookie: cookies.admin, body: { mode: "live" } })).status, 200);
+    await syncExcelBalance();
+    assert.deepEqual(await handoff(a.id), { status: "confirmed", from_excel: true, confirmed_by: accountant.id }, "not in the director's name");
+    assert.match((await link("live", 100000)).detail, /"director":/);
+    assert.equal(await link("live", 33001), undefined);
+    assert.equal((await handoff(other.id)).status, "pending");
+    const paid = (await pool.query("SELECT status, current_holder_id, pending_handoff_id, approved_by FROM payments WHERE id = ANY($1::int[])", [a.ids])).rows;
+    for (const p of paid) assert.deepEqual(p, { status: "approved", current_holder_id: accountant.id, pending_handoff_id: null, approved_by: accountant.id });
+    const onward = (await pool.query("SELECT amount_amd::float8 AS amd, status, from_excel FROM cash_handoffs WHERE from_user_id = $1 AND to_user_id = $2 AND id IN (SELECT handoff_id FROM cash_handoff_items WHERE payment_id = ANY($3::int[]))", [director.id, accountant.id, a.ids])).rows;
+    assert.deepEqual(onward, [{ amd: 100000, status: "confirmed", from_excel: true }]);
+
+    // a second run changes nothing
+    const count = async () => (await pool.query("SELECT COUNT(*)::int AS n FROM cash_handoff_items WHERE payment_id = ANY($1::int[])", [a.ids])).rows[0].n;
+    const before = await count();
+    await syncExcelBalance();
+    assert.equal(await count(), before);
+
+    // two waiting hand-overs of the same amount: nobody guesses -> a task; one decided by a person -> the pair is that one's, its line ticked
+    const b1 = await hand([25000], 1);
+    const b2 = await hand([25000], 1);
+    await pairRow(box5, 25000, day(0));
+    await syncExcelBalance();
+    assert.equal((await link("live", 25000)).outcome, "task");
+    assert.equal(await openLines(), 1);
+    assert.equal((await apiRequest(`/api/cash-handoffs/${b1.id}/confirm`, { method: "POST", cookie: cookies.director, body: {} })).status, 200);
+    await syncExcelBalance();
+    assert.deepEqual([(await link("live", 25000)).outcome, (await link("live", 25000)).handoff_id], ["already", b1.id]);
+    assert.equal((await handoff(b2.id)).status, "pending", "the other one still waits for its count");
+    assert.equal(await openLines(), 0);
+
+    // the closed one's sheet and the day's board never say that somebody counted it
+    const { rows: [sheetRow] } = await pool.query("SELECT id FROM cash_sheets WHERE handoff_id = $1", [a.id]);
+    const text = cashSheetText(await loadCashSheet(sheetRow.id));
+    assert.match(text, /հաշվարկը չի հաստատվել/);
+    assert.doesNotMatch(text, /համընկնում է/);
+    const board = await moneyBoard(pool, day(0));
+    assert.ok(!board.counted.items.some((i) => i.amd === 100000), "not in the director's counted figure");
+
+    // two fit AND the same amount is in hand: still a task, no third hand-over
+    await hand([27000], 1);
+    await hand([27000], 1);
+    await pay(rep5.id, 27000, 1);
+    await pairRow(box5, 27000, day(0));
+    const r27 = await syncExcelBalance();
+    assert.deepEqual([r27.created, r27.confirmed_existing, r27.task], [0, 0, 1]);
+
+    // the hand-over declared only after the upload is found on the next run, and its line is ticked
+    await pairRow(box5, 61000, day(0));
+    await syncExcelBalance();
+    assert.equal((await link("live", 61000)).outcome, "task");
+    const lines = await openLines();
+    const late = await hand([61000], 0);
+    await syncExcelBalance();
+    assert.equal((await handoff(late.id)).status, "confirmed");
+    assert.equal(await openLines(), lines - 1);
+
+    // a mismatch the accountant ticked is final: a later hand-over of the same amount is other money
+    await pairRow(box5, 62000, day(0));
+    await syncExcelBalance();
+    await pool.query("UPDATE task_items SET done = true WHERE text LIKE $1", [`%62,000 AMD (${name5}%`]);
+    const newer = await hand([62000], 0);
+    await syncExcelBalance();
+    assert.equal((await handoff(newer.id)).status, "pending");
+
+    // a person confirms h1 while the sync looks at the pair: the other equal hand-over is not taken for the only one
+    const h1 = await hand([25500], 1);
+    const h2 = await hand([25500], 1);
+    await pairRow(box5, 25500, day(0));
+    const person = await pool.connect();
+    try {
+      await person.query("BEGIN");
+      const { rows: [row] } = await person.query("SELECT * FROM cash_handoffs WHERE id = $1 FOR UPDATE", [h1.id]);
+      const run = syncExcelBalance();
+      await new Promise((r) => setTimeout(r, 400));
+      await confirmHandoffInTx(person, row, { confirmerId: director.id });
+      await person.query("COMMIT");
+      await run;
+    } finally {
+      person.release();
+    }
+    assert.equal((await link("live", 25500)).handoff_id, h1.id);
+    assert.equal((await handoff(h2.id)).status, "pending");
+  } finally {
+    const mine = "(SELECT handoff_id FROM cash_handoff_items WHERE payment_id IN (SELECT id FROM payments WHERE sales_manager_id = $1))";
+    await pool.query("UPDATE app_settings SET excel_balance_mode = 'shadow', excel_balance_live_since = NULL WHERE id = 1");
+    await pool.query("DELETE FROM excel_balance_links WHERE from_account = $1", [name5]);
+    await pool.query("DELETE FROM cash_entries WHERE account_id = $1", [box5]);
+    await pool.query("DELETE FROM cash_sheets WHERE rep_id = $1", [rep5.id]);
+    await pool.query("DELETE FROM payment_status_history WHERE payment_id IN (SELECT id FROM payments WHERE sales_manager_id = $1)", [rep5.id]);
+    await pool.query("UPDATE payments SET pending_handoff_id = NULL WHERE sales_manager_id = $1", [rep5.id]);
+    const { rows: hs } = await pool.query(`SELECT DISTINCT handoff_id AS id FROM cash_handoff_items WHERE handoff_id IN ${mine}`, [rep5.id]);
+    await pool.query("DELETE FROM cash_handoff_items WHERE handoff_id = ANY($1::int[])", [hs.map((h) => h.id)]);
+    await pool.query("DELETE FROM cash_handoffs WHERE id = ANY($1::int[])", [hs.map((h) => h.id)]);
+    await pool.query("DELETE FROM payments WHERE sales_manager_id = $1", [rep5.id]);
+    await pool.query("DELETE FROM cash_desk_holders WHERE account_id = $1", [box5]);
+    await pool.query("DELETE FROM cash_accounts WHERE id = $1", [box5]);
   }
 });
 

@@ -17,6 +17,12 @@ export async function confirmHandoffInTx(client, handoff, { confirmerId, counted
     `UPDATE cash_handoffs SET status = 'confirmed', confirmed_by = $1, confirmed_at = now(), counted_amd = $3, discrepancy_note = $4, from_excel = from_excel OR $5 WHERE id = $2`,
     [confirmerId, handoff.id, counted ?? expected, discrepancy ? discrepancyNote : null, fromExcel]
   );
+  // nothing waits for this receiver any more: the 20:00 "confirm today's hand-over" task (cashSheets.js) is done
+  await client.query(
+    `UPDATE tasks SET status = 'done', completed_at = now(), updated_at = now() WHERE auto_kind = 'cash_handoff_unconfirmed' AND assignee_id = $1 AND status = 'open'
+       AND NOT EXISTS (SELECT 1 FROM cash_handoffs WHERE to_user_id = $1 AND status = 'pending')`,
+    [handoff.to_user_id]
+  );
   // A rep's cash (the first hop) makes the daily cash sheet that replaces the director's paper list; the bot posts it to the accountant.
   // Not a driver's (plan 1.5): the sheet's Sales part lists every order its sender delivered that day, which for a driver is his whole
   // route (invoice orders, other reps' customers), not what he collected; his cash goes on with the director's own hand-over.

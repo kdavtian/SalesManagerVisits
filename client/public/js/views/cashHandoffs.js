@@ -322,6 +322,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
       } catch {
         return "";
       }
+      if (d?.director) return t("xb_d_director").replace("{name}", () => d.director);
       if (d?.twin) return t("xb_d_twin");
       if (d?.payments != null) return t("xb_d_payments").replace("{n}", d.payments);
       if (d?.in_hand != null) return `${t("xb_d_in_hand").replace("{amount}", formatAmd(d.in_hand))}${d.at_director ? ` · ${t("xb_d_at_director")}` : ""}`;
@@ -603,6 +604,12 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
           ? ` · ${t("handoff_declared_by").replace("{name}", escapeHtml(handoff.submitted_by_name))}`
           : ""
       }</p>
+      ${
+        // closed by the Excel while its receiver never confirmed the count: said in words, not hidden behind "Confirmed"
+        handoff.status === "confirmed" && handoff.from_excel && handoff.confirmed_by !== handoff.to_user_id
+          ? `<p class="handoff-diff-note">${t("handoff_from_excel_not_counted").replace("{name}", () => escapeHtml(handoff.to_user_name))}</p>`
+          : ""
+      }
       <h3 class="list-group-heading">${t("handoff_channel_breakdown")}</h3>
       ${channelBreakdownHtml(handoff.by_channel, handoff.total_amd)}
       ${canDecide ? `<p class="muted">${t("handoff_count_hint")}</p>` : ""}
