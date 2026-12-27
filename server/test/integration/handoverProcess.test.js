@@ -22,6 +22,7 @@ test.after(async () => {
   const { rows } = await pool.query("SELECT id FROM payments WHERE sales_manager_id = $1", [users.sales_manager.id]);
   const ids = rows.map((r) => r.id);
   await pool.query("DELETE FROM customer_payments WHERE legacy_payment_id = ANY($1::int[])", [ids]);
+  await pool.query("DELETE FROM cash_handoff_corrections WHERE payment_id = ANY($1::int[])", [ids]);
   await pool.query("DELETE FROM payment_status_history WHERE payment_id = ANY($1::int[])", [ids]);
   await pool.query("UPDATE payments SET pending_handoff_id = NULL WHERE id = ANY($1::int[])", [ids]);
   await pool.query("DELETE FROM cash_handoffs WHERE from_user_id = ANY($1::int[])", [mine]);
@@ -193,4 +194,57 @@ test("a director who reports to the CEO: the accountant is still the first recei
   } finally {
     await pool.query("DELETE FROM staff_members WHERE id = ANY($1)", [[me.id, boss.id]]);
   }
+});
+
+test("the rep corrects the amount while he still has the cash: with a note, everywhere, and management hears it", async () => {
+  const p = await pay(100000);
+  const { rows: [copy] } = await pool.query(
+    `INSERT INTO customer_payments (customer_id, customer_name_snapshot, amount_amd, paid_at, pay_day, method, collected_by, sales_manager_id, cash_state, holder_id, source, legacy_payment_id, created_by)
+     VALUES ($1, 'Shop', 100000, now(), current_date, 'cash', $2, $2, 'collected', $2, 'bridge', $3, $2) RETURNING id`,
+    [customer.id, users.sales_manager.id, p]
+  );
+  const fix = (who, amount, reason = "he gave 90,000") => apiRequest(`/api/payments/${p}/amount`, { method: "POST", cookie: cookies[who], body: { amount, reason } });
+  const may = async (who) => (await apiRequest(`/api/payments/${p}`, { cookie: cookies[who] })).data.can_correct_amount;
+  assert.deepEqual([await may("sales_manager"), await may("admin"), await may("sales_director"), await may("accountant")], [true, true, false, false]);
+  assert.equal((await fix("sales_manager", 90000, "")).data.code, "reason_required");
+  assert.equal((await fix("sales_manager", 0)).status, 400);
+  assert.equal((await fix("sales_manager", 90000.5)).status, 400);
+  assert.equal((await fix("other", 90000)).status, 403);
+  assert.equal((await fix("sales_director", 90000)).status, 403);
+
+  // returned because of it: corrected there and then, the hand-over shows the new sum
+  const h = await send("sales_manager", "sales_director", [p]);
+  assert.equal((await fix("sales_manager", 90000)).data.code, "in_handover");
+  await call("sales_director", "POST", `/${h}/reject`, { reason: "90,000 here" });
+  const ok = await fix("sales_manager", 90000);
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal(Number((await pool.query("SELECT amount_amd FROM customer_payments WHERE id = $1", [copy.id])).rows[0].amount_amd), 90000);
+  const back = (await call("sales_manager", "GET", `/${h}`)).data;
+  assert.deepEqual([Number(back.amount_amd), back.total_amd, back.status], [90000, 90000, "rejected"]);
+  let told = [];
+  for (let i = 0; i < 30 && !told.length; i++) {
+    ({ rows: told } = await pool.query("SELECT title, body FROM notifications WHERE user_id = $1 AND title LIKE 'Վճարման գումարը ուղղվեց%'", [users.admin.id]));
+    if (!told.length) await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.match(told[0].title, /100,000.*90,000/);
+  assert.match(told[0].body, /he gave 90,000/);
+
+  assert.equal((await call("sales_manager", "PUT", `/${h}`, { to_user_id: users.sales_director.id, payment_ids: [p] })).data.amount_amd, 90000);
+  assert.equal((await call("sales_director", "POST", `/${h}/confirm`, { counted_amd: 90000 })).status, 200);
+  // counted by the director: not the rep's any more, and admin corrects it in the hand-over, where the totals follow
+  assert.equal((await fix("sales_manager", 80000)).status, 403);
+  assert.equal((await fix("admin", 80000)).data.code, "in_confirmed");
+});
+
+test("in the Excel already: admin only; without any hand-over the correction is written down too", async () => {
+  const p = await pay(70000);
+  await pool.query("UPDATE payments SET status = 'approved', approved_from_erp = true WHERE id = $1", [p]);
+  const fix = (who) => apiRequest(`/api/payments/${p}/amount`, { method: "POST", cookie: cookies[who], body: { amount: 60000, reason: "typing mistake" } });
+  assert.equal((await fix("sales_manager")).data.code, "in_excel");
+  const { rows: [st] } = await pool.query("SELECT excel_stopped_at FROM app_settings WHERE id = 1");
+  const r = await fix("admin");
+  if (st?.excel_stopped_at) return assert.equal(r.data.code, "in_stopped_excel");
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const { rows } = await pool.query("SELECT handoff_id, old_amd::float8 AS old, new_amd::float8 AS new FROM cash_handoff_corrections WHERE payment_id = $1", [p]);
+  assert.deepEqual(rows, [{ handoff_id: null, old: 70000, new: 60000 }]);
 });

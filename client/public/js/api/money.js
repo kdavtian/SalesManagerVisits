@@ -72,6 +72,7 @@ export const moneyApi = {
   approvePayments: (ids) => json("/payments/approve-many", "POST", { ids }),
   deletePayment: (id, reason) => json(`/payments/${id}`, "DELETE", { reason }),
   getDeletedPayments: () => request("/payments/deleted/list", { fresh: true }),
+  correctPaymentAmount: (id, amount, reason) => json(`/payments/${id}/amount`, "POST", { amount, reason }),
   rejectPayment: (id, reason) => json(`/payments/${id}/reject`, "POST", { reason }),
   returnPaymentToPending: (id, reason) => json(`/payments/${id}/return-to-pending`, "POST", { reason }),
   // Cash custody chain (see server/src/money/routes/cashHandoffs.js) -- the
