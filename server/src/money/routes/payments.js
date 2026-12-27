@@ -557,7 +557,8 @@ async function holderRoleOf(payment, db = pool) {
 
 // Approves ONE pending payment, in its own transaction: the same checks for a single tap and for "approve the selected" (owner,
 // 2026-11-13: approve one by one OR several at once). Returns { row } or { status, error }.
-async function approveOnePayment(id, user, { loadRow = true } = {}) {
+// `shown`: the amount on the approver's screen (an older app sends none). Its collector may correct it meanwhile: never approve a sum nobody saw.
+async function approveOnePayment(id, user, { loadRow = true, shown = null } = {}) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -571,6 +572,10 @@ async function approveOnePayment(id, user, { loadRow = true } = {}) {
     if (!payment) {
       await client.query("ROLLBACK");
       return { status: 404, error: "Payment not found" };
+    }
+    if (Number.isFinite(shown) && Math.round(shown) !== Math.round(Number(payment.amount_amd))) {
+      await client.query("ROLLBACK");
+      return { status: 409, error: `The amount was corrected to ${amdText(payment.amount_amd)}: look at the payment again`, code: "changed" };
     }
     payment.holder_role = await holderRoleOf(payment, client);
     const blocked = approvalBlock(payment, user, { accountantDirect: await getAccountantDirectApproval(client) });
@@ -609,12 +614,12 @@ async function approveOnePayment(id, user, { loadRow = true } = {}) {
 
 paymentsRouter.post("/:id/approve", async (req, res) => {
   if (!canReviewPayments(req.user.role)) return res.status(403).json({ error: "Not allowed to approve payments" });
-  const result = await approveOnePayment(Number(req.params.id), req.user);
-  if (result.error) return res.status(result.status).json({ error: result.error });
+  const result = await approveOnePayment(Number(req.params.id), req.user, { shown: req.body?.amount });
+  if (result.error) return res.status(result.status).json({ error: result.error, code: result.code });
   res.json(result.row);
 });
 
-// POST /approve-many { ids: [...] } -- the selected payments, each approved on its own (one that cannot be approved never blocks the
+// POST /approve-many { ids: [...], amounts: { id: shown amount } } -- the selected payments, each approved on its own (one that cannot be approved never blocks the
 // others), in the order sent. Answers which were approved and why the others were not.
 const APPROVE_MANY_MAX = 200;
 paymentsRouter.post("/approve-many", async (req, res) => {
@@ -630,7 +635,7 @@ paymentsRouter.post("/approve-many", async (req, res) => {
     // an unexpected error on one payment (its own transaction is rolled back) is reported for it; the ones already approved stay
     // approved and the answer says so, instead of a bare 500 after half the batch
     try {
-      const result = await approveOnePayment(id, req.user, { loadRow: false });
+      const result = await approveOnePayment(id, req.user, { loadRow: false, shown: req.body?.amounts?.[id] });
       if (result.error) failed.push({ id, error: result.error });
       else approved.push(id);
     } catch (err) {
@@ -696,7 +701,8 @@ paymentsRouter.post("/:id/amount", async (req, res) => {
 // Excel holds the old amount.
 async function tellAmountCorrected(user, { payment, old, inExcel }, amount, reason) {
   const { rows } = await pool.query("SELECT id FROM users WHERE status = 'active' AND (role IN ('admin', 'ceo') OR ($1 AND role = 'accountant'))", [inExcel]);
-  const to = new Set([...rows.map((r) => r.id), payment.sales_manager_id]);
+  // whoever holds the notes too: a driver's cash in hand became another sum
+  const to = new Set([...rows.map((r) => r.id), payment.sales_manager_id, payment.current_holder_id].filter(Boolean));
   to.delete(user.id);
   const { rows: [me] } = await pool.query("SELECT name FROM users WHERE id = $1", [user.id]);
   const signed = payment.customer_confirmation === "signed" || payment.customer_confirmation === "photo";

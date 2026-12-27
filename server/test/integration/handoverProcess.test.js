@@ -268,3 +268,48 @@ test("corrected at the very moment its hand-over is returned: the returned hand-
   assert.equal((await answer).status, 200);
   assert.equal(Number((await pool.query("SELECT amount_amd FROM cash_handoffs WHERE id = $1", [h])).rows[0].amount_amd), 40000);
 });
+
+test("a sum somebody else recorded for the rep is not his to correct; nobody approves an amount he did not see; no \"previous\" sheet that never was", async () => {
+  const p = await pay(500000);
+  const fix = (who, id, amount) => apiRequest(`/api/payments/${id}/amount`, { method: "POST", cookie: cookies[who], body: { amount, reason: "counted again" } });
+  await pool.query("UPDATE payments SET created_by = $2 WHERE id = $1", [p, users.sales_director.id]);
+  assert.equal((await fix("sales_manager", p, 300000)).data.code, "recorded_by_other");
+  await pool.query("UPDATE payments SET created_by = sales_manager_id WHERE id = $1", [p]);
+  assert.equal((await fix("sales_manager", p, 300000)).status, 200);
+  const seen = await apiRequest(`/api/payments/${p}/approve`, { method: "POST", cookie: cookies.ceo, body: { amount: 500000 } });
+  assert.deepEqual([seen.status, seen.data.code], [409, "changed"]);
+  const many = await apiRequest("/api/payments/approve-many", { method: "POST", cookie: cookies.ceo, body: { ids: [p], amounts: { [p]: 500000 } } });
+  assert.deepEqual([many.data.approved, many.data.failed.length], [[], 1]);
+
+  const h = await send("sales_manager", "sales_director", [p]);
+  await call("sales_director", "POST", `/${h}/reject`, { reason: "250,000 here" });
+  assert.equal((await fix("sales_manager", p, 250000)).status, 200);
+  await call("sales_manager", "PUT", `/${h}`, { to_user_id: users.sales_director.id, payment_ids: [p] });
+  assert.equal((await call("sales_director", "POST", `/${h}/confirm`, {})).status, 200);
+  const { cashSheetText, loadCashSheet } = await import("../../src/money/cashSheets.js");
+  const { rows: [sheet] } = await pool.query("SELECT id FROM cash_sheets WHERE handoff_id = $1", [h]);
+  assert.ok(sheet && !(await loadCashSheet(sheet.id)).sheet.corrected && cashSheetText);
+
+  const q = await pay(9000);
+  assert.equal((await apiRequest(`/api/payments/${q}/approve`, { method: "POST", cookie: cookies.ceo, body: { amount: 9000 } })).status, 200);
+  const old = await pay(9100);
+  assert.equal((await apiRequest(`/api/payments/${old}/approve`, { method: "POST", cookie: cookies.ceo })).status, 200, "an older app sends no amount");
+});
+
+test("the visit the money was collected at and a check call not made yet follow the corrected amount", async () => {
+  const { rows: [visit] } = await pool.query("INSERT INTO checkins (customer_id, user_id, lat, lng, distance_meters, within_range, amount_collected_amd) VALUES ($1, $2, 40, 44, 0, true, 500000) RETURNING id", [customer.id, users.sales_manager.id]);
+  const p = await pay(500000);
+  await pool.query("UPDATE payments SET client_ref = $2 WHERE id = $1", [p, `checkin-${visit.id}`]);
+  const check = async (status, week) => (await pool.query("INSERT INTO fraud_spot_checks (week_start, payment_id, amount_amd, payment_date, status) VALUES ($3, $1, 500000, current_date, $2) RETURNING id", [p, status, week])).rows[0].id;
+  const [todo, made] = [await check("todo", "2020-01-06"), await check("confirmed", "2020-01-13")];
+  try {
+    assert.equal((await apiRequest(`/api/payments/${p}/amount`, { method: "POST", cookie: cookies.sales_manager, body: { amount: 50000, reason: "a zero too many" } })).status, 200);
+    const amount = async (table, column, id) => Number((await pool.query(`SELECT ${column} AS a FROM ${table} WHERE id = $1`, [id])).rows[0].a);
+    assert.equal(await amount("checkins", "amount_collected_amd", visit.id), 50000);
+    assert.equal(await amount("fraud_spot_checks", "amount_amd", todo), 50000);
+    assert.equal(await amount("fraud_spot_checks", "amount_amd", made), 500000, "a call already made keeps what was asked");
+  } finally {
+    await pool.query("DELETE FROM fraud_spot_checks WHERE id = ANY($1)", [[todo, made]]);
+    await pool.query("DELETE FROM checkins WHERE id = $1", [visit.id]);
+  }
+});

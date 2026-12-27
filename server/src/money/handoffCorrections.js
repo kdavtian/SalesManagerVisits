@@ -99,7 +99,9 @@ async function settleHandoff(db, h, { reason, userId }) {
   );
 }
 
-// The payment gets its real amount, with everything that copies it: its Cashflow row, the books track's copy and links.
+// The payment gets its real amount, with everything that copies it: its Cashflow row, the books track's copy and links, the visit or the
+// delivery it was collected at (cash reconciliation and team reports read those), and a customer check call not made yet. What was written
+// first stays in the payment's history.
 async function setAmount(db, payment, { amount, inExcel, reason, userId }) {
   const old = Number(payment.amount_amd);
   if (!Number.isInteger(amount) || amount <= 0 || amount >= 10_000_000_000) throw new CorrectionError(400, "Write the real amount");
@@ -115,6 +117,14 @@ async function setAmount(db, payment, { amount, inExcel, reason, userId }) {
     [payment.id, amount, held]
   );
   if (payment.status === "approved") await ensurePaymentCashRow(db, payment.id, userId);
+  const visit = /^checkin-(\d+)$/.exec(payment.client_ref ?? "");
+  if (visit) await db.query("UPDATE checkins SET amount_collected_amd = $2 WHERE id = $1 AND amount_collected_amd IS NOT NULL", [Number(visit[1]), amount]);
+  await db.query(
+    `UPDATE pod_records SET amount_collected_amd = $2, new_balance_after_amd = new_balance_after_amd + amount_collected_amd - $2
+     WHERE payment_id = $1 AND amount_collected_amd IS NOT NULL`,
+    [payment.id, amount]
+  );
+  await db.query("UPDATE fraud_spot_checks SET amount_amd = $2 WHERE payment_id = $1 AND status IN ('todo', 'no_answer')", [payment.id, amount]);
   const { rows: copies } = await db.query("SELECT id FROM customer_payments WHERE legacy_payment_id = $1 AND voided_at IS NULL FOR UPDATE", [payment.id]);
   for (const { id } of copies) {
     await db.query("DELETE FROM payment_book_links WHERE payment_id = $1", [id]);
@@ -247,19 +257,23 @@ export async function undoConfirmation(db, { handoffId, reason, userId }) {
 
 /**
  * Why this person may not correct the amount now, or null. The one who collected the money, while it is still with him and in no waiting
- * hand-over (owner, 2026-12-27); admin whoever holds it. What the Excel holds already is admin's: the workbook has to change too. Cash
+ * hand-over (owner, 2026-12-27) -- and only what he recorded himself: a sum his director or the accountant wrote down for him is not his to
+ * lower. Admin whoever holds it. What the Excel holds already is admin's: the workbook has to change too. Cash
  * somebody received is corrected in its hand-over (correctPayment). payment: with OWN_AMOUNT_SELECT.
  */
 export const OWN_AMOUNT_SELECT = `${WORKBOOK_HAS_SQL} AS in_workbook,
-  EXISTS (SELECT 1 FROM cash_handoff_items oi JOIN cash_handoffs oh ON oh.id = oi.handoff_id WHERE oi.payment_id = p.id AND oh.status = 'confirmed') AS in_confirmed`;
+  EXISTS (SELECT 1 FROM cash_handoff_items oi JOIN cash_handoffs oh ON oh.id = oi.handoff_id WHERE oi.payment_id = p.id AND oh.status = 'confirmed') AS in_confirmed,
+  (SELECT excel_stopped_at IS NOT NULL FROM app_settings WHERE id = 1) AS excel_stopped`;
 export function ownAmountBlock(payment, user) {
   const admin = correctsCashHandoffs(user.role);
   if (!admin && !(payment.sales_manager_id === user.id && payment.current_holder_id === user.id)) return { status: 403, error: "Only the person who collected this money can correct it while he still has it", code: "not_yours" };
+  if (!admin && payment.created_by !== user.id) return { status: 403, error: "Somebody else recorded this payment: ask admin to correct it", code: "recorded_by_other" };
   if (payment.pending_handoff_id) return { status: 409, error: "It is in a hand-over waiting for approval: take the hand-over back first", code: "in_handover" };
   if (payment.status === "rejected" || payment.approved_by || (payment.status === "approved" && !payment.approved_from_erp)) return { status: 409, error: "This money was already received or the payment was refused", code: "received" };
   // its hand-over, count and cash sheet have the old amount: corrected there, all of them together
   if (payment.in_confirmed) return { status: 409, error: "It went through an approved hand-over: admin corrects it there", code: "in_confirmed" };
   if (payment.in_workbook && !admin) return { status: 409, error: "The Excel already has this payment: ask admin to correct it", code: "in_excel" };
+  if (payment.in_workbook && payment.excel_stopped) return { status: 409, error: "The Excel already holds this payment and has stopped: the accountant enters the difference in Cashflow instead", code: "in_stopped_excel" };
   return null;
 }
 
@@ -276,8 +290,6 @@ export async function correctOwnAmount(db, { paymentId, amount, reason, user }) 
   if (!payment) throw new CorrectionError(404, "Payment not found");
   const blocked = ownAmountBlock(payment, user);
   if (blocked) throw new CorrectionError(blocked.status, blocked.error, blocked.code);
-  const { rows: [st] } = await db.query("SELECT excel_stopped_at IS NOT NULL AS stopped FROM app_settings WHERE id = 1");
-  if (payment.in_workbook && st?.stopped) throw new CorrectionError(409, "The Excel already holds this payment and has stopped: the accountant enters the difference in Cashflow instead", "in_stopped_excel");
   const returned = handoffs.filter((h) => h.status === "rejected" && !h.deleted_at);
   const old = Number(payment.amount_amd);
   await setAmount(db, payment, { amount, inExcel: payment.in_workbook, reason, userId: user.id });

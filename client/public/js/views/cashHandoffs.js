@@ -451,7 +451,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
         showToast(t("old_closed").replace("{n}", closed.length));
         await Promise.all([loadOld(), loadInbox(), loadAvailable()]);
       } catch (ex) {
-        say(ex.code === "changed" || ex.code === "not_all_in_excel" ? t(`old_err_${ex.code}`) : ex.message);
+        say(["changed", "not_all_in_excel"].includes(ex.body?.code) ? t(`old_err_${ex.body.code}`) : ex.message);
         btn.disabled = false;
       }
     });
@@ -862,8 +862,8 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
           await Promise.all([loadInbox(), loadAvailable(), loadSheets(), loadShortfalls(), loadOld()]);
           openHandoffSheet(handoff.id);
         } catch (ex) {
-          const known = ["in_stopped_excel", "shortfall_closed", "handed_on", "moved_on", "changed"].includes(ex.code);
-          say(known ? t(`hc_err_${ex.code}`) : ex.message);
+          const known = ["in_stopped_excel", "shortfall_closed", "handed_on", "moved_on", "changed"].includes(ex.body?.code);
+          say(known ? t(`hc_err_${ex.body.code}`) : ex.message);
           btn.disabled = false;
         }
       });

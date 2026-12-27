@@ -726,7 +726,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       const errorEl = overlay.querySelector("#payments-approve-error");
       errorEl.hidden = true;
       try {
-        const { approved, failed } = await api.approvePayments(rows.map((p) => p.id));
+        const { approved, failed } = await api.approvePayments(rows);
         close();
         setSelectMode(false);
         notifyPaymentsChanged();
@@ -822,13 +822,15 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     armedTap(btn, async () => {
       btn.disabled = true;
       try {
-        await api.approvePayment(paymentId);
+        await api.approvePayment(paymentId, payments.find((p) => p.id === paymentId)?.amount_amd);
         notifyPaymentsChanged();
         refreshPendingSummary();
         load();
       } catch (err) {
-        showToast(err.message);
+        const changed = err.body?.code === "changed";
+        showToast(changed ? t("pay_amount_changed") : err.message, { ms: 5000 });
         btn.disabled = false;
+        if (changed) load();
       }
     });
   }
@@ -985,7 +987,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
             renderDetail(payment);
             showToast(t("hc_saved"));
           } catch (err) {
-            errorEl.textContent = err.message;
+            const known = ["in_stopped_excel", "in_handover", "received", "in_confirmed"].includes(err.body?.code);
+            errorEl.textContent = known ? t(`hc_err_${err.body.code}`) : err.message;
             errorEl.hidden = false;
             go.disabled = false;
           }
@@ -1030,7 +1033,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
             armedTap(btn, async () => {
               actionsEl.querySelectorAll("button").forEach((b) => (b.disabled = true));
               try {
-                await api.approvePayment(p.id);
+                await api.approvePayment(p.id, p.amount_amd);
                 notifyPaymentsChanged();
                 refreshPendingSummary();
                 load();
