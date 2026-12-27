@@ -2,9 +2,9 @@ import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 
 // Owner, 2026-12-27: pulling a page down at its top refreshes it, as on a native iPhone screen.
 // The finger is played as touch events on the page (Playwright has no touch drag); the same code answers a real finger.
-async function pull(page, { from = 200, by = 260, steps = 12, sideways = 0 } = {}) {
+async function pull(page, { from = 200, by = 260, steps = 12, sideways = 0, repaintAt = 0 } = {}) {
   return page.evaluate(
-    async ({ from, by, steps, sideways }) => {
+    async ({ from, by, steps, sideways, repaintAt }) => {
       const app = document.getElementById("app");
       const el = document.elementFromPoint(190, from);
       const fire = (type, y, x = 190) => {
@@ -16,6 +16,7 @@ async function pull(page, { from = 200, by = 260, steps = 12, sideways = 0 } = {
       };
       fire("touchstart", from);
       for (let i = 1; i <= steps; i++) {
+        if (repaintAt === i) app.firstElementChild.replaceWith(app.firstElementChild.cloneNode(true)); // the answer arrives under the finger
         fire("touchmove", from + (by * i) / steps, 190 + (sideways * i) / steps);
         await new Promise((r) => requestAnimationFrame(r));
       }
@@ -23,7 +24,7 @@ async function pull(page, { from = 200, by = 260, steps = 12, sideways = 0 } = {
       fire("touchend", from + by);
       return { top, spinning: Boolean(document.querySelector(".pull-spinner.is-spinning")) };
     },
-    { from, by, steps, sideways }
+    { from, by, steps, sideways, repaintAt }
   );
 }
 
@@ -57,15 +58,32 @@ test("pull down keeps the chosen period, and leaves a screen with something type
   await page.setViewportSize({ width: 390, height: 844 });
   await loginViaUi(page, admin.email);
   await page.goto("/#/company-dashboard");
+  const first = page.waitForResponse(/sales-performance\/\?period=qtd/); // answered before the pull: two asks at once share one request
   await page.locator('[data-period="quarter"]').click({ timeout: 15000 });
-  await page.waitForTimeout(800);
+  await first;
+  await page.waitForTimeout(500);
   const asked = page.waitForRequest(/sales-performance\/\?period=qtd/);
   expect((await pull(page)).spinning).toBe(true);
   await asked;
   await expect(page.locator('[data-period="quarter"]')).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".pull-spinner")).toBeHidden({ timeout: 12000 });
 
-  await page.goto(`/#/orders/new/${shop.id}`);
-  await page.waitForTimeout(1500);
-  expect((await pull(page)).top).toBe(0);
+  // work in progress, also when it was entered with buttons only (review: quantities of a purchase suggestion were lost)
+  for (const hash of [`#/orders/new/${shop.id}`, `#/customers/${shop.id}/special-prices`, "#/purchases/suggestions", "#/cash-handoffs"]) {
+    await page.goto(`/${hash}`);
+    await page.waitForTimeout(1000);
+    expect((await pull(page)).top, hash).toBe(0);
+  }
+});
+
+test("a screen repainted under the finger does not leave the page half pulled", async ({ page, fixtures }) => {
+  const admin = await fixtures.createUser("admin");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loginViaUi(page, admin.email);
+  await page.goto("/#/company-dashboard");
+  await expect(page.locator('[data-period="quarter"]')).toBeVisible({ timeout: 15000 });
+  await page.waitForTimeout(800);
+  expect((await pull(page, { by: 80, repaintAt: 6 })).top).toBeGreaterThan(20);
+  await expect.poll(() => page.evaluate(() => document.getElementById("app").style.top), { timeout: 3000 }).toBe("");
+  expect((await pull(page)).spinning).toBe(true); // and the next pull works
 });

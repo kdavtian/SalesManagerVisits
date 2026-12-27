@@ -115,10 +115,10 @@ export async function renderDashboardOverview(root, navigate) {
 
   // Prospects by Potential Level (owner, 2026-10-24): how many potential customers sit in each category; a tap opens that list.
   const prospectsEl = container.querySelector("#company-dashboard-prospects");
-  api
+  const loadProspects = () => api
     .getPotentialSummary()
     .then((s) => {
-      if (!s.total) return;
+      if (!s.total) return void (prospectsEl.innerHTML = "");
       const rows = [4, 3, 2, 1, 0]
         .map((l) => `<button type="button" class="pd-row" data-potential="${l}"><span class="pl-chip pl-${l}"><i class="pl-dot"></i>${escapeHtml(t(`pl_level_${l}`))}</span><strong>${s.levels[l]}</strong></button>`)
         .join("");
@@ -136,6 +136,7 @@ export async function renderDashboardOverview(root, navigate) {
       prospectsEl.querySelectorAll("[data-potential]").forEach((b) => b.addEventListener("click", () => navigate(`#/customers?potential=${b.dataset.potential}`)));
     })
     .catch(() => {});
+  loadProspects();
 
   // Inventory and brand-volume are point-in-time/its-own-trend-chart
   // sections, not period-scoped -- fetched once, untouched by the period
@@ -148,7 +149,7 @@ export async function renderDashboardOverview(root, navigate) {
       restEl.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
     }
   }
-  refreshOnPull(root.firstElementChild, () => Promise.all([loadSales(), loadRest()]));
+  refreshOnPull(root.firstElementChild, () => Promise.all([loadSales(), loadRest(), loadProspects()]));
   await loadRest();
 
   // Today / This week: the snapshot of the day. Yesterday / Last week: the snapshot stored for that day (for last week: the last

@@ -379,7 +379,7 @@ export async function renderFunnel(root, navigate) {
   }
 
   refreshOnPull(root.firstElementChild, async () => {
-    data = await api.getFunnel();
+    [data, strategy] = await Promise.all([api.getFunnel(), api.getFunnelStrategy().catch(() => strategy)]);
     paint();
   });
   paint();

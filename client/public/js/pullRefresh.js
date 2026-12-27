@@ -12,7 +12,7 @@ const LIMIT = 64; // px the page must move down before it refreshes when let go
 const HOLD = 52; // px it stays down while refreshing
 const MIN_MS = 600; // the spinner is seen even when the answer is instant
 const MAX_MS = 10000;
-const NOT_PULLED = /^#\/(?:map|login|settings|pricelist|ask-kad|stock-count|sign-documents|route-|checkin\/|orders\/new\/|payments\/new)/;
+const NOT_PULLED = /^#\/(?:map|login|settings|pricelist|ask-kad|stock-count|sign-documents|route-|purchases\/suggestions|cash-handoffs|customers\/\d+\/special-prices|checkin\/|orders\/new\/|payments\/new)/;
 
 const own = new WeakMap(); // the screen's top element -> its refresh
 const touched = new WeakSet(); // screens with something typed or ticked
@@ -33,15 +33,19 @@ function scrolledInside(target, app) {
   return false;
 }
 
-// Every GET the refresh started has answered (a screen loads its parts one after another, so quiet for a moment = done).
-async function settled() {
+// Every GET the refresh started has answered (a screen loads its parts one after another, so quiet for a moment = done), or the person left.
+async function settled(left) {
   const from = Date.now();
   let quiet = 0;
-  while (Date.now() - from < MAX_MS && quiet < 3) {
+  while (Date.now() - from < MAX_MS && quiet < 3 && !left()) {
     await wait(70);
     quiet = inflightGets.size ? 0 : quiet + 1;
   }
 }
+
+const untilLeft = async (left) => {
+  for (const from = Date.now(); Date.now() - from < MAX_MS && !left(); ) await wait(100);
+};
 
 export function installPullRefresh({ app, getHash, getCleanup, render }) {
   let y0 = 0;
@@ -78,13 +82,15 @@ export function installPullRefresh({ app, getHash, getCleanup, render }) {
     move(HOLD, true);
     const from = Date.now();
     const view = app.firstElementChild;
+    const hash = getHash();
+    const left = () => getHash() !== hash;
     try {
       getCache.clear();
       window.dispatchEvent(new Event("fv:data-changed")); // screens drop answers asked for before the pull
       refreshAllBadgesFromServer({ force: true });
       const run = own.get(view) ?? getCleanup()?.onRestore ?? render;
-      await Promise.race([Promise.resolve(run()).catch(() => {}), wait(MAX_MS)]);
-      await settled();
+      await Promise.race([Promise.resolve(run()).catch(() => {}), untilLeft(left)]);
+      await settled(left);
     } finally {
       await wait(Math.max(0, MIN_MS - (Date.now() - from)));
       state = "idle";
@@ -96,48 +102,72 @@ export function installPullRefresh({ app, getHash, getCleanup, render }) {
   app.addEventListener(
     "touchstart",
     (e) => {
-      if (state === "busy" || state === "pull") return;
+      if (state === "busy") return;
+      if (state === "pull") {
+        if (e.touches.length > 1) return; // a second finger joins the pull
+        move(0); // a pull whose end never came
+      }
       const view = app.firstElementChild;
       const can = e.touches.length === 1 && app.scrollTop <= 0 && view && !touched.has(view) && !NOT_PULLED.test(getHash()) && !scrolledInside(e.target, app);
       state = can ? "maybe" : "idle";
       y0 = e.touches[0].clientY;
       x0 = e.touches[0].clientX;
+      // the finger's events go on to the element it first touched, also after a repaint took it off the page: heard there too
+      if (can) follow(e.target);
     },
     { passive: true }
   );
-  app.addEventListener(
-    "touchmove",
-    (e) => {
-      if (state !== "maybe" && state !== "pull") return;
-      const dy = e.touches[0].clientY - y0;
-      const dx = Math.abs(e.touches[0].clientX - x0);
-      if (state === "maybe") {
-        if (dy < 0 || dx > Math.abs(dy)) return void (state = "idle"); // up or sideways: the page's own gesture
-        if (!dy) return;
-        if (e.cancelable) e.preventDefault(); // from the first move, or Safari starts its own bounce
-        if (dy < 6) return;
-        state = "pull";
-        ready = false;
-        spinner.style.top = `${app.getBoundingClientRect().top + 14}px`;
-        spinner.hidden = false;
-      }
-      if (e.cancelable) e.preventDefault();
-      pulled = rubber(Math.max(0, dy), app.clientHeight || 700);
-      move(pulled);
-      fill(Math.min(1, pulled / LIMIT));
-      if (pulled >= LIMIT && !ready) {
-        ready = true;
-        navigator.vibrate?.(10);
-      } else if (pulled < LIMIT) ready = false;
-    },
-    { passive: false }
-  );
+  const onMove = (e) => {
+    if (e === seen) return;
+    seen = e;
+    if (state !== "maybe" && state !== "pull") return;
+    const dy = e.touches[0].clientY - y0;
+    const dx = Math.abs(e.touches[0].clientX - x0);
+    if (state === "maybe") {
+      if (dy < 0 || dx * 1.5 > Math.abs(dy)) return void (state = "idle"); // up or sideways: the page's own gesture
+      if (!dy) return;
+      if (e.cancelable) e.preventDefault(); // from the first move, or Safari starts its own bounce
+      if (dy < 6) return;
+      state = "pull";
+      ready = false;
+      spinner.style.top = `${app.getBoundingClientRect().top + 14}px`;
+      spinner.hidden = false;
+    }
+    if (e.cancelable) e.preventDefault();
+    pulled = rubber(Math.max(0, dy), app.clientHeight || 700);
+    move(pulled);
+    fill(Math.min(1, pulled / LIMIT));
+    if (pulled >= LIMIT && !ready) {
+      ready = true;
+      navigator.vibrate?.(10);
+    } else if (pulled < LIMIT) ready = false;
+  };
   const end = (e) => {
+    if (e === seen) return;
+    seen = e;
+    unfollow();
     if (state !== "pull") return void (state === "maybe" && (state = "idle"));
-    if (e.type === "touchend" && ready) return void refresh();
+    if (e.type === "touchend" && ready) return void (navigator.onLine === false ? letGo() : refresh()); // no internet: the page keeps what it shows
+    letGo();
+  };
+  function letGo() {
     state = "idle";
     move(0, true);
+  }
+  let seen = null; // an event heard on the element and again on the page counts once
+  let followed = null;
+  const unfollow = () => {
+    for (const [type, fn] of [["touchmove", onMove], ["touchend", end], ["touchcancel", end]]) followed?.removeEventListener(type, fn);
+    followed = null;
   };
+  const follow = (el) => {
+    unfollow();
+    followed = el;
+    el.addEventListener("touchmove", onMove, { passive: false });
+    el.addEventListener("touchend", end);
+    el.addEventListener("touchcancel", end);
+  };
+  app.addEventListener("touchmove", onMove, { passive: false });
   app.addEventListener("touchend", end);
   app.addEventListener("touchcancel", end);
 }
