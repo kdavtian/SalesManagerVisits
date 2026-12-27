@@ -33,7 +33,7 @@ import {
 import { excelBalanceOverview, setExcelBalanceMode } from "../excelBalanceHandoffs.js";
 import { notifyUser } from "../../shared/notifications.js";
 import { confirmHandoffInTx } from "../handoffConfirm.js";
-import { correctPayment, undoConfirmation, CorrectionError } from "../handoffCorrections.js";
+import { correctPayment, returnPayments, undoConfirmation, CorrectionError } from "../handoffCorrections.js";
 import { WORKBOOK_HAS_SQL } from "../paymentExcelMatch.js";
 import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
 import { afterLedgerChange } from "../ledgerIncome.js";
@@ -565,12 +565,12 @@ async function runCorrection(req, res, fix) {
 }
 
 // Everybody whose numbers changed: both ends of every hand-over touched, the collector, and the accountants when the Excel holds the old one.
-async function tellCorrection(user, handoffId, reason, { payment, handoffs, inExcel }) {
+async function tellCorrection(user, handoffId, reason, { payment, handoffs, inExcel, returned = 0, returnedAmd = 0, collectors = [] }) {
   const to = new Set(handoffs.flatMap((h) => [h.from_user_id, h.to_user_id]));
-  if (payment?.sales_manager_id) to.add(payment.sales_manager_id);
+  for (const id of [payment?.sales_manager_id, ...collectors]) if (id) to.add(id);
   if (inExcel) for (const r of (await pool.query("SELECT id FROM users WHERE role = 'accountant' AND status = 'active'")).rows) to.add(r.id);
   to.delete(user.id);
-  const body = [payment?.customer_name_snapshot, reason, inExcel ? "Excel-ում էլ է պետք ուղղել" : null].filter(Boolean).join("\n");
+  const body = [payment?.customer_name_snapshot ?? (returned ? `Վերադարձվել է ${returned} վճարում · ${Math.round(returnedAmd).toLocaleString("en-US")} AMD` : null), reason, inExcel ? "Excel-ում էլ է պետք ուղղել" : null].filter(Boolean).join("\n");
   for (const id of to) notifyHandoff(id, "cash_handoff_reviewed", { title: "Կանխիկի հանձնումը ուղղվեց", body, url: `/#/cash-handoffs/${handoffId}` });
 }
 
@@ -578,6 +578,8 @@ async function tellCorrection(user, handoffId, reason, { payment, handoffs, inEx
 cashHandoffsRouter.post("/:id/payments/:paymentId/correct", (req, res) =>
   runCorrection(req, res, (client, base) => correctPayment(client, { ...base, paymentId: Number(req.params.paymentId), action: req.body?.action, amount: Number(req.body?.amount) }))
 );
+// Body: { payment_ids, reason } -- these payments are not of this hand-over: back with its sender, to be handed over in the right group
+cashHandoffsRouter.post("/:id/return-payments", (req, res) => runCorrection(req, res, (client, base) => returnPayments(client, { ...base, paymentIds: req.body?.payment_ids })));
 // Body: { reason } -- confirmed by mistake: it waits for its receiver again
 cashHandoffsRouter.post("/:id/undo-confirm", (req, res) => runCorrection(req, res, undoConfirmation));
 
