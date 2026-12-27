@@ -248,3 +248,23 @@ test("in the Excel already: admin only; without any hand-over the correction is 
   const { rows } = await pool.query("SELECT handoff_id, old_amd::float8 AS old, new_amd::float8 AS new FROM cash_handoff_corrections WHERE payment_id = $1", [p]);
   assert.deepEqual(rows, [{ handoff_id: null, old: 70000, new: 60000 }]);
 });
+
+test("corrected at the very moment its hand-over is returned: the returned hand-over has the new sum too", async () => {
+  const p = await pay(50000);
+  const h = await send("sales_manager", "sales_director", [p]);
+  const other = await pool.connect();
+  let answer;
+  try {
+    await other.query("BEGIN"); // the return, not saved yet
+    await other.query("SELECT 1 FROM cash_handoffs WHERE id = $1 FOR UPDATE", [h]);
+    await other.query("UPDATE cash_handoffs SET status = 'rejected', rejected_at = now() WHERE id = $1", [h]);
+    await other.query("UPDATE payments SET pending_handoff_id = NULL WHERE id = $1", [p]);
+    answer = apiRequest(`/api/payments/${p}/amount`, { method: "POST", cookie: cookies.sales_manager, body: { amount: 40000, reason: "he gave 40,000" } });
+    await new Promise((r) => setTimeout(r, 400));
+    await other.query("COMMIT");
+  } finally {
+    other.release();
+  }
+  assert.equal((await answer).status, 200);
+  assert.equal(Number((await pool.query("SELECT amount_amd FROM cash_handoffs WHERE id = $1", [h])).rows[0].amount_amd), 40000);
+});

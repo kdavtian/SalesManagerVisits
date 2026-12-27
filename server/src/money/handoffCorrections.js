@@ -266,9 +266,10 @@ export function ownAmountBlock(payment, user) {
 /** The amount of a payment still with its collector. Returned hand-overs it is in show the new sum at once. -> { payment, old, inExcel } */
 export async function correctOwnAmount(db, { paymentId, amount, reason, user }) {
   await db.query("SELECT pg_advisory_xact_lock(hashtext('payments_books_track'))");
-  // hand-overs first, then the payment (the lock order of a confirmation)
-  const { rows: returned } = await db.query(
-    `SELECT h.* FROM cash_handoffs h WHERE h.status = 'rejected' AND h.deleted_at IS NULL AND h.id IN (SELECT handoff_id FROM cash_handoff_items WHERE payment_id = $1) ORDER BY h.id FOR UPDATE`,
+  // hand-overs first, then the payment (the lock order of a confirmation); whatever their status: one being returned at this very moment is
+  // waited for, and is then read as returned (Codex on #842)
+  const { rows: handoffs } = await db.query(
+    `SELECT h.* FROM cash_handoffs h WHERE h.id IN (SELECT handoff_id FROM cash_handoff_items WHERE payment_id = $1) ORDER BY h.id FOR UPDATE`,
     [paymentId]
   );
   const { rows: [payment] } = await db.query(`SELECT p.*, ${OWN_AMOUNT_SELECT} FROM payments p WHERE p.id = $1 FOR UPDATE OF p`, [paymentId]);
@@ -277,6 +278,7 @@ export async function correctOwnAmount(db, { paymentId, amount, reason, user }) 
   if (blocked) throw new CorrectionError(blocked.status, blocked.error, blocked.code);
   const { rows: [st] } = await db.query("SELECT excel_stopped_at IS NOT NULL AS stopped FROM app_settings WHERE id = 1");
   if (payment.in_workbook && st?.stopped) throw new CorrectionError(409, "The Excel already holds this payment and has stopped: the accountant enters the difference in Cashflow instead", "in_stopped_excel");
+  const returned = handoffs.filter((h) => h.status === "rejected" && !h.deleted_at);
   const old = Number(payment.amount_amd);
   await setAmount(db, payment, { amount, inExcel: payment.in_workbook, reason, userId: user.id });
   await history(db, paymentId, payment.status, payment.status, `Amount corrected: ${Math.round(old)} -> ${amount}. ${reason}`, user.id);
