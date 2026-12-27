@@ -11,7 +11,7 @@ import { api } from "../api.js";
 import { icons } from "../icons.js";
 import { state } from "../state.js";
 import { escapeHtml, formatAmd } from "../util.js";
-import { canRecordBankPayments, seesPaymentsOnMoney } from "../shared/roles.js";
+import { canRecordBankPayments, correctsCashHandoffs, seesPaymentsOnMoney } from "../shared/roles.js";
 import { applyPaymentBadge } from "../badges.js";
 
 const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replace(`{${k}}`, v), t(key));
@@ -27,6 +27,9 @@ function rowHtml({ label, sub = "", amd = null, href = "", tone = "", action = "
 
 function turnHtml(o) {
   const rows = [];
+  // admin: hand-overs waiting more than a week are cleaned up together, not one by one (server money/oldHandoffs.js)
+  const old = correctsCashHandoffs(state.user.role) ? o.to_confirm.filter((h) => Date.now() - new Date(h.submitted_at) > 8 * 86400000) : [];
+  if (old.length) rows.push(rowHtml({ label: t("old_title"), sub: escapeHtml(fill("old_n", { n: old.length })), amd: old.reduce((s, h) => s + h.amd, 0), href: "#/cash-handoffs?old=1" }));
   for (const h of o.to_confirm) {
     rows.push(
       rowHtml({

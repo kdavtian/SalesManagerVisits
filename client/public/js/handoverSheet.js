@@ -3,8 +3,9 @@
 // "Hand over" button. The server re-checks every payment (POST /api/cash-handoffs with payment_ids: the whole batch is refused when one of
 // them is no longer this person's to give) and re-sums the amount itself.
 import { api } from "./api.js";
-import { escapeHtml, formatAmd, activateDialog, channelDisplayLabel, formatDayMonth } from "./util.js";
+import { escapeHtml, formatAmd, activateDialog, channelDisplayLabel, formatDayMonth, bindAmdInput } from "./util.js";
 import { t } from "./i18n.js";
+import { state } from "./state.js";
 
 // The payment's day in Yerevan (UTC+4 all year), as YYYY-MM-DD: the day the server counts it in.
 export const yerevanDayKey = (iso) => new Date(new Date(iso).getTime() + 4 * 3600 * 1000).toISOString().slice(0, 10);
@@ -88,11 +89,11 @@ export function openHandoverSheet({ payments, recipients, onBehalfOf, onDone, on
       <h2>${t("handoff_confirm_submit_title")}</h2>
       ${
         recipients.length
-          ? `<label for="handover-sheet-recipient">${t("handoff_give_to")}
+          ? `<form class="handoff-decide" novalidate><label for="handover-sheet-recipient">${t("handoff_give_to")}
               <select id="handover-sheet-recipient">
                 ${recipients.map((r) => `<option value="${r.id}">${escapeHtml(r.name)} · ${escapeHtml(roleLabel(r.role))}</option>`).join("")}
               </select>
-            </label>`
+            </label></form>`
           : `<p class="form-error" style="position:static;">${t("handoff_no_recipients")}</p>`
       }
       <p class="handover-sheet-total"><strong>${t("handoff_items_n").replace("{n}", payments.length)}</strong> <strong class="text-amount">${formatAmd(total)}</strong></p>
@@ -104,7 +105,12 @@ export function openHandoverSheet({ payments, recipients, onBehalfOf, onDone, on
               .join("")}</div>`
           : ""
       }
-      <p class="muted">${t("handoff_confirm_submit_hint")}</p>
+      <p class="muted" id="handover-sheet-hint">${t("handoff_confirm_submit_hint")}</p>
+      <form class="handoff-decide" id="handover-received" novalidate hidden>
+        <label>${t("handoff_counted_label")}<input id="handover-counted" value="${formatAmd(total).replace(/[^\d,]/g, "")}" /></label>
+        <p class="handoff-diff" id="handover-diff" hidden></p>
+        <label id="handover-note-wrap" hidden>${t("handoff_discrepancy_note")}<input id="handover-note" maxlength="500" autocomplete="off" /></label>
+      </form>
       <p class="form-error" id="handoff-confirm-error" hidden></p>
       <div class="sheet-actions">
         <button type="button" class="btn" id="handoff-confirm-cancel">${t("cancel")}</button>
@@ -114,19 +120,45 @@ export function openHandoverSheet({ payments, recipients, onBehalfOf, onDone, on
   `;
   document.body.appendChild(overlay);
   activateDialog(overlay);
+  overlay.querySelectorAll("form").forEach((f) => f.addEventListener("submit", (e) => e.preventDefault()));
   const close = () => overlay.remove();
+  // I record the cash I am taking from somebody (owner, 2026-12-27): I count it here and it is confirmed at once, nothing is left waiting.
+  const $ = (id) => overlay.querySelector(id);
+  const received = () => Boolean(onBehalfOf) && Number($("#handover-sheet-recipient")?.value) === state.user.id;
+  const counted = () => Number($("#handover-counted").value.replace(/\D/g, ""));
+  const paintReceived = () => {
+    const mine = received();
+    const diff = mine ? counted() - Math.round(total) : 0;
+    $("#handover-received").hidden = !mine;
+    $("#handover-sheet-hint").textContent = t(mine ? "handoff_received_hint" : "handoff_confirm_submit_hint");
+    $("#handover-diff").hidden = $("#handover-note-wrap").hidden = diff === 0;
+    $("#handover-diff").textContent = diff === 0 ? "" : t("handoff_diff").replace("{amount}", `${diff > 0 ? "+" : "−"}${formatAmd(Math.abs(diff))}`);
+    $("#handoff-confirm-go").textContent = t(!mine ? "handoff_confirm_submit_yes" : diff === 0 ? "handoff_confirm" : "handoff_confirm_with_diff");
+  };
+  bindAmdInput($("#handover-counted"), paintReceived);
+  $("#handover-sheet-recipient")?.addEventListener("change", paintReceived);
+  paintReceived();
   overlay.addEventListener("click", (e) => e.target === overlay && close());
   overlay.querySelector("#handoff-confirm-cancel").addEventListener("click", close);
   overlay.querySelector("#handoff-confirm-go").addEventListener("click", async (e) => {
     const btn = e.currentTarget;
-    btn.disabled = true;
     const errorEl = overlay.querySelector("#handoff-confirm-error");
     errorEl.hidden = true;
+    const mine = received();
+    if (mine && !$("#handover-counted").value.trim()) return $("#handover-counted").focus();
+    const note = $("#handover-note").value.trim();
+    if (mine && counted() !== Math.round(total) && !note) {
+      errorEl.textContent = t("handoff_discrepancy_note_needed");
+      errorEl.hidden = false;
+      return $("#handover-note").focus();
+    }
+    btn.disabled = true;
     try {
       await api.createCashHandoff({
         to_user_id: Number(overlay.querySelector("#handover-sheet-recipient").value),
         payment_ids: payments.map((p) => p.id),
         on_behalf_of_user_id: onBehalfOf,
+        ...(mine ? { counted_amd: counted(), discrepancy_note: note || undefined } : {}),
       });
       close();
       window.dispatchEvent(new Event("payments-changed"));

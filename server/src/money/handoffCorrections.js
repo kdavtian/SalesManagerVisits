@@ -154,12 +154,14 @@ export async function correctPayment(db, { handoffId, paymentId, action, amount,
     );
   } else {
     // the notes never left the sender of THIS hand-over; the ones before it stand (they were handed over and counted). What the Excel approved stays approved, what a person received by this chain does not
-    if (!payment.approved_from_erp) status = "pending";
+    const { rows: [flag] } = await db.query("SELECT 1 FROM cash_handoff_items WHERE payment_id = $1 AND closing_flagged LIMIT 1", [paymentId]);
+    const byExcel = Boolean(payment.approved_from_erp) && !flag; // flagged only by closing the hand-over as old: taken back with it
+    if (!byExcel) status = "pending";
     if (status === "pending" && payment.status === "approved") await dropPaymentCashRow(db, paymentId, userId, reason, { keepInExcel: true });
     handoffs = handoffs.filter((h) => h.id >= handoffId);
     await db.query(
-      `UPDATE payments SET status = $2, approved_by = NULL, approved_at = CASE WHEN $2 = 'approved' THEN approved_at END, pending_handoff_id = NULL, current_holder_id = $3 WHERE id = $1`,
-      [paymentId, status, handoffs[0].from_user_id]
+      `UPDATE payments SET status = $2, approved_by = NULL, approved_at = CASE WHEN $2 = 'approved' THEN approved_at END, pending_handoff_id = NULL, current_holder_id = $3, approved_from_erp = $4 WHERE id = $1`,
+      [paymentId, status, handoffs[0].from_user_id, byExcel]
     );
   }
   const said = action === "amount" ? `Amount corrected: ${Math.round(old)} -> ${amount}. ${reason}` : action === "not_collected" ? `Not collected: ${reason}` : `Not handed over: ${reason}`;
@@ -196,7 +198,7 @@ export async function undoConfirmation(db, { handoffId, reason, userId }) {
   if (!h) throw new CorrectionError(404, "Handoff not found");
   if (h.status !== "confirmed") throw new CorrectionError(409, "Only a confirmed hand-over can be undone");
   const { rows: payments } = await db.query(
-    "SELECT p.* FROM payments p JOIN cash_handoff_items i ON i.payment_id = p.id WHERE i.handoff_id = $1 AND p.status <> 'rejected' ORDER BY p.id FOR UPDATE OF p",
+    "SELECT p.*, i.closing_flagged FROM payments p JOIN cash_handoff_items i ON i.payment_id = p.id WHERE i.handoff_id = $1 AND p.status <> 'rejected' ORDER BY p.id FOR UPDATE OF p",
     [handoffId]
   );
   const { rows: [later] } = await db.query(
@@ -211,23 +213,25 @@ export async function undoConfirmation(db, { handoffId, reason, userId }) {
   if (short) await db.query("DELETE FROM cash_shortfalls WHERE id = $1", [short.id]);
   await voidSheet(db, handoffId, reason);
   await db.query(
-    "UPDATE cash_handoffs SET status = 'pending', confirmed_by = NULL, confirmed_at = NULL, counted_amd = NULL, discrepancy_note = NULL, confirm_note = NULL, from_excel = false WHERE id = $1",
+    "UPDATE cash_handoffs SET status = 'pending', confirmed_by = NULL, confirmed_at = NULL, counted_amd = NULL, discrepancy_note = NULL, confirm_note = NULL, from_excel = false, closed_old = false WHERE id = $1",
     [handoffId]
   );
   const leftApproved = [];
   for (const p of payments) {
     // approved because a person received it: not received any more. Approved by the Excel: the books still have it.
-    const status = p.status === "approved" && !p.approved_from_erp ? "pending" : p.status;
+    const byExcel = p.approved_from_erp && !p.closing_flagged; // flagged only by closing it as old (oldHandoffs.js): taken back with it
+    const status = p.status === "approved" && !byExcel ? "pending" : p.status;
     if (status !== p.status) {
       await dropPaymentCashRow(db, p.id, userId, reason, { keepInExcel: true });
       await history(db, p.id, p.status, status, `Hand-over #${handoffId} confirmation undone: ${reason}`, userId);
       leftApproved.push(p.id);
     }
     await db.query(
-      "UPDATE payments SET status = $2, approved_by = NULL, approved_at = CASE WHEN $2 = 'approved' THEN approved_at END, current_holder_id = $3, pending_handoff_id = $4 WHERE id = $1",
-      [p.id, status, h.from_user_id, handoffId]
+      "UPDATE payments SET status = $2, approved_by = NULL, approved_at = CASE WHEN $2 = 'approved' THEN approved_at END, current_holder_id = $3, pending_handoff_id = $4, approved_from_erp = $5 WHERE id = $1",
+      [p.id, status, h.from_user_id, handoffId, byExcel]
     );
   }
+  await db.query("UPDATE cash_handoff_items SET closing_flagged = false WHERE payment_id = ANY($1::int[])", [payments.map((p) => p.id)]);
   await note(db, { handoffId, action: "undo", oldAmd: Number(h.amount_amd), reason, userId });
   return { payment: null, handoffs: [h], inExcel: false, leftApproved };
 }

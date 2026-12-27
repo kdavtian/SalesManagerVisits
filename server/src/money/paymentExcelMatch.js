@@ -36,11 +36,13 @@ export const BOOKS_BOOKED_SQL = `(SELECT bk.books_state <> 'open' FROM customer_
 export const EXCEL_DECIDED_SQL = "EXISTS (SELECT 1 FROM payment_cash_checks xk WHERE xk.payment_id = p.id AND xk.decision = 'in_excel')";
 export const FROM_EXCEL_SQL = `(COALESCE(p.approved_from_erp, false) OR ${EXCEL_DECIDED_SQL})`;
 export const IN_EXCEL_SQL = `(${FROM_EXCEL_SQL} OR COALESCE(${BOOKS_BOOKED_SQL}, ${OLD_RULE_IN_EXCEL_SQL}))`;
+// The books track booked the payment with a row of the workbook (alone or in a sum).
+export const WORKBOOK_ROW_LINK_SQL = `EXISTS (SELECT 1 FROM customer_payments wk JOIN payment_book_links wl ON wl.payment_id = wk.id
+    WHERE wk.legacy_payment_id = p.id AND wk.voided_at IS NULL AND wl.excel_row IS NOT NULL)`;
 // The WORKBOOK itself holds this payment -- unlike IN_EXCEL_SQL never true for a payment the books track found in the app's own Cashflow row
 // (the normal state after the Excel stopped), and the one-line rule only while the books track has no answer (a row it gave to another payment
 // proves nothing here) and never for money made after the stop. For corrections: "correct it in the Excel too" (money/handoffCorrections.js).
-export const WORKBOOK_HAS_SQL = `(${FROM_EXCEL_SQL} OR (${BOOKS_BOOKED_SQL} IS NULL AND ${OLD_RULE_IN_EXCEL_SQL} AND NOT ${PAYMENT_AFTER_EXCEL_STOP_SQL}) OR EXISTS (SELECT 1 FROM customer_payments wk JOIN payment_book_links wl ON wl.payment_id = wk.id
-    WHERE wk.legacy_payment_id = p.id AND wk.voided_at IS NULL AND wl.excel_row IS NOT NULL))`;
+export const WORKBOOK_HAS_SQL = `(${FROM_EXCEL_SQL} OR (${BOOKS_BOOKED_SQL} IS NULL AND ${OLD_RULE_IN_EXCEL_SQL} AND NOT ${PAYMENT_AFTER_EXCEL_STOP_SQL}) OR ${WORKBOOK_ROW_LINK_SQL})`;
 // Its amount was corrected in the app and the workbook does not show the new one yet: erp_match_key still names the row of the old amount (or
 // no row of the new one was found). Until then the cash sheet stays open, so somebody corrects the workbook.
 export const WORKBOOK_OLD_AMOUNT_SQL = `(COALESCE(p.approved_from_erp, false) AND split_part(COALESCE(p.erp_match_key, ''), '|', 3) <> ROUND(p.amount_amd)::text
