@@ -80,6 +80,9 @@ export const moneyApi = {
   getEligiblePaymentManagers: () => request("/payments/eligible-managers"),
   // with the amount on the screen: corrected meanwhile = refused, never approved unseen
   approvePayment: (id, amount) => json(`/payments/${id}/approve`, "POST", { amount: amount === undefined ? undefined : Number(amount) }),
+  recordPayments: (ids, more = {}) => json("/payments/record", "POST", { ids, ...more }),
+  getUnrecord: (id) => request(`/payments/${id}/unrecord`),
+  unrecordPayment: (id, body) => json(`/payments/${id}/unrecord`, "POST", body),
   approvePayments: (rows) => json("/payments/approve-many", "POST", { ids: rows.map((p) => p.id), amounts: Object.fromEntries(rows.map((p) => [p.id, Number(p.amount_amd)])) }),
   deletePayment: (id, reason) => json(`/payments/${id}`, "DELETE", { reason }),
   getDeletedPayments: () => request("/payments/deleted/list", { fresh: true }),

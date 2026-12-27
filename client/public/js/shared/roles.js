@@ -633,6 +633,11 @@ export function canRecordOrders(role) {
   return role === "accountant" || role === "ceo" || role === "admin";
 }
 
+// Record a payment in Cashflow or take it out again, at any time (owner, 2026-12-28, answers 1a and 2b).
+export function canRecordPayments(role) {
+  return role === "accountant" || role === "ceo" || role === "admin";
+}
+
 // Who sees the unrecorded-order backlog (count badge, recorded-list
 // screen) -- the accountant doing the recording, plus CEO/admin so a
 // growing backlog gets caught before it becomes a problem (explicit

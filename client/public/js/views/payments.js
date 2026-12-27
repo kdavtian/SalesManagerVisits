@@ -15,8 +15,9 @@ import { hasText, t } from "../i18n.js";
 import { state } from "../state.js";
 import { CASH_PLACES } from "../shared/cashPlace.js";
 import { cashPlaceChipHtml, cashPlaceText, withName } from "../cashPlaceChip.js";
-import { canReviewPayments, correctsCashHandoffs, canSubmitPaymentsForOthers, seesAllPayments, canDeletePayments, validHandoffRecipientRoles } from "../shared/roles.js";
+import { canRecordPayments, canReviewPayments, correctsCashHandoffs, canSubmitPaymentsForOthers, seesAllPayments, canDeletePayments, validHandoffRecipientRoles } from "../shared/roles.js";
 import { cashRowHtml } from "../cashRow.js";
+import { openRecordMany, openUnrecord, recordBadgeHtml, recordErrorText, recordOne } from "../paymentRecordSheet.js";
 import { loadWithCache } from "../listCache.js";
 import { pickDate } from "../activityDatePicker.js";
 import { icons } from "../icons.js";
@@ -30,14 +31,14 @@ const STATUS_META = {
   rejected: { key: "payment_status_rejected", cls: "badge-danger" },
 };
 
-// Where the cash is = the cards on top (owner, 2026-12-27: only people and the office); these narrow the list by time, by the Excel, or show
+// Where the cash is = the cards on top (owner, 2026-12-27: only people and the office); these narrow the list by time, by what is not in Cashflow yet, or show
 // the refused ones, which nobody holds.
-const QUICK_FILTERS = ["", "today", "this_month", "excel_missing", "rejected"];
+const QUICK_FILTERS = ["", "today", "this_month", "unrecorded", "rejected"];
 const QUICK_FILTER_KEY = {
   "": "filter_all",
   today: "filter_today",
   this_month: "filter_this_month",
-  excel_missing: "filter_excel_missing",
+  unrecorded: "rec_no",
   rejected: "filter_rejected",
 };
 // asked by a link only ("waiting" = "Not in Cashflow", plan X5a: waiting for approval or held on "Check with Cashflow", Home's tile)
@@ -95,14 +96,6 @@ function placeBadgeHtml(p) {
   if (p.cash_place) return cashPlaceChipHtml(p.cash_place, { extraClass: "payment-status-badge" });
   const meta = STATUS_META[p.status] ?? STATUS_META.pending;
   return `<span class="badge payment-status-badge ${meta.cls}">${t(meta.key)}</span>`;
-}
-
-// Does the Excel show this payment? Only said when it is worth saying: matched (green), or still missing after the grace days (amber).
-function excelBadgeHtml(p) {
-  if (p.status === "rejected" || !p.erp_customer_id_snapshot) return "";
-  if (p.in_excel || p.approved_from_erp) return ` <span class="badge badge-success">${t("pay_in_excel")}</span>`;
-  if (p.days_old >= 3) return ` <span class="badge badge-warning">${t("pay_not_in_excel").replace("{n}", p.days_old)}</span>`;
-  return "";
 }
 
 // A payment collected at a visit that the customer neither signed nor confirmed on a photographed slip (owner, 2026-10-27).
@@ -189,9 +182,10 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   // Everything not refused, in the groups of who holds it, is the default. A link may ask for one status (Reports, Home): "pending",
   // "approved" and "waiting" are no filters of this screen any more, they come as a chip with an x.
   const asked = initialQuery?.get("status");
-  const initialStatusFilter = ["rejected", "excel_missing"].includes(asked) ? asked : "";
-  // "Not in Excel" is for people who see everybody's payments; a rep's own list has no use for it.
-  filterRow.innerHTML = QUICK_FILTERS.filter((f) => f !== "excel_missing" || canSeeAll).map(
+  // (excel_missing: older links)
+  const initialStatusFilter = asked === "excel_missing" ? "unrecorded" : ["rejected", "unrecorded"].includes(asked) ? asked : "";
+  // "Not recorded" is for people who see everybody's payments; a rep's own list has no use for it.
+  filterRow.innerHTML = QUICK_FILTERS.filter((f) => f !== "unrecorded" || canSeeAll).map(
     (f) => `<button class="map-filter-chip ${f === initialStatusFilter ? "chip-active" : ""}" data-filter="${f}" aria-pressed="${f === initialStatusFilter ? "true" : "false"}">${t(QUICK_FILTER_KEY[f])}</button>`
   ).join("");
 
@@ -401,8 +395,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       params.to = formatDateInput(new Date());
     } else if (activeFilter === "this_month") {
       params.month = formatDateInput(new Date()).slice(0, 7);
-    } else if (activeFilter === "excel_missing") {
-      params.excel = "missing";
+    } else if (activeFilter === "unrecorded") {
+      params.recorded = "no";
     }
     // The quick-filter row above already covers "today"/"this month" as a
     // status-exclusive chip; a drilled-in periodFilter only ever combines
@@ -625,7 +619,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   // Rejected it would only repeat the filter on every row. The old badge of an older server is still hidden under its own filter.
   const statusChipShown = (p) => (p.cash_place ? !(activeFilter === "rejected" && p.cash_place.place === "rejected") : !(activeFilter && activeFilter === p.status));
   function paymentRowHtml(p) {
-    const chips = `${statusChipShown(p) ? placeBadgeHtml(p) : ""}${excelBadgeHtml(p)}${confirmationBadgeHtml(p)}${backdatedBadgeHtml(p)}`;
+    const chips = `${statusChipShown(p) ? placeBadgeHtml(p) : ""}${recordBadgeHtml(p)}${confirmationBadgeHtml(p)}${backdatedBadgeHtml(p)}`;
     const approve = canApprove(p) && !selectMode ? `<button type="button" class="btn btn-primary btn-sm payment-approve-btn" data-approve-id="${p.id}">${t("approve")}</button>` : "";
     const on = selected.has(p.id);
     return `
@@ -647,7 +641,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     `;
   }
 
-  // Desktop (owner, 2026-10-25: Payments as a table, like Debt balances): date, customer, who collected it, status, whether the Excel has it, amount, and
+  // Desktop (owner, 2026-10-25: Payments as a table, like Debt balances): date, customer, who collected it, status, whether it is recorded in Cashflow, amount, and
   // Approve on the row. The list is paged by the server, so only the date heading sorts (it uses the same server sort as the phone's menu).
   const deskQuery = window.matchMedia("(min-width: 1024px)");
   const onDeskChange = () => {
@@ -655,19 +649,19 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     paint();
   };
   deskQuery.addEventListener("change", onDeskChange);
-  // read when the table is drawn, not when the screen opens: a text that arrives a moment later must not stay as its name ("DESK_COL_EXCEL")
+  // read when the table is drawn, not when the screen opens: a text that arrives a moment later must not stay as its name ("DESK_COL_TIME")
   const deskCells = () => [
     { items: [{ label: t("desk_col_time"), key: "date" }] },
     { items: [{ label: t("desk_col_customer") }] },
     { items: [{ label: t("desk_col_collected") }] },
     { items: [{ label: t("desk_col_status") }] },
-    { items: [{ label: t("desk_col_excel") }] },
+    { items: [{ label: t("rec_col") }] },
     { align: "end", items: [{ label: t("desk_col_amount") }] },
     { items: [] },
   ];
   function deskRowHtml(p) {
     const cell = (main, sub, cls = "") => `<div class="dtl-cell ${cls}"><span class="dtl-main">${main}</span>${sub ? `<span class="dtl-sub muted">${sub}</span>` : ""}</div>`;
-    const excel = excelBadgeHtml(p).trim();
+    const record = recordBadgeHtml(p).trim();
     const on = selected.has(p.id);
     return `<div class="list-row dtl-row pay-desk-row${on ? " pay-row-selected" : ""}" role="${selectMode ? "checkbox" : "button"}" ${selectMode ? `aria-checked="${on}"` : ""} tabindex="0" data-payment-id="${p.id}">
       ${selectMode ? `<span class="pay-desk-check"><span class="order-select-check${on ? " is-on" : ""}"></span></span>` : "<span></span>"}
@@ -675,7 +669,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       ${cell(`<strong>${escapeHtml(p.customer_name_snapshot)}</strong>`, p.erp_customer_id_snapshot ? `ID ${escapeHtml(p.erp_customer_id_snapshot)}` : "", "dtl-name")}
       ${cell(escapeHtml(p.sales_manager_name_snapshot || ""), "")}
       ${cell(`<span class="pay-desk-chips">${statusChipShown(p) ? placeBadgeHtml(p) : ""}${confirmationBadgeHtml(p)}${backdatedBadgeHtml(p)}</span>`, "")}
-      ${cell(excel || `<span class="muted">&mdash;</span>`, "")}
+      ${cell(record || `<span class="muted">&mdash;</span>`, "")}
       ${cell(`<strong class="text-amount">${formatAmd(Number(p.amount_amd))}</strong>`, "", "dtl-end")}
       <div class="dtl-cell dtl-end">${canApprove(p) && !selectMode ? `<button type="button" class="btn btn-primary btn-sm payment-approve-btn" data-approve-id="${p.id}">${t("approve")}</button>` : ""}</div>
       <span></span>
@@ -768,6 +762,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   }
   const canHandOver = (p) => handable.ids.has(p.id);
   const fitsApprove = (p) => canApprove(p) && !p.pending_handoff_id;
+  const mayRecord = canRecordPayments(state.user.role);
+  const fitsRecord = (p) => mayRecord && p.recorded === false && p.status !== "rejected";
   const selectedRows = () => [...selected.keys()].map((id) => selected.get(id));
   function toggleSelected(id) {
     const p = payments.find((r) => r.id === id);
@@ -796,12 +792,10 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     root.querySelector("#payments-select-count").textContent = rows.length
       ? t("pay_selected").replace("{n}", String(rows.length)).replace("{amount}", formatAmd(sumAmd(rows)))
       : t("pay_pick_hint");
-    // quick picks: the pending ones the Excel already shows (the safest to approve), all pending, the cash I hold
+    // quick picks: what is not recorded yet, the cash I hold
     const presets = [];
-    if (canReview) {
-      const inExcel = payments.filter((p) => fitsApprove(p) && p.in_excel);
-      if (inExcel.length) presets.push({ key: "excel", label: t("pay_pick_in_excel").replace("{n}", String(inExcel.length)), rows: inExcel });
-    }
+    const toRecordAll = payments.filter(fitsRecord);
+    if (toRecordAll.length) presets.push({ key: "record", label: t("rec_pick").replace("{n}", String(toRecordAll.length)), rows: toRecordAll });
     const mine = payments.filter(canHandOver);
     if (mine.length) presets.push({ key: "mine", label: t("pay_pick_my_cash").replace("{n}", String(mine.length)), rows: mine });
     const presetsEl = root.querySelector("#payments-select-presets");
@@ -817,21 +811,29 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     );
     const toApprove = rows.filter(fitsApprove);
     const toHand = rows.filter(canHandOver);
+    const toRecord = rows.filter(fitsRecord);
     const actionsEl = root.querySelector("#payments-select-actions");
     actionsEl.innerHTML =
       `<button type="button" class="btn osb-secondary" id="payments-select-cancel">${t("cancel")}</button>` +
-      (canReview ? `<button type="button" class="btn btn-primary" id="payments-select-approve" ${toApprove.length ? "" : "disabled"}>${t("pay_approve_n").replace("{n}", String(toApprove.length))}</button>` : "") +
+      // nothing to approve among the ticked ones but something to record: Record is the main button
+      (canReview && (toApprove.length || !toRecord.length) ? `<button type="button" class="btn btn-primary" id="payments-select-approve" ${toApprove.length ? "" : "disabled"}>${t("pay_approve_n").replace("{n}", String(toApprove.length))}</button>` : "") +
+      (mayRecord ? `<button type="button" class="btn ${toRecord.length && !toApprove.length ? "btn-primary" : "osb-secondary"}" id="payments-select-record" ${toRecord.length ? "" : "disabled"}>${t("rec_n").replace("{n}", String(toRecord.length))}</button>` : "") +
       (mine.length || toHand.length ? `<button type="button" class="btn ${canReview ? "" : "btn-primary"}" id="payments-select-handover" ${toHand.length ? "" : "disabled"}>${t("pay_handover_n").replace("{n}", String(toHand.length))}</button>` : "");
     actionsEl.querySelector("#payments-select-cancel").addEventListener("click", () => setSelectMode(false));
     actionsEl.querySelector("#payments-select-approve")?.addEventListener("click", () => openApproveSelected(toApprove, rows.length - toApprove.length));
+    actionsEl.querySelector("#payments-select-record")?.addEventListener("click", () =>
+      openRecordMany(toRecord, () => {
+        setSelectMode(false);
+        load();
+      })
+    );
     actionsEl.querySelector("#payments-select-handover")?.addEventListener("click", () => startHandoverSelected(toHand));
   }
 
-  // Approve the chosen ones: one review sheet with what deserves a second look (not in the Excel yet, the customer did not confirm,
-  // entered days later), then ONE explicit button. The server approves each on its own and says which could not be.
+  // Approve the chosen ones: one review sheet with what deserves a second look (the customer did not confirm, entered
+  // days later), then ONE explicit button. The server approves each on its own and says which could not be.
   function openApproveSelected(rows, skipped) {
     if (!rows.length) return;
-    const notInExcel = rows.filter((p) => p.erp_customer_id_snapshot && !p.in_excel && !p.approved_from_erp).length;
     const unconfirmed = rows.filter((p) => p.customer_confirmation === "none").length;
     const backdated = rows.filter((p) => Number(p.days_back) > 0).length;
     const warn = (n, key) => (n ? `<li>${t(key).replace("{n}", String(n))}</li>` : "");
@@ -845,7 +847,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         <div class="handover-sheet-days">${groupByDay(rows)
           .map((d) => `<div class="handover-sheet-day"><span>${escapeHtml(d.label)}</span><span class="muted">${d.rows.length}</span><span class="text-amount">${formatAmd(sumAmd(d.rows))}</span></div>`)
           .join("")}</div>
-        ${notInExcel || unconfirmed || backdated ? `<ul class="pay-approve-warnings">${warn(notInExcel, "pay_warn_not_in_excel")}${warn(unconfirmed, "pay_warn_unconfirmed")}${warn(backdated, "pay_warn_backdated")}</ul>` : ""}
+        ${unconfirmed || backdated ? `<ul class="pay-approve-warnings">${warn(unconfirmed, "pay_warn_unconfirmed")}${warn(backdated, "pay_warn_backdated")}</ul>` : ""}
         ${skipped ? `<p class="muted">${t("pay_approve_skipped").replace("{n}", String(skipped))}</p>` : ""}
         <p class="form-error" id="payments-approve-error" hidden></p>
         <div class="sheet-actions">
@@ -1020,7 +1022,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     function renderDetail(p) {
       overlay.querySelector(".sheet").innerHTML = `
         <h2>${t("payment_detail_title")}</h2>
-        <p>${placeBadgeHtml(p)}${excelBadgeHtml(p)}${confirmationBadgeHtml(p)}${backdatedBadgeHtml(p)}</p>
+        <p>${placeBadgeHtml(p)}${recordBadgeHtml(p)}${confirmationBadgeHtml(p)}${backdatedBadgeHtml(p)}</p>
         <div class="card-list" style="margin:12px 0;">
           <div class="order-line-row">
             <div class="order-line-top">${customerNameLinkHtml(p.customer_name_snapshot, p.customer_id, "span", "order-line-name")}<strong class="text-amount">${formatAmd(Number(p.amount_amd))}</strong></div>
@@ -1035,6 +1037,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
             p.current_holder_name && p.status !== "rejected" ? ` · ${t("payment_current_holder_label")}${labelColon()}${escapeHtml(p.current_holder_name)}` : ""
           }${p.pending_handoff_to_name && !p.cash_place ? ` · ${t("payment_handoff_pending_to").replace("{name}", escapeHtml(p.pending_handoff_to_name))}` : ""}</p>`
         }
+        ${p.cash_linked && p.recorded_desk ? `<p class="muted pay-recorded">${[`${t("rec_in")}${labelColon()}${escapeHtml(p.recorded_desk)}`, formatDateTime(p.recorded_at), p.recorded_by_name ? escapeHtml(p.recorded_by_name) : ""].filter(Boolean).join(" · ")}</p>` : ""}
         ${p.pending_handoff_id && p.can_open_handoff ? `<button type="button" class="btn btn-block pay-open-handoff">${t("payment_open_handover")}</button>` : ""}
         ${p.note ? `<p class="muted">${escapeHtml(p.note)}</p>` : ""}
         ${p.rejection_reason ? `<p class="form-error" style="position:static;">${escapeHtml(p.rejection_reason)}</p>` : ""}
@@ -1078,6 +1081,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         if (p.can_reopen !== false) buttons.push({ label: t("return_to_pending"), action: "return", cls: "btn" });
         else approveHint = `<p class="muted payment-approve-hint">${t("payment_counted_management_only")}</p>`;
       }
+      if (p.can_record) buttons.push({ label: t("rec_do"), action: "record", cls: "btn" });
+      if (p.can_unrecord) buttons.push({ label: t("rec_out"), action: "unrecord", cls: "btn" });
       // the real amount, while the money is still with the person who collected it (admin: also for him)
       if (p.can_correct_amount) buttons.push({ label: t("pay_fix_amount"), action: "amount", cls: "btn" });
       if (canDeletePayments(state.user.role)) buttons.push({ label: t("delete_payment"), action: "delete", cls: "btn btn-danger" });
@@ -1125,7 +1130,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
             renderDetail(payment);
             showToast(t("hc_saved"));
           } catch (err) {
-            const known = ["in_stopped_excel", "in_handover", "received", "in_confirmed"].includes(err.body?.code);
+            const known = ["in_stopped_excel", "in_handover", "received", "in_confirmed", "recorded"].includes(err.body?.code);
             errorEl.textContent = known ? t(`hc_err_${err.body.code}`) : err.message;
             errorEl.hidden = false;
             go.disabled = false;
@@ -1167,6 +1172,23 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
             return;
           }
           if (action === "amount") return askAmount();
+          if (action === "record" || action === "unrecord") {
+            const again = async () => {
+              notifyPaymentsChanged();
+              load();
+              payment = await api.getPayment(p.id);
+              renderDetail(payment);
+            };
+            btn.disabled = true;
+            try {
+              await (action === "record" ? recordOne(p, again) : openUnrecord(p, again));
+            } catch (err) {
+              errorEl.textContent = recordErrorText(err);
+              errorEl.hidden = false;
+            }
+            btn.disabled = false;
+            return;
+          }
           if (action === "approve") {
             armedTap(btn, async () => {
               actionsEl.querySelectorAll("button").forEach((b) => (b.disabled = true));
@@ -1666,12 +1688,16 @@ function enhancePayments(root) {
 function paymentStepLabel(h) {
   if (!h.old_status && h.new_status === "pending") return t("pay_hist_submitted");
   if (/^Amount corrected: /.test(h.reason ?? "")) return t("pay_hist_corrected");
+  if (/^Recorded in Cashflow: /.test(h.reason ?? "")) return t("rec_yes");
+  if (/^Taken out of Cashflow \(/.test(h.reason ?? "")) return t("rec_out_done");
   if (h.old_status && h.new_status === "pending") return t("pay_hist_reopened");
   return t(`payment_status_${h.new_status}`);
 }
 const PAY_HISTORY_SAME = new Set(["Submitted", "Approved"]);
 const PAY_HISTORY_PATTERNS = [
   [/^Amount corrected: (\d+) -> (\d+)\. ([\s\S]*)$/, "pay_hist_amount"],
+  [/^Recorded in Cashflow: ([\s\S]*)$/, null],
+  [/^Taken out of Cashflow \(([\s\S]*?)\): ([\s\S]*)$/, null],
   [/^From ERP \(payment found in the workbook\)$/, "pay_hist_from_erp"],
   [/^Cash handoff #(\d+) confirmed$/, "pay_hist_handoff_confirmed"],
   [/^Cash handoff #(\d+) recorded in the Excel \(Balance\)$/, "pay_hist_handoff_excel"],
@@ -1681,6 +1707,7 @@ function paymentHistoryNote(reason) {
   if (!text || PAY_HISTORY_SAME.has(text)) return "";
   for (const [re, key] of PAY_HISTORY_PATTERNS) {
     const m = text.match(re);
+    if (m && key === null) return m.slice(1).join(" · "); // the desk, and why (the label says the rest)
     if (m && key === "pay_hist_amount") return t(key).replace("{from}", () => formatAmd(Number(m[1]))).replace("{to}", () => formatAmd(Number(m[2]))).replace("{why}", () => m[3]);
     if (m) return t(key).replace("{n}", () => m[1] ?? "");
   }

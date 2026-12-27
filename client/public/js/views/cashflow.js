@@ -406,6 +406,7 @@ export async function renderCashflow(root, navigate) {
           ${line(t("cf_d_source"), escapeHtml(t(`cf_src_${e.origin}`)))}
         </div>
         ${e.payment_id ? `<p class="muted cf-d-hint">${escapeHtml(t("cf_from_payment_hint"))}</p><button type="button" class="btn btn-block" id="cf-d-payment">${t("cf_open_payment")}</button>` : ""}
+        ${e.desk_move_id ? `<p class="muted cf-d-hint">${escapeHtml(t("rec_move_hint"))}</p>` : ""}
         ${e.customer_id ? `<button type="button" class="btn btn-block" id="cf-d-customer">${t("cf_open_customer")}</button>` : ""}
         ${d.purchase_link ? `<button type="button" class="btn btn-block cf-d-purchase" id="cf-d-purchase" aria-label="${escapeHtml(`${t("pcl_open_purchase")}: ${purchaseLineText(d.purchase_link)}`)}">${escapeHtml(purchaseLineText(d.purchase_link))}</button>` : ""}
         ${d.tender ? `<button type="button" class="btn btn-block" id="cf-d-tender">${escapeHtml(t("tn_one"))} ${escapeHtml(d.tender.code)}</button>` : ""}

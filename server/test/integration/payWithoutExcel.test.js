@@ -29,6 +29,8 @@ const STOP_AT = "2026-12-11T06:00:00Z"; // 10:00 Yerevan
 const LAST_DAY = "2026-12-09";
 const DEC = "2026-12";
 const JAN = "2027-01";
+// replaying migration 267 on a database that has 278: its form of the function would stand next to the newer one
+const DROP_NEWER = "DROP FUNCTION IF EXISTS payment_cash_row_ensure(INTEGER, INTEGER, BOOLEAN, BOOLEAN);";
 const noon = (day) => `${day}T12:00:00+04:00`;
 
 const users = {};
@@ -329,7 +331,9 @@ test("her rows: never a guess, never twice (cases A, B, the walk-in row, a custo
   await pool.query("UPDATE payments SET approved_at = now() WHERE id = ANY($1)", [[pA1, pA2]]);
   const rowA = await ownRow(cA, "2026-12-15", 50000);
   const baseA = await base(staff.AC, DEC);
+  await pool.query(DROP_NEWER);
   await pool.query(readFileSync(`${MIGRATIONS_DIR}/267_payment_cash_row.sql`, "utf8"));
+  await pool.query(readFileSync(`${MIGRATIONS_DIR}/278_payment_recording.sql`, "utf8")); // its newer form of the same rule
   assert.equal((await rowsOf(pA1)).length + (await rowsOf(pA2)).length, 0, "nothing guessed");
   assert.equal(await debtPaid(cA), 50000, "the debt drops once");
   assert.equal(await base(staff.AC, DEC), baseA, "pay counts the 50,000 once");
@@ -417,7 +421,8 @@ test("backfill (migration 267): approved payments get their row, her identical r
   const q3 = await payment(c3, "2026-11-20", 3333, { status: "approved" }); // approved more than 14 days before the stop: the Excel's
   await pool.query("UPDATE payments SET approved_at = '2026-11-21T12:00:00+04:00' WHERE id = $1", [q3]);
   const own = await ownRow(c2, "2026-12-21", 2222);
-  const sql = readFileSync(`${MIGRATIONS_DIR}/267_payment_cash_row.sql`, "utf8");
+  // 278 replaces its functions: both, in order, then the backfill as the stop runs it
+  const sql = `${DROP_NEWER}\n${readFileSync(`${MIGRATIONS_DIR}/267_payment_cash_row.sql`, "utf8")}\n${readFileSync(`${MIGRATIONS_DIR}/278_payment_recording.sql`, "utf8")}`;
   await pool.query(sql);
   await pool.query(sql);
   assert.deepEqual((await rowsOf(q1)).map((r) => [r.origin, r.amount, r.sales_rep]), [["app", 1111, CH_A]]);

@@ -9,12 +9,14 @@
 // rows for one payment, one row for several payments). The live debt pairs through them first; a linked row is read-only on Cashflow.
 // The payment taken back (return to pending, reject, delete, a purged user): the row the app made goes, her own rows are only unlinked.
 import { changeIn, logEntry, rowOf } from "./cashEntryStore.js";
+import { settleOwnDesk, takeOutOfMoves } from "./deskMoves.js";
 
 export const MATCH_DAYS = 5;
 
-/** Inside the approving transaction. -> { action: 'not_eligible' | 'exists' | 'held' | 'adopted' | 'created' | 'no_category' } */
-export async function ensurePaymentCashRow(db, paymentId, actorId = null, { force = false } = {}) {
-  const { rows: [r] } = await db.query("SELECT payment_cash_row_ensure($1, $2, $3) AS action", [paymentId, actorId, force]);
+/** Inside the approving transaction. -> { action: 'not_eligible' | 'exists' | 'held' | 'adopted' | 'created' | 'no_category' | 'in_excel' | 'unrecorded' }.
+ *  byHand: a person records it (paymentRecording.js): a payment still waiting for approval too. */
+export async function ensurePaymentCashRow(db, paymentId, actorId = null, { force = false, byHand = false } = {}) {
+  const { rows: [r] } = await db.query("SELECT payment_cash_row_ensure($1, $2, $3, $4) AS action", [paymentId, actorId, force, byHand]);
   return { action: r.action };
 }
 
@@ -22,12 +24,14 @@ export async function ensurePaymentCashRow(db, paymentId, actorId = null, { forc
  * Inside the transaction that takes a payment back: the row the app made for it is deleted, her own rows are unlinked (they stay hers),
  * a waiting "check" goes (keepInExcel: her answer "already in Excel" stays, the money is the same, only its way is corrected). Returns { deleted, unlinked }.
  */
-export async function dropPaymentCashRow(db, paymentId, actorId = null, reason = null, { keepInExcel = false } = {}) {
+export async function dropPaymentCashRow(db, paymentId, actorId = null, reason = null, { keepInExcel = false, keepOff = false } = {}) {
   const { rows: links } = await db.query(
     "SELECT l.cash_entry_id AS id, l.how FROM payment_cash_links l WHERE l.payment_id = $1 ORDER BY l.cash_entry_id FOR UPDATE",
     [paymentId]
   );
   const note = [`App payment ${paymentId} taken back`, reason].filter(Boolean).join(": ").slice(0, 300);
+  await takeOutOfMoves(db, paymentId, { actorId, note }); // its part of the desk-to-desk rows first (deskMoves.js)
+  if (!keepOff) await db.query("DELETE FROM payment_cash_off WHERE payment_id = $1", [paymentId]);
   let deleted = 0;
   let unlinked = 0;
   for (const l of links) {
@@ -43,6 +47,22 @@ export async function dropPaymentCashRow(db, paymentId, actorId = null, reason =
   }
   await db.query("DELETE FROM payment_cash_checks WHERE payment_id = $1 AND NOT ($2 AND decision IS NOT DISTINCT FROM 'in_excel')", [paymentId, keepInExcel]);
   return { deleted, unlinked };
+}
+
+/**
+ * The cash went back to an earlier holder, or the approval was taken back; call it AFTER the payment itself was updated. A payment somebody
+ * recorded by hand stays in Cashflow (the money was collected), only its desk follows the cash; a row that came with the approval goes.
+ * handoffIds: the hand-overs that no longer carry it.
+ */
+export async function takeBackInCashflow(db, paymentId, actorId, reason, { handoffIds = [], wasApproved = false, keepInExcel = true } = {}) {
+  const { rows: links } = await db.query("SELECT by_hand FROM payment_cash_links WHERE payment_id = $1", [paymentId]);
+  if (wasApproved && !links.some((l) => l.by_hand)) return dropPaymentCashRow(db, paymentId, actorId, reason, { keepInExcel });
+  if (wasApproved) await db.query("DELETE FROM payment_cash_checks WHERE payment_id = $1 AND decision IS DISTINCT FROM 'in_excel'", [paymentId]);
+  if (!links.length) return null;
+  const note = [`App payment ${paymentId} back with its earlier holder`, reason].filter(Boolean).join(": ").slice(0, 300);
+  if (handoffIds.length) await takeOutOfMoves(db, paymentId, { handoffIds, actorId, note });
+  await settleOwnDesk(db, paymentId, actorId, note);
+  return null;
 }
 
 // her rows that may record the payment (alias p, its customer c): the customer's "Oil order" rows made in the app, 5 days either side, each
@@ -63,6 +83,10 @@ const CANDIDATES_SQL = `${ROWS_NEAR_SQL}
 export const heldForCashflowCheckSql = (a) => `(${a}.status = 'approved'
     AND EXISTS (SELECT 1 FROM payment_cash_checks k WHERE k.payment_id = ${a}.id AND k.decision IS NULL)
     AND NOT EXISTS (SELECT 1 FROM payment_cash_links l WHERE l.payment_id = ${a}.id))`;
+/** A payment (alias `a`) no Cashflow row holds yet: waiting for approval and not recorded, held for her check, or taken out by a person. */
+export const waitingForCashflowSql = (a) => `(${a}.status IN ('pending', 'approved') AND NOT EXISTS (SELECT 1 FROM payment_cash_links l WHERE l.payment_id = ${a}.id)
+    AND (${a}.status = 'pending' OR EXISTS (SELECT 1 FROM payment_cash_checks k WHERE k.payment_id = ${a}.id AND k.decision IS NULL)
+         OR EXISTS (SELECT 1 FROM payment_cash_off f WHERE f.payment_id = ${a}.id)))`;
 /** The same for alias p. */
 export const HELD_FOR_CASHFLOW_CHECK_SQL = heldForCashflowCheckSql("p");
 /** The customer's Cashflow rows that may hold a payment's money (alias p, its customer c): the "Check with Cashflow" candidates -- "Oil
@@ -135,6 +159,19 @@ export async function decidePaymentCheck(db, paymentId, userId, { decision, rowI
     return { action: "in_excel" };
   }
   if (decision !== "in_cashflow") throw new PaymentCheckError(400, "Choose an answer");
+  const links = await linkRows(db, paymentId, k.amount, userId, rowIds);
+  await db.query("UPDATE payment_cash_checks SET decision = 'in_cashflow', decided_by = $2, decided_at = now() WHERE payment_id = $1", [paymentId, userId]);
+  return { action: "linked", rows: links };
+}
+
+/** Her rows near the payment that may hold its money, for the question when somebody records it by hand. */
+export async function rowsNearPayment(db, paymentId) {
+  const { rows } = await db.query(`SELECT x.* FROM payments p JOIN customers c ON c.id = p.customer_id, LATERAL (${CANDIDATES_SQL}) x WHERE p.id = $1 ORDER BY x.date, x.id`, [paymentId]);
+  return rows;
+}
+
+/** The chosen rows hold this payment's money, up to what is free of each; together they must hold all of it. -> how many rows. The payment is locked. */
+export async function linkRows(db, paymentId, amount, userId, rowIds, { byHand = false } = {}) {
   const ids = [...new Set((Array.isArray(rowIds) ? rowIds : []).map(Number))].filter(Number.isInteger);
   if (!ids.length) throw new PaymentCheckError(400, "Choose her row(s) that hold this payment");
   // the rows locked FIRST, then what is free of them read: two answers at once on one row never both take it (second review 2)
@@ -146,7 +183,7 @@ export async function decidePaymentCheck(db, paymentId, userId, { decision, rowI
   const byId = new Map(near.map((c) => [c.id, c]));
   if (ids.some((id) => !byId.has(id))) throw new PaymentCheckError(400, "A chosen row is not one of this customer's rows around the payment day");
   if (ids.some((id) => Math.round(byId.get(id).free) <= 0)) throw new PaymentCheckError(409, "A chosen row already holds other payments in full", "row_used");
-  let left = Math.round(k.amount);
+  let left = Math.round(amount);
   const links = [];
   for (const id of ids) {
     if (left <= 0) break;
@@ -154,12 +191,11 @@ export async function decidePaymentCheck(db, paymentId, userId, { decision, rowI
     if (take > 0) links.push({ id, take });
     left -= take;
   }
-  if (left > 0) throw new PaymentCheckError(400, `The chosen rows hold ${Math.round(k.amount) - left} of ${Math.round(k.amount)}`, "not_enough");
+  if (left > 0) throw new PaymentCheckError(400, `The chosen rows hold ${Math.round(amount) - left} of ${Math.round(amount)}`, "not_enough");
   for (const l of links) {
     const before = await rowOf(db, l.id);
-    await db.query("INSERT INTO payment_cash_links (payment_id, cash_entry_id, amount_amd, how, created_by) VALUES ($1, $2, $3, 'confirmed', $4)", [paymentId, l.id, l.take, userId]);
+    await db.query("INSERT INTO payment_cash_links (payment_id, cash_entry_id, amount_amd, how, created_by, by_hand) VALUES ($1, $2, $3, 'confirmed', $4, $5)", [paymentId, l.id, l.take, userId, byHand]);
     await logEntry(db, l.id, "update", userId, { before, after: await rowOf(db, l.id), note: `Holds app payment ${paymentId} (${l.take})` });
   }
-  await db.query("UPDATE payment_cash_checks SET decision = 'in_cashflow', decided_by = $2, decided_at = now() WHERE payment_id = $1", [paymentId, userId]);
-  return { action: "linked", rows: links.length };
+  return links.length;
 }

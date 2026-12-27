@@ -8,7 +8,7 @@
 //
 // A payment travels through several hand-overs (rep -> director -> accountant): a corrected amount or an uncollected payment reaches EVERY live one, so their totals,
 // the counted amount, an open shortfall and the cash sheet keep saying the same thing. Custody then follows what is true.
-import { dropPaymentCashRow, ensurePaymentCashRow } from "./paymentCashRow.js";
+import { dropPaymentCashRow, ensurePaymentCashRow, takeBackInCashflow } from "./paymentCashRow.js";
 import { WORKBOOK_HAS_SQL } from "./paymentExcelMatch.js";
 import { correctsCashHandoffs } from "../shared/roles.js";
 import { addEvent } from "./payments2/service.js";
@@ -111,12 +111,14 @@ async function setAmount(db, payment, { amount, inExcel, reason, userId }) {
   // in Cashflow a second time. It keeps the old row (erp_match_key) while the workbook has it, so no other payment is approved from it; the
   // sync moves it to the corrected row (erp/erpAutoMatch.js).
   const held = Boolean(inExcel); // also while it still waits for approval (two payments booked as one Excel row)
-  await dropPaymentCashRow(db, payment.id, userId, reason);
+  // recorded in Cashflow: the row is made again with the real amount, on the desk of whoever has the cash; taken out by a person: stays out
+  const { rows: [recorded] } = await db.query("SELECT bool_or(by_hand) AS by_hand FROM payment_cash_links WHERE payment_id = $1 HAVING count(*) > 0", [payment.id]);
+  await dropPaymentCashRow(db, payment.id, userId, reason, { keepOff: true });
   await db.query(
     "UPDATE payments SET amount_amd = $2, approved_from_erp = $3, erp_match_key = CASE WHEN $3 THEN erp_match_key END WHERE id = $1",
     [payment.id, amount, held]
   );
-  if (payment.status === "approved") await ensurePaymentCashRow(db, payment.id, userId);
+  if (payment.status === "approved" || recorded) await ensurePaymentCashRow(db, payment.id, userId, { byHand: Boolean(recorded?.by_hand) });
   const visit = /^checkin-(\d+)$/.exec(payment.client_ref ?? "");
   if (visit) await db.query("UPDATE checkins SET amount_collected_amd = $2 WHERE id = $1 AND amount_collected_amd IS NOT NULL", [Number(visit[1]), amount]);
   await db.query(
@@ -174,7 +176,6 @@ export async function correctPayment(db, { handoffId, paymentId, action, amount,
     const { rows: [flag] } = await db.query("SELECT 1 FROM cash_handoff_items WHERE payment_id = $1 AND closing_flagged LIMIT 1", [paymentId]);
     const byExcel = Boolean(payment.approved_from_erp) && !flag; // flagged only by closing the hand-over as old: taken back with it
     if (!byExcel) status = "pending";
-    if (status === "pending" && payment.status === "approved") await dropPaymentCashRow(db, paymentId, userId, reason, { keepInExcel: true });
     // "later" by when it was sent, not by its number: a returned hand-over sent again keeps its old number
     const here = handoffs.find((h) => h.id === handoffId);
     handoffs = handoffs.filter((h) => h.id === handoffId || h.submitted_at > here.submitted_at);
@@ -182,6 +183,7 @@ export async function correctPayment(db, { handoffId, paymentId, action, amount,
       `UPDATE payments SET status = $2, approved_by = NULL, approved_at = CASE WHEN $2 = 'approved' THEN approved_at END, pending_handoff_id = NULL, current_holder_id = $3, approved_from_erp = $4 WHERE id = $1`,
       [paymentId, status, here.from_user_id, byExcel]
     );
+    await takeBackInCashflow(db, paymentId, userId, reason, { handoffIds: handoffs.map((h) => h.id), wasApproved: status === "pending" && payment.status === "approved" });
   }
   const said = action === "amount" ? `Amount corrected: ${Math.round(old)} -> ${amount}. ${reason}` : action === "not_collected" ? `Not collected: ${reason}` : `Not handed over: ${reason}`;
   await history(db, paymentId, payment.status, status, said, userId);
@@ -241,7 +243,6 @@ export async function undoConfirmation(db, { handoffId, reason, userId }) {
     const byExcel = p.approved_from_erp && !p.closing_flagged; // flagged only by closing it as old (oldHandoffs.js): taken back with it
     const status = p.status === "approved" && !byExcel ? "pending" : p.status;
     if (status !== p.status) {
-      await dropPaymentCashRow(db, p.id, userId, reason, { keepInExcel: true });
       await history(db, p.id, p.status, status, `Hand-over #${handoffId} confirmation undone: ${reason}`, userId);
       leftApproved.push(p.id);
     }
@@ -249,6 +250,7 @@ export async function undoConfirmation(db, { handoffId, reason, userId }) {
       "UPDATE payments SET status = $2, approved_by = NULL, approved_at = CASE WHEN $2 = 'approved' THEN approved_at END, current_holder_id = $3, pending_handoff_id = $4, approved_from_erp = $5 WHERE id = $1",
       [p.id, status, h.from_user_id, handoffId, byExcel]
     );
+    await takeBackInCashflow(db, p.id, userId, reason, { handoffIds: [handoffId], wasApproved: status !== p.status });
   }
   await db.query("UPDATE cash_handoff_items SET closing_flagged = false WHERE payment_id = ANY($1::int[])", [payments.map((p) => p.id)]);
   await note(db, { handoffId, action: "undo", oldAmd: Number(h.amount_amd), reason, userId });
@@ -261,7 +263,7 @@ export async function undoConfirmation(db, { handoffId, reason, userId }) {
  * lower. Admin whoever holds it. What the Excel holds already is admin's: the workbook has to change too. Cash
  * somebody received is corrected in its hand-over (correctPayment). payment: with OWN_AMOUNT_SELECT.
  */
-export const OWN_AMOUNT_SELECT = `${WORKBOOK_HAS_SQL} AS in_workbook,
+export const OWN_AMOUNT_SELECT = `${WORKBOOK_HAS_SQL} AS in_workbook, EXISTS (SELECT 1 FROM payment_cash_links ol WHERE ol.payment_id = p.id) AS cash_linked,
   EXISTS (SELECT 1 FROM cash_handoff_items oi JOIN cash_handoffs oh ON oh.id = oi.handoff_id WHERE oi.payment_id = p.id AND oh.status = 'confirmed') AS in_confirmed,
   (SELECT excel_stopped_at IS NOT NULL FROM app_settings WHERE id = 1) AS excel_stopped`;
 export function ownAmountBlock(payment, user) {
@@ -272,6 +274,7 @@ export function ownAmountBlock(payment, user) {
   if (payment.status === "rejected" || payment.approved_by || (payment.status === "approved" && !payment.approved_from_erp)) return { status: 409, error: "This money was already received or the payment was refused", code: "received" };
   // its hand-over, count and cash sheet have the old amount: corrected there, all of them together
   if (payment.in_confirmed) return { status: 409, error: "It went through an approved hand-over: admin corrects it there", code: "in_confirmed" };
+  if (payment.cash_linked && !admin) return { status: 409, error: "This payment is already recorded in Cashflow: ask admin to correct it", code: "recorded" };
   if (payment.in_workbook && !admin) return { status: 409, error: "The Excel already has this payment: ask admin to correct it", code: "in_excel" };
   if (payment.in_workbook && payment.excel_stopped) return { status: 409, error: "The Excel already holds this payment and has stopped: the accountant enters the difference in Cashflow instead", code: "in_stopped_excel" };
   return null;
