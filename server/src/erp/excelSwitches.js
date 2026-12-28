@@ -175,7 +175,7 @@ export const PRODUCT_RULES = {
     base: LINKED_ACTIVE,
     fields: { pack_cost_usd: DIFFERS("pack_cost_usd"), items_per_pack: DIFFERS("items_per_pack"), pack_netto_kg: DIFFERS("pack_netto_kg"), size_l: DIFFERS("size_l") },
     set: `pack_cost_usd = COALESCE(erp_pack_cost_usd, pack_cost_usd), items_per_pack = COALESCE(erp_items_per_pack, items_per_pack),
-          pack_netto_kg = COALESCE(erp_pack_netto_kg, pack_netto_kg), size_l = COALESCE(erp_size_l, size_l), updated_at = now()`,
+          pack_netto_kg = COALESCE(erp_pack_netto_kg, pack_netto_kg), size_l = COALESCE(erp_size_l, size_l), cost_inputs_checked_at = NULL, updated_at = now()`,
   }),
 };
 // Competitors are never touched (as in the sync); only customers linked to an Excel customer.
@@ -218,7 +218,8 @@ export async function applyExcelValues(client, key, { userId = null, ids = null,
       );
     }
     // the pack data decides the landing cost (landingCalc.js): recalculated for the products that changed, as the sync does
-    if (key === "product_pack" && rows.length) {
+    // (the brand and, for antifreeze, the name and the group decide it too)
+    if ((key === "product_pack" || key === "product_identity") && rows.length) {
       await applyLandingCosts(client, rows.map((r) => r.erp_product_id), { source: ids ? "take_excel" : "excel_sync", userId, inputsBefore: packBefore });
     }
     return rows.map((r) => r.id);

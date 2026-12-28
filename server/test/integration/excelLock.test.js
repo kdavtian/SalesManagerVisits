@@ -340,9 +340,11 @@ test("purchase price alert: the suggested Silver price cannot be applied while E
   const alertFor = async (p, n) =>
     (await pool.query(
       `INSERT INTO purchase_price_alerts (invoice_key, source, invoice_no, invoice_date, product_id, product_name, old_cost_usd, new_cost_usd, silver_amd, suggested_silver_amd)
-       VALUES ($1, 'excel', $2, '2031-04-01', $3, $4, 40, 44, $5, 10450) RETURNING id`,
+       VALUES ($1, 'excel', $2, '2031-04-01', $3, $4, 10, 11, $5, 10450) RETURNING id`,
       [`${RUN}-${n}`, `${RUN}-INV${n}`, p.id, p.name, p.silver_price_amd]
     )).rows[0].id;
+  // the price as the sheet shows it (since 1.721.0 an open alert is recalculated and rounded, and only the shown price is applied)
+  const shown = async (id) => (await apiRequest("/api/purchases/price-alerts", { cookie: cookies.accountant })).data.find((a) => a.id === id).suggested_silver_amd;
   const locked = await makeProduct();
   const a1 = await alertFor(locked, 1);
   const refused = await apiRequest(`/api/purchases/price-alerts/${a1}/apply`, { method: "POST", cookie: cookies.accountant, body: {} });
@@ -355,14 +357,18 @@ test("purchase price alert: the suggested Silver price cannot be applied while E
   // Excel has no Silver price for this one: applied
   const free = await makeProduct({}, { side: { erp_silver_price_amd: null } });
   const a2 = await alertFor(free, 2);
-  assert.equal((await apiRequest(`/api/purchases/price-alerts/${a2}/apply`, { method: "POST", cookie: cookies.accountant, body: {} })).status, 200);
-  assert.equal(Number((await prow(free.id)).silver_price_amd), 10450);
+  const pricea2 = await shown(a2);
+  assert.ok(pricea2 > 9500);
+  assert.equal((await apiRequest(`/api/purchases/price-alerts/${a2}/apply`, { method: "POST", cookie: cookies.accountant, body: { expected: pricea2 } })).status, 200);
+  assert.equal(Number((await prow(free.id)).silver_price_amd), pricea2);
   // switch off: applied for the Excel product too
   const p3 = await makeProduct();
   const a3 = await alertFor(p3, 3);
+  const pricea3 = await shown(a3);
+  assert.ok(pricea3 > 9500);
   await turn("product_prices", false);
-  assert.equal((await apiRequest(`/api/purchases/price-alerts/${a3}/apply`, { method: "POST", cookie: cookies.accountant, body: {} })).status, 200);
-  assert.equal(Number((await prow(p3.id)).silver_price_amd), 10450);
+  assert.equal((await apiRequest(`/api/purchases/price-alerts/${a3}/apply`, { method: "POST", cookie: cookies.accountant, body: { expected: pricea3 } })).status, 200);
+  assert.equal(Number((await prow(p3.id)).silver_price_amd), pricea3);
   await ALL_ON();
 });
 
@@ -496,10 +502,10 @@ test("a locked price that differs only by rounding is never written: price-list 
   // the purchase price alert: the suggestion is Excel's Silver price rounded -> handled, the price stays exactly Excel's, no history row
   const { rows: [alert] } = await pool.query(
     `INSERT INTO purchase_price_alerts (invoice_key, source, invoice_no, invoice_date, product_id, product_name, old_cost_usd, new_cost_usd, silver_amd, suggested_silver_amd)
-     VALUES ($1, 'excel', $2, '2031-04-01', $3, $4, 40, 44, 10449.6, 10450) RETURNING id`,
+     VALUES ($1, 'excel', $2, '2031-04-01', $3, $4, 10, 11, 10449.6, 10450) RETURNING id`,
     [`${RUN}-R1`, `${RUN}-INVR1`, sameOnly.id, sameOnly.name]
   );
-  const res = await apiRequest(`/api/purchases/price-alerts/${alert.id}/apply`, { method: "POST", cookie: cookies.accountant, body: {} });
+  const res = await apiRequest(`/api/purchases/price-alerts/${alert.id}/apply`, { method: "POST", cookie: cookies.accountant, body: { price: 10450 } });
   assert.equal(res.status, 200, JSON.stringify(res.data));
   assert.equal(Number((await prow(sameOnly.id)).silver_price_amd), 10449.6);
   assert.equal((await pool.query("SELECT resolved FROM purchase_price_alerts WHERE id = $1", [alert.id])).rows[0].resolved, "applied");

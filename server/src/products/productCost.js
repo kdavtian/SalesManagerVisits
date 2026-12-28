@@ -9,6 +9,7 @@
 // Phase C reuses this shape: a 'purchases' landing cost will carry its parts from the cost layers instead of the pack calculation.
 import { pool } from "../db/pool.js";
 import { landingCost, netCost, productLiters, brandKey } from "../../../client/public/js/costModel.js";
+import { packFiguresChanged, packWeightProblem } from "../../../client/public/js/shared/packWeight.js";
 import { costBasis, displayNetCost, shownNetCost } from "../orders/discountPolicy.js";
 import { getCostModel } from "./costModelStore.js";
 import { decideLanding, estimatePack, exactPack, getLandingSettings, landingRatesAt, OUTLIER_SHARE } from "./landingCalc.js";
@@ -276,5 +277,6 @@ export async function previewProductCost(productId, inputs, { db = pool } = {}) 
       next[field] = n;
     }
   }
+  if (packFiguresChanged(row, next)) next.cost_inputs_checked_at = packWeightProblem(next) ? null : new Date(); // as the save does
   return { product_id: row.id, ...costBreakdownOf(next, settings, model, { preview: true }) };
 }

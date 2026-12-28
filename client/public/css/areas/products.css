@@ -626,11 +626,40 @@
 .ppc-title { display: flex; align-items: center; gap: 6px; }
 .ppc-list { display: flex; flex-direction: column; gap: 10px; }
 .ppc-invoice { margin: 6px 0 0; overflow-wrap: anywhere; }
-.ppc-card { border: 1px solid var(--control-border); border-radius: 12px; padding: 12px 14px; background: var(--card-bg, var(--surface)); }
-.ppc-section .ppc-card + .ppc-card { margin-top: 10px; }
-.ppc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.ppc-rows, .ppc-list { gap: 0; }
+.ppc-card { border-bottom: 1px solid var(--border); }
+.ppc-line { display: flex; align-items: stretch; }
+.ppc-pick { display: flex; align-items: center; justify-content: center; flex: none; width: 44px; margin: 0 0 0 -10px; }
+.ppc-pick input { width: 20px; height: 20px; margin: 0; }
+.ppc-open { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex: 1; min-width: 0; min-height: 56px; padding: 8px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ppc-main, .ppc-end { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ppc-end { flex: none; align-items: flex-end; font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+.ppc-sub { font-size: 0.8rem; }
+.ppc-ok { display: inline-flex; align-items: center; gap: 4px; color: var(--success, #1f9d55); }
+.ppc-ok svg { width: 16px; height: 16px; flex: none; }
+.ppc-more { padding: 0 0 12px; }
+.ppc-more[hidden], [data-rest][hidden] { display: none; }
+.ppc-type { display: flex; gap: 8px; margin-top: 10px; }
+.ppc-bar { position: sticky; top: 0; z-index: 2; padding-right: 52px; /* the sheet's close button stays free */ display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 56px; background: var(--bg-card); }
+.ppc-bar .btn { min-height: 44px; }
+.ppc-show { min-height: 44px; }
+/* wrong box weights (packWeights.js) */
+.pw-intro { margin: 0 0 8px; font-size: 0.9rem; }
+.pw-list { display: flex; flex-direction: column; margin-bottom: 12px; }
+.pw-row { display: flex; align-items: center; gap: 10px; min-height: 56px; margin: 0; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 0.85rem; }
+.pw-row > input[type="checkbox"] { flex: none; width: 20px; height: 20px; margin: 0; }
+.pw-main, .pw-cost { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.pw-main { flex: 1; }
+.pw-main strong { font-size: 0.95rem; }
+.pw-cost { flex: none; align-items: flex-end; font-variant-numeric: tabular-nums; }
+.pw-typed { flex-wrap: wrap; }
+.pw-typed .pw-main { flex: 1 1 100%; }
+.pw-typed input, .ppc-type input { flex: 1; min-width: 80px; min-height: 44px; padding: 0 12px; border: 1px solid var(--control-border); border-radius: 10px; background: transparent; color: inherit; font: inherit; font-size: 1rem; }
+.pw-n { white-space: nowrap; }
+.pw-typed button { min-height: 44px; }
+.pw-warn { display: block; margin: 4px 0 8px; font-size: 0.85rem; color: var(--danger); }
+.pw-warn button { min-height: 44px; }
 .ppc-name { overflow-wrap: anywhere; min-width: 0; }
-.ppc-change { flex: none; white-space: nowrap; }
 .ppc-facts { list-style: none; margin: 8px 0 0; padding: 0; font-size: 0.92rem; line-height: 1.45; }
 .ppc-facts li::before { content: "• "; color: var(--text-dim); }
 .ppc-label { color: var(--text-dim); }
@@ -640,9 +669,6 @@
 .ppc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 /* full-width buttons, one per row: "Apply 22,368 AMD?" never wraps, at 320 px either */
 .ppc-actions .btn { min-height: 44px; flex: 1 1 100%; white-space: nowrap; }
-.ppc-done { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 0.9rem; color: var(--success, #1f9d55); }
-.ppc-done.muted { color: var(--text-dim); }
-.ppc-done svg { width: 18px; height: 18px; flex: none; }
 .ppc-error { margin: 8px 0 0; }
 /* Fill the truck (owner 2026-12-10, idea 3): the order's weight and how full a truck it makes, in the pinned head; the room row under it */
 .ps-supplier-head p.ps-truck { flex-basis: 100%; display: flex; align-items: center; gap: 6px; margin-top: 3px; font-size: 0.78rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }

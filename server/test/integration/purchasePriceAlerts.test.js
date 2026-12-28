@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createProduct, apiRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
+import { recalcExciseFree } from "../../src/products/landingCalc.js";
 import { priceChangeFigures } from "../../src/products/purchasePriceAlerts.js";
 
 const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
@@ -211,4 +212,132 @@ test("a Silver price with more decimals than the alert keeps (Excel 6363.6364) c
   const r = await apiRequest(`/api/purchases/price-alerts/${a.id}/apply`, { method: "POST", cookie: accCookie, body: {} });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.applied_price_amd, a.suggested_silver_amd);
+});
+
+// ---- owner, 2026-12-28: rounded prices, never a price below the cost, wrong box weights --------------------------------------------------
+test("the suggestion is rounded to 100 (50 below 2,000), never keeps a loss and never lands under the new cost", () => {
+  const f = (landing, silver, a, b) => priceChangeFigures({ landing_cost_amd: landing, silver_price_amd: silver }, a, b, { rate: 365, rates: null });
+  assert.equal(f(2500, 4500, 3, 4).suggested_silver_amd, 6000);
+  assert.equal(f(700, 1000, 3, 3.33).suggested_silver_amd, 1100);
+  assert.equal(f(1000, 1650, 3, 3.1).suggested_silver_amd, 1700);
+  const loss = f(1742, 1650, 3, 4);
+  assert.deepEqual([loss.suggested_silver_amd, loss.below_cost], [null, true]);
+  const falls = f(2900, 3000, 3, 4);
+  assert.equal(f(500, 665, 100, 101).suggested_silver_amd, null, "a 1% rise is not rounded down to a lower price");
+  assert.ok(falls.below_cost && falls.suggested_silver_amd > falls.landing_new_amd, "sold with a profit before: the suggestion covers the new cost");
+});
+
+test("a box with one bottle's weight: no price until it is corrected; the correction beats the Excel's old cost and the open alert follows", async () => {
+  const { rows: [p] } = await pool.query(
+    `INSERT INTO products (name, brand, unit, size_l, items_per_pack, pack_netto_kg, pack_cost_usd, unit_price_amd, bronze_price_amd, silver_price_amd, landing_workbook_amd, landing_cost_amd, landing_source)
+     VALUES ('ITest 75w90', 'Royal', '1L', 1, 12, 0.852, 40, 5000, 5000, 4500, 1643, 1643, 'calculated') RETURNING id`
+  );
+  const add = (no, cost) => apiRequest("/api/purchases", { method: "POST", cookie: accCookie, body: { supplier_name: "ITest Weights", invoice_no: no, invoice_date: new Date(Date.now() - (no === "W1" ? 20 : 1) * 86400000).toISOString().slice(0, 10), usd_rate: 360, status: "arrived", lines: [{ product_id: p.id, qty: 12, cost_usd: cost }] } });
+  try {
+    assert.equal((await add("W1", 3.3333)).status, 201);
+    assert.equal((await add("W2", 4.6667)).status, 201);
+    const mine = async () => (await apiRequest("/api/purchases/price-alerts", { cookie: accCookie })).data.find((a) => a.product_id === p.id);
+    let a = await mine();
+    assert.equal(a.weight_wrong, true);
+    const early = await apiRequest(`/api/purchases/price-alerts/${a.id}/apply`, { method: "POST", cookie: accCookie, body: { expected: a.suggested_silver_amd } });
+    assert.deepEqual([early.status, early.data.code], [409, "weight_wrong"]);
+
+    const got = await apiRequest("/api/products/pack-weights", { cookie: accCookie });
+    assert.equal(got.status, 200, JSON.stringify(got.data));
+    const list = got.data.products.find((x) => x.id === p.id);
+    assert.equal(list.suggested_kg, 10.224);
+    assert.ok(list.landing_new_amd > 2400 && list.landing_new_amd < 2650, String(list.landing_new_amd));
+    assert.equal((await apiRequest("/api/products/pack-weights", { cookie: repCookie })).status, 403);
+    const post = (kg, cookie = accCookie) => apiRequest("/api/products/pack-weights", { method: "POST", cookie, body: { items: [{ id: p.id, kg }] } });
+    assert.equal((await post(10.224, repCookie)).status, 403);
+    assert.equal((await post(0.9)).data.code, "weight_unlikely");
+    assert.equal((await post(10.224)).status, 200);
+
+    const { rows: [now] } = await pool.query("SELECT landing_cost_amd::float8 AS cost, landing_source FROM products WHERE id = $1", [p.id]);
+    assert.ok(Math.abs(now.cost - list.landing_new_amd) < 0.01, "the Excel's 1,643 no longer wins");
+    assert.equal(now.landing_source, "calculated");
+    assert.ok(!(await apiRequest("/api/products/pack-weights", { cookie: accCookie })).data.products.some((x) => x.id === p.id));
+
+    a = await mine();
+    assert.equal(a.weight_wrong, false);
+    assert.ok(a.landing_new_amd > 3000, "the open alert follows the corrected weight");
+    assert.equal(a.suggested_silver_amd % 100, 0);
+    const other = await apiRequest(`/api/purchases/price-alerts/${a.id}/apply`, { method: "POST", cookie: accCookie, body: { expected: 6206 } });
+    assert.equal(other.data.code, "figures_changed", "only the price that was shown");
+    // someone sets another Silver price meanwhile: a typed price does not overwrite it
+    await pool.query("UPDATE products SET silver_price_amd = 4800 WHERE id = $1", [p.id]);
+    const late = await apiRequest(`/api/purchases/price-alerts/${a.id}/apply`, { method: "POST", cookie: accCookie, body: { price: 5500 } });
+    assert.equal(late.data.code, "silver_changed");
+    await pool.query("UPDATE products SET silver_price_amd = 4500 WHERE id = $1", [p.id]);
+    const low = await apiRequest(`/api/purchases/price-alerts/${a.id}/apply`, { method: "POST", cookie: accCookie, body: { price: 2000 } });
+    assert.equal(low.data.code, "below_cost");
+    const typed = await apiRequest(`/api/purchases/price-alerts/${a.id}/apply`, { method: "POST", cookie: accCookie, body: { price: 5500 } });
+    assert.equal(typed.data.applied_price_amd, 5500);
+    const { rows: [prices] } = await pool.query("SELECT silver_price_amd::int AS s, bronze_price_amd::int AS b FROM products WHERE id = $1", [p.id]);
+    assert.deepEqual(prices, { s: 5500, b: 5000 }, "only Silver changes (owner)");
+  } finally {
+    await pool.query("DELETE FROM purchase_invoices WHERE supplier_id IN (SELECT id FROM suppliers WHERE name = 'ITest Weights')");
+    await pool.query("UPDATE products SET active = false WHERE id = $1", [p.id]);
+  }
+});
+
+test("a hand edit that leaves an impossible weight is not taken as checked; a right one is", async () => {
+  const { rows: [p] } = await pool.query(
+    `INSERT INTO products (name, brand, unit, size_l, items_per_pack, pack_netto_kg, pack_cost_usd, unit_price_amd, landing_workbook_amd, landing_cost_amd, landing_source)
+     VALUES ('ITest edit weight', 'Royal', '1L', 1, 12, 0.852, 40, 5000, 2500, 2500, 'workbook') RETURNING id`
+  );
+  try {
+    const edit = async (kg) => {
+      assert.equal((await apiRequest(`/api/products/${p.id}`, { method: "PATCH", cookie: accCookie, body: { pack_netto_kg: kg } })).status, 200);
+      return (await pool.query("SELECT landing_source, cost_inputs_checked_at FROM products WHERE id = $1", [p.id])).rows[0];
+    };
+    assert.deepEqual(await edit(0.9), { landing_source: "workbook", cost_inputs_checked_at: null });
+    const right = await edit(10.2);
+    assert.equal(right.landing_source, "calculated");
+    assert.ok(right.cost_inputs_checked_at);
+    assert.equal((await edit(0.9)).cost_inputs_checked_at, null);
+  } finally {
+    await pool.query("UPDATE products SET active = false WHERE id = $1", [p.id]);
+  }
+});
+
+test("without full pack data an open alert keeps the cost of its moment: the same rise is never counted twice", async () => {
+  const { rows: [p] } = await pool.query("INSERT INTO products (name, brand, unit_price_amd, silver_price_amd, landing_cost_amd) VALUES ('ITest no pack', 'Royal', 8000, 7000, 6000) RETURNING id");
+  try {
+    await pool.query(
+      `INSERT INTO purchase_price_alerts (invoice_key, source, invoice_no, invoice_date, product_id, product_name, old_cost_usd, new_cost_usd, landing_old_amd, landing_new_amd, silver_amd, suggested_silver_amd)
+       VALUES ('ITESTNOPACK', 'excel', 'NP1', '2031-04-01', $1, 'ITest no pack', 5, 6, 5000, 6000, 7000, 8400)`,
+      [p.id]
+    );
+    const a = (await apiRequest("/api/purchases/price-alerts", { cookie: accCookie })).data.find((x) => x.product_id === p.id);
+    assert.deepEqual([a.landing_old_amd, a.landing_new_amd, a.suggested_silver_amd, a.below_cost], [5000, 6000, 8400, false]);
+  } finally {
+    await pool.query("DELETE FROM purchase_price_alerts WHERE product_id = $1", [p.id]);
+    await pool.query("UPDATE products SET active = false WHERE id = $1", [p.id]);
+  }
+});
+
+test("at start the stored cost of antifreeze loses its excise, once, in its cost history", async () => {
+  const { rows: [p] } = await pool.query(
+    `INSERT INTO products (name, brand, family, unit, size_l, items_per_pack, pack_netto_kg, pack_cost_usd, unit_price_amd, landing_cost_amd, landing_source)
+     VALUES ('ITest Coolant Red', 'Royal', 'Antifreeze', '5L', 5, 4, 16.45, 13.6, 7000, 8290, 'calculated') RETURNING id`
+  );
+  const log = async () => (await pool.query("SELECT old_value::int AS o, new_value::int AS n FROM product_cost_log WHERE product_id = $1", [p.id])).rows;
+  try {
+    await recalcExciseFree();
+    await recalcExciseFree();
+    const rows = await log();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].o, 8290);
+    assert.ok(rows[0].n < 5500, String(rows[0].n));
+    // moved to another group and renamed: the excise is back; a rename that changes nothing about it recalculates nothing
+    const edit = (body) => apiRequest(`/api/products/${p.id}`, { method: "PATCH", cookie: accCookie, body });
+    assert.equal((await edit({ name: "ITest Oil", family: "Engine Oil" })).status, 200);
+    assert.ok(Number((await pool.query("SELECT landing_cost_amd FROM products WHERE id = $1", [p.id])).rows[0].landing_cost_amd) > rows[0].n + 3000);
+    const n = (await log()).length;
+    await edit({ name: "ITest Oil 2" });
+    assert.equal((await log()).length, n);
+  } finally {
+    await pool.query("UPDATE products SET active = false WHERE id = $1", [p.id]);
+  }
 });

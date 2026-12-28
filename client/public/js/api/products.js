@@ -42,7 +42,10 @@ export const productsApi = {
   getSupplierScorecard: (months) => request(`/purchases/scorecard${months ? `?months=${Number(months)}` : ""}`, { fresh: true }),
   // supplier price changes (products/purchasePriceAlerts.js): the open ones, or one invoice's ({ invoice_id } | { invoice_no, date })
   listPriceAlerts: (params = {}) => request(`/purchases/price-alerts?${new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString()}`, { fresh: true }),
-  resolvePriceAlert: (id, action) => json(`/purchases/price-alerts/${id}/${action === "apply" ? "apply" : "keep"}`, "POST", {}),
+  // expected = the suggested price as shown (another one now is refused); price = one typed by hand
+  resolvePriceAlert: (id, action, { expected = null, price = null } = {}) => json(`/purchases/price-alerts/${id}/${action === "apply" ? "apply" : "keep"}`, "POST", { expected, price }),
+  listPackWeights: () => request("/products/pack-weights", { fresh: true }),
+  correctPackWeights: (items) => json("/products/pack-weights", "POST", { items }),
   // drafts of the smart suggestions, one per supplier (owner 2026-11-27)
   listSuggestionDrafts: () => request("/purchases/suggestion-drafts", { fresh: true }),
   saveSuggestionDraft: (data) => json("/purchases/suggestion-drafts", "POST", data),

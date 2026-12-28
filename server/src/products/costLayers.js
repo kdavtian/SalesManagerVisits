@@ -28,6 +28,7 @@
 // computed and kept with applied = false and no landing cost changes (shadow: the purchase sheet says what it WOULD do). On, a product with
 // layers takes the last average as its landing cost (whole AMD, landing_source 'purchases'); the Excel sync and the formula
 // (landingCalc.js applyLandingCosts) then leave its landing cost alone and only keep Excel's figure in landing_workbook_amd.
+import { isExciseFree } from "../../../client/public/js/costModel.js";
 import { pool } from "../db/pool.js";
 import { APP_STOCK_KNOWN_SQL, ARRIVED_IN_APP_STOCK_COND } from "../orders/appStock.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
@@ -78,8 +79,9 @@ const LAYER_COLUMNS = `id, product_id, invoice_id, line_no, line_id, to_char(pos
 // costs and the import VAT setting. The product cards' weights are NOT in it: they are read when the inputs change, never on their own.
 async function inputsKey(db, invoiceId, usdRate) {
   const { rows: lines } = await db.query(
-    `SELECT product_id, qty::float8 AS q, received_qty::float8 AS r, cost_usd::float8 AS c, size_l::float8 AS l, weight_kg::float8 AS kg
-       FROM purchase_lines WHERE invoice_id = $1 ORDER BY id`,
+    `SELECT l.product_id, l.qty::float8 AS q, l.received_qty::float8 AS r, l.cost_usd::float8 AS c, l.size_l::float8 AS l, l.weight_kg::float8 AS kg,
+            COALESCE(p.name, l.product_name) AS name, p.family
+       FROM purchase_lines l LEFT JOIN products p ON p.id = l.product_id WHERE l.invoice_id = $1 ORDER BY l.id`,
     [invoiceId]
   );
   const { rows: costs } = await db.query(
@@ -87,7 +89,9 @@ async function inputsKey(db, invoiceId, usdRate) {
     [invoiceId]
   );
   const { rows: [vat] } = await db.query("SELECT landing_includes_import_vat AS v FROM app_settings WHERE id = 1");
-  return JSON.stringify({ rate: usdRate, vat: vat?.v ?? true, lines: lines.map((l) => [l.product_id, l.q, l.r, l.c, l.l, l.kg]), costs: costs.map((c) => [c.kind, c.a, c.currency, c.r, c.d]) });
+  // which lines are antifreeze, only where it matters: a purchase with excise typed on it (excise is not shared over them)
+  const free = costs.some((c) => c.kind === "excise") ? lines.flatMap((l, i) => (isExciseFree(l) ? [i] : [])) : [];
+  return JSON.stringify({ ...(free.length && { excise_free: free }), rate: usdRate, vat: vat?.v ?? true, lines: lines.map((l) => [l.product_id, l.q, l.r, l.c, l.l, l.kg]), costs: costs.map((c) => [c.kind, c.a, c.currency, c.r, c.d]) });
 }
 
 // The current line of each (product, Nth line of that product): the layers point at the lines as they are now (an edit writes them again).
