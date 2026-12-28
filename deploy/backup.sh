@@ -8,7 +8,7 @@
 #        <bucket>/<prefix>/daily/   every night, kept BACKUP_DAILY_KEEP_DAYS (14)
 #        <bucket>/<prefix>/weekly/  Sunday's run also goes here, kept BACKUP_WEEKLY_KEEP_DAYS (56 = 8 weeks)
 #   3. the database (encrypted, up to 50 MB) also to the owner's Telegram group, as before (send-backup-telegram.sh)
-#   4. local copies older than BACKUP_LOCAL_DAYS (7) are deleted
+#   4. local copies older than BACKUP_LOCAL_DAYS (7) are deleted, and of several made on one day only the newest stays
 #   5. one row in backup_runs -> Settings > System health shows "Last good backup" (red after 36 hours)
 # Any failure: a Telegram message to the admin chat, a failed row in backup_runs, exit code 1. Never silent.
 #
@@ -171,6 +171,19 @@ fi
 # --- 4. local cleanup -------------------------------------------------------------------------------------------------
 STEP="local cleanup"
 find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'db-*.sql' -o -name 'db-*.sql.gz' -o -name 'uploads-*.tar.gz' \) -mtime "+$LOCAL_DAYS" -delete
+# One full copy a day, the newest COMPLETE one -- a database and an uploads file of the same run, as the restore needs them (owner,
+# 2026-12-28: a manual run before every deploy left several full copies a day on a nearly full disk). Only what is older than that copy goes; a
+# day without a complete copy, and a newer lone dump of a run that failed half-way, stay. Reached only after this run's own copies are
+# checked; only names this script writes: db-YYYYMMDD-HHMMSS.sql.gz, uploads-YYYYMMDD-HHMMSS.tar.gz.
+kept_day=""
+while IFS= read -r stamp; do
+  day="${stamp%%-*}"
+  if [ "$day" = "$kept_day" ]; then
+    rm -f -- "$BACKUP_DIR/db-$stamp.sql.gz" "$BACKUP_DIR/uploads-$stamp.tar.gz"
+  elif [ -f "$BACKUP_DIR/db-$stamp.sql.gz" ] && [ -f "$BACKUP_DIR/uploads-$stamp.tar.gz" ]; then
+    kept_day="$day"
+  fi
+done < <(find "$BACKUP_DIR" -maxdepth 1 -type f -printf '%f\n' | sed -nE 's/^(db-([0-9]{8}-[0-9]{6})\.sql|uploads-([0-9]{8}-[0-9]{6})\.tar)\.gz$/\2\3/p' | sort -ru)
 
 # --- 5. record success ------------------------------------------------------------------------------------------------
 STEP="record result"
