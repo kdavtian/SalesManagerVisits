@@ -10,7 +10,7 @@ What is protected, and where:
 
 | What | Where | Kept |
 |---|---|---|
-| Database (`db-*.sql.gz`) + uploads: visit photos, delivery signatures (`uploads-*.tar.gz`) | droplet, `./backups/` | 7 days (`BACKUP_LOCAL_DAYS`) |
+| Database (`db-*.sql.gz`) + uploads: visit photos, delivery signatures (`uploads-*.tar.gz`) | droplet, `./backups/` | 7 days (`BACKUP_LOCAL_DAYS`), one a day |
 | the same two files, every night | DigitalOcean Spaces bucket, `<prefix>/daily/` | 14 days (`BACKUP_DAILY_KEEP_DAYS`) |
 | Sunday's two files | Spaces, `<prefix>/weekly/` | 8 weeks (`BACKUP_WEEKLY_KEEP_DAYS=56`) |
 | Database only, encrypted, while under 50 MB | owner's Telegram backup group | Telegram history |
@@ -86,7 +86,8 @@ Line 3: the server self-check (disk, app, backup age) from [`monitoring.md`](mon
 2. Copies both to the Spaces bucket with `rclone` (`daily/`, plus `weekly/` on Sundays), checks the sizes arrived, deletes
    off-server copies older than the retention above.
 3. Sends the database to the Telegram group as before (encrypted; `BACKUP_TELEGRAM_COPY=0` turns it off).
-4. Deletes local copies older than 7 days.
+4. Deletes local copies older than 7 days; of several made on the same day only the newest stays. No manual run is needed before a deploy:
+   `deploy.sh` dumps the database itself before new migrations.
 5. Writes one `backup_runs` row; Settings > System health > *Backups* shows the last good one, **red after 36 hours**.
 
 **Never silent**: any failed step sends "🔴 Field Visits BACKUP FAILED ... at step <step>" to the Telegram group, writes a
