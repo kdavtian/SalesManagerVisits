@@ -16,10 +16,11 @@ export async function deskMap(db = pool) {
   return new Map(rows.map((r) => [r.user_id, r.id]));
 }
 
-/** The desks, each with its holders and the cash on it that still waits to be handed over (collected / counted). */
+/** The desks, each with its holders, what Cashflow says is on it (balance_amd) and the cash on it that still waits to be handed over (collected / counted). */
 export async function listDesks(db = pool) {
   const { rows } = await db.query(
     `SELECT a.id, a.name, a.active, a.excel_aliases, a.auto_for_user_id,
+            (SELECT COALESCE(SUM(e.amount), 0)::float8 FROM cash_entries e WHERE e.account_id = a.id AND e.currency = 'AMD' AND e.entry_date <= (now() AT TIME ZONE 'Asia/Yerevan')::date) AS balance_amd,
             COALESCE(json_agg(json_build_object('id', u.id, 'name', u.name, 'role', u.role) ORDER BY u.name) FILTER (WHERE u.id IS NOT NULL), '[]') AS holders,
             (SELECT count(*)::int FROM customer_payments p WHERE p.account_id = a.id AND p.voided_at IS NULL AND p.cash_state IN ('collected', 'counted')) AS waiting_count,
             (SELECT COALESCE(sum(p.amount_amd), 0)::float8 FROM customer_payments p WHERE p.account_id = a.id AND p.voided_at IS NULL AND p.cash_state IN ('collected', 'counted')) AS waiting_amd

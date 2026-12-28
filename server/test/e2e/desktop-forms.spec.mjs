@@ -11,9 +11,9 @@ test("desktop: normal-width buttons, select chips, hover text, typed date", asyn
 
   // 1. page-wide buttons: a normal button
   await page.goto("/#/payments");
-  const handoffs = page.locator("#payments-handoffs-btn");
-  await expect(handoffs).toBeVisible({ timeout: 15000 });
-  expect((await handoffs.boundingBox()).width).toBeLessThan(420);
+  const add = page.locator("#payments-new-btn");
+  await expect(add).toBeVisible({ timeout: 15000 });
+  expect((await add.boundingBox()).width).toBeLessThan(420);
 
   // 2. Documents: the selects are dropdown chips; picking one filters like the select did
   await page.goto("/#/documents");

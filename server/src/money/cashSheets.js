@@ -7,6 +7,7 @@
 import { cashSourceOf } from "../shared/salesChannelRules.js";
 import ExcelJS from "exceljs";
 import { pool } from "../db/pool.js";
+import { excelStopped } from "../erp/excelStopped.js";
 import { IN_EXCEL_SQL, WORKBOOK_OLD_AMOUNT_SQL } from "./paymentExcelMatch.js";
 import { createOpsTask, closeOpsTasks, usersWithRole } from "../team/opsTasks.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
@@ -72,7 +73,7 @@ export async function loadCashSheet(id, db = pool) {
 }
 
 // The Telegram message (Armenian, the accounting group's language): one line per payment, then the total and the count.
-export function cashSheetText({ sheet, payments, sales }) {
+export function cashSheetText({ sheet, payments, sales }, { stopped = false } = {}) {
   const lines = payments.map((p, i) => `${i + 1}. ${dmy(yerevanDay(p.payment_date)).slice(0, 5)} · ${p.erp_id || "—"} · ${p.customer_name} — ${amd(p.amount_amd)}`);
   const diff = Number(sheet.counted_amd) - Number(sheet.total_amd);
   const orders = new Set(sales.map((s) => s.order_id)).size;
@@ -87,8 +88,8 @@ export function cashSheetText({ sheet, payments, sales }) {
     `Ընդամենը՝ ${amd(sheet.total_amd)} AMD · ${payments.length} վճարում`,
     // closed by the Excel Balance: nobody counted it, so it never says "counted"
     sheet.not_counted ? "⚠️ Փակվել է Excel-ի Balance-ով, հաշվարկը չի հաստատվել" : diff === 0 ? "Հաշվված՝ ✅ համընկնում է" : `⚠️ Հաշվված՝ ${amd(sheet.counted_amd)} AMD (տարբերություն ${diff > 0 ? "+" : "−"}${amd(Math.abs(diff))})${sheet.discrepancy_note ? ` — ${sheet.discrepancy_note}` : ""}`,
-    orders ? `Առաքված պատվերներ՝ ${orders} (Excel ֆայլի «Sales» թերթում)` : null,
-    "Excel՝ «Cashflow» թերթը նույն սյունակներով է (Date…Info)։",
+    orders ? `Առաքված պատվերներ՝ ${orders}${stopped ? "" : " (Excel ֆայլի «Sales» թերթում)"}` : null,
+    stopped ? null : "Excel՝ «Cashflow» թերթը նույն սյունակներով է (Date…Info)։",
   ]
     .filter((x) => x !== null)
     .join("\n");
@@ -205,6 +206,11 @@ export async function runCashSheetJobs(now = new Date(), db = pool) {
     }
   }
 
+  // the Excel stopped: nobody types a sheet anywhere, its payments are recorded in the app (Recording page)
+  if (await excelStopped(db)) {
+    await closeOpsTasks("cash_sheet_not_recorded", "Excel-ը կանգնեցված է. վճարումները հաշվառվում են հավելվածում", db);
+    return result;
+  }
   // the books run (sums) may have found the rows since the last Excel sync: close those sheets before anybody is asked
   await closeSheetsFoundInExcel(db);
   const { rows: late } = await db.query(

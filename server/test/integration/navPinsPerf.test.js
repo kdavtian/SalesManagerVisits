@@ -52,6 +52,7 @@ test("pins: a screen the role may not open, too many, or not a list -> 400; noth
   assert.deepEqual((await apiRequest("/api/me/pins", { cookie: cookies.rep })).data.pins, ["tab_customers", "qa_pricelist"]);
   // the admin may pin Cashflow
   assert.equal((await apiRequest("/api/me/pins", { method: "PUT", cookie: cookies.admin, body: { pins: ["qa_cashflow"] } })).status, 200);
+  assert.deepEqual((await apiRequest("/api/me/pins", { method: "PUT", cookie: cookies.admin, body: { pins: ["qa_bank_desk"] } })).data.pins, ["qa_cashflow"]);
   // the warehouse manager's own small app has every screen in its tabs: nothing to pin
   assert.equal((await apiRequest("/api/me/pins", { method: "PUT", cookie: cookies.warehouse, body: { pins: ["tab_orders"] } })).status, 400);
   assert.deepEqual((await apiRequest("/api/me/pins", { method: "PUT", cookie: cookies.warehouse, body: { pins: [] } })).data.pins, []);
@@ -60,7 +61,10 @@ test("pins: a screen the role may not open, too many, or not a list -> 400; noth
 test("pins: shared rules (the same list the app offers)", () => {
   assert.ok(pinnableScreenIds("sales_manager", null).includes("tab_map"));
   assert.ok(!pinnableScreenIds("sales_manager", null).includes("qa_bank_desk"));
-  assert.ok(pinnableScreenIds("accountant", null).includes("qa_bank_desk"));
+  // Bank & cash desks is inside Cashflow: its own screen only when the admin hid Cashflow; an old pin of it opens Cashflow
+  assert.ok(!pinnableScreenIds("accountant", null).includes("qa_bank_desk"));
+  assert.ok(pinnableScreenIds("accountant", { accountant: ["qa_money"], _known: ["qa_money", "qa_cashflow"] }).includes("qa_bank_desk"));
+  assert.deepEqual(cleanPins(["qa_bank_desk", "tab_map"], pinnableScreenIds("accountant", null)), ["qa_cashflow", "tab_map"]);
   assert.ok(!pinnableScreenIds("admin", null).includes("qa_bonuses"), "Bonuses only while bonuses are on");
   assert.ok(pinnableScreenIds("admin", null, { bonusesEnabled: true }).includes("qa_bonuses"));
   // an admin who hid a tile for reps: a saved pin of it is dropped

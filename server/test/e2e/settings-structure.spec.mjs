@@ -29,7 +29,7 @@ test.describe("Settings structure", () => {
     // Administration: the category list, no page yet
     await page.locator("#settings-admin-tab").click();
     await expect(page.locator("#settings-nav-admin")).toBeVisible();
-    await expect(page.locator("[data-nav-page^='a-']")).toHaveCount(7);
+    await expect(page.locator("[data-nav-page^='a-']")).toHaveCount(8);
     await expect(page.locator("#radius-form")).toBeHidden();
     await expect(page.locator("#settings-logout")).toBeHidden();
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/phone-admin-list.png`, fullPage: true });
@@ -91,7 +91,7 @@ test.describe("Settings structure", () => {
 
     // Administration: the sidebar lists the categories; the first page opens
     await page.locator("#settings-admin-tab").click();
-    await expect(page.locator("#settings-nav-admin [data-nav-page]")).toHaveCount(7);
+    await expect(page.locator("#settings-nav-admin [data-nav-page]")).toHaveCount(8);
     await expect(page.locator("#row-team-management")).toBeVisible();
     await page.locator('[data-nav-page="a-finance"]').click();
     await expect(page.locator("#toggle-landing-calc")).toBeVisible();
@@ -179,6 +179,13 @@ test.describe("Settings structure", () => {
           expect(ids.length, `${role} ${tab} pages`).toBeGreaterThan(0);
           for (const id of ids) {
             await page.locator(`[data-nav-page="${id}"]`).click();
+            if (id === "a-audit") {
+              // a screen of its own (#/audit); Back is Settings again
+              await expect(page).toHaveURL(/#\/audit/);
+              await page.goBack();
+              await page.locator(`#settings-${tab}-tab`).click();
+              continue;
+            }
             await expect(page.locator(`[data-page="${id}"]`)).toBeVisible();
           }
         }

@@ -41,6 +41,7 @@ const ctx = {
   get parkedMap() { return parkedMap; }, set parkedMap(v) { parkedMap = v; },
   get parkMap() { return parkMap; },
   get programmaticNav() { return programmaticNav; }, set programmaticNav(v) { programmaticNav = v; },
+  get sidewaysNav() { return sidewaysNav; }, set sidewaysNav(v) { sidewaysNav = v; },
   get render() { return render; },
   get renderNav() { return renderNav; },
   get renderSeq() { return renderSeq; },
@@ -365,6 +366,7 @@ function trimBackStack() {
 // True for a hash change this app made itself (navigate()); anything else
 // (browser Back/Forward, edge swipe) is a history traversal.
 let programmaticNav = false;
+let sidewaysNav = false; // see navigate.sideways
 let lastRenderedHash = null;
 // Remembers the hash we were on right before navigating into Settings, so
 // tapping the top-bar menu button a second time can act as a "close" and
@@ -489,6 +491,13 @@ navigate.replace = (hash) => afterSheetStep(() => {
   history.replaceState(null, "", hash);
   window.dispatchEvent(new HashChangeEvent("hashchange"));
 });
+// Between the tabs of one page (moneyPages.js): no step in the history, and the router neither keeps the tab being left nor brings an old
+// copy of the next one back: what was done on one tab changes the lists of the others.
+navigate.sideways = (hash) => {
+  if (location.hash === hash) return;
+  sidewaysNav = true;
+  navigate.replace(hash);
+};
 // The screen on display stays mounted but its route changes (a finished add-customer flow is now just "the map
 // focused on the new customer"): rewrite the address bar and the router's idea of the current hash, no re-render.
 navigate.rewrite = (hash) => {

@@ -88,7 +88,10 @@ function askSameMoney(p, rows, excel, done) {
 }
 
 /** Several ticked payments: one sheet with the total, one button. Those that need an answer are said, and are done from their card. */
-export function openRecordMany(rows, onDone) {
+/** The server records at most this many in one go (APPROVE_MANY_MAX); more = the first ones, the sheet says how many. */
+export const RECORD_MAX = 200;
+export function openRecordMany(all, onDone) {
+  const rows = all.slice(0, RECORD_MAX);
   const total = rows.reduce((s, p) => s + Number(p.amount_amd), 0);
   const { overlay, fail } = sheet(`
     <h2>${t("rec_title")}</h2>

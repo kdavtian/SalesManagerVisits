@@ -49,7 +49,6 @@ export const moneyApi = {
   reopenBankLine: (id) => request(`/cashflow/bank/lines/${id}/reopen`, { method: "POST" }),
   // Payments redesign, release 2: bank payments and cash desks (see server/src/money/routes/payments2.js)
   getPay2Setup: () => request("/payments2/setup", { fresh: true }),
-  getPay2Board: (day) => request(`/payments2/board?day=${encodeURIComponent(day)}`, { fresh: true }),
   getPay2Unspecified: () => request("/payments2/bank/unspecified", { fresh: true }),
   getPay2BankPayments: (params = {}) => request(`/payments2/bank/payments?${new URLSearchParams(params)}`, { fresh: true }),
   recordPay2BankPayment: (data) => json("/payments2/bank/payments", "POST", data),
@@ -82,6 +81,7 @@ export const moneyApi = {
   getEligiblePaymentManagers: () => request("/payments/eligible-managers"),
   // with the amount on the screen: corrected meanwhile = refused, never approved unseen
   approvePayment: (id, amount) => json(`/payments/${id}/approve`, "POST", { amount: amount === undefined ? undefined : Number(amount) }),
+  getUnrecordedCounts: () => request("/payments/unrecorded-counts", { fresh: true }),
   recordPayments: (ids, more = {}) => json("/payments/record", "POST", { ids, ...more }),
   getUnrecord: (id) => request(`/payments/${id}/unrecord`),
   unrecordPayment: (id, body) => json(`/payments/${id}/unrecord`, "POST", body),

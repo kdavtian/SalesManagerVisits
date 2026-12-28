@@ -10,7 +10,8 @@ import assert from "node:assert/strict";
 import ExcelJS from "exceljs";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, trackPayment, trackHandoff, confirmWithDifference } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
-import { closeSheetsFoundInExcel, runCashSheetJobs } from "../../src/money/cashSheets.js";
+import { cashSheetText, closeSheetsFoundInExcel, loadCashSheet, runCashSheetJobs } from "../../src/money/cashSheets.js";
+import { forgetExcelStopped } from "../../src/erp/excelStopped.js";
 import { isWorkingDay } from "../../src/team/vaghinak/engine.js";
 
 let base, rep, director, accountant, owner, repCookie, directorCookie, accountantCookie, customer, erpId;
@@ -138,4 +139,22 @@ test("checks: a rep's hand-off unconfirmed at 20:00 is a task for the director; 
   const open = async (who, kind) => (await pool.query("SELECT id FROM tasks WHERE assignee_id = $1 AND auto_kind = $2 AND status = 'open'", [who, kind])).rows.length;
   assert.equal(await open(director.id, "cash_handoff_unconfirmed"), workday ? 1 : 0);
   assert.equal(await open(accountant.id, "cash_sheet_not_recorded"), workday ? 1 : 0, JSON.stringify(r));
+});
+
+test("once the Excel stopped nobody is asked to type the sheets there: the task closes, the sheet's text says nothing of it", async () => {
+  const { rows: [before] } = await pool.query("SELECT excel_stopped_at, excel_last_order_day, excel_stopped_set_at FROM app_settings WHERE id = 1");
+  try {
+    await pool.query("UPDATE app_settings SET excel_stopped_at = now() - interval '9 days', excel_last_order_day = (now() - interval '10 days')::date, excel_stopped_set_at = now() WHERE id = 1");
+    forgetExcelStopped();
+    await runCashSheetJobs(new Date());
+    assert.equal((await pool.query("SELECT 1 FROM tasks WHERE auto_kind = 'cash_sheet_not_recorded' AND status = 'open'")).rows.length, 0);
+    assert.equal((await apiRequest("/api/cash-sheets", { cookie: accountantCookie })).data.excel_stopped, true);
+    const { rows: [sheet] } = await pool.query("SELECT id FROM cash_sheets WHERE rep_id = $1 LIMIT 1", [rep.id]);
+    const data = await loadCashSheet(sheet.id);
+    assert.ok(cashSheetText(data).includes("Excel"));
+    assert.ok(!cashSheetText({ ...data, sheet: { ...data.sheet, not_counted: false } }, { stopped: true }).includes("Excel"));
+  } finally {
+    await pool.query("UPDATE app_settings SET excel_stopped_at = $1, excel_last_order_day = $2, excel_stopped_set_at = $3 WHERE id = 1", [before.excel_stopped_at, before.excel_last_order_day, before.excel_stopped_set_at]);
+    forgetExcelStopped();
+  }
 });
