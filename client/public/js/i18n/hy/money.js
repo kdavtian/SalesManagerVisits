@@ -51,6 +51,7 @@ export const hyMoney = {
     mt_bank: "Բանկ",
     mt_desks: "Դրամարկղեր",
     rq_empty: "Ամեն ինչ հաշվառված է",
+    rq_these: "Հաշվառել ցուցադրված {n}-ը · {amount}",
     rq_all: "Հաշվառել բոլորը՝ {n} · {amount}",
     // December's desks (deskRepairSheet.js)
     dr_card: "Դեկտեմբերի {n} վճարում սխալ դրամարկղում է ({amount})",

@@ -77,6 +77,20 @@ test("one tile opens Payments with its tabs; Recording records in one tap; the d
     await expect(page.locator(".bd-desk").first()).toBeVisible({ timeout: 15000 });
     await fits(page);
     await shot(page, "desks");
+    // a tab is always drawn anew, and a slow answer of the tab just left never lands on this one
+    await page.route("**/api/payments2/bank/payments**", async (route) => {
+      await new Promise((r) => setTimeout(r, 1500));
+      await route.continue();
+    });
+    await page.locator('[data-money-tab="#/bank-desk?tab=bank"]').click();
+    await page.locator('[data-money-tab="#/bank-desk"]').click();
+    await page.waitForTimeout(2000);
+    await expect(page.locator("#bd-q")).toHaveCount(0);
+    await page.unroute("**/api/payments2/bank/payments**");
+    const fresh = page.waitForRequest((r) => /payments2\/desks/.test(r.url()));
+    await page.locator('[data-money-tab="#/bank-desk?tab=desks"]').click();
+    await fresh;
+    await expect(page.locator(".bd-desk").first()).toBeVisible({ timeout: 15000 });
     await page.setViewportSize({ width: 1440, height: 860 });
     await expect(page.locator('.sidebar-item[data-hash="#/cashflow"]')).toHaveClass(/sidebar-item-active/);
     await expect(page.locator('.sidebar-item[data-hash="#/bank-desk"]')).toHaveCount(0);
@@ -114,4 +128,35 @@ test("one tile opens Payments with its tabs; Recording records in one tap; the d
   } finally {
     await pool.query("DELETE FROM cash_expenses WHERE id = $1", [e.id]);
   }
+});
+
+test("Recording: a long queue says how many the button records, survives a failed page, skips nothing while recording", async ({ page, fixtures }) => {
+  const accountant = await fixtures.createUser("accountant");
+  const rep = await fixtures.createUser("sales_manager");
+  const c = await fixtures.createCustomer({ created_by: rep.id, name: "Long Queue Shop", erp_customer_id: `LQ${Date.now() % 1000000}` });
+  for (let i = 0; i < 34; i++) await fixtures.createPayment({ customer_id: c.id, customer_name_snapshot: c.name, sales_manager_id: rep.id, sales_manager_name_snapshot: rep.name, amount_amd: 1000 + i });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loginViaUi(page, accountant.email);
+  await page.goto("/#/recorded?tab=payments");
+  await expect(page.locator("#rq-all")).toContainText("Record the 30 shown", { timeout: 15000 });
+  // the next page fails: said, and the button works again
+  await page.route("**/api/payments?**offset=30**", (route) => route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"no luck"}' }));
+  await page.locator("#rq-more").click();
+  await expect(page.locator("#rq-more")).toBeEnabled();
+  await expect(page.locator(".rq-row")).toHaveCount(30);
+  await page.unroute("**/api/payments?**offset=30**");
+  // recorded while the next page is on its way: the list starts again, so no payment is missing from it
+  await page.route("**/api/payments/record", async (route) => {
+    await new Promise((r) => setTimeout(r, 1200));
+    await route.continue();
+  });
+  await page.locator(".rq-row [data-record]").first().click();
+  await page.locator("#rq-more").click();
+  await expect(page.locator(".rq-row")).toHaveCount(29, { timeout: 10000 });
+  await page.locator("#rq-more").click();
+  const shown = () => page.locator(".rq-row [data-record]").evaluateAll((els) => els.map((e) => Number(e.dataset.record)));
+  const waiting = async () => (await pool.query("SELECT p.id FROM payments p WHERE p.customer_id = $1 AND NOT EXISTS (SELECT 1 FROM payment_cash_links l WHERE l.payment_id = p.id)", [c.id])).rows.map((r) => r.id);
+  await expect.poll(async () => { const on = new Set(await shown()); return (await waiting()).filter((id) => !on.has(id)).length; }, { timeout: 10000 }).toBe(0);
+  expect((await waiting()).length).toBe(33);
+  await expect(page.locator("#rq-all")).toContainText("Record all");
 });

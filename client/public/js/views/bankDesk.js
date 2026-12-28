@@ -120,7 +120,8 @@ export async function renderBankDesk(root, navigate, query) {
       <div id="bd-body" class="bd-body"></div>
       <p class="form-error" id="bd-error" hidden></p>
     </div>`;
-  const $ = (s) => root.querySelector(s);
+  const view = root.firstElementChild; // this tab: a late answer never paints the next one
+  const $ = (s) => view.querySelector(s);
   const errEl = $("#bd-error");
   const fail = (m) => ((errEl.textContent = m), (errEl.hidden = false));
   $("#bd-hint-btn").addEventListener("click", (e) => {
@@ -130,7 +131,7 @@ export async function renderBankDesk(root, navigate, query) {
   });
 
   const todoCount = () => (memo.todo ? memo.todo.lines.length + memo.todo.no_desk.length : memo.setup?.unspecified ?? 0);
-  const paintTabs = () => setMoneyCount(root, "todo", todoCount());
+  const paintTabs = () => setMoneyCount(view, "todo", todoCount());
   wireMoneyTabs(root, navigate);
 
   // ---- To check ----
@@ -479,7 +480,7 @@ export async function renderBankDesk(root, navigate, query) {
   }
   $("#bd-body").addEventListener("click", (e) => {
     const go = e.target.closest("[data-go]");
-    if (go) return navigate.replace(`#/bank-desk?tab=${go.dataset.go}`);
+    if (go) return navigate.sideways(`#/bank-desk?tab=${go.dataset.go}`);
     const m = e.target.closest("[data-method]");
     if (m) {
       method = m.dataset.method;
@@ -514,7 +515,7 @@ export async function renderBankDesk(root, navigate, query) {
         // December's desks still to be put right (only who manages desks; a failure never hides the desks)
         memo.repair = memo.desks.can_manage ? await api.getDeskRepair().catch(() => null) : null;
       }
-      if (which === tab && root.isConnected) {
+      if (which === tab && view.isConnected) {
         paintTabs();
         if (!(which === "bank" && document.activeElement?.id === "bd-q")) paint();
       }
@@ -530,7 +531,6 @@ export async function renderBankDesk(root, navigate, query) {
       await openBankSheet(meta, () => {
         memo.todo = null;
         memo.bank = null;
-        memo.board = null;
         load("todo");
         if (tab !== "todo") load(tab);
       });

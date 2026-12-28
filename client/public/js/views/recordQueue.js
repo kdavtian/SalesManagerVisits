@@ -6,7 +6,7 @@ import { escapeHtml, formatAmd, showToast } from "../util.js";
 import { groupByDay, sumAmd } from "../handoverSheet.js";
 import { refreshOnPull } from "../pullRefresh.js";
 import { cashPlaceChipHtml } from "../cashPlaceChip.js";
-import { openRecordMany, recordErrorText, recordOne } from "../paymentRecordSheet.js";
+import { RECORD_MAX, openRecordMany, recordErrorText, recordOne } from "../paymentRecordSheet.js";
 import { openExpense } from "../expenseRecordSheet.js";
 import { moneyTabsHtml, setMoneyCount, wireMoneyTabs } from "../moneyPages.js";
 
@@ -25,6 +25,9 @@ export function renderRecordQueue(root, navigate, tab) {
   let rows = [];
   let more = false;
   let asked = 0;
+  let recording = 0; // payments being recorded now
+  let recorded = 0; // recorded since the screen opened
+  let waiting = null; // the numbers of the tabs
   root.innerHTML = `
     <div class="detail-view rq-view">
       <div class="detail-header">
@@ -55,23 +58,33 @@ export function renderRecordQueue(root, navigate, tab) {
       list.innerHTML = `<p class="empty-state">✓ ${t("rq_empty")}</p>`;
       return;
     }
+    const batch = rows.slice(0, RECORD_MAX);
+    const allText = t(more || rows.length > batch.length ? "rq_these" : "rq_all"); // "all" only when these are all
     const days = groupByDay(rows, (r) => (expenses ? r.created_at : r.payment_date));
-    list.innerHTML = `${!expenses && rows.length > 1 ? `<button type="button" class="btn btn-block desk-inline" id="rq-all">${t("rq_all").replace("{n}", rows.length).replace("{amount}", () => formatAmd(sumAmd(rows)))}</button>` : ""}${days
+    list.innerHTML = `${!expenses && rows.length > 1 ? `<button type="button" class="btn btn-block desk-inline" id="rq-all">${allText.replace("{n}", batch.length).replace("{amount}", () => formatAmd(sumAmd(batch)))}</button>` : ""}${days
       .map((d) => `<h2 class="rq-day"><span>${escapeHtml(d.label)}</span><span class="muted">${formatAmd(d.rows.reduce((s, r) => s + amountOf(r), 0))}</span></h2><div class="card rq-card">${d.rows.map(rowHtml).join("")}</div>`)
       .join("")}${more ? `<button type="button" class="btn btn-block" id="rq-more">${t("load_more")}</button>` : ""}`;
   }
   const fetchPage = (offset) => (expenses ? api.listCashExpenses({ recorded: "no", offset }) : api.listPayments({ recorded: "no", sort: "date", order: "desc", offset }));
   async function load({ append = false } = {}) {
     const mine = ++asked;
+    const before = recorded;
     try {
       const page = await fetchPage(append ? rows.length : 0);
       if (mine !== asked || !list.isConnected) return;
+      // a payment recorded meanwhile moved the pages by one: from the start again, nothing is skipped
+      if (append && (recording || recorded !== before)) return load();
       errorEl.hidden = true;
       rows = append ? [...rows, ...page.rows] : page.rows;
       more = page.has_more;
       paint();
     } catch (err) {
       if (mine !== asked) return;
+      if (rows.length) {
+        paint(); // the button of the next page works again
+        return showToast(err.message, { ms: 6000 });
+      }
+      list.innerHTML = `<button type="button" class="btn btn-block" id="rq-retry">${t("retry")}</button>`;
       errorEl.textContent = err.message;
       errorEl.hidden = false;
     }
@@ -80,13 +93,13 @@ export function renderRecordQueue(root, navigate, tab) {
   const gone = async (id) => {
     rows = rows.filter((r) => r.id !== id);
     paint();
-    paintRecordCounts(root);
+    if (waiting) setMoneyCount(root, "rec_payments", (waiting.payments = Math.max(0, waiting.payments - 1))); // counted again only when the list is
     window.dispatchEvent(new Event("payments-changed"));
     if (!rows.length && more) await load();
   };
   const refresh = () => {
     load();
-    paintRecordCounts(root);
+    paintRecordCounts(root).then((c) => (waiting = c));
   };
   list.addEventListener("click", async (e) => {
     const b = e.target.closest("button");
@@ -95,17 +108,26 @@ export function renderRecordQueue(root, navigate, tab) {
       b.disabled = true;
       return load({ append: true });
     }
+    if (b.id === "rq-retry") {
+      list.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
+      return refresh();
+    }
     if (b.id === "rq-all") return openRecordMany(rows, refresh);
     const r = rows.find((x) => x.id === Number(b.dataset.record ?? b.dataset.open));
     if (!r) return;
     if (expenses) return openExpense(r, { can: { record: true, modify: false }, onEdit: () => {}, onChange: refresh });
     if (b.dataset.open) return navigate(`#/payments/${r.id}`);
     b.disabled = true;
+    recording++;
     try {
-      await recordOne(r, () => gone(r.id));
+      await recordOne(r, () => {
+        recorded++;
+        return gone(r.id);
+      });
     } catch (err) {
       showToast(recordErrorText(err), { ms: 6000 });
     }
+    recording--;
     b.disabled = false;
   });
   refreshOnPull(view, refresh);

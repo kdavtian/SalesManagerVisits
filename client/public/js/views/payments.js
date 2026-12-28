@@ -519,6 +519,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
 
   function refreshIfStale(maxAgeMs) {
     if (!listEl.isConnected || document.visibilityState === "hidden" || Date.now() - lastLoadedAt < maxAgeMs) return;
+    loadTurn(); // a hand-over approved on the screen before leaves "Your turn"
     loadWallets(); // the cards also when the list itself is left alone (more pages loaded, payments being ticked)
     if (pagesLoaded > 1 || selectMode) return;
     load({ silent: true });

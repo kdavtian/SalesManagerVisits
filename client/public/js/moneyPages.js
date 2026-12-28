@@ -43,7 +43,7 @@ export function wireMoneyTabs(root, navigate) {
   if (row && row.scrollWidth > row.clientWidth) row.scrollLeft = active.offsetLeft - 16; // the chosen tab in view on a narrow phone
   root.querySelectorAll("[data-money-tab]").forEach((b) =>
     b.addEventListener("click", () => {
-      if (!b.classList.contains("is-active")) navigate.replace(b.dataset.moneyTab);
+      if (!b.classList.contains("is-active")) navigate.sideways(b.dataset.moneyTab);
     })
   );
 }

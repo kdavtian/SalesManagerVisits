@@ -155,6 +155,8 @@ export async function renderRoute(ctx) {
   // pressed within 0.8 s of a tap used to count as a tap. A typed address keeps counting as before (not the app's own navigation).
   const isHistory = wasTraverse() === true || !ctx.programmaticNav;
   ctx.programmaticNav = false;
+  const sideways = ctx.sidewaysNav;
+  ctx.sidewaysNav = false;
   // A new version is waiting and the person chose "Later": the screens already loaded are the old ones, and a screen opened for the first
   // time now would come from the new files and clash with them ("This screen could not load", e.g. the customer card). Moving to another
   // screen is the safe moment to switch: reload straight onto it.
@@ -217,7 +219,7 @@ export async function renderRoute(ctx) {
       break;
     }
   }
-  if (matchIdx >= 0 && (matchIdx === ctx.backStack.length - 1 || isHistory)) {
+  if (!sideways && matchIdx >= 0 && (matchIdx === ctx.backStack.length - 1 || isHistory)) {
     if (ctx.currentCleanup) {
       ctx.currentCleanup();
       ctx.currentCleanup = null;
@@ -281,7 +283,7 @@ export async function renderRoute(ctx) {
       ctx.currentCleanup();
       ctx.currentCleanup = null;
     }
-  } else if (ctx.lastRenderedHash && ctx.lastRenderedHash !== hash && ctx.app.firstChild && !ctx.isModalMapFlow(ctx.lastRenderedHash)) {
+  } else if (!sideways && ctx.lastRenderedHash && ctx.lastRenderedHash !== hash && ctx.app.firstChild && !ctx.isModalMapFlow(ctx.lastRenderedHash)) {
     // Captured BEFORE emptying #app below -- a scroll container with no
     // children always reports scrollTop 0, so reading it after the move
     // loop would silently throw away the real position every time.

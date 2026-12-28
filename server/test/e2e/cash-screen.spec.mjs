@@ -50,6 +50,12 @@ test("cash screen: the rep sees his cash and hands it over; the director sees wh
   await dir.page.screenshot({ path: `${shots}/cash-screen-director-390.png`, fullPage: true });
   await dirTurn.locator("button.cash-row").first().click();
   await expect(dir.page.locator("#handoff-detail-overlay")).toBeVisible({ timeout: 10000 });
+  // approved and Back: nothing waits any more, without opening the page anew
+  await dir.page.locator("#handoff-confirm-btn").click();
+  await expect(dir.page.locator("#handoff-detail-overlay")).toHaveCount(0, { timeout: 10000 });
+  await dir.page.goBack();
+  await expect(dir.page).toHaveURL(/#\/payments/);
+  await expect(dirTurn).toBeHidden({ timeout: 10000 });
   await dir.context.close();
 
   // admin: a card for each person who has cash; a link to one place (Home, older phones) lists exactly those payments

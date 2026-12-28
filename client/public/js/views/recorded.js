@@ -10,7 +10,7 @@ import { escapeHtml, formatAmd, customerNameLinkHtml, activateCustomerNameLinks,
 import { t } from "../i18n.js";
 import { notInExcelBadgeHtml, vaghinakCheckedBadgeHtml } from "../orderFlags.js";
 import { canRecordOrders, canRecordPayments } from "../shared/roles.js";
-import { moneyTabsHtml, wireMoneyTabs } from "../moneyPages.js";
+import { moneyTabsHtml, setMoneyCount, wireMoneyTabs } from "../moneyPages.js";
 import { paintRecordCounts } from "./recordQueue.js";
 import { state } from "../state.js";
 import { renderExcelStopReview } from "./excelStopReview.js";
@@ -62,6 +62,7 @@ export async function renderRecorded(root, navigate) {
   container.querySelector("#back-btn").addEventListener("click", () => navigate.goBack("#/dashboard"));
   wireMoneyTabs(root, navigate);
   if (canRecordPayments(state.user.role)) paintRecordCounts(root);
+  const countOrders = () => api.getUnrecordedCount().then((r) => setMoneyCount(container, "orders", r.count), () => {});
   const listEl = container.querySelector("#recorded-list");
   const detailPane = container.querySelector("#recorded-detail-pane");
   const errorEl = container.querySelector("#recorded-error");
@@ -191,6 +192,7 @@ export async function renderRecorded(root, navigate) {
         try {
           await api.setOrderRecorded(btn.dataset.record, true);
           window.dispatchEvent(new Event("recorded-changed"));
+          countOrders();
           load();
         } catch (err) {
           errorEl.textContent = err.message;
@@ -205,6 +207,7 @@ export async function renderRecorded(root, navigate) {
         try {
           await api.setOrderRecorded(btn.dataset.unrecord, false);
           window.dispatchEvent(new Event("recorded-changed"));
+          countOrders();
           load();
         } catch (err) {
           errorEl.textContent = err.message;

@@ -51,6 +51,7 @@ export const enMoney = {
     mt_bank: "Bank payments",
     mt_desks: "Cash desks",
     rq_empty: "Everything is recorded",
+    rq_these: "Record the {n} shown · {amount}",
     rq_all: "Record all {n} · {amount}",
     // December's desks (deskRepairSheet.js)
     dr_card: "{n} December payments stand on the wrong cash desk ({amount})",
