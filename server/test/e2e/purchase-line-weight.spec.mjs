@@ -149,6 +149,9 @@ test("Purchases: saving a form whose purchase was saved meanwhile is refused, th
     await page.locator("#pu-edit").click();
     const form = page.locator(".pu-form-sheet");
     const standKg = form.locator(".pu-fl", { hasText: "Display stand" }).locator("[data-kg]");
+    // no weight typed yet: the weights are behind the switch over the lines
+    await expect(standKg).toBeHidden({ timeout: 15000 });
+    await form.locator("#pu-kg-toggle").click();
     await standKg.fill("7");
     // someone else saves the purchase now: its lines are written again (new ids)
     const { rows: lines } = await pool.query("SELECT product_id, product_name, brand, size_l, qty, cost_usd FROM purchase_lines WHERE invoice_id = $1 ORDER BY id", [invoiceId]);

@@ -156,7 +156,7 @@ test("@smoke Purchases form: supplier chip, next number, last rate, history besi
       await form.locator("#pu-search").press("Enter");
       await expect(form.locator(".pu-fl")).toHaveCount(1);
       await expect(form.locator(".pu-fl-hist")).toContainText("Last bought: $16.00", { timeout: 10000 });
-      await expect(form.locator(".pu-fl-hist")).toContainText("In stock: 120");
+      await expect(form.locator(".pu-fl-hist")).toContainText("In stock now: 120");
       await expect(form.locator(".pu-fl-hist")).toContainText("12 months: 150 pcs");
       await page.keyboard.type("60");
       await page.keyboard.press("Enter");
@@ -293,12 +293,14 @@ test("@smoke Purchases P2: lines grouped by brand and sorted, brand totals, filt
     // the catalogue order: Edge before Magnatec before GTX; 0W-20 before 5W-30; 1 L before 4 L
     expect(castrol).toEqual(["P2 Edge 0w20 1L", "P2 Edge 0w20", "P2 Edge 5w30", "P2 Magnatec 10w40", "P2 GTX 10w40"]);
     await expect(form.locator(".pu-fl-brand").first()).toContainText("23");
-    // eight lines: the filter shows; it hides what does not match
-    const filter = form.locator("#pu-lines-filter");
-    await expect(filter).toBeVisible();
-    await filter.fill("royal");
-    await expect(form.locator(".pu-fl:visible")).toHaveCount(2);
-    await filter.fill("");
+    // one search: the purchase's own lines first, a tap goes to the line and adds nothing; its + adds one more line
+    const find = form.locator("#pu-search");
+    await find.fill("royal");
+    await expect(form.locator("[data-goto]")).toHaveCount(2);
+    await form.locator("[data-goto]").first().click();
+    await expect(form.locator(".pu-fl", { hasText: "Royal" }).first().locator('[data-f="qty"]')).toBeFocused();
+    await expect(form.locator(".pu-fl")).toHaveCount(8);
+    await expect(form.locator("[data-goto]")).toHaveCount(0);
     await page.waitForTimeout(400);
     await form.locator(".pu-fl-group").first().scrollIntoViewIfNeeded();
     await page.screenshot({ path: "test-results/purchases-p2-form.png" });
