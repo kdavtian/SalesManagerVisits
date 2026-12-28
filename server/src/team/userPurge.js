@@ -8,6 +8,7 @@
 // move to the admin doing this), plans the user wrote for other reps, customers merely assigned to the user (unassigned).
 import { handOverTasks } from "./taskHandover.js";
 import { dropPaymentCashRow } from "../money/paymentCashRow.js";
+import { unrecordExpense } from "../money/expenseRecording.js";
 
 const TEST_NAME = /test|թեստ|тест/i;
 
@@ -99,6 +100,8 @@ export async function purgeUser(client, userId, adminId) {
   // visits and the user's own activity
   await run("DELETE FROM checkin_far_attempts WHERE user_id = $1", [userId]);
   await run("DELETE FROM checkins WHERE user_id = $1", [userId]);
+  // a recorded expense takes its Cashflow row with it (money/expenseRecording.js)
+  for (const e of (await run("SELECT id FROM cash_expenses WHERE user_id = $1 AND cash_entry_id IS NOT NULL ORDER BY id", [userId])).rows) await unrecordExpense(client, { id: e.id, user: { id: adminId }, reason: "user purged" });
   await run("DELETE FROM cash_expenses WHERE user_id = $1", [userId]);
   await run("DELETE FROM customer_edit_requests WHERE requested_by = $1", [userId]);
   await run("UPDATE customer_edit_requests SET reviewed_by = NULL WHERE reviewed_by = $1", [userId]);

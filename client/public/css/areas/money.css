@@ -2146,3 +2146,13 @@ button.cash-row:active { background: var(--bg-card-pressed); }
 .dr-warn p { margin: 4px 0; }
 .dr-list summary { min-height: 44px; display: flex; align-items: center; font-weight: 600; cursor: pointer; }
 .dr-list .rec-row, .dr-warn .rec-row { cursor: default; }
+
+/* A cash expense in Cashflow (expenseRecordSheet.js) */
+.exp-sub { display: block; font-size: 0.84rem; }
+.exp-field { display: block; margin: 12px 0; }
+.exp-field select { display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card); color: var(--text); font: inherit; font-size: 16px; }
+.exp-same { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--border); color: inherit; font: inherit; text-align: left; }
+@media (max-width: 1023px) {
+  .expenses-filters:has(#expenses-unrecorded) { flex-wrap: wrap; }
+  .expenses-filters:has(#expenses-unrecorded) > :first-child { flex: 1 1 100%; }
+}

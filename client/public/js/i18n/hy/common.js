@@ -1301,6 +1301,7 @@ export const hyCommon = {
     record_deliveries_as_driver: "Իրենց՝ որպես վարորդի, կողմից կատարված առաքումներ",
     record_delivery_routes_as_driver: "Իրենց՝ որպես վարորդի, նշանակված առաքման երթուղիներ",
     record_delivery_routes_created: "Իրենց կողմից ստեղծված առաքման երթուղիներ",
+    record_cash_expenses_in_cashflow: "Դրամական հոսքում հաշվառված կանխիկ ծախսեր (նախ հանեք հաշվառումից)",
     record_cash_handoffs_sent: "Իրենց կողմից ուղարկված կանխիկի փոխանցումներ",
     record_cash_handoffs_received: "Իրենց կողմից ստացված կանխիկի փոխանցումներ",
     record_cash_handoffs_submitted: "Իրենց կողմից ներկայացված կանխիկի փոխանցումներ",

@@ -1300,6 +1300,7 @@ export const enCommon = {
     record_deliveries_as_driver: "Deliveries they made as driver",
     record_delivery_routes_as_driver: "Delivery routes assigned to them as driver",
     record_delivery_routes_created: "Delivery routes they created",
+    record_cash_expenses_in_cashflow: "Cash expenses recorded in Cashflow (take them out there first)",
     record_cash_handoffs_sent: "Cash handoffs they sent",
     record_cash_handoffs_received: "Cash handoffs they received",
     record_cash_handoffs_submitted: "Cash handoffs they submitted",

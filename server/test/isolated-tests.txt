@@ -107,3 +107,5 @@ test/integration/tenders.test.js
 test/integration/paymentRecording.test.js
 # December's desks: counts every old payment row of the database
 test/integration/deskRepair.test.js
+# cash expenses in Cashflow: sets the company-wide "Excel stopped" setting
+test/integration/expenseRecording.test.js
