@@ -1,3 +1,5 @@
+import { packFiguresChanged, packWeightProblem } from "../../../../client/public/js/shared/packWeight.js";
+import { PackWeightError, correctWeights, listWrongWeights } from "../packWeights.js";
 import { sendProductImage } from "../productImageSend.js";
 import fs from "node:fs";
 import { lockProductsInOrder } from "../productLocks.js";
@@ -13,7 +15,7 @@ import { applyLandingCosts, landingPreview } from "../landingCalc.js";
 import { cleanSku, productWithSku } from "../productSku.js";
 import { shownNetCost } from "../../orders/discountPolicy.js";
 import { getCostModel } from "../costModelStore.js";
-import { INPUT_LIMITS, checkNumberInput } from "../../../../client/public/js/costModel.js";
+import { INPUT_LIMITS, checkNumberInput, isExciseFree } from "../../../../client/public/js/costModel.js";
 import { getEffectiveProductPricing } from "../pricingService.js";
 import { photoUpload, uploadDirPath } from "../../shared/upload.js";
 import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
@@ -57,7 +59,7 @@ export const PRODUCT_FIELDS_FOR_ALL = [
 // supplier_id (migration 243): who the product is bought from sits with the purchase price, so with the costs
 // erp_*_price_amd (migration 247): Excel's own base / tier prices beside the app's ("Tier prices from Excel"), management only like Gold
 export const PRODUCT_COST_FIELDS = [
-  "gold_price_amd", "landing_cost_amd", "net_cost_amd", "pack_cost_usd", "landing_workbook_amd", "landing_source", "supplier_id",
+  "gold_price_amd", "landing_cost_amd", "net_cost_amd", "pack_cost_usd", "landing_workbook_amd", "landing_source", "cost_inputs_checked_at", "supplier_id",
   "erp_unit_price_amd", "erp_bronze_price_amd", "erp_silver_price_amd", "erp_gold_price_amd",
   // Excel's other values kept beside the app's (migration 251, the Excel sync switches, erp/excelSwitches.js): only the people who
   // decide between Excel and the app read them, so they travel with the management fields (a rep's product list does not grow)
@@ -285,7 +287,7 @@ productsRouter.get("/card-suppliers", requireCostAdder, async (_req, res) => {
 productsRouter.post("/card-preview", requireCostAdder, async (req, res) => {
   const b = req.body ?? {};
   const num = (v) => (v === undefined || v === null || v === "" || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Number(v));
-  res.json(await landingPreview({ brand: b.brand ? String(b.brand).slice(0, 60) : null, size_l: num(b.size_l), items_per_pack: num(b.items_per_pack), pack_netto_kg: num(b.pack_netto_kg), pack_cost_usd: num(b.pack_cost_usd) }, undefined, { excel: b.excel === true, hasWorkbook: b.has_workbook === undefined ? b.excel === true : b.has_workbook === true }));
+  res.json(await landingPreview({ name: b.name ? String(b.name).slice(0, 200) : null, family: b.family ? String(b.family).slice(0, 60) : null, brand: b.brand ? String(b.brand).slice(0, 60) : null, size_l: num(b.size_l), items_per_pack: num(b.items_per_pack), pack_netto_kg: num(b.pack_netto_kg), pack_cost_usd: num(b.pack_cost_usd) }, undefined, { excel: b.excel === true, hasWorkbook: b.has_workbook === undefined ? b.excel === true : b.has_workbook === true }));
 });
 
 productsRouter.post("/", requireProductAdder, async (req, res) => {
@@ -386,6 +388,19 @@ productsRouter.get("/all", async (req, res) => {
 // Until plan step C5 (1.686.0) this also listed Excel net costs that could not be right (net_cost_suspect). The net cost is computed now
 // (discountPolicy.js), never read from Excel: an older app still reads net_cost_suspect_count, so it is sent as 0 (no banner), and
 // missing_net_cost counts the active products whose net cost is unknown (no landing cost).
+// Box weights that cannot be right, and their correction (../packWeights.js)
+productsRouter.get("/pack-weights", async (req, res) => {
+  res.json({ products: await listWrongWeights() });
+});
+productsRouter.post("/pack-weights", async (req, res) => {
+  try {
+    res.json(await correctWeights(req.body?.items, req.user.id));
+  } catch (err) {
+    if (!(err instanceof PackWeightError)) throw err;
+    res.status(err.status).json({ error: err.message, ...err.body });
+  }
+});
+
 productsRouter.get("/sync-diagnostics", async (req, res) => {
   const { rows } = await pool.query(
     `SELECT
@@ -622,12 +637,17 @@ productsRouter.patch("/:id", async (req, res) => {
         `UPDATE products SET ${setClauses.join(", ")}, updated_at = now()${stockParam ? `, stock_changed_at = CASE WHEN stock_qty IS DISTINCT FROM ${stockParam} THEN now() ELSE stock_changed_at END` : ""}${updates.every(([key]) => DETAIL_FIELDS.has(key)) ? "" : ", manually_edited_at = now()"} WHERE id = $${values.length} RETURNING *`,
         values
       );
+      // pack figures changed by hand: their cost counts over the Excel's old one, unless the weight still cannot be right (packWeights.js)
+      if (packFiguresChanged(locked, rows[0])) {
+        rows[0].cost_inputs_checked_at = (await client.query(`UPDATE products SET cost_inputs_checked_at = ${packWeightProblem(rows[0]) ? "NULL" : "now()"} WHERE id = $1 RETURNING cost_inputs_checked_at`, [rows[0].id])).rows[0].cost_inputs_checked_at;
+      }
       await logPriceChanges(locked, rows[0], req.user.id, null, client);
       // a hand edit of the stock is a new baseline (plan X4): logged per product, like an applied stock count (orders/stockBaseline.js)
       if (stockParam) await logManualStock(client, locked, rows[0], req.user.id);
       // a changed purchase price or pack figure: the landing cost follows (exact, or an estimate when a pack figure is missing);
       // the changed cost inputs and the landing cost go to the product's cost history (productCostLog.js)
-      if (!updates.some(([key]) => LANDING_INPUTS.has(key))) return rows[0];
+      // (a new name or group counts only when it makes the product antifreeze, or no longer: its excise)
+      if (!updates.some(([key]) => LANDING_INPUTS.has(key)) && isExciseFree(locked) === isExciseFree(rows[0])) return rows[0];
       await applyLandingCosts(client, null, { productIds: [rows[0].id], source: "edit", userId: req.user.id, inputsBefore: new Map([[before.id, before]]) });
       return (await client.query("SELECT * FROM products WHERE id = $1", [rows[0].id])).rows[0];
     });

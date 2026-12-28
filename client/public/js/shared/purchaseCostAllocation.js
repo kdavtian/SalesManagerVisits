@@ -142,7 +142,8 @@ export function splitByLargestRemainder(total, bases) {
 
 /**
  * The allocation of one purchase.
- *   lines:  [{ id, qty, cost_usd, weight_kg (total kg of the line or null), weight_source, liters (total litres of the line) }]
+ *   lines:  [{ id, qty, cost_usd, weight_kg (total kg of the line or null), weight_source, liters (total litres of the line),
+ *            no_excise (antifreeze: costModel.js isExciseFree) }]
  *   usdRate: the invoice's USD rate (AMD per USD); null when the purchase has no rate yet (an Ordered one): the value basis still works
  *            (the rate is the same for every line) but no AMD price can be shown.
  *   costs:  [{ id, kind, amount, currency, rate, distribution }]
@@ -159,7 +160,7 @@ export function allocatePurchaseCosts({ lines = [], usdRate = null, costs = [], 
     const usd = Number(l.cost_usd) || 0;
     const kg = Number(l.weight_kg) > 0 ? Number(l.weight_kg) : 0;
     return {
-      id: l.id ?? null, qty, usd,
+      id: l.id ?? null, qty, usd, noExcise: Boolean(l.no_excise),
       basis: { value: qty * usd * (rate ?? 1), qty, liters: Number(l.liters) > 0 ? Number(l.liters) : 0, weight: kg },
       weight_kg: kg > 0 ? kg : null, weight_source: kg > 0 ? l.weight_source ?? "line" : null,
     };
@@ -175,10 +176,12 @@ export function allocatePurchaseCosts({ lines = [], usdRate = null, costs = [], 
   const byKind = {};
   for (const c of costs) {
     const amd = costAmd(c);
+    // excise is not paid on antifreeze: it is shared over the other lines (over all of them when the purchase has nothing else)
+    const part = c.kind === "excise" && rows.some((r) => !r.noExcise) ? rows.filter((r) => !r.noExcise) : rows;
     let used = DISTRIBUTIONS.includes(c.distribution) ? c.distribution : DEFAULT_DISTRIBUTION[c.kind] ?? "value";
     let fallback = null;
-    const total = (key) => rows.reduce((a, r) => a + r.basis[key], 0);
-    if (rows.length && !(total(used) > 0)) {
+    const total = (key) => part.reduce((a, r) => a + r.basis[key], 0);
+    if (part.length && !(total(used) > 0)) {
       fallback = used;
       used = total("value") > 0 ? "value" : "qty";
     }
@@ -186,11 +189,11 @@ export function allocatePurchaseCosts({ lines = [], usdRate = null, costs = [], 
     // weighed and the unweighed lines by their value, then the weighed part by weight and the unweighed part by value; the drams are then
     // rounded once over the final shares (largest remainder), so the total stays exact. partial_fallback = how many lines took it by value.
     let partialFallback = 0;
-    let bases = rows.map((r) => r.basis[used]);
-    const unweighed = rows.filter((r) => !(r.basis.weight > 0));
-    if (used === "weight" && unweighed.length && unweighed.length < rows.length) {
+    let bases = part.map((r) => r.basis[used]);
+    const unweighed = part.filter((r) => !(r.basis.weight > 0));
+    if (used === "weight" && unweighed.length && unweighed.length < part.length) {
       partialFallback = unweighed.length;
-      const weighedRows = rows.filter((r) => r.basis.weight > 0);
+      const weighedRows = part.filter((r) => r.basis.weight > 0);
       // value of each group (quantity when a group has no value at all)
       const groupBasis = (list) => {
         const v = list.reduce((a, r) => a + r.basis.value, 0);
@@ -199,13 +202,13 @@ export function allocatePurchaseCosts({ lines = [], usdRate = null, costs = [], 
       const gw = groupBasis(weighedRows);
       const gu = groupBasis(unweighed);
       const sameKey = gw.key === gu.key;
-      const weighedPart = sameKey ? (amd * gw.sum) / (gw.sum + gu.sum) : (amd * weighedRows.reduce((a, r) => a + r.basis.qty, 0)) / rows.reduce((a, r) => a + r.basis.qty, 0);
+      const weighedPart = sameKey ? (amd * gw.sum) / (gw.sum + gu.sum) : (amd * weighedRows.reduce((a, r) => a + r.basis.qty, 0)) / part.reduce((a, r) => a + r.basis.qty, 0);
       const weightSum = weighedRows.reduce((a, r) => a + r.basis.weight, 0);
-      bases = rows.map((r) => (r.basis.weight > 0 ? (weighedPart * r.basis.weight) / weightSum : ((amd - weighedPart) * r.basis[gu.key]) / gu.sum));
+      bases = part.map((r) => (r.basis.weight > 0 ? (weighedPart * r.basis.weight) / weightSum : ((amd - weighedPart) * r.basis[gu.key]) / gu.sum));
     }
-    const split = rows.length ? splitByLargestRemainder(amd, bases) : [];
+    const split = part.length ? splitByLargestRemainder(amd, bases) : [];
     split.forEach((s, i) => {
-      const line = outLines[i];
+      const line = outLines[rows.indexOf(part[i])];
       line.shares[c.id] = s;
       line.parts[c.kind] = (line.parts[c.kind] ?? 0) + s;
       if (c.kind === "import_vat" && !includeImportVat) line.excluded_amd += s;

@@ -9,12 +9,13 @@ import { compareProducts, sortedBrands, FAMILY_PRIORITY } from "../productSort.j
 import { icons } from "../icons.js";
 import { activateDialog, escapeHtml, formatAmd, formatDateDMY, groupDigits, openInfoPopup, showToast, downloadFromUrl } from "../util.js";
 import { state } from "../state.js";
-import { canDeletePurchases, canReceivePurchases } from "../shared/roles.js";
+import { canDeletePurchases, canManageProducts, canReceivePurchases } from "../shared/roles.js";
 import { groupByName } from "../shared/nameKey.js";
 import { openReceiveSheet } from "../purchaseReceive.js";
 import { sinceText } from "../purchaseNumbers.js";
 import { openPurchaseForm } from "./purchases/form.js";
 import { openImportSheet } from "./purchases/importSheet.js";
+import { openPackWeightsSheet } from "./purchases/packWeights.js";
 import { openPriceAlertsSheet, priceAlertsHint, priceAlertsHtml, wirePriceAlerts } from "./purchases/priceAlerts.js";
 import { openScorecardSheet, scoreLineText, adviceHtml } from "./purchases/scorecardSheet.js";
 import { openDraftsSheet, draftHash } from "./purchases/draftsSheet.js";
@@ -47,6 +48,10 @@ function flowBadges(r) {
   if (r.price_changes > 0) out.push(`<span class="badge badge-warning">${t("ppc_badge")}${r.price_changes > 1 ? ` · ${r.price_changes}` : ""}</span>`);
   return out.join("");
 }
+// Excel stopped (plan X1): "matches" and "only in the app" say nothing any more; what differs from it or is only there is still marked
+let excelStopped = false;
+const saysStatus = (s) => !excelStopped || s === "diff" || s === "excel_only";
+const statusBadge = (r) => (isComing(r) || !saysStatus(r.status) ? "" : `<span class="badge ${STATUS_BADGE[r.status]}">${t(STATUS_LABEL[r.status])}</span>`);
 const STATUS_BADGE = { match: "badge-success", diff: "badge-danger", app_only: "badge-warning", excel_only: "badge-neutral" };
 const PERIODS = ["month", "3m", "year", "all"];
 
@@ -100,6 +105,7 @@ export function renderPurchases(root, navigate) {
       </div>
       <div id="pu-coming"></div>
       <div id="pu-prices"></div>
+      <div id="pu-weights"></div>
       <div id="pu-excel"></div>
       <div class="pu-chips" id="pu-periods" role="group">${PERIODS.map((p) => `<button type="button" class="map-filter-chip ${p === period ? "chip-active" : ""}" data-period="${p}" aria-pressed="${p === period}">${t(`pu_period_${p}`)}</button>`).join("")}</div>
       <div class="pu-kpis" id="pu-kpis"></div>
@@ -112,6 +118,7 @@ export function renderPurchases(root, navigate) {
       <div class="card-list" id="pu-list"><p class="loading-state" role="status">${t("loading")}</p></div>
     </div>`;
   const listEl = root.querySelector("#pu-list");
+  root.querySelector("#pu-import").hidden = excelStopped; // as last known; the status says it again (paintExcel)
   // smart purchase suggestions per supplier (owner, 2026-11-25): views/purchaseSuggestions.js
   root.querySelector("#pu-suggest").addEventListener("click", () => (navigate ? navigate("#/purchases/suggestions") : (location.hash = "#/purchases/suggestions")));
   // every line of the period's invoices, app and Excel-only, as an Excel file (owner plan P3, 2026-11-20)
@@ -185,18 +192,14 @@ export function renderPurchases(root, navigate) {
   function paintExcel() {
     const el = root.querySelector("#pu-excel");
     excelText = ""; // a failed status or an emptied copy must not leave the last line under the "!" (review 2026-11-27)
+    const importBtn = root.querySelector("#pu-import");
+    if (importBtn) importBtn.hidden = excelStopped; // Excel stopped (plan X1): no Excel file is taken any more (the server answers 423)
     if (!excel) {
       el.innerHTML = "";
       return;
     }
-    // Excel stopped (plan X1): no Excel file is taken any more -- the import button is off and the reason is said once (the server: 423)
-    const importBtn = root.querySelector("#pu-import");
-    if (importBtn) {
-      importBtn.disabled = Boolean(excel.excel_stopped);
-      importBtn.title = excel.excel_stopped ? t("xst_sync_refused") : t("pu_import");
-    }
     if (!excel.excel_lines && excel.excel_stopped) {
-      el.innerHTML = `<p class="muted pu-excel-stopped" role="status">${escapeHtml(t("xst_sync_refused"))}</p>`;
+      el.innerHTML = "";
       return;
     }
     if (!excel.excel_lines) {
@@ -256,7 +259,9 @@ export function renderPurchases(root, navigate) {
     const shown = supplier ? base.filter((r) => String(r.supplier || "—").toLowerCase() === supplier) : base;
     const statusBase = rows.filter((r) => (!query || `${r.supplier ?? ""} ${r.goods_from ?? ""} ${r.invoice_no ?? ""}`.toLowerCase().includes(query)) && (!supplier || String(r.supplier || "—").toLowerCase() === supplier));
     const counts = Object.fromEntries(STATUSES.map((s) => [s, s === "coming" ? statusBase.filter(isComing).length : s ? statusBase.filter((r) => r.status === s).length : statusBase.length]));
-    root.querySelector("#pu-statuses").innerHTML = STATUSES.filter((s) => s !== "coming" || counts.coming || status === "coming").map(
+    const chips = STATUSES.filter((s) => s === "" || s === status || (s === "coming" ? counts.coming : !excelStopped || (saysStatus(s) && counts[s])));
+    root.querySelector("#pu-statuses").hidden = chips.length < 2; // "All" alone filters nothing
+    root.querySelector("#pu-statuses").innerHTML = chips.map(
       (s) => `<button type="button" class="map-filter-chip ${s === status ? "chip-active" : ""}" data-status="${s}" aria-pressed="${s === status}">${t(STATUS_LABEL[s])} <span class="pu-count">${counts[s]}</span></button>`
     ).join("");
     root.querySelectorAll("[data-status]").forEach((b) =>
@@ -351,7 +356,7 @@ export function renderPurchases(root, navigate) {
               <span class="pu-col-perl">${r.liters > 0 ? `${usd((r.liquid_usd ?? r.usd) / r.liters)}/L` : "—"}</span>
               <span class="pu-col-amd muted">${formatAmd(r.amd)}</span>
             </span>
-            <span class="pu-row-side"><strong>${usd(r.usd)}</strong>${isComing(r) ? "" : `<span class="badge ${STATUS_BADGE[r.status]}">${t(STATUS_LABEL[r.status])}</span>`}</span>
+            <span class="pu-row-side"><strong>${usd(r.usd)}</strong>${statusBadge(r)}</span>
           </button>`
         )
         .join("")}</div>`
@@ -404,7 +409,17 @@ export function renderPurchases(root, navigate) {
     el.querySelector("#pu-prices-open")?.addEventListener("click", () => openPriceAlertsSheet({ onChanged: () => load() }));
   }
 
+  // products whose box weight cannot be right: their cost is wrong until it is corrected (views/purchases/packWeights.js)
+  async function paintWeights() {
+    const el = root.querySelector("#pu-weights");
+    if (!canManageProducts(state.user.role) || !el) return;
+    const n = await api.listPackWeights().then((r) => r.products.length).catch(() => 0);
+    el.innerHTML = n ? `<div class="pu-prices-row"><button type="button" class="btn btn-block pu-prices-btn" id="pu-weights-open"><span class="pu-prices-arrow" aria-hidden="true">⚠</span><span>${escapeHtml(t("pw_title"))}</span><span class="pu-count">${n}</span></button></div>` : "";
+    el.querySelector("#pu-weights-open")?.addEventListener("click", () => openPackWeightsSheet({ onChanged: () => load() }));
+  }
+
   async function load() {
+    paintWeights();
     listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
     try {
       const [list, st, open, dr] = await Promise.all([
@@ -424,6 +439,7 @@ export function renderPurchases(root, navigate) {
       }
       rows = list;
       excel = st;
+      if (st) excelStopped = Boolean(st.excel_stopped);
       paintPrices(open);
       paintExcel();
       paint();
@@ -623,7 +639,7 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
       <button type="button" class="icon-btn sheet-close-x" data-close aria-label="${t("close")}">${icons.close}</button>
       <h2>${supplierHtml(head.supplier, head.goods_from ?? row?.goods_from)}</h2>
       <p class="muted">${noOf(head.invoice_no)} · ${escapeHtml(formatDateDMY(head.invoice_date))}${app ? `${app.usd_rate ? ` · ${t("pu_rate")} ${groupDigits(app.usd_rate)}` : ""}${app.created_by_name ? ` · ${t("pu_by")} ${escapeHtml(app.created_by_name)}` : ""}` : ""}</p>
-      ${row ? `<p class="pu-sheet-status">${isComing(row) ? "" : `<span class="badge ${STATUS_BADGE[row.status]}">${t(STATUS_LABEL[row.status])}</span>`}${flowBadges(app ? { ...row, flow: app.status, expected_date: app.expected_date, paper_missing: !app.invoice_no || !app.usd_rate, has_difference: app.lines.some(recvDiff) } : row)}${rate ? ` <span class="muted">${formatAmd(Math.round(sumOf(app.lines) * rate))} · ${liters(litersOf(app.lines))}</span>` : ""}</p>` : ""}
+      ${row ? `<p class="pu-sheet-status">${statusBadge(row)}${flowBadges(app ? { ...row, flow: app.status, expected_date: app.expected_date, paper_missing: !app.invoice_no || !app.usd_rate, has_difference: app.lines.some(recvDiff) } : row)}${rate ? ` <span class="muted">${formatAmd(Math.round(sumOf(app.lines) * rate))} · ${liters(litersOf(app.lines))}</span>` : ""}</p>` : ""}
       ${app?.arrived_at && app.lines.some((l) => l.received_qty !== null) ? `<p class="muted pu-arrived">${t("pu_received_by")}: ${escapeHtml(formatDateDMY(new Date(app.arrived_at).toLocaleDateString("sv-SE", { timeZone: "Asia/Yerevan" })))}${app.arrived_by_name ? ` · ${escapeHtml(app.arrived_by_name)}` : ""}${app.arrival_note ? ` · ${escapeHtml(app.arrival_note)}` : ""}</p>` : ""}
       ${app?.note ? `<p class="muted">${escapeHtml(app.note)}</p>` : ""}
       ${priceAlerts.length ? `<section class="ppc-section" id="pu-price-alerts"><h3 class="section-title section-title-tight ppc-title">${t("ppc_title")}<button type="button" class="settings-hint-icon" data-ppc-hint aria-label="${t("more_info")}">!</button></h3>${priceAlertsHtml(priceAlerts)}</section>` : ""}
@@ -638,7 +654,7 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
         ${canDelete ? `<button type="button" class="btn btn-danger" id="pu-del">${t("pu_delete")}</button>` : ""}
         <button type="button" class="btn" id="pu-repeat">${t("pu_repeat")}</button>
         ${app && app.status !== "arrived" && canReceivePurchases(state.user.role) ? `<button type="button" class="btn" id="pu-receive">${t("pu_receive")}</button>` : ""}
-        ${app ? `<button type="button" class="btn btn-primary" id="pu-edit">${t("pu_edit")}</button>` : `<button type="button" class="btn btn-primary" id="pu-copy">${t("pu_copy_from_excel")}</button>`}
+        ${app ? `<button type="button" class="btn" id="pu-edit">${t("pu_edit")}</button>` : `<button type="button" class="btn btn-primary" id="pu-copy">${t("pu_copy_from_excel")}</button>`}
       </div>`;
     sheet.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", close));
     if (app) wireFiles(sheet, app, onSaved);
@@ -662,7 +678,12 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
     }
     const alertsEl = sheet.querySelector("#pu-price-alerts");
     if (alertsEl) {
-      wirePriceAlerts(alertsEl, priceAlerts, () => onSaved?.());
+      // a corrected weight changes the figures: the sheet is drawn again
+      wirePriceAlerts(alertsEl, priceAlerts, () => onSaved?.(), () => {
+        onSaved?.();
+        close();
+        openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows, openInvoice });
+      });
       alertsEl.querySelector("[data-ppc-hint]").addEventListener("click", priceAlertsHint);
     }
     sheet.querySelector("#pu-receive")?.addEventListener("click", () => {

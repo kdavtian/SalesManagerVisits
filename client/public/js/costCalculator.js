@@ -296,6 +296,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
 
   const newPack = { size: "", items: "", packKg: "", packCostUsd: "" };
   let newBrand = "Castrol";
+  let noExcise = false; // a new antifreeze or coolant
   let newPrice = "";
   const priceField = (value) => `<label class="cc-field cc-price"><span>${t("cc_price")}</span><input id="cc-price" class="cc-num" type="text" inputmode="decimal" autocomplete="off" value="${escapeHtml(String(value || ""))}" /></label>`;
 
@@ -355,6 +356,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
         <div class="cc-field"><span>${t("cc_brand")}</span>
           <div class="segmented cc-brands" id="cc-brands">${NEW_BRANDS.map((b) => `<button type="button" class="chip ${b === newBrand ? "chip-active" : ""}" data-brand="${b}">${b === "Other" ? t("cc_brand_other") : b}</button>`).join("")}</div>
         </div>
+        <label class="cc-check"><input type="checkbox" id="cc-no-excise" ${noExcise ? "checked" : ""} /> ${t("cc_no_excise")}</label>
         <div class="cc-grid">
           ${numField("cc-size", t("cc_size"), newPack.size)}
           ${numField("cc-items", t("cc_items"), newPack.items)}
@@ -369,6 +371,10 @@ export function openCostCalculator({ products: given = [], product = null } = {}
           paintResults();
         })
       );
+      $("#cc-no-excise").addEventListener("change", (e) => {
+        noExcise = e.target.checked;
+        paintResults();
+      });
       for (const [id, key] of [["cc-size", "size"], ["cc-items", "items"], ["cc-kg", "packKg"], ["cc-cost", "packCostUsd"]]) {
         $(`#${id}`).addEventListener("input", () => {
           newPack[key] = $(`#${id}`).value; // as typed: checked (and shown wrong) on every repaint
@@ -406,7 +412,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
     }
     const [size, items, packKg, packCostUsd] = ["cc-size", "cc-items", "cc-kg", "cc-cost"].map(field);
     const invalid = [priceIn, size, items, packKg, packCostUsd].some((r) => r.error);
-    const landing = landingCost({ brand: newBrand, size: size.value ?? 0, items: items.value ?? 0, packKg: packKg.value ?? 0, packCostUsd: packCostUsd.value ?? 0 }, rates);
+    const landing = landingCost({ brand: newBrand, size: size.value ?? 0, items: items.value ?? 0, packKg: packKg.value ?? 0, packCostUsd: packCostUsd.value ?? 0, noExcise }, rates);
     return { price, landingAmd: landing.amd, liters: size.value ?? 0, landing, parts: landing, vatIn: landing.vat * rates.rate, invalid };
   }
   // the same pack under the other VAT method, for the one-line comparison
@@ -574,7 +580,7 @@ export function openCostCalculator({ products: given = [], product = null } = {}
         row(t("cc_row_treal"), p.tReal, p.tReal * R) +
         row(t("cc_row_eco"), p.eco, p.eco * R, `${rates.eco}%`) +
         row(t("cc_row_customs"), p.customs, p.customs * R, `${rates.customs}%`) +
-        row(t("cc_row_excise"), p.excise, p.excise * R, `${rates.excise} ${t("amd")}/${t("cc_kg")}`) +
+        row(t("cc_row_excise"), p.excise, p.excise * R, noExcise ? "" : `${rates.excise} ${t("amd")}/${t("cc_kg")}`) +
         row(t("cc_row_vat"), p.vat, p.vat * R, `${rates.vat}%`) +
         row(t("cc_row_handling"), p.handling, p.handling * R) +
         (p.other ? row(t("cc_row_other"), p.other, p.other * R) : "") +

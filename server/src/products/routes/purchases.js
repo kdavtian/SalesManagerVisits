@@ -347,7 +347,7 @@ async function resolveAlert(req, res, action) {
   if (!Number.isInteger(id) || id <= 0 || id > MAX_INT) return res.status(404).json({ error: "Alert not found" });
   if (action === "applied" && !canManageProducts(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   try {
-    res.json(await resolvePriceAlert(id, action, req.user));
+    res.json(await resolvePriceAlert(id, action, req.user, undefined, { expected: req.body?.expected ?? null, price: req.body?.price ?? null }));
   } catch (err) {
     if (!(err instanceof PriceAlertError)) throw err;
     res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.fields ? { fields: err.fields } : {}), ...(err.silver_now_amd !== undefined ? { silver_now_amd: err.silver_now_amd } : {}) });

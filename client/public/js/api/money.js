@@ -60,6 +60,8 @@ export const moneyApi = {
   getCashDesks: () => request("/payments2/desks", { fresh: true }),
   addCashDesk: (data) => json("/payments2/desks", "POST", data),
   updateCashDesk: (id, data) => json(`/payments2/desks/${id}`, "PATCH", data),
+  getDeskRepair: () => request("/payments2/desk-repair", { fresh: true }),
+  repairDesks: (seen) => json("/payments2/desk-repair", "POST", { seen }),
   autoRepDesks: () => json("/payments2/desks/auto", "POST", {}),
   importCashWorkbook: (file) => {
     const form = new FormData();
@@ -123,6 +125,9 @@ export const moneyApi = {
   },
   createCashExpense: (data) => json("/cash-expenses", "POST", data),
   updateCashExpense: (id, data) => json(`/cash-expenses/${id}`, "PATCH", data),
+  getExpenseChoices: (id) => request(`/cash-expenses/${id}/record`, { fresh: true }),
+  recordExpense: (id, data) => json(`/cash-expenses/${id}/record`, "POST", data),
+  unrecordExpense: (id, data) => json(`/cash-expenses/${id}/unrecord`, "POST", data),
   deleteCashExpense: (id) => request(`/cash-expenses/${id}`, { method: "DELETE" }),
   // Debt balances (see server/src/money/routes/debtBalances.js) -- read-only,
   // role-scoped server-side already.

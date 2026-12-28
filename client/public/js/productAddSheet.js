@@ -7,6 +7,7 @@
 // size already in the app is refused (409) unless the person confirms it is a different one.
 // Who: adding = canAddProducts (managers + sales director), editing = canManageProducts. The purchase side (supplier, USD price, landing,
 // net, gold) shows only to the roles that see costs (the server strips it for the rest anyway).
+import { weightWarningHtml } from "./views/purchases/packWeights.js";
 import { api } from "./api.js";
 import { t } from "./i18n.js";
 import { state } from "./state.js";
@@ -146,6 +147,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
           <label>${t("pa_items_per_pack")}<input name="items_per_pack" inputmode="numeric" placeholder="${t("pa_optional")}" value="${shown(p.items_per_pack != null ? Number(p.items_per_pack) : null)}" /></label>
           <label>${t("pa_pack_kg")}<input name="pack_netto_kg" inputmode="decimal" placeholder="${t("pa_optional")}" value="${shown(p.pack_netto_kg != null ? Number(p.pack_netto_kg) : null)}" /></label>
         </div>
+        <div id="pa-kg-warn" aria-live="polite"></div>
         ${
           costs
             ? `<h3 class="pa-section">${t("pa_costs")}</h3>
@@ -296,6 +298,8 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
       const seq = ++previewSeq;
       const body = {
         brand: field("brand").value.trim(),
+        name: field("name").value,
+        family: categoryEl.value, // antifreeze: no excise
         size_l: sizeValue(),
         items_per_pack: decimal(field("items_per_pack").value),
         pack_netto_kg: decimal(field("pack_netto_kg").value),
@@ -324,12 +328,23 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     }, 300);
   }
   if (costs) {
-    for (const name of ["brand", "size", "items_per_pack", "pack_netto_kg", "pack_cost_usd"]) field(name).addEventListener("input", askPreview);
+    for (const name of ["brand", "name", "size", "items_per_pack", "pack_netto_kg", "pack_cost_usd"]) field(name).addEventListener("input", askPreview);
     for (const name of ["bronze", "silver"]) field(name).addEventListener("input", paintNet);
     categoryEl.addEventListener("change", askPreview); // merch has no litres field: the figures follow the category
     paintNet();
     if (p.pack_cost_usd) askPreview();
   }
+  // a box weight that cannot be right is said while it is typed (one bottle's weight for a box of 12 halves the cost)
+  const warnEl = form.querySelector("#pa-kg-warn");
+  const paintWarn = () => (warnEl.innerHTML = weightWarningHtml({ size_l: sizeValue(), items_per_pack: decimal(field("items_per_pack").value), pack_netto_kg: decimal(field("pack_netto_kg").value) }, { locked: field("pack_netto_kg").disabled }));
+  for (const name of ["size", "items_per_pack", "pack_netto_kg"]) field(name).addEventListener("input", paintWarn);
+  warnEl.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-kg-suggest]");
+    if (!b) return;
+    field("pack_netto_kg").value = b.dataset.kgSuggest;
+    field("pack_netto_kg").dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  paintWarn();
   (base ? field("size") : editing || p.brand ? field("name") : field("brand_pick")).focus();
 
   form.addEventListener("submit", async (e) => {

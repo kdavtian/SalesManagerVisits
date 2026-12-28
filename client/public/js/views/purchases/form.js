@@ -193,14 +193,14 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
           <span id="pu-dup-text"></span>
           <span class="pu-dup-actions"><button type="button" class="btn" id="pu-dup-open">${t("pu_dup_open")}</button><button type="button" class="btn" id="pu-dup-anyway">${t("pu_dup_anyway")}</button></span>
         </div>
-        <h3 class="section-title section-title-tight">${t("pu_lines")}</h3>
+        <div class="pu-lines-head"><h3 class="section-title section-title-tight">${t("pu_lines")} <span class="muted" id="pu-lines-n"></span></h3>
+          ${canKg ? `<button type="button" class="pu-link-btn" id="pu-kg-toggle" aria-expanded="false"></button>` : ""}</div>
         <div class="pu-add">
           <input type="search" id="pu-search" placeholder="${t("pu_search_hint")}" aria-label="${t("pu_search_product")}" autocomplete="off" />
-          <div id="pu-results" class="pu-results" role="listbox"></div>
+          <div id="pu-results" class="pu-results" role="group" aria-label="${t("pu_search_product")}"></div>
         </div>
         <button type="button" class="btn btn-block pu-from-suggest" id="pu-from-suggest" hidden>${icons.cart}<span>${t("pu_from_suggestions")}</span></button>
         <p class="muted pu-from-suggest-msg" id="pu-from-suggest-msg" role="status" hidden></p>
-        <input type="search" id="pu-lines-filter" class="pu-lines-filter" placeholder="${t("pu_lines_filter")}" aria-label="${t("pu_lines_filter")}" autocomplete="off" hidden />
         <div id="pu-lines" class="pu-flines"></div>
         <p class="pu-field-err" id="err-lines" role="alert" hidden></p>
         <div class="pu-field">
@@ -298,6 +298,7 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
         supplierName = b.dataset.supplier;
         fieldErr("supplier", "");
         paintSupplier();
+        refreshHints(); // the lines name the last supplier only when it is another one
         offerRate();
         offerNumber();
         checkDuplicate();
@@ -509,6 +510,8 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
     if (!h) return "";
     if (!h.last) return `<span class="muted">${t("pu_hist_none")}</span>`;
     const bits = [t("pu_hist_last").replace("{usd}", usd(h.last.cost_usd)).replace("{date}", formatDateDMY(h.last.day)).replace("{supplier}", escapeHtml(h.last.supplier || "—"))];
+    // the same supplier as this purchase's is not repeated on every line
+    if (h.last.supplier && h.last.supplier.toLowerCase() === supplierName.toLowerCase()) bits[0] = bits[0].replace(` · ${escapeHtml(h.last.supplier)}`, "");
     if (h.stock_qty != null) bits.push(t("pu_hist_stock").replace("{n}", groupDigits(h.stock_qty)));
     if (h.packs_12m > 0) bits.push(t("pu_hist_12m").replace("{n}", groupDigits(h.packs_12m)));
     return `<span class="muted">${bits.join(" · ")}</span>`;
@@ -578,17 +581,6 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
       if (el) el.textContent = brandFacts(g.idx);
     }
   }
-  const filterEl = $("#pu-lines-filter");
-  function applyLineFilter() {
-    const q = filterEl.value.trim().toLowerCase();
-    linesEl.querySelectorAll("[data-i]").forEach((row) => {
-      row.hidden = Boolean(q) && !row.querySelector(".pu-fl-name").textContent.toLowerCase().includes(q);
-    });
-    linesEl.querySelectorAll(".pu-fl-group").forEach((g) => {
-      g.hidden = Boolean(q) && !g.querySelector("[data-i]:not([hidden])");
-    });
-  }
-  filterEl.addEventListener("input", applyLineFilter);
   // While a purchase is Ordered, each line says the supplier's order step (owner, 2026-11-25: bottles 5 boxes, 20 L 5 pieces, above 20 L
   // by 1) and offers to round a quantity that is not a whole step. Not forced: an invoice typed from paper says what really came.
   function stepHtml(l) {
@@ -639,12 +631,30 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
     input.placeholder = st.placeholder ?? "";
     row.querySelector("[data-kg-tag]").innerHTML = kgTagHtml(st);
   }
+  const lineName = (l) => {
+    const p = byId.get(l.product_id);
+    return p ? `${p.name}${p.unit ? ` · ${p.unit}` : ""}` : `${l.product_name || ""}${l.size_l ? ` · ${groupDigits(l.size_l)} L` : ""}`;
+  };
+  // The weights are typed rarely (for the shares of freight and excise): out of the way until asked for, all lines together so Enter still
+  // goes from weight to weight. A purchase that has typed weights opens with them (owner, 2026-12-28).
+  let showKg = canKg && (focusWeight || lines.some((l) => l.kg_touched || l.kg_stored > 0));
+  function paintKgToggle() {
+    const btn = $("#pu-kg-toggle");
+    linesEl.classList.toggle("pu-kg-off", !showKg);
+    if (!btn) return;
+    btn.hidden = !lines.length;
+    btn.textContent = t(showKg ? "pu_kg_hide" : "pu_kg_show");
+    btn.setAttribute("aria-expanded", String(showKg));
+  }
+  $("#pu-kg-toggle")?.addEventListener("click", () => {
+    showKg = !showKg;
+    paintKgToggle();
+  });
   function lineHtml(l, i) {
-            const p = byId.get(l.product_id);
             const h = history.get(l.product_id);
             const change = h?.last ? priceChangePct(h.last.cost_usd, l.cost_usd) : null;
             const sum = (Number(l.qty) || 0) * (Number(l.cost_usd) || 0);
-            const name = p ? `${p.name}${p.unit ? ` · ${p.unit}` : ""}` : `${l.product_name || ""}${l.size_l ? ` · ${groupDigits(l.size_l)} L` : ""}`;
+            const name = lineName(l);
             return `<div class="pu-fl" data-i="${i}">
               <div class="pu-fl-main">
                 <span class="pu-fl-name">${escapeHtml(name)}</span>
@@ -674,9 +684,6 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
           )
           .join("")
       : ""; // nothing yet: the search box above says what to do, and Save names what is missing
-    // a long invoice gets a filter box over its lines
-    filterEl.hidden = lines.length < 8;
-    if (filterEl.hidden) filterEl.value = "";
     linesEl.querySelectorAll("[data-i]").forEach((row) => {
       const i = Number(row.dataset.i);
       const kgInput = row.querySelector("[data-kg]");
@@ -714,8 +721,8 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
           scheduleDraft();
         });
       });
-      // the next line as shown (brand, then the catalogue order), skipping the ones the filter hides
-      const nextRow = () => viewOrder.slice(viewOrder.indexOf(i) + 1).map((j) => linesEl.querySelector(`[data-i="${j}"]`)).find((r) => r && !r.hidden);
+      // the next line as shown (brand, then the catalogue order)
+      const nextRow = () => viewOrder.slice(viewOrder.indexOf(i) + 1).map((j) => linesEl.querySelector(`[data-i="${j}"]`)).find(Boolean);
       // Enter moves on: packs -> price -> the next line's packs (or the search box after the last line); it never submits by accident.
       // The weight is not in that chain (typing an invoice stays two fields a line): Enter there goes to the next line's weight.
       inputs.forEach((input, k) => {
@@ -735,6 +742,7 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
       });
       row.querySelector("[data-remove]").addEventListener("click", () => {
         lines.splice(i, 1);
+        clearSearch(); // open results may name the removed line
         paintLines();
         scheduleDraft();
       });
@@ -747,23 +755,46 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
         qtyInput.dispatchEvent(new Event("input"));
       });
     });
-    applyLineFilter();
+    $("#pu-lines-n").textContent = lines.length ? `· ${lines.length}` : "";
+    paintKgToggle();
     paintTotal();
     paintSaveState();
   }
 
   // ---- product search ----------------------------------------------------------------------------------------------------------------
+  // one search (owner, 2026-12-28: two alike boxes): the lines of this purchase that match first -- a tap goes to the line, its + puts the
+  // product on a second line -- then the catalogue. found = [{ line: the line itself } | { id }].
+  // Enter adds the first catalogue product; it goes to a line only by an arrow key or when nothing else matches (review 2026-12-28: digits
+  // typed after Enter would replace that line's quantity)
   let found = [];
   let active = 0;
+  const clearSearch = () => {
+    searchEl.value = "";
+    found = [];
+    resultsEl.innerHTML = "";
+  };
+  const goToLine = (line) => {
+    clearSearch();
+    const row = linesEl.querySelector(`[data-i="${lines.indexOf(line)}"]`);
+    row?.scrollIntoView?.({ block: "center" });
+    row?.querySelector('[data-f="qty"]')?.focus({ preventScroll: true });
+  };
+  const choose = (f) => (f.line === undefined ? add(f.id) : goToLine(f.line));
   function paintResults() {
     const q = searchEl.value.trim();
     // a product not in the catalog yet (owner 2026-12-11): added as a full product card, with this purchase's supplier, then put on a line
     const canNew = q && addsProductsInPurchases(state.user.role);
     resultsEl.innerHTML =
       found
-        .map((p, k) => `<button type="button" class="pu-result ${k === active ? "pu-result-active" : ""}" role="option" aria-selected="${k === active}" data-pid="${p.id}">${escapeHtml(productLabel(p))}</button>`)
+        .map((f, k) => {
+          const option = (label, extra) => `<button type="button" class="pu-result ${k === active ? "pu-result-active" : ""}" ${k === active ? 'aria-current="true"' : ""} ${extra}>${label}</button>`;
+          if (f.line === undefined) return option(escapeHtml(productLabel(byId.get(f.id))), `data-pid="${f.id}"`);
+          const l = f.line;
+          return `<div class="pu-result-on">${option(`<strong>${escapeHtml(lineName(l))}</strong> <span class="muted">${escapeHtml(t("pu_in_purchase"))}${l.qty ? ` · ${groupDigits(l.qty)} ${t("pu_total_packs").toLowerCase()}` : ""}</span>`, `data-goto="${k}"`)}${byId.has(l.product_id) ? `<button type="button" class="icon-btn" data-pid="${l.product_id}" aria-label="${escapeHtml(`${t("pu_add_again")}: ${lineName(l)}`)}">${icons.plus}</button>` : ""}</div>`;
+        })
         .join("") +
       (canNew ? `<button type="button" class="pu-result pu-result-new" data-new-product>${icons.plus}<span>${escapeHtml(t("pn_new_product_named").replace("{name}", () => q))}</span></button>` : "");
+    resultsEl.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => goToLine(found[Number(b.dataset.goto)].line)));
     resultsEl.querySelectorAll("[data-pid]").forEach((b) => b.addEventListener("click", () => add(Number(b.dataset.pid))));
     resultsEl.querySelector("[data-new-product]")?.addEventListener("click", async (e) => {
       // one sheet per tap (it opens after its lists load)
@@ -789,10 +820,7 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
   }
   function add(id) {
     lines.push({ product_id: id, qty: null, cost_usd: null });
-    filterEl.value = ""; // the new line is never hidden by an old filter
-    searchEl.value = "";
-    found = [];
-    resultsEl.innerHTML = "";
+    clearSearch();
     fieldErr("lines", "");
     paintLines();
     scheduleDraft();
@@ -801,8 +829,12 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
   }
   searchEl.addEventListener("input", () => {
     const q = searchEl.value.trim();
-    found = q ? searchProducts(products, q).slice(0, 12) : [];
-    active = 0;
+    const hits = q ? searchProducts(products, q) : [];
+    const ids = new Set(hits.map((p) => p.id));
+    const on = q ? viewOrder.filter((i) => ids.has(lines[i].product_id) || lineName(lines[i]).toLowerCase().includes(q.toLowerCase())).map((i) => lines[i]) : [];
+    const have = new Set(on.map((l) => l.product_id));
+    found = [...on.map((line) => ({ line })), ...hits.filter((p) => !have.has(p.id)).slice(0, 12).map((p) => ({ id: p.id }))];
+    active = on.length < found.length ? on.length : 0;
     paintResults();
   });
   searchEl.addEventListener("keydown", (e) => {
@@ -816,7 +848,7 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
       paintResults();
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (found[active]) add(found[active].id);
+      if (found[active]) choose(found[active]);
     }
   });
   // Ctrl/Cmd+Enter saves from anywhere
@@ -882,6 +914,8 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
       if (kgInput && l.kg_touched && l.kg !== null && !(Number.isFinite(l.kg) && l.kg >= 0.001 && l.kg <= 1e8)) {
         problems.push(t("pu_err_weight"));
         flag(kgInput, true);
+        showKg = true; // never an error in a hidden field
+        paintKgToggle();
         bad(kgInput);
       }
       const err = row.querySelector("[data-err]");

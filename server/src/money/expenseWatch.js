@@ -127,10 +127,10 @@ async function clearGone(db, kind, keys) {
 }
 
 // the same match everywhere: an Excel expense row of the same amount within 5 days
-export const APP_EXPENSE_IN_EXCEL_SQL = `EXISTS (
+export const APP_EXPENSE_IN_EXCEL_SQL = `(ce.cash_entry_id IS NOT NULL OR EXISTS (
   SELECT 1 FROM cash_entries x JOIN cash_categories k ON k.id = x.category_id
-   WHERE k.kind = 'expense' AND ABS(x.amount_amd + ce.amount_amd) <= 1
-     AND x.entry_date BETWEEN ((ce.created_at AT TIME ZONE 'Asia/Yerevan')::date) - ${MATCH_DAYS} AND ((ce.created_at AT TIME ZONE 'Asia/Yerevan')::date) + ${MATCH_DAYS})`;
+   WHERE k.kind = 'expense' AND ABS(x.amount_amd + ce.amount_amd) <= 1 AND NOT EXISTS (SELECT 1 FROM cash_expenses other WHERE other.cash_entry_id = x.id)
+     AND x.entry_date BETWEEN ((ce.created_at AT TIME ZONE 'Asia/Yerevan')::date) - ${MATCH_DAYS} AND ((ce.created_at AT TIME ZONE 'Asia/Yerevan')::date) + ${MATCH_DAYS}))`;
 export const APP_EXPENSE_DAYS_OLD_SQL = `((now() AT TIME ZONE 'Asia/Yerevan')::date - (ce.created_at AT TIME ZONE 'Asia/Yerevan')::date)`;
 
 export async function runExpenseWatch(now = new Date(), db = pool) {

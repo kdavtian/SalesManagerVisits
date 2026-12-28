@@ -144,6 +144,7 @@ export async function cashCandidates(invoiceId, { amountAmd = null } = {}, db = 
        LEFT JOIN cash_accounts a ON a.id = e.account_id
       WHERE i.id = $1 AND e.origin IN ('manual', 'bank') AND e.amount < 0
         AND NOT EXISTS (SELECT 1 FROM purchase_costs pc WHERE pc.cash_entry_id = e.id)
+        AND NOT EXISTS (SELECT 1 FROM cash_expenses x WHERE x.cash_entry_id = e.id)
       ORDER BY CASE WHEN $2::numeric IS NULL THEN 0 ELSE abs(-e.amount_amd - $2::numeric) END, abs(e.entry_date - i.invoice_date), e.id DESC
       LIMIT 30`,
     [invoiceId, target, LINK_WINDOW_DAYS]
@@ -174,6 +175,7 @@ async function assertLinkable(client, row) {
   if (!(row.amount < 0)) throw fail("Only money out can pay a purchase cost", 409, "not_expense");
   if (!(await isGoodsCategory(client, row.category_id))) throw fail("Choose a row under Goods & import (Purchase, Customs, Transportation ...)", 409, "not_goods");
   if (await linkOfEntry(client, row.id)) throw fail("This Cashflow row already pays another cost", 409, "already_linked");
+  if (row.expense_id) throw fail("This Cashflow row records a cash expense", 409, "already_linked");
 }
 
 // The Cashflow row of a cost paid now: money out of `paid.account_id` on `paid.date` in the category mapped from the kind.

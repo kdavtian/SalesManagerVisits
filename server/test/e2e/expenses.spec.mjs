@@ -35,7 +35,7 @@ test("Expenses tab shows the month bars, the categories and a field cash expense
       await repPage.goto("/#/expenses");
       const card = repPage.locator(".expense-card", { hasText: "E2E fuel" });
       await expect(card).toBeVisible({ timeout: 15000 });
-      await expect(card.locator(".badge-warning")).toContainText("Not in Excel");
+      await expect(card.locator(".badge-neutral")).toContainText("Not recorded");
     } finally {
       await context.close();
     }
