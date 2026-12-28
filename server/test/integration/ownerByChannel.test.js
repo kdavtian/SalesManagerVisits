@@ -135,6 +135,13 @@ test("pure rules: own / reach per scope, change reasons, the preview grouped by 
   ]);
   assert.equal(p.total, 3);
   assert.deepEqual(p.reps.map((r) => [r.id, r.loses, r.gains]), [[1, 2, 0], [2, 0, 2], [null, 1, 1]], "the director is never listed as losing");
+  // every group lists exactly what its loses / gains count (review of D1c1, 7): "dir to rep" leaves a CEO's book, so it is "nobody"'s loss
+  const six = p.customers.find((c) => c.id === 6);
+  assert.deepEqual([six.now_id, six.now_limited_id, six.next_limited_id], [9, null, 2]);
+  for (const r of p.reps) {
+    assert.equal(p.customers.filter((c) => c.now_limited_id === r.id).length, r.loses, `${r.name} loses`);
+    assert.equal(p.customers.filter((c) => c.next_limited_id === r.id).length, r.gains, `${r.name} gains`);
+  }
 });
 
 test("channel text: JavaScript sameChannelKey and SQL channel_key give the same key (no-break space, tab, CR/LF)", async () => {
@@ -236,6 +243,13 @@ test("preview and switch: admin and CEO only; reasons and per-rep counts; ON ref
   assert.ok(p.data.reps.some((r) => r.id === null && r.gains >= 3), "nobody gains the ownerless ones");
   assert.equal(p.data.reps.find((r) => r.id === users.sales_director.id), undefined, "the director loses nothing: he sees everyone");
   assert.ok(p.data.total >= 6);
+  // the director's customer rep A gains is grouped under "nobody" -> rep A, as counted (review of D1c1, 7)
+  const dirA = p.data.customers.find((c) => c.id === cust.dirA.id);
+  assert.deepEqual([dirA.now_id, dirA.now_limited_id, dirA.next_limited_id], [users.sales_director.id, null, users.repA.id]);
+  for (const r of p.data.reps) {
+    assert.equal(p.data.customers.filter((c) => c.now_limited_id === r.id).length, r.loses, `${r.name} loses`);
+    assert.equal(p.data.customers.filter((c) => c.next_limited_id === r.id).length, r.gains, `${r.name} gains`);
+  }
 
   // ON through the API: not before D1c2-D1c4 ship
   assert.equal(OWNER_LIVE_READY, false);
@@ -519,7 +533,7 @@ test("switch on: a channel given to another rep from today moves what each one s
   assert.ok((await listIds("repB")).has(cust.b.id));
 });
 
-test("new customer: when on, the channel he holds, never an old guess; channel_required when it cannot be told; off unchanged", async () => {
+test("new customer: when on, the channel he holds, never an old guess or a silent swap; channel_required / no_channel_held; off unchanged", async () => {
   const body = (channel) => ({ name: `ITOWN new ${channel} ${Date.now()}`, lat: 40.19, lng: 44.52, sales_channel: channel });
   const mine = await call("repA", "/api/customers/my-channels");
   assert.deepEqual(mine.data, { live: true, channels: [CA] });
@@ -533,21 +547,29 @@ test("new customer: when on, the channel he holds, never an old guess; channel_r
     trackCustomer(ok.data.id);
     assert.equal(ok.data.sales_channel, CA, "the held channel he chose stays");
     assert.ok((await listIds("repA")).has(ok.data.id), "his new customer stays on his list");
-    // another channel, or none: he holds exactly one, so that one
-    for (const sent of [CB, CG, ""]) {
+    // no channel sent: he holds exactly one, so that one
+    const blank = await call("repA", "/api/customers", "POST", body(""));
+    assert.equal(blank.status, 201, JSON.stringify(blank.data));
+    trackCustomer(blank.data.id);
+    assert.equal(blank.data.sales_channel, CA, "(none) -> his only channel");
+    // ANOTHER channel sent: never silently replaced by his (review of D1c1, 6): he is asked, offered his one channel
+    for (const sent of [CB, CG]) {
       const r = await call("repA", "/api/customers", "POST", body(sent));
-      assert.equal(r.status, 201, `${sent}: ${JSON.stringify(r.data)}`);
-      trackCustomer(r.data.id);
-      assert.equal(r.data.sales_channel, CA, `${sent || "(none)"} -> his only channel`);
+      assert.equal(r.status, 400, `${sent}: ${JSON.stringify(r.data)}`);
+      assert.equal(r.data.code, "channel_required");
+      assert.deepEqual(r.data.channels, [CA]);
     }
-    // holds no channel: nothing is guessed, he is asked (no channel to offer)
+    // holds no channel: nothing is guessed; a plain message of its own, not "choose" from an empty list (review of D1c1, 5)
     const lone = await createUser("sales_manager", { name: `ITOWN lone ${stamp}` });
     await pool.query("UPDATE sales_channels SET manager_user_id = $2 WHERE id = $1", [g.id, lone.id]);
     const loneCookie = await loginAs(lone.email);
-    const none = await apiRequest("/api/customers", { method: "POST", cookie: loneCookie, body: body(CG) });
-    assert.equal(none.status, 400);
-    assert.equal(none.data.code, "channel_required");
-    assert.deepEqual(none.data.channels, []);
+    for (const sent of [CG, ""]) {
+      const none = await apiRequest("/api/customers", { method: "POST", cookie: loneCookie, body: body(sent) });
+      assert.equal(none.status, 400);
+      assert.equal(none.data.code, "no_channel_held");
+      assert.equal(none.data.error, "You hold no sales channel. Ask your director to give you one.");
+      assert.deepEqual(none.data.channels, []);
+    }
     // holds two: the chosen one if his, else he is asked with both
     const CY = code("Y");
     const CZ = code("Z");

@@ -493,7 +493,10 @@ export async function renderChannels(root, navigate) {
     const row = (c) => `<li><strong>${escapeHtml(c.name)}</strong>
       <span class="muted">${escapeHtml(fill("chr_owner_move", { from: who(c.now_id, c.now_name), to: who(c.channel_rep_id, c.channel_rep_name) }))} · ${escapeHtml(c.sales_channel || "—")} · ${escapeHtml(t(`chr_owner_reason_${c.reason}`))}</span></li>`;
     const group = (r) => {
-      const mine = p.customers.filter((c) => (c.now_id ?? null) === r.id || (c.channel_rep_id ?? null) === r.id);
+      // grouped as the server counts loses / gains (a director or a paused login counts as "nobody"); older servers: the plain ids
+      const from = (c) => ("now_limited_id" in c ? c.now_limited_id : c.now_id) ?? null;
+      const to = (c) => ("next_limited_id" in c ? c.next_limited_id : c.channel_rep_id) ?? null;
+      const mine = p.customers.filter((c) => from(c) === r.id || to(c) === r.id);
       return `<details class="chr-sort-group"><summary>${escapeHtml(fill("chr_owner_rep", { name: who(r.id, r.name), lose: r.loses, gain: r.gains }))}</summary>
         <ul class="chr-sort-list">${mine.slice(0, OWNER_ROWS).map(row).join("")}</ul>
         ${mine.length > OWNER_ROWS ? `<p class="muted st-small">${escapeHtml(fill("chr_more_rows", { n: mine.length - OWNER_ROWS }))}</p>` : ""}</details>`;

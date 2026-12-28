@@ -1,4 +1,4 @@
-// Plan step D1c1 (1.691.0): "Owner by channel" on the Channels & reps screen. The CEO (Armenian, 320 px) opens the preview -- how many
+// Plan step D1c1: "Owner by channel" on the Channels & reps screen. The CEO (Armenian, 320 px) opens the preview -- how many
 // customers would change rep, grouped by rep with loses / gains; Switch on is disabled with the reason until D1c2-D1c4 ship (review
 // 2026-12-24: the server answers 409 owner_live_not_ready); an admin (English, 390 px, dark) sees the same card. Switching itself is
 // covered by test/integration/ownerByChannel.test.js. Made-up channels, people and customers.

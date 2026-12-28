@@ -53,7 +53,7 @@ export function changeReason(row) {
 /**
  * The preview: rows { id, name, sales_channel, checkin_for_all, now_id, now_name, now_role, now_status, channel_rep_id, channel_rep_name,
  * channel_rep_role } (only customers whose rep changes, or all of them: unchanged ones are dropped here) -> { total, customers: [...with
- * reason], reps: [{ id, name, loses, gains }] }. Counted only where a sales rep's list really changes: a rep loses a customer that leaves
+ * reason, now_limited_id, next_limited_id], reps: [{ id, name, loses, gains }] }. Counted only where a sales rep's list really changes: a rep loses a customer that leaves
  * his list and gains one that joins it; id null = "nobody" (the customer is then seen by management only).
  */
 export function buildPreview(rows) {
@@ -70,7 +70,10 @@ export function buildPreview(rows) {
     const nowId = limitedRep(r.now_id ?? null, r.now_role ?? "sales_manager", r.now_status);
     const nextId = limitedRep(r.channel_rep_id ?? null, r.channel_rep_role ?? "sales_manager", null);
     customers.push({ id: r.id, name: r.name, sales_channel: r.sales_channel ?? null, now_id: r.now_id ?? null, now_name: r.now_name ?? null,
-      channel_rep_id: r.channel_rep_id ?? null, channel_rep_name: r.channel_rep_name ?? null, reason });
+      channel_rep_id: r.channel_rep_id ?? null, channel_rep_name: r.channel_rep_name ?? null, reason,
+      // whose list it leaves / joins as counted below (a director or a paused login = null, "nobody"): the screen groups by these, so a
+      // group lists exactly the customers its loses / gains count (review of D1c1, 7)
+      now_limited_id: nowId, next_limited_id: nextId });
     rep(nowId, r.now_name).loses += 1;
     rep(nextId, r.channel_rep_name).gains += 1;
   }

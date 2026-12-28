@@ -18,14 +18,14 @@ export async function autoAssignSalesChannel(req, res, next) {
 
   // Owner by channel ON (plan D1c): the channel decides whose customer it is, so a guess from the old fields (manager_user_id, position, the
   // rep's assigned customers) could hand the new customer to someone else or make it refused as "not your channel". Only the channels
-  // he holds today count: the one he chose, if he holds it; the only one he holds; otherwise what he sent stays and the customer route
-  // asks him to choose (channel_required).
+  // he holds today count: the one he chose, if he holds it; the only one he holds when he sent NO channel; a channel he sent that he does
+  // not hold is never silently replaced (review of D1c1, 6): it stays and the customer route asks him to choose (channel_required).
   if (await ownerLive(pool)) {
     const submitted = sameChannelKey(req.body?.sales_channel);
     const codes = await myChannelCodes(pool, req.user.id); // his active channels, as sales_channels writes them
     const chosen = submitted ? codes.find((c) => sameChannelKey(c) === submitted) : undefined;
     if (chosen) req.body.sales_channel = chosen; // written the way the channel list writes it
-    else if (codes.length === 1) req.body.sales_channel = codes[0];
+    else if (!submitted && codes.length === 1) req.body.sales_channel = codes[0];
     return next();
   }
 

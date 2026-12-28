@@ -417,6 +417,10 @@ customersRouter.post("/", async (req, res) => {
   // to nobody (or someone else) and leave his list at once. The phone preselects his channel when he holds one.
   if (req.user.role === "sales_manager" && (await ownerLive())) {
     const mine = await myChannelKeys(pool, req.user.id);
+    // holding no channel at all, choosing cannot help: say so plainly (review of D1c1, 5)
+    if (!mine.length) {
+      return res.status(400).json({ error: "You hold no sales channel. Ask your director to give you one.", code: "no_channel_held", channels: [] });
+    }
     if (!mine.includes(sameChannelKey(sales_channel))) {
       return res.status(400).json({ error: "Choose one of your own sales channels", code: "channel_required", channels: await myChannelCodes(pool, req.user.id) });
     }

@@ -332,6 +332,20 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
     - [ ] **D1c3** Payment / delivery snapshots take the rep on the payment / delivery day (`customer_rep_on(customer, day)`); anti-fraud.
     - [ ] **D1c4** Writers (create / edit / bulk assign / offboarding / edit requests / autofill) stop writing `assigned_manager_id`, the
           client screens stop reading it (the card's rep, the edit sheet); flips `OWNER_LIVE_READY` so the switch can go on.
+    - Before the switch goes on (review of D1c1, 2026-12-28; each item lands in D1c2-D1c4, none may be left when `OWNER_LIVE_READY` flips):
+      - [ ] (a) A channel given or moved in the middle of a day moves that whole day's planned customers and pay to the new holder and
+            refuses the old rep's check-ins of the day: a give / move takes effect from TOMORROW by default, or pay credits the person
+            who held the channel at check-in time.
+      - [ ] (b) The remaining readers of `assigned_manager_id` as "the rep" move to the rule: `field/autoRoutePlan.js`,
+            `reports/market/gaps.js`, `orders/appOrders.js` (the KAD OS rep contact), `team/vaghinak/chasers.js` + `funnel.js`,
+            `money/debtCollectionTasks.js`, `orders/deliveryCollection.js`, `orders/returnReplacement.js`, `money/antiFraud.js`,
+            `orders/productWishes.js`, `orders/routes/partner.js`, the order notification in `orders/routes/orders.js`,
+            `system/routes/dataQuality.js`, `reports/opsReports.js`, the region hand-over in `team/routes/users.js`.
+      - [ ] (c) Any change to `channel_key()` needs a REINDEX of its two expression indexes (`staff_assignments_channel_key_idx`,
+            `customers_channel_key_idx`) in the same migration.
+      - [ ] (d) Owner 2026-12-28, "later, with D1c4": `POST /api/orders`, `POST /api/payments`, `/api/wishes` and `POST /api/edit-requests`
+            take any customer id with no reach check (a rep could act on another rep's customer by changing the id; no screen offers
+            it). Add the `customerAccess(req.user, id) === "ok"` check that check-ins use.
   - [ ] **D1d** Reports, the pivot and the payments snapshot take the channel that owned the customer on the document's date.
         Reports join customer_channel_history by range (LATERAL / from_date <= day AND (to_date IS NULL OR to_date >= day)), not
         customer_channel_on per row.

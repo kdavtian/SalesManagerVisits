@@ -815,7 +815,9 @@ export function openNewCustomerForm(ctx, latlng) {
           ? t("erp_id_assigned").replace("{name}", err.body.assigned_manager_name)
           : err.body?.code === "channel_required"
             ? t("channel_required")
-            : err.message;
+            : err.body?.code === "no_channel_held"
+              ? t("no_channel_held")
+              : err.message;
       errorEl.hidden = false;
       submitBtn.disabled = false;
       submitBtn.textContent = t("save_customer");
