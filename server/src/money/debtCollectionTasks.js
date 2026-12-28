@@ -3,7 +3,8 @@
 // overdue with debt (Excel debt > 0 and its oldest unpaid invoice older than the
 // customer's credit term, `customers.credit_term_days`, default 45; see debtAge.js).
 //  - channels KF and CAS are skipped (owner's rule); customers nobody has to visit (SM B2B, CVO, PCO, OEM) get a CALL
-//    task (task_kind call_customer, owner 2026-10-18) instead of a visit task: it goes to the assigned rep, or to the
+//    task (task_kind call_customer, owner 2026-10-18) instead of a visit task: it goes to the customer's rep (the assigned one; the
+//    holder of its channel once app_settings.channel_owner_live is on, plan D1c2, customers/owner.js repOfCustomerSql), or to the
 //    sales director (Martin) when the customer has no sales manager;
 //  - one open automatic task per customer (unique index, migration 102);
 //  - after a rep closes one, no new one for the same customer for 14 days;
@@ -31,6 +32,7 @@ import { excelStopped } from "../erp/excelStopped.js";
 import { lastPayments } from "./customerPayments.js";
 import { appOrderDaysSql } from "../orders/orderRhythm.js";
 import { MIN_TASK_PAYMENT_AMD } from "../team/taskPaymentRule.js";
+import { repOfCustomerSql } from "../customers/owner.js";
 
 // Release 5 (owner 2026-11-03: Vaghinak's debt tasks on the LIVE debt): the Excel picks the overdue debtors, then the live debt
 // (money/liveDebt.js: + app orders the Excel does not have yet - app payments it does not have yet, oldest orders paid first) has
@@ -365,6 +367,8 @@ export async function createDebtCollectionTasks(now = new Date(), { notify = tru
   // who is overdue (stillOverdueLive), the Excel's own aging cannot.
   const director = await martinId(pool);
   const stopped = await excelStopped(pool);
+  const params = [COOLDOWN_DAYS, today];
+  const rep = await repOfCustomerSql("c", params, { day: today }); // the customer's rep (plan D1c2: by channel once the switch is on)
   const { rows: found } = await pool.query(
     `SELECT c.id AS customer_id, c.name AS customer_name, c.sales_channel, c.erp_customer_id,
             CASE WHEN u.role IN ('sales_manager', 'sales_director') AND u.status = 'active' THEN u.id END AS rep_id,
@@ -374,7 +378,8 @@ export async function createDebtCollectionTasks(now = new Date(), { notify = tru
      FROM customers c
      ${stopped ? "LEFT JOIN" : "JOIN"} erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
      ${DEBT_AGE_LATERAL}
-     LEFT JOIN users u ON u.id = c.assigned_manager_id
+     ${rep.join}
+     LEFT JOIN users u ON u.id = ${rep.idExpr}
      CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM debt_decisions d WHERE d.customer_id = c.id AND d.decision = 'collect') AS force_collect) fc
      WHERE ${stopped ? LIVE_DEBT_CANDIDATE_SQL : overdueDebtSql("$2::date")}
        AND (${SKIPPED_CHANNELS_SQL} OR fc.force_collect)
@@ -387,7 +392,7 @@ export async function createDebtCollectionTasks(now = new Date(), { notify = tru
                 -- next one back: if overdue money is still left, Vaghinak makes a new task with a new deadline (owner, 2026-11-08)
                 OR (t.promise_date IS NULL AND t.created_at > now() - ($1 || ' days')::interval AND NOT (t.status = 'done' AND COALESCE(t.outcome, '') IN ('paid', 'partial')))))
      ORDER BY erp.debt_amd DESC NULLS LAST`,
-    [COOLDOWN_DAYS, today]
+    params
   );
   // Customers without a sales manager only get a task if they are in a call channel (SM B2B / CVO / PCO / OEM) or are
   // forced -- then it goes to the sales director.
@@ -466,6 +471,8 @@ export async function createReorderFollowupTasks(now = new Date(), { notify = tr
        SELECT erp_customer_id AS cid, order_date FROM erp_order_lines
        WHERE order_date >= $1::date - 400 GROUP BY erp_customer_id, order_date
      )`;
+  const params = [today, REORDER_COOLDOWN_DAYS];
+  const rep = await repOfCustomerSql("c", params, { day: today });
   const { rows: found } = await pool.query(
     `WITH ${daysSql}, gaps AS (
        SELECT cid, order_date, order_date - LAG(order_date) OVER (PARTITION BY cid ORDER BY order_date) AS gap FROM days
@@ -481,7 +488,8 @@ export async function createReorderFollowupTasks(now = new Date(), { notify = tr
      FROM customers c
      JOIN stats st ON ${stoppedExcel ? "st.cid = c.id" : "st.cid = c.erp_customer_id"}
      LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
-     LEFT JOIN users u ON u.id = c.assigned_manager_id
+     ${rep.join}
+     LEFT JOIN users u ON u.id = ${rep.idExpr}
      WHERE st.n_gaps >= 3 AND st.median_gap BETWEEN 7 AND 90
        AND ($1::date - st.last_order) > GREATEST(st.median_gap * 1.5, st.median_gap + 7)
        AND ($1::date - st.last_order) <= 365
@@ -491,7 +499,7 @@ export async function createReorderFollowupTasks(now = new Date(), { notify = tr
          SELECT 1 FROM tasks t WHERE t.customer_id = c.id AND (t.auto_kind = 'reorder_followup' OR t.task_kind = 'make_order')
            AND (t.status = 'open' OR t.created_at > now() - ($2 || ' days')::interval))
      ORDER BY ($1::date - st.last_order) - st.median_gap DESC`,
-    [today, REORDER_COOLDOWN_DAYS]
+    params
   );
   // no overdue debt and within the credit limit -- on the LIVE debt (release 5): an app payment the Excel lacks counts, an app order too
   const live = found.length
@@ -558,6 +566,8 @@ export async function runAutoTasks(now = new Date(), { viaSync = false } = {}) {
 export async function autoTaskDiagnostics(now = new Date()) {
   const today = yerevanToday(now);
   const stopped = await excelStopped(pool); // plan X1: the same customers the creator looks at
+  const params = [COOLDOWN_DAYS, today];
+  const rep = await repOfCustomerSql("c", params, { day: today }); // the same rep as the creator
   const { rows } = await pool.query(
     `SELECT c.id AS customer_id, c.erp_customer_id, erp.debt_amd, COALESCE(c.credit_term_days, 45) AS term_days, c.sales_channel,
             CASE WHEN u.role IN ('sales_manager', 'sales_director') AND u.status = 'active' THEN u.id END AS rep_id,
@@ -570,10 +580,11 @@ export async function autoTaskDiagnostics(now = new Date()) {
      FROM customers c
      ${stopped ? "LEFT JOIN" : "JOIN"} erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
      ${DEBT_AGE_LATERAL}
-     LEFT JOIN users u ON u.id = c.assigned_manager_id
+     ${rep.join}
+     LEFT JOIN users u ON u.id = ${rep.idExpr}
      CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM debt_decisions d WHERE d.customer_id = c.id AND d.decision = 'collect') AS force_collect) fc
      WHERE ${stopped ? LIVE_DEBT_CANDIDATE_SQL : overdueDebtSql("$2::date")}`,
-    [COOLDOWN_DAYS, today]
+    params
   );
   const buckets = { paid_in_app: 0, channel_skipped: 0, on_hold: 0, has_open: 0, promise_running: 0, cooling: 0, no_rep: 0, ready: 0 };
   const perRep = new Map();

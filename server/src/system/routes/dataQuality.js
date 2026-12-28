@@ -3,6 +3,7 @@ import { pool } from "../../db/pool.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
 import { haversineMeters } from "../../utils/geo.js";
 import { normalizeCustomerName, DUPLICATE_CUSTOMER_RADIUS_METERS } from "../../customers/routes/customers.js";
+import { repOfCustomerSql } from "../../customers/owner.js";
 
 export const dataQualityRouter = Router();
 
@@ -19,19 +20,25 @@ dataQualityRouter.use(requireAuth, requireAdmin);
 // (NOT NULL + Armenia-bounds validation on every write, see customers.js),
 // but (0, 0) is checked anyway as defense-in-depth against a row that
 // somehow bypassed that, or a future bulk-import path that might not.
+// "Owner" = the customer's rep: the assigned one, or the holder of its channel today once app_settings.channel_owner_live is on (plan
+// D1c2, customers/owner.js); the response keeps the field name assigned_manager_name for the screen.
 dataQualityRouter.get("/", async (req, res) => {
+  const params = [];
+  const rep = await repOfCustomerSql("c", params);
   const { rows } = await pool.query(
-    `SELECT c.id, c.name, c.lat, c.lng, c.assigned_manager_id, c.sales_channel, c.erp_customer_id,
+    `SELECT c.id, c.name, c.lat, c.lng, ${rep.idExpr} AS rep_id, c.sales_channel, c.erp_customer_id,
             am.name AS assigned_manager_name
      FROM customers c
-     LEFT JOIN users am ON am.id = c.assigned_manager_id
-     ORDER BY c.name`
+     ${rep.join}
+     LEFT JOIN users am ON am.id = ${rep.idExpr}
+     ORDER BY c.name`,
+    params
   );
 
   const flaggedCustomers = [];
   for (const c of rows) {
     const flags = [];
-    if (!c.assigned_manager_id) flags.push("no_owner");
+    if (!c.rep_id) flags.push("no_owner");
     if (!c.sales_channel) flags.push("no_channel");
     if (c.lat == null || c.lng == null || (c.lat === 0 && c.lng === 0)) flags.push("no_location");
     if (flags.length) {

@@ -44,6 +44,7 @@ import { normalizePhoneForStorage } from "../../shared/phoneFormat.js";
 import { OFFICE_PHONE } from "../../products/pricelistPdf.js";
 import { partnerDocumentsRouter } from "./partnerDocuments.js";
 import { excelStopped } from "../../erp/excelStopped.js";
+import { repOfCustomer } from "../../customers/owner.js";
 import { deliveredNotRecordedAmd, paymentHistory, pendingRepPayments, shiftDay } from "../../money/customerPayments.js";
 
 export const partnerRouter = Router();
@@ -450,9 +451,9 @@ async function tellStaffCancelled(order, customer, reason) {
   try {
     notifyTelegram(`↩️ <b>APP order cancelled by the customer</b>\n${escapeHtml(customer.name)} — ${escapeHtml(order.order_code)}\n${Number(order.total_amd).toLocaleString()} AMD${reason ? `\n${escapeHtml(reason)}` : ""}`);
     const { rows: roles } = await pool.query("SELECT id FROM users WHERE role = ANY($1)", [ORDER_NOTIFY_ROLES]);
-    const { rows: mgr } = await pool.query("SELECT assigned_manager_id AS id FROM customers WHERE id = $1", [customer.id]);
+    const repId = await repOfCustomer(pool, customer.id); // the customer's rep today (plan D1c2: by channel once the switch is on)
     const ids = new Set(roles.map((r) => r.id));
-    if (mgr[0]?.id) ids.add(mgr[0].id);
+    if (repId) ids.add(repId);
     for (const id of ids) {
       notifyUser(id, "order_status_changed", {
         title: "Հաճախորդը չեղարկեց պատվերը (KAD OS)",

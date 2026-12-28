@@ -26,6 +26,8 @@
   data would change other files' counts and slow them down.
 - `ownerByChannel.test.js` (plan step D1c1): switches `app_settings.channel_owner_live`, the one setting that decides whose customers every
   sales manager sees; another file's rep would see a different list while it is on.
+- `ownerReaders.test.js` (plan step D1c2): switches the same `channel_owner_live` and runs the whole-database jobs (debt and reorder tasks,
+  Vaghinak's data chaser, the data scorecard) whose counts it checks exactly.
 
 They never share a database with other files: `scripts/run-isolated.sh` gives EACH listed file a fresh database of its own (migrated, dropped
 again after a pass, kept after a failure) and runs five at a time, so they neither disturb nor wait for anybody; the time is that of the slowest

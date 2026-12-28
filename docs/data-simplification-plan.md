@@ -328,7 +328,14 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
           Orchestrator's owner decision (2026-12-24): the switch cannot be turned ON until D1c2-D1c4 ship (`OWNER_LIVE_READY = false` in
           `ownerRules.js`: the API answers 409 `owner_live_not_ready`, the button is disabled and says why); OFF always works.
           D1c4 sets `OWNER_LIVE_READY = true`.
-    - [ ] **D1c2** Debt tasks, chasers, notifications, the KAD OS contact read the rule.
+    - [x] **D1c2** Debt tasks, chasers, notifications, the KAD OS contact read the rule: ONE helper in `customers/owner.js`,
+          `repOfCustomerSql(alias, params, { day })` -> `{ join, idExpr }` (+ `repOfCustomer(db, id, day)` for one customer). Switch off =
+          `assigned_manager_id` as before; on = `LEFT JOIN channel_holders_on(day)` ONCE per query on the customer's channel (today:
+          `sales_channel`, another day: `customer_channel_on`), never `customer_rep_on` per row (20k customers: 3.8 s -> 30 ms); the switch
+          is read once per call (`ownerLive`, kept 30 s). Readers: debt + reorder tasks and their diagnostics, the data chaser and the funnel
+          (Sales Expert picks), the KAD OS order / cancel / wish-back-in-stock notifications, the overdue KAD OS document task, the KAD OS
+          contact, a new customer's route plan, market-gap tasks, Data quality and the scorecard's "no owner". No channel = no rep: each
+          reader does what it always did for a customer without one. Tests: `ownerReaders.test.js` (isolated).
     - [ ] **D1c3** Payment / delivery snapshots take the rep on the payment / delivery day (`customer_rep_on(customer, day)`); anti-fraud.
     - [ ] **D1c4** Writers (create / edit / bulk assign / offboarding / edit requests / autofill) stop writing `assigned_manager_id`, the
           client screens stop reading it (the card's rep, the edit sheet); flips `OWNER_LIVE_READY` so the switch can go on.
@@ -336,16 +343,26 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       - [ ] (a) A channel given or moved in the middle of a day moves that whole day's planned customers and pay to the new holder and
             refuses the old rep's check-ins of the day: a give / move takes effect from TOMORROW by default, or pay credits the person
             who held the channel at check-in time.
-      - [ ] (b) The remaining readers of `assigned_manager_id` as "the rep" move to the rule: `field/autoRoutePlan.js`,
+      - [ ] (b) The remaining readers of `assigned_manager_id` as "the rep" move to the rule. Done in D1c2: `field/autoRoutePlan.js`,
             `reports/market/gaps.js`, `orders/appOrders.js` (the KAD OS rep contact), `team/vaghinak/chasers.js` + `funnel.js`,
-            `money/debtCollectionTasks.js`, `orders/deliveryCollection.js`, `orders/returnReplacement.js`, `money/antiFraud.js`,
-            `orders/productWishes.js`, `orders/routes/partner.js`, the order notification in `orders/routes/orders.js`,
-            `system/routes/dataQuality.js`, `reports/opsReports.js`, the region hand-over in `team/routes/users.js`.
+            `money/debtCollectionTasks.js`, `orders/productWishes.js`, `orders/routes/partner.js`, the order notification in
+            `orders/routes/orders.js`, `orders/partnerDocuments.js` (overdue document task), `system/routes/dataQuality.js`,
+            `reports/opsReports.js`. Left: `orders/deliveryCollection.js`, `orders/returnReplacement.js`, `money/antiFraud.js` (D1c3);
+            the region hand-over in `team/routes/users.js` (D1c4).
       - [ ] (c) Any change to `channel_key()` needs a REINDEX of its two expression indexes (`staff_assignments_channel_key_idx`,
             `customers_channel_key_idx`) in the same migration.
       - [ ] (d) Owner 2026-12-28, "later, with D1c4": `POST /api/orders`, `POST /api/payments`, `/api/wishes` and `POST /api/edit-requests`
             take any customer id with no reach check (a rep could act on another rep's customer by changing the id; no screen offers
             it). Add the `customerAccess(req.user, id) === "ok"` check that check-ins use.
+      - [ ] (e) The rep name shown on lists follows the rule before the switch: `money/legacyBalances.js`, `debtBalances`
+            `assigned_manager_name`, `orders/creditLimitSuggest.js`, `customers/pinReview.js`, `reports/market/shelfShare.js`, the ERP-id
+            duplicate message in `customers/routes/customers.js` (D1c4).
+      - [ ] (f) Open automatic tasks (debt collection, reorder, unsigned documents, gap tasks; one open per customer and kind, index
+            `tasks_auto_open_customer_idx`) stay with the old rep when the switch goes on or a channel is given / moved, and the new rep
+            never gets one: when the switch turns on and on every give / move, hand the open automatic tasks of those customers to the
+            new rep (review of D1c2).
+      - [ ] (g) Tell the owner before switching on: a PAUSED rep owns nothing, so all customers of his channel show as "no owner" and
+            the sales director gets one "assign an owner" task for them (by design of the rule).
   - [ ] **D1d** Reports, the pivot and the payments snapshot take the channel that owned the customer on the document's date.
         Reports join customer_channel_history by range (LATERAL / from_date <= day AND (to_date IS NULL OR to_date >= day)), not
         customer_channel_on per row.
@@ -557,3 +574,4 @@ Owner decisions (2026-12-24):
 - 2026-12-27 X5c-A money from app data while the Excel is stopped (credit-limit suggestion, debt as of a date, Payments report by kind, legacy balances, last payment / last order), PR #851, 1.720.0
 - 2026-12-28 D1c1 owner by channel: rule (migration 281, one definition for the rep of a customer on a day), preview card and Switch on / off for admin and CEO on Channels & reps, visibility through customerAccess.js for every reader of a rep's own customers (and the rep-scoped reports), channel_required for a rep's new customer when on, Switch on held back until D1c4 (409 owner_live_not_ready), PR #863, 1.726.0
 - 2026-12-28 X4 follow-up (owner): products not counted by the opening month's last working day are counted in the next month's first 7 working days ("Left from January") and applied as opening counts; the last-day recount uses the same window; late offline and Sunday counts close and apply; February plans none of them twice (Excel stopped only), PR #867, 1.727.0
+- 2026-12-28 D1c2 readers that act for a customer's rep read the owner rule (one helper `repOfCustomerSql`, joined once per query: 3.8 s -> 30 ms on 20k customers): debt and reorder tasks, data chaser, funnel, KAD OS order / cancel / wish / overdue-document notices and tasks, the KAD OS contact, a new customer's route plan, market-gap tasks, the "no owner" checks; off = as before, PR #868, no client change

@@ -15,6 +15,7 @@ import { netCostAtPrice, hasNetCost } from "./discountPolicy.js";
 import { getCostModel } from "../products/costModelStore.js";
 import { isWorkingDayOfWeek } from "../shared/workingDays.js";
 import { yerevanToday, yerevanMonthBounds, yerevanWeekBounds, yerevanTimeOfDay, yerevanDateOf } from "../utils/yerevanDate.js";
+import { repOfCustomerSql } from "../customers/owner.js";
 
 export const APP_ORDER_DEFAULTS = Object.freeze({
   discount_enabled: true,
@@ -386,11 +387,19 @@ export async function firstOverLimit(items, settings, db = pool) {
   return null;
 }
 
-/** Who the customer calls when the app cannot do something: their own sales manager at KAD Motors, else the office. */
+/**
+ * Who the customer calls when the app cannot do something: their own sales manager at KAD Motors, else the office. Their sales manager =
+ * the assigned one, or the holder of their channel today once the switch is on (plan D1c2, customers/owner.js); none -> the office.
+ */
 export async function contactFor(customerId, db = pool) {
+  const params = [customerId];
+  const rep = await repOfCustomerSql("c", params, { db });
   const { rows } = await db.query(
-    "SELECT u.name, u.phone FROM customers c JOIN users u ON u.id = c.assigned_manager_id WHERE c.id = $1 AND u.status = 'active'",
-    [customerId]
+    // switch on: a channel can be held by someone who is not a sales person (office, accountant, warehouse...); the customer then gets
+    // the office number, never that person's own phone (review of D1c2). Switch off: as before.
+    `SELECT u.name, u.phone FROM customers c ${rep.join} JOIN users u ON u.id = ${rep.idExpr} WHERE c.id = $1 AND u.status = 'active'
+       ${rep.join ? "AND u.role IN ('sales_manager', 'sales_director')" : ""}`,
+    params
   );
   return { name: rows[0]?.name ?? null, phone: normalizePhoneForStorage(rows[0]?.phone) || normalizePhoneForStorage(OFFICE_PHONE) };
 }
