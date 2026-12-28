@@ -17,9 +17,9 @@ function matchTarget(item, productTargets) {
 }
 
 // Plan 1.7 (owner, 2026-11-29): a piece counts only once the goods reached
-// the customer -- the order is delivered (or recorded, the step after) --
-// minus the pieces of approved/received returns. An order still on its way
-// (submitted, confirmed, packed) is kept as 'excluded' with its pieces for
+// the customer and the accountant marked the order recorded (owner, 2026-12-28)
+// minus the pieces of approved/received returns. An order not there yet
+// (submitted, confirmed, packed, delivered) is kept as 'excluded' with its pieces for
 // information; an order cancelled after it was counted (cancelling sends it
 // back to draft) becomes 'cancelled' with 0 pieces, so it drops out of the
 // round instead of staying counted. Rows are kept, not deleted, for history.
@@ -28,7 +28,7 @@ function contributionFor(item, round) {
   const net = Math.max(0, Math.trunc(Number(item.quantity) - Number(item.returned)));
   if (item.status === "draft") return { status: "cancelled", netPieces: 0 };
   const deliveredInTime = item.delivered_at && new Date(item.delivered_at) < new Date(round.validation_deadline_at);
-  if ((item.status === "delivered" || item.status === "recorded") && deliveredInTime) return { status: "qualifying", netPieces: net };
+  if (item.status === "recorded" && deliveredInTime) return { status: "qualifying", netPieces: net };
   return { status: "excluded", netPieces: net };
 }
 

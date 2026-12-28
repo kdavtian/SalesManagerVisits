@@ -280,7 +280,7 @@ export const enTeam = {
     bonuses_viewer_note: "You are viewing the leaderboard. Points, fruits and challenges are earned by sales managers.",
     bonuses_hint_strawberry: "Visits",
     bonuses_hint_carrot: "Payments collected",
-    bonuses_hint_apple: "Delivered orders",
+    bonuses_hint_apple: "Delivered orders, once recorded",
     bonuses_hint_cherry: "Attendance",
     bonuses_hint_watermelon: "Challenge rewards",
     st_title: "Staff",

@@ -11,6 +11,7 @@
 // module hasn't recorded a decision for yet" so a steady-state sweep only
 // touches genuinely new activity, not the whole table.
 import { pool } from "../db/pool.js";
+import { APP_SALES_FROM } from "../reports/appSales.js";
 import { getBonusesEnabled } from "./bonusSettings.js";
 import {
   ingestVisitContribution,
@@ -80,11 +81,14 @@ export async function runReconciliationSweep({ lookbackHours = DEFAULT_LOOKBACK_
   );
   await eachSafely(payments, "payment", ingestCollectionContribution);
 
+  // recorded lately, however long ago it was delivered -- but not the old orders the app never counted (delivered before APP_SALES_FROM)
   const { rows: orders } = await pool.query(
     `SELECT DISTINCT o.id FROM orders o
-     JOIN order_status_history h ON h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded'
+     JOIN order_status_history h ON h.order_id = o.id AND h.new_status = 'recorded'
      LEFT JOIN bonus_source_contributions sc ON sc.source_table = 'order' AND sc.source_id = o.id
-     WHERE h.changed_at >= $1 AND (sc.id IS NULL OR sc.status = 'reversed') AND o.status IN ('delivered', 'recorded')`,
+     WHERE h.changed_at >= $1 AND (sc.id IS NULL OR sc.status = 'reversed') AND o.status = 'recorded'
+       AND EXISTS (SELECT 1 FROM order_status_history d WHERE d.order_id = o.id AND d.new_status = 'delivered'
+                     AND (d.changed_at AT TIME ZONE 'Asia/Yerevan')::date >= DATE '${APP_SALES_FROM}')`,
     [since]
   );
   await eachSafely(orders, "order", ingestOrderDelivery);
