@@ -68,7 +68,8 @@ async function readLines(from, to, db, withLines, basis) {
   if (!counted.length) return { orders: [], lines: [] };
   const ids = counted.map((o) => o.id);
   const queries = [[CHANNELS_SQL, [ids, counted.map((o) => o.customer_id), counted.map((o) => o.date)]]];
-  const items0 = recorded ? [ROW_ITEMS_SQL, [counted.filter((o) => !o.return_id).map((o) => o.id), counted.filter((o) => o.return_id).map((o) => o.return_id)]] : [ITEMS_SQL, [ids]];
+  // (a waiting order: less what came back already, as its amount)
+  const items0 = recorded && basis !== "waiting" ? [ROW_ITEMS_SQL, [counted.filter((o) => !o.return_id).map((o) => o.id), counted.filter((o) => o.return_id).map((o) => o.return_id)]] : [ITEMS_SQL, [ids]];
   if (withLines) queries.push(items0, [ITEM_INFO_SQL, [ids]]);
   // side by side on the pool; one after another on a transaction client (it runs one query at a time)
   const results = [];

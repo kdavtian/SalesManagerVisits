@@ -369,6 +369,24 @@ test("Products & litres: the app's pieces summed per day / customer / product, o
   assert.deepEqual(rows.map((r) => [r.d, r.order_key, r.qty, r.own_liters]).sort(), [["2026-11-15", "a:sum", 5, 4], ["2026-12-15", "a:1", 2, 4], ["2026-12-15", "a:2", 3, 4]]);
 });
 
+test("a delivered order not recorded yet waits with what the customer kept: amount and litres less its return", async () => {
+  await setStopped(true);
+  const { rows: [item] } = await pool.query("SELECT oi.id, oi.order_id FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.customer_id = $1 AND o.total_amd = 777000", [c1.id]);
+  const { rows: [ret] } = await pool.query(
+    `INSERT INTO order_returns (order_id, customer_id, kind, status, reason, order_status_at_request, credit_amd, resolution, requested_at, decided_at)
+     VALUES ($1, $2, 'return', 'approved', 'damaged', 'delivered', 333000, 'credit', '2026-12-19 12:00+04', '2026-12-19 12:00+04') RETURNING id`, [item.order_id, c1.id]);
+  await pool.query("INSERT INTO order_return_items (return_id, order_item_id, product_name, quantity) VALUES ($1, $2, 'Edge', 3)", [ret.id, item.id]);
+  forgetAppSaleLines();
+  try {
+    const late = (await appSaleLines(DEC, pool, { basis: "waiting" })).lines.filter((l) => l.order_id === item.order_id);
+    assert.deepEqual(late.map((l) => [l.qty, l.liters, l.amount]), [[4, 16, 444000]]);
+    assert.equal((await appSaleLines(DEC)).lines.some((l) => l.order_id === item.order_id), false, "no sale and no return of a sale");
+  } finally {
+    await pool.query("DELETE FROM order_returns WHERE id = $1", [ret.id]);
+    forgetAppSaleLines();
+  }
+});
+
 test("a return comes off in its own month: money, litres and cost with a minus, by the direction of that day; it is no order", async () => {
   await setStopped(true);
   forgetAppSaleLines();
