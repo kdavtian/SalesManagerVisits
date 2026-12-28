@@ -13,6 +13,7 @@ import { forgetAppDemand } from "../../src/products/appDemandLines.js";
 import { measureFromLedger, monthLanded, salesByChannel } from "../../src/products/overheadFromLedger.js";
 import { expenseSummary } from "../../src/money/expenseWatch.js";
 import { buildVolumeReport } from "../../src/reports/volumeReport.js";
+import { collectedMoney } from "../../src/reports/collectedMoney.js";
 import { kpi } from "../../src/reports/opsFeed/kpi.js";
 import { withAppBrandSummary } from "../../src/reports/appMonthReports.js";
 import { appSaleLines, forgetAppSaleLines } from "../../src/reports/appSaleLines.js";
@@ -235,14 +236,17 @@ test("Company dashboard Today / This week: computed from the Excel lines, the ap
   assert.deepEqual([s.sales_day_amd, s.sales_wtd_amd], [40000, 140000]);
   assert.deepEqual(s.sales_by_channel_wtd.find((c) => c.channel_code === CH_B), { channel_code: CH_B, amd: 100000 });
   assert.equal(r.stopped.available_dates.length, 30);
-  // the same "collected" as the Monday brief: money in only, never the internal stock account (review of X5b)
+  // the same "collected" as pay, the weekly results and the Monday brief: every row of hers, a refund taken off (owner, 2026-12-28)
   await cash(c1, "2026-12-26", -5000, CH_A);
   await cash({ erp_customer_id: "10000" }, "2026-12-26", 70000, CH_A);
   forgetAppSaleLines();
   const sat = (await get("/api/reports/daily-management?period=daily&dashboard=1&date=2026-12-26")).report;
+  const paid = await collectedMoney({ from: "2026-12-21", to: "2026-12-26" });
+  const brief = (await kpi(pool, { period: "week", mode: "complete", today: "2026-12-28" })).flows.current;
   await pool.query("DELETE FROM cash_entries WHERE entry_date = '2026-12-26' AND (amount_amd < 0 OR erp_customer_id = '10000') AND sales_rep = $1", [CH_A]);
-  assert.deepEqual([sat.sales_day_amd, sat.sales_wtd_amd, sat.payments_day_amd, sat.payments_wtd_amd], [0, 0, 10000, 40000]);
-  assert.deepEqual(sat.payments_by_channel_wtd, [{ channel_code: CH_A, amd: 40000 }]);
+  assert.deepEqual([sat.sales_day_amd, sat.sales_wtd_amd, sat.payments_day_amd, sat.payments_wtd_amd], [0, 0, 75000, 105000]);
+  assert.deepEqual(sat.payments_by_channel_wtd, [{ channel_code: CH_A, amd: 105000 }]);
+  assert.deepEqual([paid.total, brief.collections_amd], [105000, 105000]);
   // without the dashboard flag the daily report reads the stored snapshots as before
   assert.equal((await get("/api/reports/daily-management?period=daily&date=2026-12-20")).report, null);
 });

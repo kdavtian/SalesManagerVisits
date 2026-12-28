@@ -248,7 +248,7 @@ export const SOURCES = [
   },
   {
     key: "payments",
-    label: L("Payments collected (app)", "Հավաքագրված վճարումներ (հավելված)"),
+    label: L("Payments entered (app)", "Մուտքագրված վճարումներ (հավելված)"),
     from: `FROM payments p JOIN customers c ON c.id = p.customer_id ${CUSTOMER_JOIN} LEFT JOIN users pu ON pu.id = p.sales_manager_id`,
     fields: [
       { key: "date", type: "date", expr: day("p.payment_date"), label: L("Payment date", "Վճարման ամսաթիվ") },

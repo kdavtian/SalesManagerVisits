@@ -47,7 +47,7 @@ export async function renderPaymentsReport(root, navigate) {
       body.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
       return;
     }
-    const { kpis, by_channel, by_manager, daily_trend, operations } = result;
+    const { collected, kpis, by_channel, by_manager, daily_trend, operations } = result;
 
     function drillLink(extraParams) {
       const qs = new URLSearchParams({ ...params, ...extraParams }).toString();
@@ -57,6 +57,7 @@ export async function renderPaymentsReport(root, navigate) {
     const maxDaily = Math.max(1, ...daily_trend.map((d) => Number(d.approved_amd)));
 
     body.innerHTML = `
+      ${collected ? `<div class="card report-row report-collected"><span>${t("report_payments_collected")}</span><strong class="report-row-amount">${formatAmd(Math.round(collected.amount_amd))}</strong></div>` : ""}
       <div class="stat-grid">
         <button type="button" class="stat-card report-drill-card" data-href="${drillLink({})}">
           <span class="stat-value">${kpis.submitted_count}</span>

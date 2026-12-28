@@ -11,6 +11,7 @@ import { monthActuals, monthBasis } from "../../reports/teamActuals.js";
 import { appSaleLines } from "../../reports/appSaleLines.js";
 import { excelStopped } from "../../erp/excelStopped.js";
 import { appOrderDaysSql } from "../../orders/orderRhythm.js";
+import { collectedMoney, collectedOfUsers } from "../../reports/collectedMoney.js";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_DAYS = 366 * 5;
@@ -91,7 +92,7 @@ export const TOOLS = [
   {
     name: "visits",
     description:
-      "Field-rep activity in the app for a period: visits (check-ins by sales reps), distinct customers visited, average visit minutes, orders made in the app (count and AMD), and cash collected. Grouped per rep (REP-<id> codes) or per day.",
+      "Field-rep activity in the app for a period: visits (check-ins by sales reps), distinct customers visited, average visit minutes, orders taken in the app (count and AMD; not sales, those count once recorded), and money collected (the Cashflow's rows of the rep's directions). Grouped per rep (REP-<id> codes) or per day.",
     input_schema: {
       type: "object",
       properties: {
@@ -280,18 +281,17 @@ const RUNNERS = {
     }
     const O = "(o.created_at AT TIME ZONE 'Asia/Yerevan')::date";
     const { rows } = await db.query(
-      `SELECT u.id,
+      `SELECT u.id, u.role, u.position,
               (SELECT count(*) FROM checkins ch WHERE ch.user_id = u.id AND ${NOT_OFFICE} AND ${D} BETWEEN $1 AND $2) AS visits,
               (SELECT count(DISTINCT ch.customer_id) FROM checkins ch WHERE ch.user_id = u.id AND ${NOT_OFFICE} AND ${D} BETWEEN $1 AND $2) AS customers,
               (SELECT round(avg(EXTRACT(EPOCH FROM ch.ended_at - ch.timestamp) / 60)) FROM checkins ch
                 WHERE ch.user_id = u.id AND ${NOT_OFFICE} AND ch.ended_at IS NOT NULL AND ch.ended_at - ch.timestamp < interval '8 hours' AND ${D} BETWEEN $1 AND $2) AS avg_visit_minutes,
               (SELECT count(*) FROM orders o WHERE o.user_id = u.id AND o.status <> 'draft' AND ${O} BETWEEN $1 AND $2) AS app_orders,
-              (SELECT COALESCE(sum(o.total_amd), 0) FROM orders o WHERE o.user_id = u.id AND o.status <> 'draft' AND ${O} BETWEEN $1 AND $2) AS app_orders_amd,
-              (SELECT COALESCE(sum(p.amount_amd), 0) FROM payments p WHERE p.sales_manager_id = u.id AND p.status = 'approved'
-                AND (p.approved_at AT TIME ZONE 'Asia/Yerevan')::date BETWEEN $1 AND $2) AS collected_amd
+              (SELECT COALESCE(sum(o.total_amd), 0) FROM orders o WHERE o.user_id = u.id AND o.status <> 'draft' AND ${O} BETWEEN $1 AND $2) AS app_orders_amd
          FROM users u WHERE u.role = 'sales_manager' AND u.status = 'active' ORDER BY visits DESC`,
       [from, to]
     );
+    const collected = await collectedOfUsers(rows, await collectedMoney({ from, to }, db));
     return {
       from,
       to,
@@ -302,7 +302,7 @@ const RUNNERS = {
         avg_visit_minutes: r.avg_visit_minutes === null ? null : num(r.avg_visit_minutes),
         app_orders: num(r.app_orders),
         app_orders_amd: Math.round(num(r.app_orders_amd)),
-        collected_amd: Math.round(num(r.collected_amd)),
+        collected_amd: Math.round(collected.get(r.id)),
       })),
     };
   },

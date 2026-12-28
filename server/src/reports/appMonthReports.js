@@ -9,7 +9,8 @@
 //   - Today / This week: the Excel's order lines + the app's recorded sales of the day and of the week so far, collected = the Cashflow
 //     "Oil order" rows (money/paySales.js PAY_COLLECTED_SOURCE_SQL), in the daily snapshot's field names.
 // Earlier months and live mode: null / nothing added, the reports exactly as before.
-// Collected (Today / This week here, the Monday brief in opsFeed/kpi.js): COLLECTED_IN_SQL, one filter for both.
+// Collected (Today / This week here, the Monday brief in opsFeed/kpi.js): the rows pay counts, refunds taken off (owner, 2026-12-28:
+// collected money is one number everywhere).
 import { pool } from "../db/pool.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { PAY_COLLECTED_SOURCE_SQL } from "../money/paySales.js";
@@ -19,10 +20,6 @@ import { appSaleLines } from "./appSaleLines.js";
 import { INTERNAL_STOCK_ACCOUNT } from "./appSales.js";
 import { channelKey, monthActuals, monthBasis, monthEnd, stopMonthOf } from "./teamActuals.js";
 
-/** The Cashflow "Oil order" rows of the days $1..$2 that are money in (amount > 0), never the internal stock account: (amount, rep, day,
- *  cust). The collected of the Monday brief and of Today / This week. */
-export const COLLECTED_IN_SQL = `(SELECT s.amount, s.rep, s.day, s.cust FROM ${PAY_COLLECTED_SOURCE_SQL} s
-    WHERE s.amount > 0 AND COALESCE(btrim(s.cust), '') <> '${INTERNAL_STOCK_ACCOUNT}')`;
 const DAY_MS = 86400000;
 const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 const mondayOf = (day) => addDays(day, -((new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7));
@@ -158,7 +155,7 @@ export async function appDayWeek(date, db = pool) {
       [monday, day]
     ),
     appSaleLines({ from: monday, to: day }, db, { withLines: false }),
-    db.query(`SELECT to_char(s.day, 'YYYY-MM-DD') AS day, NULLIF(trim(s.rep), '') AS channel, SUM(s.amount)::float8 AS amd FROM ${COLLECTED_IN_SQL} s GROUP BY 1, 2`, [monday, day]),
+    db.query(`SELECT to_char(s.day, 'YYYY-MM-DD') AS day, NULLIF(trim(s.rep), '') AS channel, SUM(s.amount)::float8 AS amd FROM ${PAY_COLLECTED_SOURCE_SQL} s GROUP BY 1, 2`, [monday, day]),
   ]);
   const sales = [...excel, ...(app?.orders ?? []).map((o) => ({ day: o.date, channel: o.channel, amd: o.amount }))];
   const total = (list, onlyDay) => Math.round(list.reduce((n, r) => n + (!onlyDay || r.day === day ? Number(r.amd) || 0 : 0), 0));

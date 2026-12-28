@@ -114,3 +114,4 @@ test/integration/deskRepair.test.js
 # cash expenses in Cashflow: sets the company-wide "Excel stopped" setting
 test/integration/expenseRecording.test.js
 test/integration/cashSheets.test.js
+test/integration/productsAndPricing.test.js

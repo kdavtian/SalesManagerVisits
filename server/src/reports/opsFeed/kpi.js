@@ -9,10 +9,10 @@
 // Once the Excel stopped (plan X5b): sales, litres, orders and active customers also hold the app's recorded sales the Excel does not hold
 // (reports/recordedSales.js, on the delivery day; profit = the pieces x the product's current landing cost, an order with a piece without one
 // is left out of the profit like such an Excel line); collections = the accountant's Cashflow "Oil order" rows (money/paySales.js
-// PAY_COLLECTED_SOURCE_SQL, the same rows pay counts; money in only, never 10000: appMonthReports.js COLLECTED_IN_SQL); the data reaches today.
+// PAY_COLLECTED_SOURCE_SQL, the same rows pay counts, refunds taken off); the data reaches today.
 import { pool } from "../../db/pool.js";
 import { appSaleLines } from "../appSaleLines.js";
-import { COLLECTED_IN_SQL } from "../appMonthReports.js";
+import { PAY_COLLECTED_SOURCE_SQL } from "../../money/paySales.js";
 import { liveDebtors } from "../../money/liveDebt.js";
 import { AGING_BUCKETS } from "../../money/debtAging.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
@@ -77,10 +77,10 @@ function appOrderRows({ orders, lines }) {
   }));
 }
 
-// Excel stopped: the collections of each window from the Cashflow "Oil order" rows (money in, never the internal stock account 10000).
+// Excel stopped: the collections of each window from the Cashflow "Oil order" rows, as pay counts them.
 async function cashflowCollections(db, windows, from, to) {
   const { rows } = await db.query(
-    `SELECT to_char(s.day, 'YYYY-MM-DD') AS day, SUM(s.amount)::float8 AS amd FROM ${COLLECTED_IN_SQL} s GROUP BY 1`,
+    `SELECT to_char(s.day, 'YYYY-MM-DD') AS day, SUM(s.amount)::float8 AS amd FROM ${PAY_COLLECTED_SOURCE_SQL} s GROUP BY 1`,
     [from, to]
   );
   const sum = (w) => rows.reduce((n, r) => n + (r.day >= w.from && r.day <= w.to ? r.amd : 0), 0);
