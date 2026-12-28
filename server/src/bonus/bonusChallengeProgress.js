@@ -20,8 +20,8 @@ import { pool } from "../db/pool.js";
 //
 // "Posted before the deadline" is judged by when the work QUALIFIED, not by
 // when the hourly sweep happened to write the ledger row: a payment by its
-// approval time, a visit or an office arrival by when the check-in reached the server, a delivery
-// by its delivery time. A take-back counts by when it was posted. The round's
+// approval time, a visit or an office arrival by when the check-in reached the server, an order
+// by when the accountant recorded it (a point given on delivery, before that rule: by when it was posted). A take-back counts by when it was posted. The round's
 // own watermelons never count toward the round itself.
 async function confirmedForMetric(userId, metric, round) {
   const column = metric === "points" ? "points_delta_scaled" : "collectible_delta_scaled";
@@ -38,7 +38,7 @@ async function confirmedForMetric(userId, metric, round) {
      LEFT JOIN checkins ach ON ach.id = ar.checkin_id
      WHERE l.user_id = $1 AND l.activity_at >= $2 AND l.activity_at < $3 ${activityFilter}
        AND (CASE WHEN l.reversal_of_id IS NULL AND sc.id IS NOT NULL
-                 THEN LEAST(l.created_at, COALESCE(p.approved_at, ch.created_at, CASE WHEN sc.source_table = 'order' THEN sc.occurrence_at END, l.created_at))
+                 THEN LEAST(l.created_at, COALESCE(p.approved_at, ch.created_at, CASE WHEN sc.source_table = 'order' THEN (SELECT MIN(h.changed_at) FROM order_status_history h WHERE h.order_id = sc.source_id AND h.new_status = 'recorded') END, l.created_at))
                  WHEN l.reversal_of_id IS NULL AND ar.id IS NOT NULL
                  THEN LEAST(l.created_at, COALESCE(ach.created_at, l.created_at))
                  ELSE l.created_at END) < $4

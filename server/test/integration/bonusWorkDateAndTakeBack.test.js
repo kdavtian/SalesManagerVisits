@@ -358,14 +358,13 @@ test("product challenge: only recorded pieces count, minus returns; an order can
   assert.equal(await pieces(), 12);
   assert.equal((await getProgress(round.id, rep.id)).overall_status, "target_reached");
 
-  // delivered only after the round's grace deadline: never counts for it
-  const late = await seedOrder({ customerId: customer.id, repId: rep.id, status: "recorded", quantity: 7, productId: product.id, productName: product.name });
-  await pool.query("DELETE FROM order_status_history WHERE order_id = $1", [late.order.id]);
-  await pool.query("INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) VALUES ($1, 'packed_stock_out', 'delivered', $2)", [
-    late.order.id,
+  // delivered in time, recorded only after the deadline: not counted either, whenever the hourly job runs
+  const slow = await seedOrder({ customerId: customer.id, repId: rep.id, status: "recorded", quantity: 7, productId: product.id, productName: product.name });
+  await pool.query("INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) VALUES ($1, 'delivered', 'recorded', $2)", [
+    slow.order.id,
     new Date(new Date(round.validation_deadline_at).getTime() + 3600000),
   ]);
-  assert.equal(await pieces(), 12, "a delivery after the deadline is not counted");
+  assert.equal(await pieces(), 12, "recorded after the deadline: not counted");
 
   // cancelled after it was counted (cancelling sends the order back to draft)
   await pool.query("UPDATE orders SET status = 'draft' WHERE id = $1", [submitted.order.id]);

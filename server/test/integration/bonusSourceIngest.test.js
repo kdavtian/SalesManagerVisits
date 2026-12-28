@@ -266,7 +266,9 @@ test("ingestOrderDelivery: a delivered order earns once the accountant records i
   assert.deepEqual([waiting.reason, waiting.ledger], ["order_not_recorded", null]);
   // an old order the app never counted, recorded today: no point
   const other = await createCustomer({ created_by: manager.id });
-  await seedDeliveredOrder({ customerId: other.id, userId: manager.id, deliveredAt: new Date("2026-10-10T08:00:00Z") });
+  const old = await seedDeliveredOrder({ customerId: other.id, userId: manager.id, deliveredAt: new Date("2026-10-10T08:00:00Z") });
+  await unrecordOrder(pool, old.id, { userId: manager.id }); // nor when its record is taken back and given again
+  await recordOrder(pool, old.id, { reason: "test" });
 
   const ledger = async () => (await pool.query("SELECT activity_at, collectible_delta_scaled FROM bonus_point_ledger WHERE user_id = $1 AND activity = 'apple'", [manager.id])).rows;
   const before = await getBonusesEnabled();

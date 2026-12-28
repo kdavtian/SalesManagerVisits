@@ -87,7 +87,7 @@ export async function runReconciliationSweep({ lookbackHours = DEFAULT_LOOKBACK_
      JOIN order_status_history h ON h.order_id = o.id AND h.new_status = 'recorded'
      LEFT JOIN bonus_source_contributions sc ON sc.source_table = 'order' AND sc.source_id = o.id
      WHERE h.changed_at >= $1 AND (sc.id IS NULL OR sc.status = 'reversed') AND o.status = 'recorded'
-       AND EXISTS (SELECT 1 FROM order_status_history d WHERE d.order_id = o.id AND d.new_status = 'delivered'
+       AND EXISTS (SELECT 1 FROM order_status_history d WHERE d.order_id = o.id AND d.new_status = 'delivered' AND d.old_status IS DISTINCT FROM 'recorded'
                      AND (d.changed_at AT TIME ZONE 'Asia/Yerevan')::date >= DATE '${APP_SALES_FROM}')`,
     [since]
   );

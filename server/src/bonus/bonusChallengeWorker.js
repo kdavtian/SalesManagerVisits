@@ -119,8 +119,12 @@ export async function runChallengeEngineTick(now = new Date()) {
     }
   }
 
-  const lastWeek = lastCompletedWeekBounds(now);
-  await updatePersonalBestsForWeek(lastWeek.startAt, lastWeek.endAt);
+  // the last six completed weeks: an order recorded weeks after its delivery adds to the delivery's week (a best only ever rises)
+  let week = lastCompletedWeekBounds(now);
+  for (let i = 0; i < 6; i += 1) {
+    await updatePersonalBestsForWeek(week.startAt, week.endAt);
+    week = lastCompletedWeekBounds(week.startAt);
+  }
 
   return { roundsCreated, roundsRecomputed, awardsIssued, roundsFinalized, claimsCreated };
 }
