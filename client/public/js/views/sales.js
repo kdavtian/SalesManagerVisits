@@ -9,7 +9,8 @@ import { loadWithCache } from "../listCache.js";
 import { escapeHtml, saveBlob, openInfoPopup, formatAmd, formatLiters, channelDisplayLabel, activateDialog, syncBadgeHtml, parseDateOnly, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, monthShort, labelColon, formatDateDMY } from "../util.js";
 import { t } from "../i18n.js";
 import { erpOrderLinesHtml } from "../erpOrderLines.js";
-import { seesFinancialExports } from "../state.js";
+import { seesFinancialExports, state } from "../state.js";
+import { seesUnrecordedBadge } from "../shared/roles.js";
 import { icons } from "../icons.js";
 import { unpaidRowClass, dueChipHtml } from "../debtChip.js";
 import { deskHeadHtml, wireDeskHead, paintDeskHead } from "../deskTable.js";
@@ -326,7 +327,10 @@ async function renderSalesTab(root, navigate) {
     // Excel stopped: the delivered orders the accountant has not recorded yet (no sale until then); a tap opens them
     inclAppEl.hidden = late ? !late.length : !own.length;
     inclAppEl.classList.toggle("sales-waiting", Boolean(late?.length));
-    if (late) inclAppEl.innerHTML = late.length ? `<button type="button" class="link-btn">${escapeHtml(t("sales_waiting").replace("{amount}", formatAmd(late.reduce((n, o) => n + o.amount, 0))).replace("{n}", late.length))}</button>` : "";
+    if (late) {
+      const text = late.length ? escapeHtml(t("sales_waiting").replace("{amount}", formatAmd(late.reduce((n, o) => n + o.amount, 0))).replace("{n}", late.length)) : "";
+      inclAppEl.innerHTML = text && seesUnrecordedBadge(state.user.role) ? `<button type="button" class="link-btn">${text}</button>` : text; // (the list itself: who may open it)
+    }
     else inclAppEl.textContent = own.length ? t("sales_incl_app").replace("{amount}", formatAmd(own.reduce((n, o) => n + Number(o.total_amd || 0), 0))).replace("{n}", own.length) : "";
     const check = toCheck.filter((o) => !channel || o.channel === channel);
     checkBtn.hidden = !check.length;

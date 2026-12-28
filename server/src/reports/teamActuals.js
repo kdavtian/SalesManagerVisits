@@ -92,13 +92,14 @@ const sumBy = (sql, extra = "") =>
   `SELECT ${KEY("s.rep")} AS k, max(trim(COALESCE(s.rep, ''))) AS code, COALESCE(SUM(s.amount), 0)::float8 AS amd FROM ${sql} s ${extra} GROUP BY 1`;
 
 /**
+ * (`known`: excelTwinIds() already read, for a caller that asks for several months.)
  * The month's team actuals, computed once (five grouped queries, none per channel):
  *   Map(lower(trim(channel code)) -> { code, sales, collected, pending_collected, pending_sales, excel_part, app_part }).
  * sales = excel_part + app_part (app_part: recorded app orders less returns). A row with no channel has the key "".
  */
-export async function monthActuals(db, month) {
+export async function monthActuals(db, month, known = null) {
   const params = [month, monthEnd(month)];
-  const twins = await excelTwinIds(db);
+  const twins = known ?? (await excelTwinIds(db));
   const [sales, excel, collected, pendingSales, pendingCollected] = await Promise.all([
     db.query(sumBy(paySalesSourceSql(twins)), params),
     db.query(sumBy(LIVE_SALES_SOURCE_SQL, `WHERE s.day <= ${EXCEL_LAST_ORDER_DAY_SQL}`), params),

@@ -3,6 +3,7 @@
 //     their delivery day, a return as its own row with a minus (return_id, qty / litres / amount below 0) on the day it was decided;
 //   basis "delivered": what customers buy and what left the warehouse (the funnel, credit limits, the last order of a debtor) -- reports/appSales.js:
 //     delivered / recorded orders on the delivery day, less their returns.
+//   basis "waiting": the delivered orders not recorded yet, for a report that shows them apart.
 // This file only gives each counted order the facts a report groups by:
 //   - the direction: the customer's channel ON THE DELIVERY DAY (customer_channel_on), as pay and the team results;
 //   - its pieces (recorded: as ordered, a return's own; delivered: ordered less returned; litres per piece by migration 255), each with the brand, name, ERP id and
@@ -61,8 +62,9 @@ export async function appSaleLines({ from, to }, db = pool, { withLines = true, 
 }
 
 async function readLines(from, to, db, withLines, basis) {
-  const recorded = basis === "recorded";
-  const { counted } = recorded ? await recordedSales({ from, to }, db) : await appSales({ from, to }, db);
+  const recorded = basis !== "delivered";
+  const app = recorded ? await recordedSales({ from, to }, db) : null;
+  const { counted } = basis === "waiting" ? { counted: app.waiting } : app ?? (await appSales({ from, to }, db));
   if (!counted.length) return { orders: [], lines: [] };
   const ids = counted.map((o) => o.id);
   const queries = [[CHANNELS_SQL, [ids, counted.map((o) => o.customer_id), counted.map((o) => o.date)]]];

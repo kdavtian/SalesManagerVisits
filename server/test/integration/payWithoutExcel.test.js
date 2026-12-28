@@ -244,6 +244,46 @@ test("pay takes the Sales screen's own matching: an order typed in the Excel too
   assert.equal(await base(staff.A, DEC), before);
 });
 
+test("returns, matches and replacements: a month already paid never moves, a return follows its order (review 2026-12-28)", async () => {
+  await setStopped(true);
+  const start = await base(staff.A, DEC);
+  const jan = await base(staff.A, JAN);
+  const line = (c, id, day, amd) => pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd, sales_rep) VALUES ($1, $2, $3, $4, $5)", [c.erp_customer_id, `X2-RM-${id}-${stamp}`, day, amd, CH_A]);
+  // one app order typed as two Excel orders; one typed with another amount: the Excel's lines are the sales
+  const two = await newCustomer();
+  await line(two, "a", "2026-12-08", 300000);
+  await line(two, "b", "2026-12-09", 200000);
+  const o2 = await order(two, "2026-12-10", 500000);
+  const near = await newCustomer();
+  await line(near, "c", "2026-12-09", 500000);
+  const o3 = await order(near, "2026-12-10", 480000);
+  assert.equal(await base(staff.A, DEC), start + 1000000);
+  await returnOf(o2, two, "2027-01-12", 50000); // a part comes back
+  await returnOf(o3, near, "2027-01-12", 480000); // all of it comes back
+  assert.equal(await base(staff.A, DEC), start + 1000000, "December stays matched after January's returns");
+  assert.equal(await base(staff.A, JAN), jan - 530000);
+
+  // delivered 5 December, not recorded, nothing like it in the Excel: not counted, and neither is its return
+  const c = await newCustomer();
+  const o5 = await order(c, "2026-12-05", 100000, { status: "delivered" });
+  await returnOf(o5, c, "2026-12-20", 30000);
+  assert.equal(await base(staff.A, DEC), start + 1000000);
+  await recordOrder(pool, o5, { userId: users.accountant.id, reason: "X2 test" });
+  assert.equal(await base(staff.A, DEC), start + 1070000, "recorded: the sale and its return");
+
+  // the original returned in full and not recorded yet, its replacement recorded: the replacement is the sale; recording the original changes nothing
+  const d = await newCustomer();
+  const orig = await order(d, "2026-12-15", 50000, { status: "delivered" });
+  const back = await returnOf(orig, d, "2026-12-16", 50000);
+  await order(d, "2026-12-17", 50000, { replaces: back });
+  assert.equal(await base(staff.A, DEC), start + 1120000);
+  await recordOrder(pool, orig, { userId: users.accountant.id, reason: "X2 test" });
+  assert.equal(await base(staff.A, DEC), start + 1120000);
+  await pool.query("UPDATE orders SET cancelled_at = now() WHERE customer_id = ANY($1)", [[two.id, near.id, c.id, d.id]]);
+  await pool.query("DELETE FROM erp_order_lines WHERE order_id LIKE $1", [`X2-RM-%-${stamp}`]);
+  assert.equal(await base(staff.A, DEC), start);
+});
+
 test("cash desk: the SQL rule names the same Cashflow source as the app's channel rules", async () => {
   await refreshChannelRules(pool);
   const { rows } = await pool.query("SELECT code, payment_cash_source(code) AS src FROM sales_channels UNION ALL SELECT 'X2 unknown', payment_cash_source('X2 unknown')");

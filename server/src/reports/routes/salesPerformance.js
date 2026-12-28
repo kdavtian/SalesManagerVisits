@@ -3,6 +3,8 @@ import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { seesAllPerformance } from "../../shared/roles.js";
 import { appSales } from "../appSales.js";
+import { recordedSales } from "../recordedSales.js";
+import { excelTwinIds, excelTwins } from "../../money/paySales.js";
 import { periodWindow } from "../../utils/periodWindows.js";
 import { actualsOf, channelKey, monthActuals, stopMonthOf } from "../teamActuals.js";
 import { channelCodesForUser } from "../channelsOfUser.js";
@@ -79,8 +81,9 @@ async function withStoppedMonths(user, excelRows) {
   }
   const byMonth = new Map(excel.filter((r) => monthText(r.month) < stoppedMonths[0]).map((r) => [monthText(r.month), r]));
   const budgets = new Map(excel.map((r) => [monthText(r.month), r]));
+  const twins = stoppedMonths.length ? await excelTwinIds() : [];
   for (const m of stoppedMonths) {
-    const map = await monthActuals(pool, m);
+    const map = await monthActuals(pool, m, twins);
     const sum = (f) => codes.reduce((n, c) => n + actualsOf(map, c)[f], 0);
     byMonth.set(m, {
       month: excelRows.find((r) => monthText(r.month) === m)?.month ?? new Date(`${m}T00:00:00Z`),
@@ -190,8 +193,14 @@ salesPerformanceRouter.get("/", async (req, res) => {
   const cash = new Map();
   let waiting = 0;
   if (stopMonth) {
+    const twins = await excelTwins();
+    // an order of the last days before the stop month that the Excel never got (the review card's "Not in Excel"): pay counts it in its month
+    if (stopMonth > monthParams[0]) {
+      const early = await recordedSales({ from: monthParams[0], to: new Date(Date.parse(`${stopMonth}T00:00:00Z`) - 86400000).toISOString().slice(0, 10) }, pool, { withItems: false, twins });
+      for (const o of early?.counted ?? []) add(byChannel, o.channel, o.amount);
+    }
     for (let m = stopMonth; m <= monthParams[1]; m = nextMonth(m)) {
-      for (const v of (await monthActuals(pool, m)).values()) {
+      for (const v of (await monthActuals(pool, m, twins.ids)).values()) {
         add(byChannel, v.code, v.sales);
         add(cash, v.code, v.collected);
         waiting += v.pending_sales;

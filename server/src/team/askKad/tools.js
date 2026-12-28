@@ -147,7 +147,7 @@ const RUNNERS = {
           FROM jsonb_to_recordset(${appParam}::jsonb) AS x(d date, erp_customer_id text, order_id text, brand text, product_name text, size_l text,
                                                         revenue_amd numeric, channel text, region text, liters numeric))
       SELECT %KEY% COALESCE(sum(revenue_amd), 0) AS revenue_amd, COALESCE(sum(liters), 0) AS liters,
-             count(DISTINCT erp_customer_id || ':' || order_id) AS orders, count(DISTINCT erp_customer_id) AS customers
+             count(DISTINCT erp_customer_id || ':' || order_id) AS orders, count(DISTINCT erp_customer_id) FILTER (WHERE order_id IS NOT NULL) AS customers
         FROM l ${conds.length ? `WHERE ${conds.join(" AND ")}` : ""}`;
     const shape = (r) => ({ revenue_amd: Math.round(num(r.revenue_amd)), liters: Math.round(num(r.liters) * 10) / 10, orders: num(r.orders), customers: num(r.customers) });
     const { rows: tot } = await db.query(base.replace("%KEY%", ""), params);

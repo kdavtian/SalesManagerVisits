@@ -8,8 +8,7 @@
 // Not for stock, debt, what a customer usually orders and what to buy: those go by the goods that left, i.e. DELIVERED (appSales.js).
 import { pool } from "../db/pool.js";
 import { excelStopped } from "../erp/excelStopped.js";
-import { appRowsSql, excelTwinIds } from "../money/paySales.js";
-import { appSales } from "./appSales.js";
+import { appRowsSql, excelTwins } from "../money/paySales.js";
 
 const FACTS = `
   SELECT s.id, s.return_id, s.waiting, s.customer_id, s.amount::float8 AS amount, to_char(s.day, 'YYYY-MM-DD') AS date, NULLIF(btrim(s.rep), '') AS channel,
@@ -31,12 +30,12 @@ export const rowKey = (o) => (o.return_id ? `r${o.return_id}` : `o${o.id}`);
 /**
  * The app's part of the sales from..to (YYYY-MM-DD, both included), or null while the Excel is live:
  *   { counted, amount, waiting, waiting_amount, to_check }. A row: { id (the order), return_id (a return's row, amounts with a minus), order_code,
- *   customer_id, customer_name, erp_customer_id, channel, region, date, amount, liters, qty, labels }. `withItems: false`: no liters, qty, labels.
+ *   customer_id, customer_name, erp_customer_id, channel, region, date, amount, liters, qty, labels }. `withItems: false`: no liters, qty, labels. `twins`: excelTwins() already read.
  */
-export async function recordedSales({ from, to }, db = pool, { withItems = true } = {}) {
+export async function recordedSales({ from, to }, db = pool, { withItems = true, twins = null } = {}) {
   if (!(await excelStopped(db))) return null;
-  const twins = await excelTwinIds(db);
-  const { rows } = await db.query(FACTS.replace("%ROWS%", () => appRowsSql(twins, { waiting: true })), [from, to]);
+  const held = twins ?? (await excelTwins(db));
+  const { rows } = await db.query(FACTS.replace("%ROWS%", () => appRowsSql(held.ids, { waiting: true })), [from, to]);
   const itemsOf = new Map();
   if (withItems && rows.length) {
     const { rows: items } = await db.query(ROW_ITEMS_SQL, [rows.filter((o) => !o.return_id).map((o) => o.id), rows.filter((o) => o.return_id).map((o) => o.return_id)]);
@@ -50,6 +49,6 @@ export async function recordedSales({ from, to }, db = pool, { withItems = true 
   const counted = all.filter((o) => !o.waiting);
   const waiting = all.filter((o) => o.waiting && o.amount > 0);
   // the orders that look like an Excel order with another amount: for a person to link or correct (appSales.js)
-  const { to_check } = await appSales({ from, to }, db);
+  const to_check = held.to_check.filter((o) => o.date >= from && o.date <= to);
   return { counted, amount: sum(counted), waiting, waiting_amount: sum(waiting), to_check };
 }

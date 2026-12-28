@@ -11,7 +11,6 @@ import { NAME_SHOWN_JOIN } from "../../products/nameKeySql.js";
 import { shownNetCost } from "../../orders/discountPolicy.js";
 import { getCostModel } from "../../products/costModelStore.js";
 import { appSaleLines } from "../appSaleLines.js";
-import { APP_SALES_FROM } from "../appSales.js";
 
 const L = (en, hy) => ({ en, hy });
 const day = (col) => `((${col} AT TIME ZONE 'Asia/Yerevan')::date)`;
@@ -67,10 +66,13 @@ export async function productNetCostParams(db) {
   return [ids, nets];
 }
 
+// from the first day an order can be the app's: the review card of the stop looks at the last weeks before it (orders/excelStopReview.js)
+const REVIEW_FROM = "2026-11-01";
+
 // The app's recorded sales for the "sales" source (Excel stopped; [] while live), in the Excel lines' columns: the order code, the
 // product's ERP id and name, the pack, the piece's share of the order (revenue, unit price), the customer's channel on the delivery day.
 async function pivotAppSales(db) {
-  const app = await appSaleLines({ from: APP_SALES_FROM, to: yerevanToday() }, db);
+  const app = await appSaleLines({ from: REVIEW_FROM, to: yerevanToday() }, db);
   if (!app) return [];
   const codeOf = new Map(app.orders.map((o) => [o.id, o.order_code]));
   return app.lines.map((l) => ({

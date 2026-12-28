@@ -388,7 +388,7 @@ test("a return comes off in its own month: money, litres and cost with a minus, 
     const diff = (k) => now.flows.current[k] - before.jan.flows.current[k];
     assert.deepEqual([diff("sales_amd"), diff("liters"), diff("gross_profit_amd"), diff("orders")], [-20000, -4, -14000, 0]);
     const v = await buildVolumeReport({ query: { ...JAN, group_by: "channel", compare: "none" } });
-    assert.deepEqual([v.totals.liters, v.totals.orders], [-4, 0]);
+    assert.deepEqual([v.totals.liters, v.totals.orders, v.totals.customers], [-4, 0, 0], "a shop that only gave goods back bought nothing");
   } finally {
     await pool.query("DELETE FROM order_returns WHERE id = $1", [ret.id]);
     forgetAppSaleLines();
