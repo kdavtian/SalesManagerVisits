@@ -318,8 +318,8 @@ const RUNNERS = {
         ORDER BY sc.display_order`,
       [first]
     );
-    // from the Excel stop month on (while stopped) the team results' numbers (plan X5a, reports/teamActuals.js): recorded sales as pay,
-    // with the delivered-not-recorded orders apart; earlier months and live mode: the Excel's order lines as before
+    // from the Excel stop month on (while stopped) the team results' numbers (plan X5a, reports/teamActuals.js): delivered sales as pay,
+    // with the part not recorded yet named; earlier months and live mode: the Excel's order lines as before
     const basis = await monthBasis(db, first);
     const extra = new Map();
     let actual;
@@ -367,8 +367,8 @@ const RUNNERS = {
       ...(basis.stopped
         ? {
             sales_basis: basis.mixed
-              ? `recorded sales: Excel to ${basis.excel_last_order_day} + app orders recorded from ${basis.app_from}; delivered but not recorded = pending_sales_amd`
-              : "recorded app orders (as pay); delivered but not recorded = pending_sales_amd",
+              ? `delivered sales, as pay: Excel to ${basis.excel_last_order_day} + app orders delivered from ${basis.app_from}; of which not recorded by the accountant yet = pending_sales_amd (already included)`
+              : "delivered app orders (as pay); of which not recorded by the accountant yet = pending_sales_amd (already included)",
           }
         : {}),
     };

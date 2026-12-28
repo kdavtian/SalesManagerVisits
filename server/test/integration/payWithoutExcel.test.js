@@ -156,7 +156,7 @@ test.after(async () => {
   await pool.end();
 });
 
-test("sales: Excel lines up to the last day, recorded app orders on their delivery day, returns in their own month", async () => {
+test("sales: Excel lines up to the last day, delivered app orders (recorded or not) on their delivery day, returns in their own month", async () => {
   // the Excel: one line before its last day, one stray line after it (never counted once stopped)
   await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd, sales_rep) VALUES ($1, $2, '2026-12-05', 50000, $3), ($1, $4, '2026-12-15', 9999, $3)", [
     cust.c1.erp_customer_id, `X2-XL1-${stamp}`, CH_A, `X2-XL2-${stamp}`,
@@ -173,7 +173,7 @@ test("sales: Excel lines up to the last day, recorded app orders on their delive
   assert.equal(liveA, 59999);
 
   const o1 = await order(cust.c1, "2026-12-15", 100000);
-  await order(cust.c1, "2026-12-16", 7000, { status: "delivered" }); // delivered, not recorded: not yet
+  await order(cust.c1, "2026-12-16", 7000, { status: "delivered" }); // delivered, not recorded yet: counts all the same (owner, 2026-12-28)
   const o3 = await order(cust.c1, "2026-12-14", 11000, { link: `X2-XL1-${stamp}` }); // held by the Excel
   await order(cust.c1, "2026-12-14", 12000, { link: `excel-stop-${stamp}` }); // "Already in Excel"
   await order(cust.c2, "2026-12-17", 30000); // no ERP id: by channel
@@ -194,18 +194,21 @@ test("sales: Excel lines up to the last day, recorded app orders on their delive
   assert.equal(await base(staff.A, DEC), 59999, "nothing moves while the Excel is live");
 
   await setStopped(true);
-  assert.equal(await base(staff.A, DEC), 50000 + 100000 + 30000 + 1000 + 60000 + 4000, "December, rep A");
+  assert.equal(await base(staff.A, DEC), 50000 + 100000 + 7000 + 30000 + 1000 + 60000 + 4000, "December, rep A");
   assert.equal(await base(staff.A, JAN), -10000 + 12000 - 5000 + 5000 - 1000, "January, rep A: the returns in their month, the replacements");
   assert.equal(await base(staff.B, DEC), 40000, "rep B: the customer moved to B on the 20th");
   assert.equal(await base(staff.C, DEC), 20000, "rep C: the client given by name");
   const parts = await commissionPartsOf(staff.A, DEC, pool, null);
-  assert.deepEqual(parts.map((p) => [p.channel, p.amd]), [[CH_A, 245000]], "the % line by channel adds up");
+  assert.deepEqual(parts.map((p) => [p.channel, p.amd]), [[CH_A, 252000]], "the % line by channel adds up");
 
-  // taken back to delivered: out; recorded again: back (no month lock)
+  // recording or taking the record back moves nothing; a cancelled order drops out
   await unrecordOrder(pool, o1, { userId: users.accountant.id });
-  assert.equal(await base(staff.A, DEC), 145000);
+  assert.equal(await base(staff.A, DEC), 252000);
   await recordOrder(pool, o1, { userId: users.accountant.id, reason: "X2 test" });
-  assert.equal(await base(staff.A, DEC), 245000);
+  assert.equal(await base(staff.A, DEC), 252000);
+  await pool.query("UPDATE orders SET cancelled_at = now() WHERE id = $1", [o1]);
+  assert.equal(await base(staff.A, DEC), 152000);
+  await pool.query("UPDATE orders SET cancelled_at = NULL WHERE id = $1", [o1]);
 });
 
 test("cash desk: the SQL rule names the same Cashflow source as the app's channel rules", async () => {

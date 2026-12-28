@@ -117,13 +117,14 @@ function mergedBarHtml(row) {
 // "+amount what" under the bar; a button that opens the list behind it when the row is one channel's (plan X5a: also the delivered orders
 // not recorded yet), plain text on the total
 function pendingHintHtml(row, kpi, amount, what) {
-  const text = `+${formatAmd(Math.round(amount))} ${escapeHtml(what)}`;
+  // the orders not recorded yet are inside the sales above (as pay counts them); the payments come on top of the collected
+  const text = kpi === "sales_pending" ? escapeHtml(t("perf_of_which_unrecorded").replace("{amd}", formatAmd(Math.round(amount)))) : `+${formatAmd(Math.round(amount))} ${escapeHtml(what)}`;
   if (row.plan_id == null) return `<p class="perf-pending-hint muted">${text}</p>`;
   return `<button type="button" class="perf-pending-hint perf-drill-link muted" data-drill-plan="${row.plan_id}" data-drill-channel="${row.channel_id}" data-drill-kpi="${kpi}" data-drill-title="${escapeHtml(what)}">${text}</button>`;
 }
 
 const dm = (day) => (day ? `${day.slice(8, 10)}.${day.slice(5, 7)}` : "");
-// The stop month mixes the Excel's lines and the app's recorded orders (plan X5a): one small line says where each part comes from.
+// The stop month mixes the Excel's lines and the app's delivered orders (plan X5a): one small line says where each part comes from.
 function basisNoteHtml(basis) {
   if (!basis?.mixed) return "";
   return `<p class="muted perf-basis-note">${escapeHtml(t("perf_basis_mixed").replace("{last}", dm(basis.excel_last_order_day)).replace("{from}", dm(basis.app_from)))}</p>`;
@@ -281,7 +282,7 @@ function outsidePlanHtml(rows, basis = null) {
             `<p class="perf-recommendation perf-outside-row">• <strong>${escapeHtml(r.rep_name)}</strong>${labelColon()}${[
               [t("perf_sales"), r.sales_amd],
               [t("perf_collections"), r.collected_amd],
-              [t("perf_pending_sales"), r.pending_sales_amd],
+              [t("perf_of_which").concat(" ", t("perf_pending_sales")), r.pending_sales_amd],
               [t("perf_pending_approval"), r.pending_collected_amd],
             ]
               .filter(([, v]) => Math.round(Number(v) || 0))

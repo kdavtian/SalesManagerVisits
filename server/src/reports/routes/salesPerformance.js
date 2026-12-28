@@ -56,7 +56,7 @@ async function channelsOfRep(user) {
   return channelCodesForUser(user);
 }
 
-// A year with a month counted from the app (from the Excel stop month on, while stopped; reports/teamActuals.js: sales recorded as pay,
+// A year with a month counted from the app (from the Excel stop month on, while stopped; reports/teamActuals.js: sales as pay,
 // collected = the Cashflow, one Map per month) reads every month over ONE set of channels: a sales manager's earlier months are the Excel's
 // figures (sales_performance) summed over the same directions; a sales director's earlier months stay the Excel's "Sales Director" block.
 // A year with no such month: exactly as before (the rows given).

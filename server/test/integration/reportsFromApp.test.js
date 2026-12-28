@@ -193,13 +193,13 @@ test("Monday brief KPI: sales, litres, orders, customers, profit at landing cost
   assert.deepEqual(k.live.flows.last_year, k.stopped.flows.last_year);
 });
 
-test("Sales vs budget: the stopped month on the recorded basis (the delivered-only order is not a sale there)", async () => {
+test("Sales vs budget: the stopped month counts every delivered order, recorded or not", async () => {
   const r = await both(() => get("/api/reports/sales-budget?month=2026-12"));
   assert.deepEqual(r.live.rows.filter((x) => [CH_A, CH_B].includes(x.rep_name)), []);
   const a = r.stopped.rows.find((x) => x.rep_name === CH_A);
   assert.equal(a.sales_amd, 60000, "Excel 20,000 + recorded 40,000");
   assert.equal(a.collected_amd, 40000);
-  assert.equal(r.stopped.rows.find((x) => x.rep_name === CH_B)?.sales_amd ?? 0, 0);
+  assert.equal(r.stopped.rows.find((x) => x.rep_name === CH_B)?.sales_amd, 100000, "delivered, not recorded yet");
   assert.equal(r.stopped.recorded_basis, true);
   assert.deepEqual([r.stopped.basis.mixed, r.stopped.basis.excel_last_order_day, r.stopped.basis.app_from], [true, LAST_DAY, "2026-12-10"]);
   // a month before the stop month stays sales_performance

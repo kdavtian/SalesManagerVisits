@@ -160,6 +160,8 @@ export const enReports = {
     perf_pending_not_recorded: "not yet recorded in Excel",
     perf_pending_approval: "rep payments not in Cashflow yet",
     perf_pending_sales: "delivered, not recorded yet",
+    perf_of_which: "of which",
+    perf_of_which_unrecorded: "{amd} of the sales not recorded yet",
     perf_basis_mixed: "Excel to {last} + app from {from}",
     perf_closed_on_excel: "Closed on Excel figures",
     perf_outside_plan_app: "Not in this total: sales or money of a direction that is not in this plan.",

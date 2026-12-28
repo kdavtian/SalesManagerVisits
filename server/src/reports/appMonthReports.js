@@ -1,7 +1,7 @@
 // The month reports once the Excel stopped (plan X5b): Sales vs budget, Brand volume and the Company dashboard's brand litres read tables
 // only the Excel filled (sales_performance, perf_actuals_brand_monthly); Today / This week read the bot's daily snapshot (erp_daily_report).
 // From the stop month on (reports/teamActuals.js stopMonthOf) while the Excel is stopped:
-//   - Sales vs budget: the team results' month (teamActuals.js monthActuals: the RECORDED basis, as plan vs actual and pay); the budget =
+//   - Sales vs budget: the team results' month (teamActuals.js monthActuals: delivered orders, as plan vs actual and pay); the budget =
 //     the approved plan's sales target (as the Company dashboard's plan_amd); the Excel's budget only when the month has no approved plan
 //     at all (an Excel budget of 0 or empty is none);
 //   - Brand volume / brand litres: the Excel's litres of the month (what it held up to its last order day) + the app's delivered sales

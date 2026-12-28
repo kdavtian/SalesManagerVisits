@@ -1,16 +1,16 @@
 // Team results without the Excel (plan X5a, owner decisions 2026-12-27): plan vs actual, the month close, a rep's "my progress" (/me) and
-// Ask KAD plan_vs_actual count SALES on the RECORDED basis, exactly as pay (money/paySales.js PAY_SALES_SOURCE_SQL: the Excel's lines up to
-// its last order day + recorded app orders on their delivery day by the customer's channel that day, returns in the return's month, the
+// Ask KAD plan_vs_actual count SALES exactly as pay (money/paySales.js PAY_SALES_SOURCE_SQL: the Excel's lines up to
+// its last order day + every delivered app order on its delivery day by the customer's channel that day, returns in the return's month, the
 // replacement rule) and COLLECTED as pay (PAY_COLLECTED_SOURCE_SQL: the accountant's Cashflow "Oil order" rows). Next to them:
-//   pending sales     = app orders DELIVERED but not yet recorded, on their delivery day, by the customer's channel that day; the same
+//   pending sales     = the part of those sales the accountant has not recorded yet (INSIDE sales since 2026-12-28, not on top of it): on their delivery day, by the customer's channel that day; the same
 //                       "the Excel does not hold it" rules as pay and the live debt (appSales.js NOT_IN_EXCEL_SQL, liveDebt.js
 //                       inLiveOrderWindowSql), never the internal stock account; less their decided returns;
 //   pending collected = rep payments no Cashflow row holds yet (still 'pending' and not recorded, approved and held on "Check with Cashflow", or taken out of Cashflow), less
 //                       what the customer's free candidate Cashflow rows already hold (per customer, oldest payment first), by the
 //                       customer's channel on the payment day.
 // Only for months from the Excel stop month on (the month of the day after the Excel's last order day) while the Excel is stopped
-// (erp/excelStopped.js). Earlier months and live mode read sales_performance exactly as before. Home and the Sales screen keep the
-// delivered basis (reports/appSales.js). Channels are matched as payroll.js mineSql does: lower(trim(code)).
+// (erp/excelStopped.js). Earlier months and live mode read sales_performance exactly as before. Home and the Sales screen count the
+// same delivered orders (reports/appSales.js), so the totals agree. Channels are matched as payroll.js mineSql does: lower(trim(code)).
 import { pool } from "../db/pool.js";
 import { PAY_SALES_SOURCE_SQL, PAY_COLLECTED_SOURCE_SQL, LIVE_SALES_SOURCE_SQL } from "../money/paySales.js";
 import { DELIVERED_ON, INTERNAL_STOCK_ACCOUNT, NOT_IN_EXCEL_SQL } from "./appSales.js";
@@ -112,7 +112,7 @@ const sumBy = (sql, extra = "") =>
 /**
  * The month's team actuals, computed once (five grouped queries, none per channel):
  *   Map(lower(trim(channel code)) -> { code, sales, collected, pending_collected, pending_sales, excel_part, app_part }).
- * sales = excel_part + app_part (app_part: recorded app orders less returns). A row with no channel has the key "".
+ * sales = excel_part + app_part (app_part: delivered app orders less returns; pending_sales = the not recorded part of it). A row with no channel has the key "".
  */
 export async function monthActuals(db, month) {
   const params = [month, monthEnd(month)];

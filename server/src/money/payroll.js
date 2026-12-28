@@ -444,7 +444,7 @@ export function commissionSpans(staff, month, rules = null) {
 
 // The money one basis counts for the person between two days: money collected ("Oil order" cash in the ledger) or sales (order lines), by
 // channel. byChannel: split by the Sales Rep of each row, biggest first. Once the Excel stopped (plan X2) the rows come from the app as well
-// (paySales.js: recorded orders on their delivery day, returns in their own month; a row without a Sales Rep by the customer's channel).
+// (paySales.js: delivered orders on their delivery day, returns in their own month; a row without a Sales Rep by the customer's channel).
 async function baseBetween(staff, basis, from, to, db, byChannel = false) {
   const params = [from, to, staff.id ?? null, excludedOf(staff)];
   const stopped = !!(await excelStopped(db));

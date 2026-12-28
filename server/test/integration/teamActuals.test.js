@@ -4,6 +4,7 @@
 // Made-up data only. Runs alone (isolated-tests.txt): it sets the one company-wide "Excel stopped" setting.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { appSales } from "../../src/reports/appSales.js";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, trackOrder, trackPayment } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { forgetExcelStopped } from "../../src/erp/excelStopped.js";
@@ -195,7 +196,7 @@ test("live mode: every team endpoint answers exactly as before, whatever the app
   assert.ok(board.data.every((r) => !("collected_from_cashflow" in r)));
 });
 
-test("stopped December: Excel lines to the last day + recorded app orders by delivery day and channel; pending apart; January's return", async () => {
+test("stopped December: Excel lines to the last day + delivered app orders by delivery day and channel; the not recorded part named; January's return", async () => {
   await setStopped(true);
   assert.deepEqual(await monthBasis(pool, DEC), { stopped: true, excel_last_order_day: LAST_DAY, app_from: "2026-12-10", mixed: true });
   assert.deepEqual(await monthBasis(pool, "2026-11-01"), { stopped: false, excel_last_order_day: null, app_from: null, mixed: false });
@@ -203,10 +204,10 @@ test("stopped December: Excel lines to the last day + recorded app orders by del
   const a = dec.get(CH_A.toLowerCase());
   assert.deepEqual(
     { ...a },
-    { code: CH_A, sales: 50000 + 100000 + 1000 + 60000, excel_part: 50000, app_part: 161000, pending_sales: 7000, collected: 4000 + 2000, pending_collected: 1500 }
+    { code: CH_A, sales: 50000 + 100000 + 7000 + 1000 + 60000, excel_part: 50000, app_part: 168000, pending_sales: 7000, collected: 4000 + 2000, pending_collected: 1500 }
   );
   const b = dec.get(CH_B.toLowerCase());
-  assert.deepEqual([b.sales, b.pending_sales, b.collected], [40000, 3000, 0], "B: the customer moved on the 20th");
+  assert.deepEqual([b.sales, b.pending_sales, b.collected], [43000, 3000, 0], "B: the customer moved on the 20th");
   assert.equal(dec.get(CH_X.toLowerCase()).sales, 5000);
   assert.equal(await payBase(staff.A, DEC), a.sales, "the same number as payroll's commission base");
   assert.equal(await payBase(staff.AC, DEC), a.collected, "collected = payroll's collected base (the approval's row counted once)");
@@ -226,9 +227,9 @@ test("stopped: plan dashboard, my performance, /me, Ask KAD, Home, outside plan,
   const cardA = card(dashboard.channels, CH_A);
   assert.deepEqual(
     [cardA.sales.actual, cardA.sales.pending_amd, cardA.sales.excel_part, cardA.sales.app_part, cardA.collections.actual, cardA.collections.pending_amd],
-    [a.sales, 7000, 50000, 161000, 6000, 1500]
+    [a.sales, 7000, 50000, 168000, 6000, 1500]
   );
-  assert.equal(card(dashboard.channels, CH_B).sales.actual, 40000);
+  assert.equal(card(dashboard.channels, CH_B).sales.actual, 43000);
   const outside = dashboard.outside_plan.filter((r) => [CH_A, CH_B, CH_X].includes(r.rep_name));
   assert.deepEqual(outside, [{ rep_name: CH_X, sales_amd: 5000, collected_amd: 0, pending_sales_amd: 0, pending_collected_amd: 0 }], "the Map's, not the Excel's 70,000");
 
@@ -276,6 +277,24 @@ test("stopped: plan dashboard, my performance, /me, Ask KAD, Home, outside plan,
     assert.equal(Number(rowA.collected_amd), 6000, "not the frozen 8,888");
     assert.equal(rowA.collected_from_cashflow, true);
   }
+});
+
+test("one revenue everywhere: the Sales screen, the team results and pay count the same orders, recorded or not (owner, 2026-12-28)", async () => {
+  await setStopped(true);
+  const mine = new Set([cust.c1, cust.c3, cust.cx].map((c) => c.id));
+  const screen = (await appSales({ from: DEC, to: "2026-12-31" })).counted.filter((o) => mine.has(o.customer_id)).reduce((n, o) => n + o.amount, 0);
+  const dec = await monthActuals(pool, DEC);
+  const team = [CH_A, CH_B, CH_X].map((c) => dec.get(c.toLowerCase()));
+  // January's return of 10,000 comes off the order on the Sales screen and off January in pay (a paid month never changes)
+  assert.equal(team.reduce((n, v) => n + v.app_part, 0), screen + 10000);
+  assert.equal((await payBase(staff.A, DEC)) + (await payBase(staff.B, DEC)), team[0].sales + team[1].sales);
+  // the accountant records them: nothing moves but the "not recorded" part
+  const ids = (await pool.query("SELECT id FROM orders WHERE customer_id = ANY($1) AND status = 'delivered'", [[...mine]])).rows.map((o) => o.id);
+  assert.equal(ids.length, 2);
+  await pool.query("UPDATE orders SET status = 'recorded', recorded = true WHERE id = ANY($1)", [ids]);
+  const after = await monthActuals(pool, DEC);
+  await pool.query("UPDATE orders SET status = 'delivered', recorded = false WHERE id = ANY($1)", [ids]);
+  assert.deepEqual([CH_A, CH_B].map((c) => after.get(c.toLowerCase())).map((v, i) => [v.sales, v.pending_sales, team[i].sales]), [[team[0].sales, 0, team[0].sales], [team[1].sales, 0, team[1].sales]]);
 });
 
 test("pending collected: a payment held on Check with Cashflow counts; one her free row of its amount holds does not (counted once)", async () => {
@@ -458,12 +477,12 @@ test("closing December stores the Map's numbers with the Excel and app parts; th
     [planId]
   );
   assert.deepEqual(rows, [
-    { channel_code: CH_A, s: a.sales, c: a.collected, x: 50000, p: 161000 },
-    { channel_code: CH_B, s: 40000, c: 0, x: 0, p: 40000 },
+    { channel_code: CH_A, s: a.sales, c: a.collected, x: 50000, p: 168000 },
+    { channel_code: CH_B, s: 43000, c: 0, x: 0, p: 43000 },
   ]);
   const dash = (await get(`/api/team-performance/plans/${planId}/dashboard`)).data;
   const cardA = card(dash.channels, CH_A);
-  assert.deepEqual([cardA.closed, cardA.sales.actual, cardA.sales.excel_part, cardA.sales.app_part], [true, a.sales, 50000, 161000]);
+  assert.deepEqual([cardA.closed, cardA.sales.actual, cardA.sales.excel_part, cardA.sales.app_part], [true, a.sales, 50000, 168000]);
   assert.equal(dash.basis.mixed, true);
   // the "Not in this total" directions frozen with the close: the Map's figures, not the Excel's 70,000; they no longer move
   const frozen = dash.outside_plan.filter((r) => r.rep_name === CH_X);

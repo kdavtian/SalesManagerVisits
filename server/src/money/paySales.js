@@ -3,12 +3,13 @@
 //
 // SALES (the "sales" basis):
 //   - the Excel's order lines up to its last order day (app_settings.excel_last_order_day), as before;
-//   - then the app's orders with status RECORDED (the accountant checked and booked them), on their DELIVERY day (Yerevan): not cancelled,
+//   - then the app's DELIVERED orders, recorded by the accountant or not yet (owner, 2026-12-28: pay and the team results showed 9M less than
+//     the Sales screen, which counts every delivered order; recorded only until then), on their DELIVERY day (Yerevan): not cancelled,
 //     not the internal stock account 10000, not held by the Excel (reports/appSales.js NOT_IN_EXCEL_SQL: a link to an Excel order still in
 //     the workbook, or the "Already in Excel" answer), delivered after the Excel's last order day. The amount is the order's total; the rep is
-//     the one holding the customer's channel on the delivery day (customer_channel_on). An order recorded late adds to its delivery month
-//     (accepted: no month lock); an order taken back to "delivered" drops out until it is recorded again;
-//     Also a recorded order answered "Not in Excel" on the review card, on its own delivery day;
+//     the one holding the customer's channel on the delivery day (customer_channel_on). An order marked delivered late adds to its delivery
+//     month (accepted: no month lock); one taken back from "delivered" or cancelled drops out.
+//     Also a delivered order answered "Not in Excel" on the review card, on its own delivery day;
 //   - their decided returns (approved / done, with a credit) come off in the RETURN's month (decided day, Yerevan), like the Excel's
 //     negative lines: a month already paid never changes because of a later return. The rep: the customer's channel on that day. So does a
 //     return decided after the stop on a sale the Excel holds (its negative line will never come);
@@ -22,6 +23,7 @@
 // Every source gives the columns amount, rep, day, cust (the ERP id, for "a client given by name") and is filtered to $1..$2 (days).
 // OFFSET 0 keeps the derived table from being folded into the caller's query, so customer_channel_on runs once per row, not once per use.
 import { DELIVERED_ON, INTERNAL_STOCK_ACCOUNT, NOT_IN_EXCEL_SQL } from "../reports/appSales.js";
+import { DONE_SQL } from "../orders/orderRecord.js";
 import { EXCEL_LAST_ORDER_DAY_SQL, afterExcelLastOrderDaySql, afterExcelStopDaySql, afterExcelStopSql, returnNotBookedSql } from "../erp/excelStopped.js";
 
 const YEREVAN_DAY = (col) => `((${col}) AT TIME ZONE 'Asia/Yerevan')::date`;
@@ -34,7 +36,7 @@ const RETURN_DAY = YEREVAN_DAY("COALESCE(r.decided_at, r.requested_at)");
 const REVIEW_OF_ORDER = "(SELECT x.decision FROM excel_stop_reviews x WHERE x.order_id = o.id ORDER BY x.id DESC LIMIT 1)";
 const DECIDED_RETURN = "r.kind = 'return' AND r.status IN ('approved', 'done') AND r.credit_amd > 0";
 
-// The app orders pay counts (alias po): id, customer_id, erp, amount, day, replacement_for_return_id. Recorded, not cancelled, not 10000,
+// The app orders pay counts (alias po): id, customer_id, erp, amount, day, replacement_for_return_id. Delivered (recorded or not), not cancelled, not 10000,
 // not held by the Excel, and delivered after the Excel's last order day -- or answered "Not in Excel" on the review card (then on its own
 // delivery day, even before that day). Only what the asked days can need is read (review 5: the whole history slowed every call down):
 // made before the end of the range, and delivered in it (a delivery is never later than the order's last change), or with a return
@@ -43,7 +45,7 @@ const PAY_ORDERS_SQL = `
   SELECT o.id, o.customer_id, NULLIF(btrim(c.erp_customer_id), '') AS erp, o.total_amd AS amount, d.day, o.replacement_for_return_id
     FROM orders o JOIN customers c ON c.id = o.customer_id
     CROSS JOIN LATERAL (SELECT ${YEREVAN_DAY(DELIVERED_ON)} AS day) d
-   WHERE o.status = 'recorded' AND o.cancelled_at IS NULL AND o.created_at < ${T1}
+   WHERE o.status IN ${DONE_SQL} AND o.cancelled_at IS NULL AND o.created_at < ${T1}
      AND (o.updated_at >= ${T0}
           OR o.id IN (SELECT r.order_id FROM order_returns r WHERE ${DECIDED_RETURN} AND COALESCE(r.decided_at, r.requested_at) >= ${T0} AND COALESCE(r.decided_at, r.requested_at) < ${T1})
           OR o.id IN (SELECT rr.order_id FROM orders x JOIN order_returns rr ON rr.id = x.replacement_for_return_id WHERE x.updated_at >= ${T0} AND x.created_at < ${T1}))
