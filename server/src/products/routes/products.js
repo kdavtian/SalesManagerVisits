@@ -15,7 +15,7 @@ import { applyLandingCosts, landingPreview } from "../landingCalc.js";
 import { cleanSku, productWithSku } from "../productSku.js";
 import { shownNetCost } from "../../orders/discountPolicy.js";
 import { getCostModel } from "../costModelStore.js";
-import { INPUT_LIMITS, checkNumberInput } from "../../../../client/public/js/costModel.js";
+import { INPUT_LIMITS, checkNumberInput, isExciseFree } from "../../../../client/public/js/costModel.js";
 import { getEffectiveProductPricing } from "../pricingService.js";
 import { photoUpload, uploadDirPath } from "../../shared/upload.js";
 import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
@@ -534,7 +534,7 @@ function limitError(key, value) {
   if (!checkNumberInput(Number.isFinite(n) ? n : "x", lim).error) return null;
   return `${key} must be ${lim.int ? "a whole number" : "a number"} ${lim.minOpen ? "above" : "from"} ${lim.min} to ${lim.max}, or empty`;
 }
-const LANDING_INPUTS = new Set(["brand", "name", "family", /* antifreeze has no excise */ "size_l", "pack_cost_usd", "items_per_pack", "pack_netto_kg"]);
+const LANDING_INPUTS = new Set(["brand", "size_l", "pack_cost_usd", "items_per_pack", "pack_netto_kg"]);
 // Which editable fields count as a "price" for history-logging purposes: ../productPriceWriter.js (shared with the price proposals).
 
 productsRouter.patch("/:id", async (req, res) => {
@@ -643,7 +643,8 @@ productsRouter.patch("/:id", async (req, res) => {
       if (stockParam) await logManualStock(client, locked, rows[0], req.user.id);
       // a changed purchase price or pack figure: the landing cost follows (exact, or an estimate when a pack figure is missing);
       // the changed cost inputs and the landing cost go to the product's cost history (productCostLog.js)
-      if (!updates.some(([key]) => LANDING_INPUTS.has(key))) return rows[0];
+      // (a new name or group counts only when it makes the product antifreeze, or no longer: its excise)
+      if (!updates.some(([key]) => LANDING_INPUTS.has(key)) && isExciseFree(locked) === isExciseFree(rows[0])) return rows[0];
       await applyLandingCosts(client, null, { productIds: [rows[0].id], source: "edit", userId: req.user.id, inputsBefore: new Map([[before.id, before]]) });
       return (await client.query("SELECT * FROM products WHERE id = $1", [rows[0].id])).rows[0];
     });

@@ -330,6 +330,13 @@ test("at start the stored cost of antifreeze loses its excise, once, in its cost
     assert.equal(rows.length, 1);
     assert.equal(rows[0].o, 8290);
     assert.ok(rows[0].n < 5500, String(rows[0].n));
+    // moved to another group and renamed: the excise is back; a rename that changes nothing about it recalculates nothing
+    const edit = (body) => apiRequest(`/api/products/${p.id}`, { method: "PATCH", cookie: accCookie, body });
+    assert.equal((await edit({ name: "ITest Oil", family: "Engine Oil" })).status, 200);
+    assert.ok(Number((await pool.query("SELECT landing_cost_amd FROM products WHERE id = $1", [p.id])).rows[0].landing_cost_amd) > rows[0].n + 3000);
+    const n = (await log()).length;
+    await edit({ name: "ITest Oil 2" });
+    assert.equal((await log()).length, n);
   } finally {
     await pool.query("UPDATE products SET active = false WHERE id = $1", [p.id]);
   }
