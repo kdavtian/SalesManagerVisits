@@ -28,6 +28,7 @@ import { runBooks, unrecordedCashRows } from "../payments2/books.js";
 import { changeCustomer, closeDebtTasksFor, recordByHand, resolveLine } from "../payments2/bankPayments.js";
 import { ensureAllRepDesks, listDesks, repsWithoutDesk, saveDesk } from "../payments2/desks.js";
 import { moneyBoard } from "../payments2/board.js";
+import { deskRepairPreview, repairDesks } from "../deskRepair.js";
 
 export const payments2Router = Router();
 payments2Router.use(requireAuth);
@@ -175,6 +176,14 @@ payments2Router.get("/desks", bankOnly, async (req, res) => {
       : Promise.resolve([]),
   ]);
   res.json({ desks, reps_without_desk: reps, people, can_manage: manage });
+});
+
+// December's desks (money/deskRepair.js): what would move, then the one button. Body { ids }: the rows the person was shown.
+payments2Router.get("/desk-repair", desksAdmin, async (req, res) => res.json(await deskRepairPreview()));
+payments2Router.post("/desk-repair", desksAdmin, async (req, res) => {
+  const moved = await repairDesks(req.body?.ids, req.user.id);
+  if (moved === false) return res.status(409).json({ error: "Something changed meanwhile: look at the numbers again", code: "changed" });
+  res.json({ moved });
 });
 
 payments2Router.post("/desks/auto", desksAdmin, async (req, res) => {

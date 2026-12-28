@@ -11,6 +11,7 @@
 //   Cash desks each desk, who holds it and the cash on it that still waits to be handed over; admin adds and edits desks.
 // "+ Payment" types a bank / card payment by hand (refused when it looks already recorded, until "separate payment"); "Statement"
 // opens the bank statement upload of Cashflow, which now also records the customer payments.
+import { deskRepairCardHtml, openDeskRepair } from "../deskRepairSheet.js";
 import { cashPlaceChipHtml, cashPlaceText } from "../cashPlaceChip.js";
 import { api } from "../api.js";
 import { t } from "../i18n.js";
@@ -26,7 +27,7 @@ const todayYmd = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Yereva
 const TABS = ["today", "todo", "bank", "desks"];
 const METHODS = ["all", "cash", "bank", "card"];
 const shiftDay = (ymd, by) => new Date(Date.parse(`${ymd}T12:00:00Z`) + by * 86400000).toISOString().slice(0, 10);
-let memo = { setup: null, board: null, todo: null, bank: null, desks: null }; // the last answers: painted at once when the screen opens again
+let memo = { setup: null, board: null, todo: null, bank: null, desks: null, repair: null }; // the last answers: painted at once when the screen opens again
 
 function sheet(html, cls = "") {
   const overlay = document.createElement("div");
@@ -402,7 +403,7 @@ export async function renderBankDesk(root, navigate, query) {
           <div class="bd-holders">${k.holders.length ? k.holders.map((h) => `<span class="bd-holder">${escapeHtml(h.name)}</span>`).join("") : `<span class="muted">${t("bd_no_holder")}</span>`}</div></div>
         <div class="bd-desk-cash">${k.waiting_count ? `<span class="bk-line-amt">${nf(k.waiting_amd)}</span><span class="muted">${escapeHtml(fill("bd_waiting", { n: k.waiting_count }))}</span>` : ""}</div></div>
       </${manage ? "button" : "div"}>`;
-    return `${reps}<div class="bk-list bd-desks">${d.desks.map(card).join("") || `<p class="empty-state">${t("bd_no_desks")}</p>`}</div>
+    return `${manage ? deskRepairCardHtml(memo.repair) : ""}${reps}<div class="bk-list bd-desks">${d.desks.map(card).join("") || `<p class="empty-state">${t("bd_no_desks")}</p>`}</div>
       ${manage ? `<button type="button" class="btn btn-block" id="bd-new-desk">${icons.plus}<span>${t("bd_new_desk")}</span></button>` : ""}`;
   }
 
@@ -568,6 +569,7 @@ export async function renderBankDesk(root, navigate, query) {
     const pay = e.target.closest("[data-pay]");
     if (pay) return openPayment(Number(pay.dataset.pay));
     if (e.target.closest("#bd-new-desk")) return editDesk(null);
+    if (e.target.closest("#bd-repair")) return openDeskRepair(memo.repair, () => load("desks"));
     if (e.target.closest("#bd-auto")) {
       return api.autoRepDesks().then((r) => (showToast(fill("bd_desks_made", { n: r.made })), load("desks")), (x) => fail(x.message));
     }
@@ -584,7 +586,11 @@ export async function renderBankDesk(root, navigate, query) {
         memo.board = b;
       } else if (which === "todo") memo.todo = await api.getPay2Unspecified();
       else if (which === "bank") memo.bank = (await api.getPay2BankPayments({ limit: 500, methods: "all" })).payments;
-      else memo.desks = await api.getCashDesks();
+      else {
+        memo.desks = await api.getCashDesks();
+        // December's desks still to be put right (only who manages desks; a failure never hides the desks)
+        memo.repair = memo.desks.can_manage ? await api.getDeskRepair().catch(() => null) : null;
+      }
       if (which === tab && root.isConnected) {
         paintTabs();
         if (!(which === "bank" && document.activeElement?.id === "bd-q")) paint();

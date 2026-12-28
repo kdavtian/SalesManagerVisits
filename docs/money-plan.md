@@ -13,7 +13,7 @@ One step per PR; tick the box and add a line when it merges.
 
 - [x] **M1** Audit library: `audit_log` (migration 277; the database refuses changes), sign-ins, people, settings, deletions, downloads, cash
       expenses; read together with the existing histories (`system/auditLibrary.js`), Settings > Administration > Audit.
-- [ ] **M2** Record / unrecord: a recorded payment stands in Cashflow on its HOLDER's desk; an approved hand-over of recorded money moves it from
+- [x] **M2** Record / unrecord: a recorded payment stands in Cashflow on its HOLDER's desk; an approved hand-over of recorded money moves it from
       desk to desk; unrecording warns with what changes, asks for a reason; "Recorded / Not recorded" instead of the Excel mark.
 - [ ] **M3** December repaired: the rows of payments made since 1 December go to the right desks with their moves; a preview first, one button.
 - [ ] **M4** Cash expenses in Cashflow, from the desk of the person who paid.
@@ -24,3 +24,4 @@ One step per PR; tick the box and add a line when it merges.
 ## Done
 
 - 2026-12-28 M1 audit library (1.717.0, migration 277, #855)
+- 2026-12-28 M2 record / unrecord, desks follow the cash (1.719.0, migration 278, #857)
