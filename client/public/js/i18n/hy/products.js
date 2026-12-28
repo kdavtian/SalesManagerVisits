@@ -890,6 +890,7 @@ export const hyProducts = {
     pw_box_kg: "Տուփի քաշը, կգ",
     pw_right: "Ճիշտ է",
     pw_unlikely: "Այս ծավալի համար քաշը չի կարող ճիշտ լինել",
+    pw_excel: "Քաշը գալիս է Excel-ից․ ուղղեք այնտեղ",
     pw_warn: "Տուփի քաշը սխալ է թվում։ Միգուցե՝",
     ppc_silver_changed: "Արծաթե գինը փոխվել է այս ծանուցումից հետո․ ստուգեք ապրանքի քարտում։",
     // New product right in Purchases (owner 2026-12-11)

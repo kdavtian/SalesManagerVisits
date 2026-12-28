@@ -75,14 +75,16 @@ export function priceChangeFigures(product, oldCost, newCost, landing = { rate: 
   const marginOld = silver && landingOld ? (silver - landingOld) / silver : null;
   const marginNew = silver && landingNew ? (silver - landingNew) / silver : null;
   const keeping = marginOld !== null && marginOld > 0 && marginOld < 1 && landingNew ? roundPrice(landingNew / (1 - marginOld)) : null;
-  const suggested = keeping && keeping > landingNew ? keeping : null;
+  // rounding never turns a rise into a lower price (or a fall into a higher one): too small a change suggests nothing
+  const sameWay = keeping && (landingNew > landingOld ? keeping > silver : keeping < silver);
+  const suggested = sameWay && keeping > landingNew ? keeping : null;
   return {
     landing_old_amd: landingOld ? round2(landingOld) : null,
     landing_new_amd: landingNew ? round2(landingNew) : null,
     silver_amd: silver,
     margin_old: marginOld,
     margin_new: marginNew,
-    suggested_silver_amd: suggested && suggested > 0 && suggested !== silver ? suggested : null,
+    suggested_silver_amd: suggested,
     below_cost: Boolean(silver && landingNew && (silver <= landingNew || marginOld <= 0)),
   };
 }
@@ -307,7 +309,8 @@ const ALERT_COLUMNS = `a.id, a.invoice_id, a.invoice_key, a.source, a.invoice_no
 
 // An open alert shows today's cost (a weight or a rate corrected since counts at once); a handled one what it was then. The margin to keep
 // is always the one at the Silver price of the alert's moment: from a price raised since, it would ask for a second raise.
-const figuresNow = (a, product, s) => priceChangeFigures({ ...product, silver_price_amd: a.silver_amd }, Number(a.old_cost_usd), Number(a.new_cost_usd), { rate: s.rate, rates: s.rates, enabled: s.enabled });
+// Without full pack data the cost of that moment counts too: today's may already hold the new price, and would be raised by it again.
+const figuresNow = (a, product, s) => priceChangeFigures({ ...product, silver_price_amd: a.silver_amd, landing_cost_amd: a.landing_old_amd }, Number(a.old_cost_usd), Number(a.new_cost_usd), { rate: s.rate, rates: s.rates, enabled: s.enabled });
 async function withFigures(rows, db) {
   if (!rows.length) return rows;
   const s = await getLandingSettings(db);
@@ -374,11 +377,9 @@ export async function resolvePriceAlert(id, action, user, db = pool, { expected 
       const cents = (v) => (v === null ? null : Math.round(Number(v) * 100) / 100);
       const now = cents(p.silver_price_amd);
       const price = typed === null ? f.suggested_silver_amd : Math.round(Number(typed));
+      if (now !== cents(a.silver_amd)) throw new PriceAlertError("The Silver price changed after this alert", 409, { code: "silver_changed", silver_now_amd: now });
       if (typed === null) {
-        if (now !== cents(a.silver_amd)) throw new PriceAlertError("The Silver price changed after this alert", 409, { code: "silver_changed", silver_now_amd: now });
         if (!(price > 0)) throw new PriceAlertError("No suggested price for this product");
-        // applied only as it was shown: the cost or the weight may have changed while the sheet was open
-        if (price !== (expected === null ? Math.round(Number(a.suggested_silver_amd)) : Number(expected))) throw new PriceAlertError("The figures changed: open it again", 409, { code: "figures_changed" });
       } else if (!(price > 0) || price > 1e8) throw new PriceAlertError("Enter the price");
       else if (f.landing_new_amd && price <= f.landing_new_amd) throw new PriceAlertError("This price is below the cost", 400, { code: "below_cost" });
       // The "from Excel" lock (erp/excelSwitches.js): while the Excel sync is in charge of this product's Silver price the next sync
@@ -389,6 +390,8 @@ export async function resolvePriceAlert(id, action, user, db = pool, { expected 
         const body = excelLockedBody(lockedFields);
         throw new PriceAlertError(body.error, 409, { code: body.code, fields: body.fields });
       }
+      // applied only as it was shown: the cost or the weight may have changed while the sheet was open (an older app sends no price: the stored one)
+      if (typed === null && price !== (expected === null ? Math.round(Number(a.suggested_silver_amd)) : Number(expected))) throw new PriceAlertError("The figures changed: open it again", 409, { code: "figures_changed" });
       // locked but no locked change (the suggestion is Excel's price rounded): the alert is handled, the price is left exactly as Excel
       // has it and no price-history row is written
       const keepExcelPrice = excelLockedFields("product", p, switches).includes("silver_price_amd");

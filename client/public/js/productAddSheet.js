@@ -334,7 +334,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
   }
   // a box weight that cannot be right is said while it is typed (one bottle's weight for a box of 12 halves the cost)
   const warnEl = form.querySelector("#pa-kg-warn");
-  const paintWarn = () => (warnEl.innerHTML = weightWarningHtml({ size_l: sizeValue(), items_per_pack: decimal(field("items_per_pack").value), pack_netto_kg: decimal(field("pack_netto_kg").value) }));
+  const paintWarn = () => (warnEl.innerHTML = weightWarningHtml({ size_l: sizeValue(), items_per_pack: decimal(field("items_per_pack").value), pack_netto_kg: decimal(field("pack_netto_kg").value) }, { locked: field("pack_netto_kg").disabled }));
   for (const name of ["size", "items_per_pack", "pack_netto_kg"]) field(name).addEventListener("input", paintWarn);
   warnEl.addEventListener("click", (e) => {
     const b = e.target.closest("[data-kg-suggest]");

@@ -7,6 +7,10 @@ export const KG_PER_LITER_MAX = 1.5;
 const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
 const likely = (kg, liters) => kg / liters >= KG_PER_LITER_MIN && kg / liters <= KG_PER_LITER_MAX;
 
+/** The figures a weight is judged by: any of them changed = the person looked at them (server: cost_inputs_checked_at). */
+const FIGURES = ["size_l", "items_per_pack", "pack_netto_kg"];
+export const packFiguresChanged = (before, after) => FIGURES.some((f) => Number(before[f] ?? 0) !== Number(after[f] ?? 0));
+
 /**
  * { size_l, items_per_pack, pack_netto_kg } of a product: null when the weight can be right (or a figure is missing), else
  * { suggested } -- the box's weight when the card holds one piece's, null when nothing explains it (a person types it).

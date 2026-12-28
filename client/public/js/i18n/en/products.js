@@ -890,6 +890,7 @@ export const enProducts = {
     pw_box_kg: "Box weight, kg",
     pw_right: "It is right",
     pw_unlikely: "This weight cannot be right for this size",
+    pw_excel: "The Excel is in charge of it: correct it there",
     pw_warn: "This box weight looks wrong. Maybe:",
     ppc_silver_changed: "The Silver price changed after this alert: check it in the product card.",
     // New product right in Purchases (owner 2026-12-11)

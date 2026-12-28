@@ -11,7 +11,9 @@ const kgText = (n) => `${Number(n).toLocaleString("en-US", { maximumFractionDigi
 const amd = (n) => (n ? formatAmd(Math.round(n)) : "—");
 const margin = (silver, cost) => (silver > 0 && cost > 0 ? `${Math.round((1 - cost / silver) * 100)} %` : "");
 
+/** onChanged() once the sheet is closed, when something was corrected: the screen under it draws itself again. */
 export async function openPackWeightsSheet({ onChanged } = {}) {
+  let changed = false;
   const overlay = document.createElement("div");
   overlay.className = "sheet-overlay";
   overlay.innerHTML = `<div class="sheet pw-sheet"><p class="loading-state" role="status">${t("loading")}</p></div>`;
@@ -19,6 +21,12 @@ export async function openPackWeightsSheet({ onChanged } = {}) {
   activateDialog(overlay);
   overlay.addEventListener("click", (e) => e.target === overlay && overlay.remove());
   const sheet = overlay.firstElementChild;
+  const closed = new MutationObserver(() => {
+    if (overlay.isConnected) return;
+    closed.disconnect();
+    if (changed) onChanged?.();
+  });
+  closed.observe(document.body, { childList: true });
   const head = `<button type="button" class="icon-btn sheet-close-x" data-close aria-label="${escapeHtml(t("close"))}">${icons.close}</button><h2>${escapeHtml(t("pw_title"))}</h2>`;
   const wireClose = () => sheet.querySelector("[data-close]").addEventListener("click", () => overlay.remove());
 
@@ -30,8 +38,8 @@ export async function openPackWeightsSheet({ onChanged } = {}) {
       sheet.innerHTML = `${head}<p class="form-error">${escapeHtml(err.message)}</p>`;
       return wireClose();
     }
-    const known = list.filter((p) => p.suggested_kg);
-    const typed = list.filter((p) => !p.suggested_kg);
+    const known = list.filter((p) => p.suggested_kg && !p.excel_locked);
+    const typed = list.filter((p) => !p.suggested_kg || p.excel_locked);
     const name = (p) => escapeHtml([p.brand, p.name, p.unit].filter(Boolean).join(" "));
     const row = (p) => {
       const loss = p.silver_price_amd > 0 && p.landing_new_amd >= p.silver_price_amd;
@@ -47,8 +55,8 @@ export async function openPackWeightsSheet({ onChanged } = {}) {
         <div class="sheet-actions"><button type="button" class="btn btn-primary" data-fix></button></div>` : ""}
       ${typed.length ? `<h3 class="section-title section-title-tight">${escapeHtml(t("pw_check"))}</h3><div class="pw-list">${typed
         .map((p) => `<div class="pw-row pw-typed" data-typed="${p.id}"><span class="pw-main"><strong>${name(p)}</strong><span class="muted">${kgText(p.pack_netto_kg)} · <span class="pw-n">${Number(p.items_per_pack)} ${escapeHtml(t("warehouse_pcs_suffix"))}</span></span></span>
-          <input inputmode="decimal" autocomplete="off" placeholder="${escapeHtml(t("cc_kg"))}" aria-label="${escapeHtml(`${t("pw_box_kg")}: ${[p.brand, p.name, p.unit].filter(Boolean).join(" ")}`)}" />
-          <button type="button" class="btn" data-save>${escapeHtml(t("save"))}</button><button type="button" class="link-btn" data-right>${escapeHtml(t("pw_right"))}</button></div>`)
+          ${p.excel_locked ? `<span class="muted pw-main">${escapeHtml(t("pw_excel"))}</span>` : `<input inputmode="decimal" autocomplete="off" placeholder="${escapeHtml(t("cc_kg"))}" aria-label="${escapeHtml(`${t("pw_box_kg")}: ${[p.brand, p.name, p.unit].filter(Boolean).join(" ")}`)}" />
+          <button type="button" class="btn" data-save>${escapeHtml(t("save"))}</button>`}<button type="button" class="link-btn" data-right>${escapeHtml(t("pw_right"))}</button></div>`)
         .join("")}</div>` : ""}
       <p class="form-error" data-error role="alert" hidden></p>`;
     wireClose();
@@ -59,7 +67,7 @@ export async function openPackWeightsSheet({ onChanged } = {}) {
       try {
         const { updated } = await api.correctPackWeights(items);
         showToast(t("pw_done").replace("{n}", updated));
-        onChanged?.();
+        changed = true;
         await load();
       } catch (err) {
         btn.disabled = false;
@@ -81,7 +89,7 @@ export async function openPackWeightsSheet({ onChanged } = {}) {
     }
     sheet.querySelectorAll("[data-typed]").forEach((r) => {
       const p = typed.find((x) => String(x.id) === r.dataset.typed);
-      r.querySelector("[data-save]").addEventListener("click", (e) => {
+      r.querySelector("[data-save]")?.addEventListener("click", (e) => {
         const kg = parseAmount(r.querySelector("input").value);
         if (!(kg > 0)) return r.querySelector("input").focus();
         send(e.currentTarget, [{ id: p.id, kg }]);
@@ -93,8 +101,8 @@ export async function openPackWeightsSheet({ onChanged } = {}) {
 }
 
 /** Under a box-weight field: a weight that cannot be right is said at once, with the likely one to tap. figures() -> the product's three figures. */
-export function weightWarningHtml(figures) {
+export function weightWarningHtml(figures, { locked = false } = {}) {
   const problem = packWeightProblem(figures);
   if (!problem) return "";
-  return `<span class="pw-warn" role="note">${escapeHtml(t("pw_warn"))}${problem.suggested ? ` <button type="button" class="link-btn" data-kg-suggest="${problem.suggested}">${escapeHtml(kgText(problem.suggested))}</button>` : ""}</span>`;
+  return `<span class="pw-warn" role="note">${escapeHtml(t("pw_warn"))}${problem.suggested && !locked ? ` <button type="button" class="link-btn" data-kg-suggest="${problem.suggested}">${escapeHtml(kgText(problem.suggested))}</button>` : ""}</span>`;
 }

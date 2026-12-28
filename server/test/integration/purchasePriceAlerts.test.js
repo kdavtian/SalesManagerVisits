@@ -222,14 +222,14 @@ test("the suggestion is rounded to 100 (50 below 2,000), never keeps a loss and 
   const loss = f(1742, 1650, 3, 4);
   assert.deepEqual([loss.suggested_silver_amd, loss.below_cost], [null, true]);
   const falls = f(2900, 3000, 3, 4);
+  assert.equal(f(500, 665, 100, 101).suggested_silver_amd, null, "a 1% rise is not rounded down to a lower price");
   assert.ok(falls.below_cost && falls.suggested_silver_amd > falls.landing_new_amd, "sold with a profit before: the suggestion covers the new cost");
 });
 
 test("a box with one bottle's weight: no price until it is corrected; the correction beats the Excel's old cost and the open alert follows", async () => {
   const { rows: [p] } = await pool.query(
-    `INSERT INTO products (name, brand, unit, size_l, items_per_pack, pack_netto_kg, pack_cost_usd, unit_price_amd, bronze_price_amd, silver_price_amd, erp_product_id, landing_workbook_amd, landing_cost_amd, landing_source)
-     VALUES ('ITest 75w90', 'Royal', '1L', 1, 12, 0.852, 40, 5000, 5000, 4500, $1, 1643, 1643, 'calculated') RETURNING id`,
-    [`PPC-W-${Date.now()}`]
+    `INSERT INTO products (name, brand, unit, size_l, items_per_pack, pack_netto_kg, pack_cost_usd, unit_price_amd, bronze_price_amd, silver_price_amd, landing_workbook_amd, landing_cost_amd, landing_source)
+     VALUES ('ITest 75w90', 'Royal', '1L', 1, 12, 0.852, 40, 5000, 5000, 4500, 1643, 1643, 'calculated') RETURNING id`
   );
   const add = (no, cost) => apiRequest("/api/purchases", { method: "POST", cookie: accCookie, body: { supplier_name: "ITest Weights", invoice_no: no, invoice_date: new Date(Date.now() - (no === "W1" ? 20 : 1) * 86400000).toISOString().slice(0, 10), usd_rate: 360, status: "arrived", lines: [{ product_id: p.id, qty: 12, cost_usd: cost }] } });
   try {
@@ -263,6 +263,11 @@ test("a box with one bottle's weight: no price until it is corrected; the correc
     assert.equal(a.suggested_silver_amd % 100, 0);
     const other = await apiRequest(`/api/purchases/price-alerts/${a.id}/apply`, { method: "POST", cookie: accCookie, body: { expected: 6206 } });
     assert.equal(other.data.code, "figures_changed", "only the price that was shown");
+    // someone sets another Silver price meanwhile: a typed price does not overwrite it
+    await pool.query("UPDATE products SET silver_price_amd = 4800 WHERE id = $1", [p.id]);
+    const late = await apiRequest(`/api/purchases/price-alerts/${a.id}/apply`, { method: "POST", cookie: accCookie, body: { price: 5500 } });
+    assert.equal(late.data.code, "silver_changed");
+    await pool.query("UPDATE products SET silver_price_amd = 4500 WHERE id = $1", [p.id]);
     const low = await apiRequest(`/api/purchases/price-alerts/${a.id}/apply`, { method: "POST", cookie: accCookie, body: { price: 2000 } });
     assert.equal(low.data.code, "below_cost");
     const typed = await apiRequest(`/api/purchases/price-alerts/${a.id}/apply`, { method: "POST", cookie: accCookie, body: { price: 5500 } });
@@ -271,6 +276,42 @@ test("a box with one bottle's weight: no price until it is corrected; the correc
     assert.deepEqual(prices, { s: 5500, b: 5000 }, "only Silver changes (owner)");
   } finally {
     await pool.query("DELETE FROM purchase_invoices WHERE supplier_id IN (SELECT id FROM suppliers WHERE name = 'ITest Weights')");
+    await pool.query("UPDATE products SET active = false WHERE id = $1", [p.id]);
+  }
+});
+
+test("a hand edit that leaves an impossible weight is not taken as checked; a right one is", async () => {
+  const { rows: [p] } = await pool.query(
+    `INSERT INTO products (name, brand, unit, size_l, items_per_pack, pack_netto_kg, pack_cost_usd, unit_price_amd, landing_workbook_amd, landing_cost_amd, landing_source)
+     VALUES ('ITest edit weight', 'Royal', '1L', 1, 12, 0.852, 40, 5000, 2500, 2500, 'workbook') RETURNING id`
+  );
+  try {
+    const edit = async (kg) => {
+      assert.equal((await apiRequest(`/api/products/${p.id}`, { method: "PATCH", cookie: accCookie, body: { pack_netto_kg: kg } })).status, 200);
+      return (await pool.query("SELECT landing_source, cost_inputs_checked_at FROM products WHERE id = $1", [p.id])).rows[0];
+    };
+    assert.deepEqual(await edit(0.9), { landing_source: "workbook", cost_inputs_checked_at: null });
+    const right = await edit(10.2);
+    assert.equal(right.landing_source, "calculated");
+    assert.ok(right.cost_inputs_checked_at);
+    assert.equal((await edit(0.9)).cost_inputs_checked_at, null);
+  } finally {
+    await pool.query("UPDATE products SET active = false WHERE id = $1", [p.id]);
+  }
+});
+
+test("without full pack data an open alert keeps the cost of its moment: the same rise is never counted twice", async () => {
+  const { rows: [p] } = await pool.query("INSERT INTO products (name, brand, unit_price_amd, silver_price_amd, landing_cost_amd) VALUES ('ITest no pack', 'Royal', 8000, 7000, 6000) RETURNING id");
+  try {
+    await pool.query(
+      `INSERT INTO purchase_price_alerts (invoice_key, source, invoice_no, invoice_date, product_id, product_name, old_cost_usd, new_cost_usd, landing_old_amd, landing_new_amd, silver_amd, suggested_silver_amd)
+       VALUES ('ITESTNOPACK', 'excel', 'NP1', '2031-04-01', $1, 'ITest no pack', 5, 6, 5000, 6000, 7000, 8400)`,
+      [p.id]
+    );
+    const a = (await apiRequest("/api/purchases/price-alerts", { cookie: accCookie })).data.find((x) => x.product_id === p.id);
+    assert.deepEqual([a.landing_old_amd, a.landing_new_amd, a.suggested_silver_amd, a.below_cost], [5000, 6000, 8400, false]);
+  } finally {
+    await pool.query("DELETE FROM purchase_price_alerts WHERE product_id = $1", [p.id]);
     await pool.query("UPDATE products SET active = false WHERE id = $1", [p.id]);
   }
 });

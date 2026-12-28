@@ -1,3 +1,4 @@
+import { packFiguresChanged, packWeightProblem } from "../../../../client/public/js/shared/packWeight.js";
 import { PackWeightError, correctWeights, listWrongWeights } from "../packWeights.js";
 import { sendProductImage } from "../productImageSend.js";
 import fs from "node:fs";
@@ -57,7 +58,7 @@ export const PRODUCT_FIELDS_FOR_ALL = [
 // supplier_id (migration 243): who the product is bought from sits with the purchase price, so with the costs
 // erp_*_price_amd (migration 247): Excel's own base / tier prices beside the app's ("Tier prices from Excel"), management only like Gold
 export const PRODUCT_COST_FIELDS = [
-  "gold_price_amd", "landing_cost_amd", "net_cost_amd", "pack_cost_usd", "landing_workbook_amd", "landing_source", "supplier_id",
+  "gold_price_amd", "landing_cost_amd", "net_cost_amd", "pack_cost_usd", "landing_workbook_amd", "landing_source", "cost_inputs_checked_at", "supplier_id",
   "erp_unit_price_amd", "erp_bronze_price_amd", "erp_silver_price_amd", "erp_gold_price_amd",
   // Excel's other values kept beside the app's (migration 251, the Excel sync switches, erp/excelSwitches.js): only the people who
   // decide between Excel and the app read them, so they travel with the management fields (a rep's product list does not grow)
@@ -564,8 +565,6 @@ productsRouter.patch("/:id", async (req, res) => {
   const setClauses = updates.map(([key], i) => `${key} = $${i + 1}`);
   const visc = updates.find(([key]) => key === "viscosity");
   if (visc) setClauses.push(`viscosity_manual = ${visc[1] && String(visc[1]).trim() ? "true" : "false"}`);
-  // a pack figure changed by hand: its cost counts over the Excel's old one (landingCalc.js decideLanding)
-  if (updates.some(([key, value]) => ["size_l", "items_per_pack", "pack_netto_kg"].includes(key) && Number(value ?? 0) !== Number(before[key] ?? 0))) setClauses.push("cost_inputs_checked_at = now()");
   // approvals: short list of strings; specs: [{label, value}] -- both capped
   // and trimmed so a malformed client cannot store junk.
   for (const [key, value] of updates) {
@@ -635,6 +634,10 @@ productsRouter.patch("/:id", async (req, res) => {
         `UPDATE products SET ${setClauses.join(", ")}, updated_at = now()${stockParam ? `, stock_changed_at = CASE WHEN stock_qty IS DISTINCT FROM ${stockParam} THEN now() ELSE stock_changed_at END` : ""}${updates.every(([key]) => DETAIL_FIELDS.has(key)) ? "" : ", manually_edited_at = now()"} WHERE id = $${values.length} RETURNING *`,
         values
       );
+      // pack figures changed by hand: their cost counts over the Excel's old one, unless the weight still cannot be right (packWeights.js)
+      if (packFiguresChanged(locked, rows[0])) {
+        rows[0].cost_inputs_checked_at = (await client.query(`UPDATE products SET cost_inputs_checked_at = ${packWeightProblem(rows[0]) ? "NULL" : "now()"} WHERE id = $1 RETURNING cost_inputs_checked_at`, [rows[0].id])).rows[0].cost_inputs_checked_at;
+      }
       await logPriceChanges(locked, rows[0], req.user.id, null, client);
       // a hand edit of the stock is a new baseline (plan X4): logged per product, like an applied stock count (orders/stockBaseline.js)
       if (stockParam) await logManualStock(client, locked, rows[0], req.user.id);
