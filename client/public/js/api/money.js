@@ -125,6 +125,9 @@ export const moneyApi = {
   },
   createCashExpense: (data) => json("/cash-expenses", "POST", data),
   updateCashExpense: (id, data) => json(`/cash-expenses/${id}`, "PATCH", data),
+  getExpenseChoices: (id) => request(`/cash-expenses/${id}/record`, { fresh: true }),
+  recordExpense: (id, data) => json(`/cash-expenses/${id}/record`, "POST", data),
+  unrecordExpense: (id, data) => json(`/cash-expenses/${id}/unrecord`, "POST", data),
   deleteCashExpense: (id) => request(`/cash-expenses/${id}`, { method: "DELETE" }),
   // Debt balances (see server/src/money/routes/debtBalances.js) -- read-only,
   // role-scoped server-side already.

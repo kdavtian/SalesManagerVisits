@@ -3,6 +3,9 @@ import { escapeHtml, formatAmd, activateDialog, parseDateOnly, monthShort, forma
 import { t } from "../i18n.js";
 import { icons } from "../icons.js";
 import { state, seesFinancialExports } from "../state.js";
+import { canRecordPayments } from "../shared/roles.js";
+import { recordBadgeHtml } from "../paymentRecordSheet.js";
+import { openExpense } from "../expenseRecordSheet.js";
 import { installInlineClearButton } from "../searchBar.js";
 import { textMatches } from "../shared/searchKey.js";
 
@@ -37,6 +40,7 @@ export async function renderCashExpenses(root, navigate) {
           </button>
           <input type="date" class="pill-date-picker-input" id="expenses-date" aria-label="${t("date_filter_label")}" />
         </div>
+        ${canRecordPayments(state.user.role) ? `<button type="button" class="map-filter-chip" id="expenses-unrecorded" aria-pressed="false">${t("rec_no")}</button>` : ""}
         <button type="button" class="chip" id="expenses-date-clear" hidden>${t("date_filter_clear")}</button>
       </div>
       <p class="form-error" id="expenses-error" hidden></p>
@@ -67,6 +71,14 @@ export async function renderCashExpenses(root, navigate) {
 
   let allExpenses = [];
   let hasMore = false;
+  let onlyOpen = false; // "Not recorded": asked from the server, the list is paged
+  const listParams = () => (onlyOpen ? { recorded: "no" } : {});
+  container.querySelector("#expenses-unrecorded")?.addEventListener("click", (e) => {
+    onlyOpen = !onlyOpen;
+    e.currentTarget.classList.toggle("chip-active", onlyOpen);
+    e.currentTarget.setAttribute("aria-pressed", String(onlyOpen));
+    load();
+  });
 
   // Server-paginated (see cashExpenses.js's GET / -- unbounded org-wide
   // history for director/accountant/admin/ceo otherwise) -- "Load more"
@@ -77,7 +89,7 @@ export async function renderCashExpenses(root, navigate) {
   async function load() {
     listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
     try {
-      const { rows, has_more } = await api.listCashExpenses();
+      const { rows, has_more } = await api.listCashExpenses(listParams());
       allExpenses = rows;
       hasMore = has_more;
       paintFiltered();
@@ -89,7 +101,7 @@ export async function renderCashExpenses(root, navigate) {
 
   async function loadMore() {
     try {
-      const { rows, has_more } = await api.listCashExpenses({ offset: allExpenses.length });
+      const { rows, has_more } = await api.listCashExpenses({ ...listParams(), offset: allExpenses.length });
       allExpenses = allExpenses.concat(rows);
       hasMore = has_more;
       paintFiltered();
@@ -113,12 +125,9 @@ export async function renderCashExpenses(root, navigate) {
   searchInput.addEventListener("input", paintFiltered);
   dateInput.addEventListener("change", paintFiltered);
 
-  // The field cash expense must be in the Excel cashflow too (same amount, within 5 days): green when it is, amber when 5+ days passed and it is not.
-  function expenseExcelBadge(e) {
-    if (e.in_excel) return `<span class="badge badge-success">${t("pay_in_excel")}</span>`;
-    if (e.days_old >= 5) return `<span class="badge badge-warning">${t("pay_not_in_excel").replace("{n}", e.days_old)}</span>`;
-    return "";
-  }
+  const mayRecord = canRecordPayments(state.user.role);
+  const mayModify = (e) => e.user_id === state.user.id || state.user.role === "admin";
+  const opens = (e) => mayRecord || mayModify(e);
 
   function paint(expenses, canLoadMore) {
     if (!expenses.length) {
@@ -128,13 +137,12 @@ export async function renderCashExpenses(root, navigate) {
     const showOwner = seesFinancialExports();
     listEl.innerHTML = expenses
       .map((e) => {
-        const canModify = e.user_id === state.user.id || state.user.role === "admin";
         return `
-      <button type="button" class="card expense-card${canModify ? "" : " expense-card-readonly"}" data-id="${e.id}">
+      <button type="button" class="card expense-card${opens(e) ? "" : " expense-card-readonly"}" data-id="${e.id}">
         <div class="expense-card-main">
           <strong>${escapeHtml(e.purpose)}</strong>
           <span class="muted">${formatDateTime(e.created_at)}${showOwner ? ` &middot; ${escapeHtml(e.user_name)}` : ""}</span>
-          ${expenseExcelBadge(e)}
+          ${recordBadgeHtml(e).trim()}
         </div>
         <span class="expense-card-amount">${formatAmd(Number(e.amount_amd))}</span>
       </button>`;
@@ -149,8 +157,11 @@ export async function renderCashExpenses(root, navigate) {
     listEl.querySelectorAll(".expense-card").forEach((el) => {
       const expense = expenses.find((e) => e.id === Number(el.dataset.id));
       el.addEventListener("click", () => {
-        const canModify = expense.user_id === state.user.id || state.user.role === "admin";
-        if (canModify) openExpenseSheet(expense, load);
+        if (!opens(expense)) return;
+        const can = { record: mayRecord, modify: mayModify(expense) };
+        // his own, not in Cashflow yet: straight to the form, as always
+        if (!can.record && !expense.cash_entry_id) return openExpenseSheet(expense, load);
+        openExpense(expense, { can, onEdit: () => openExpenseSheet(expense, load), onChange: load });
       });
     });
   }

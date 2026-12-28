@@ -301,7 +301,7 @@ cashflowRouter.get("/entries/:id", async (req, res) => {
   const { rows: [row] } = await pool.query(
     `SELECT e.id, e.entry_date::text AS date, e.amount::float8 AS amount, e.currency, e.fx_rate::float8 AS fx_rate, e.amount_amd::float8 AS amount_amd,
             e.account_id, e.category_id, c.name AS category, c.kind AS category_kind, a.name AS account, e.erp_customer_id, COALESCE(cu.id, cx.id) AS customer_id, COALESCE(cu.name, cx.name) AS customer_name,
-            e.ref, e.info, e.sales_rep, e.origin, e.transaction_id, (SELECT m.id FROM cash_desk_moves m WHERE m.out_entry_id = e.id OR m.in_entry_id = e.id LIMIT 1) AS desk_move_id, (SELECT min(pl.payment_id) FROM payment_cash_links pl WHERE pl.cash_entry_id = e.id) AS payment_id, e.created_at, e.updated_at, u.name AS created_by_name
+            e.ref, e.info, e.sales_rep, e.origin, e.transaction_id, (SELECT m.id FROM cash_desk_moves m WHERE m.out_entry_id = e.id OR m.in_entry_id = e.id LIMIT 1) AS desk_move_id, (SELECT x.id FROM cash_expenses x WHERE x.cash_entry_id = e.id) AS expense_id, (SELECT min(pl.payment_id) FROM payment_cash_links pl WHERE pl.cash_entry_id = e.id) AS payment_id, e.created_at, e.updated_at, u.name AS created_by_name
      ${FROM} LEFT JOIN users u ON u.id = e.created_by WHERE e.id = $1`,
     [id]
   );
