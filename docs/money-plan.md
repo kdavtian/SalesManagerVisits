@@ -17,7 +17,7 @@ One step per PR; tick the box and add a line when it merges.
       desk to desk; unrecording warns with what changes, asks for a reason; "Recorded / Not recorded" instead of the Excel mark.
 - [x] **M3** December repaired: the rows of payments made since 1 December go to the right desks with their moves; a preview first, one button.
 - [x] **M4** Cash expenses in Cashflow, from the desk of the person who paid.
-- [ ] **M5** Three pages: hand-overs, expenses and the menu page into Payments; orders, payments and expenses to record on one "Recording" page;
+- [x] **M5** Three pages: hand-overs, expenses and the menu page into Payments; orders, payments and expenses to record on one "Recording" page;
       Bank & cash desks into Cashflow. Pictures to the owner before merging.
 - [ ] **M6** Signatures of both sides and the PDF of a hand-over in Documents, by receiver and period (after the owner's real test).
 
@@ -27,3 +27,4 @@ One step per PR; tick the box and add a line when it merges.
 - 2026-12-28 M2 record / unrecord, desks follow the cash (1.719.0, migration 278, #857)
 - 2026-12-28 M3 December's desks: preview and one button (1.722.0, #859)
 - 2026-12-28 M4 cash expenses in Cashflow (1.724.0, migration 280, #861)
+- 2026-12-28 M5 three money pages: Payments, Recording, Cashflow; no Excel leftovers (1.725.0, #864)
