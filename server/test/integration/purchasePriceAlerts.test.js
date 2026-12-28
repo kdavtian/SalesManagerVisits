@@ -311,6 +311,12 @@ test("without full pack data an open alert keeps the cost of its moment: the sam
     );
     const a = (await apiRequest("/api/purchases/price-alerts", { cookie: accCookie })).data.find((x) => x.product_id === p.id);
     assert.deepEqual([a.landing_old_amd, a.landing_new_amd, a.suggested_silver_amd, a.below_cost], [5000, 6000, 8400, false]);
+    // full pack data typed since: Keep stores the cost the person saw, not the alert's first one
+    await pool.query("UPDATE products SET size_l = 1, items_per_pack = 12, pack_netto_kg = 10.2, pack_cost_usd = 72 WHERE id = $1", [p.id]);
+    const seen = (await apiRequest("/api/purchases/price-alerts", { cookie: accCookie })).data.find((x) => x.product_id === p.id);
+    assert.notEqual(seen.landing_new_amd, 6000);
+    const kept = await apiRequest(`/api/purchases/price-alerts/${a.id}/keep`, { method: "POST", cookie: accCookie, body: {} });
+    assert.equal(kept.data.landing_new_amd, seen.landing_new_amd);
   } finally {
     await pool.query("DELETE FROM purchase_price_alerts WHERE product_id = $1", [p.id]);
     await pool.query("UPDATE products SET active = false WHERE id = $1", [p.id]);

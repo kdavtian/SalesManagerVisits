@@ -406,7 +406,10 @@ export async function resolvePriceAlert(id, action, user, db = pool, { expected 
       }
       await client.query("UPDATE purchase_price_alerts SET resolved = 'applied', resolved_at = now(), resolved_by = $2, applied_price_amd = $3, landing_old_amd = $4, landing_new_amd = $5, silver_amd = $6, suggested_silver_amd = $7 WHERE id = $1", [id, user.id, price, f.landing_old_amd, f.landing_new_amd, now, f.suggested_silver_amd]);
     } else {
-      await client.query("UPDATE purchase_price_alerts SET resolved = 'kept', resolved_at = now(), resolved_by = $2 WHERE id = $1", [id, user.id]);
+      // with the figures the person saw (a weight or a rate corrected since the alert), as when a price is applied
+      const { rows: [p] } = await client.query("SELECT * FROM products WHERE id = $1", [a.product_id]);
+      const f = figuresNow(a, p, await getLandingSettings(client));
+      await client.query("UPDATE purchase_price_alerts SET resolved = 'kept', resolved_at = now(), resolved_by = $2, landing_old_amd = $3, landing_new_amd = $4, suggested_silver_amd = $5 WHERE id = $1", [id, user.id, f.landing_old_amd, f.landing_new_amd, f.suggested_silver_amd]);
     }
     await client.query("COMMIT");
   } catch (err) {
