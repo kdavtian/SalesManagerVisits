@@ -2136,3 +2136,13 @@ button.cash-row:active { background: var(--bg-card-pressed); }
 .rec-row-excel { cursor: default; }
 .rec-row-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .rec-row-main .muted { display: block; font-size: 0.84rem; }
+
+/* December's desks (deskRepairSheet.js) */
+.dr-card { border-left: 4px solid var(--warning, #b7791f); }
+.dr-desks { margin: 10px 0; }
+.dr-desk { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.dr-minus { color: var(--danger); }
+.dr-warn { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--warning, #b7791f); border-radius: var(--radius); }
+.dr-warn p { margin: 4px 0; }
+.dr-list summary { min-height: 44px; display: flex; align-items: center; font-weight: 600; cursor: pointer; }
+.dr-list .rec-row, .dr-warn .rec-row { cursor: default; }
