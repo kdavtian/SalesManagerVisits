@@ -44,7 +44,8 @@ const ORDERS_SQL = `
            to_char(${DELIVERED_ON} AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date,
            (SELECT COALESCE(SUM(r.credit_amd), 0)::float8 FROM order_returns r
              WHERE r.order_id = o.id AND r.kind = 'return' AND r.status IN ('approved', 'done')) AS returned,
-           rr.order_id AS replaces, rr.recorded_at IS NOT NULL AS return_booked
+           rr.order_id AS replaces, rr.recorded_at IS NOT NULL AS return_booked,
+           (SELECT x.decision FROM excel_stop_reviews x WHERE x.order_id = o.id ORDER BY x.id DESC LIMIT 1) IS NOT DISTINCT FROM 'not_in_excel' AS surely_new
       FROM orders o JOIN customers c ON c.id = o.customer_id
       LEFT JOIN order_returns rr ON rr.id = o.replacement_for_return_id
       LEFT JOIN erp_customer_data ecd ON ecd.erp_customer_id = c.erp_customer_id
@@ -217,14 +218,14 @@ export async function appSales({ from, to }, db = pool, { customerId = null } = 
     const first = orders.reduce((d, o) => (o.created < d ? o.created : d), orders[0].created);
     const last = orders.reduce((d, o) => (o.date > d ? o.date : d), orders[0].date);
     const { rows: excel } = await db.query(FREE_EXCEL_SQL, [erpIds, shift(first, -DAYS_BEFORE), shift(last, DAYS_AFTER_SAME)]);
-    twins = pairAlike(orders, excel);
+    twins = pairAlike(orders.filter((o) => !o.surely_new), excel); // a person saw the Excel does not hold it (the Excel-stopped review)
   }
   // the original sale is counted here (less its return) or stands in the Excel in full (linked, paired above, or of a closed month)
   const isOpen = new Set(open.map((o) => o.id));
   const sameMoney = (o) => o.replaces != null && !o.return_booked && !(isOpen.has(o.replaces) && !twins.has(o.replaces));
   const inPeriod = orders
     .filter((o) => o.date >= from && o.date <= to && !sameMoney(o))
-    .map(({ items: _items, gross: _gross, returned: _returned, created: _created, replaces: _replaces, return_booked: _booked, ...o }) => {
+    .map(({ items: _items, gross: _gross, returned: _returned, created: _created, replaces: _replaces, return_booked: _booked, surely_new: _new, ...o }) => {
       const e = twins.get(o.id);
       return { ...o, excel: e ? { order_id: e.order_id, date: e.date, total: Math.round(e.total) } : null };
     });

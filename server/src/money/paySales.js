@@ -10,6 +10,9 @@
 //     the one holding the customer's channel on the delivery day (customer_channel_on). An order marked delivered late adds to its delivery
 //     month (accepted: no month lock); one taken back from "delivered" or cancelled drops out.
 //     Also a delivered order answered "Not in Excel" on the review card, on its own delivery day;
+//     Which orders the Excel already holds unlinked is the Sales screen's own matching (appSales.js pairAlike, its "to check" list): the
+//     Excel's line is the sale, so such an order adds nothing here either (`twins`). With it, the orders delivered from APP_SALES_FROM to the
+//     Excel's last order day count as on the Sales screen. Before APP_SALES_FROM only recorded orders count: those months are paid;
 //   - their decided returns (approved / done, with a credit) come off in the RETURN's month (decided day, Yerevan), like the Excel's
 //     negative lines: a month already paid never changes because of a later return. The rep: the customer's channel on that day. So does a
 //     return decided after the stop on a sale the Excel holds (its negative line will never come);
@@ -22,9 +25,10 @@
 //
 // Every source gives the columns amount, rep, day, cust (the ERP id, for "a client given by name") and is filtered to $1..$2 (days).
 // OFFSET 0 keeps the derived table from being folded into the caller's query, so customer_channel_on runs once per row, not once per use.
-import { DELIVERED_ON, INTERNAL_STOCK_ACCOUNT, NOT_IN_EXCEL_SQL } from "../reports/appSales.js";
+import { APP_SALES_FROM, DELIVERED_ON, INTERNAL_STOCK_ACCOUNT, NOT_IN_EXCEL_SQL, appSales } from "../reports/appSales.js";
+import { pool } from "../db/pool.js";
 import { DONE_SQL } from "../orders/orderRecord.js";
-import { EXCEL_LAST_ORDER_DAY_SQL, afterExcelLastOrderDaySql, afterExcelStopDaySql, afterExcelStopSql, returnNotBookedSql } from "../erp/excelStopped.js";
+import { EXCEL_LAST_ORDER_DAY_SQL, afterExcelLastOrderDaySql, afterExcelStopDaySql, afterExcelStopSql, excelStopped, returnNotBookedSql } from "../erp/excelStopped.js";
 
 const YEREVAN_DAY = (col) => `((${col}) AT TIME ZONE 'Asia/Yerevan')::date`;
 
@@ -34,6 +38,20 @@ const T1 = "(($2::date + 1)::timestamp AT TIME ZONE 'Asia/Yerevan')";
 const RETURN_DAY = YEREVAN_DAY("COALESCE(r.decided_at, r.requested_at)");
 // the newest answer of the one-off Excel-stopped review for an order (alias o): 'not_in_excel' = the Excel never got it (plan X1)
 const REVIEW_OF_ORDER = "(SELECT x.decision FROM excel_stop_reviews x WHERE x.order_id = o.id ORDER BY x.id DESC LIMIT 1)";
+// The app orders the Excel holds unlinked, as the Sales screen's matching finds them (its "to check" list); one a person answered "Not in
+// Excel" is never one. Numbers of our own database, written into the SQL as integers. Calls made at the same time share one run.
+let running = null;
+async function readTwins(db) {
+  const [{ to_check }, stop] = await Promise.all([appSales({ from: APP_SALES_FROM, to: "9999-12-31" }, db), excelStopped(db)]);
+  // an Excel line dated after the Excel's last order day is not counted here, so it cannot stand for the order
+  return to_check.filter((o) => !stop?.lastOrderDay || o.excel.date <= stop.lastOrderDay).map((o) => Number(o.id)).filter(Number.isInteger);
+}
+export function excelTwinIds(db = pool) {
+  if (db !== pool) return readTwins(db);
+  running ??= readTwins(db).finally(() => (running = null));
+  return running;
+}
+const isTwin = (twins) => (twins.length ? `o.id = ANY(ARRAY[${twins.join(",")}]::int[])` : "false");
 const DECIDED_RETURN = "r.kind = 'return' AND r.status IN ('approved', 'done') AND r.credit_amd > 0";
 
 // The app orders pay counts (alias po): id, customer_id, erp, amount, day, replacement_for_return_id. Delivered (recorded or not), not cancelled, not 10000,
@@ -41,8 +59,8 @@ const DECIDED_RETURN = "r.kind = 'return' AND r.status IN ('approved', 'done') A
 // delivery day, even before that day). Only what the asked days can need is read (review 5: the whole history slowed every call down):
 // made before the end of the range, and delivered in it (a delivery is never later than the order's last change), or with a return
 // decided in it, or the original of a replacement delivered in it. The delivery day is worked out once per order.
-const PAY_ORDERS_SQL = `
-  SELECT o.id, o.customer_id, NULLIF(btrim(c.erp_customer_id), '') AS erp, o.total_amd AS amount, d.day, o.replacement_for_return_id
+export const payOrdersSql = (twins) => `
+  SELECT o.id, o.status, o.customer_id, NULLIF(btrim(c.erp_customer_id), '') AS erp, o.total_amd AS amount, d.day, o.replacement_for_return_id
     FROM orders o JOIN customers c ON c.id = o.customer_id
     CROSS JOIN LATERAL (SELECT ${YEREVAN_DAY(DELIVERED_ON)} AS day) d
    WHERE o.status IN ${DONE_SQL} AND o.cancelled_at IS NULL AND o.created_at < ${T1}
@@ -51,38 +69,42 @@ const PAY_ORDERS_SQL = `
           OR o.id IN (SELECT rr.order_id FROM orders x JOIN order_returns rr ON rr.id = x.replacement_for_return_id WHERE x.updated_at >= ${T0} AND x.created_at < ${T1}))
      AND COALESCE(btrim(c.erp_customer_id), '') <> '${INTERNAL_STOCK_ACCOUNT}'
      AND ${NOT_IN_EXCEL_SQL}
-     AND (${afterExcelLastOrderDaySql("d.day")} OR ${REVIEW_OF_ORDER} = 'not_in_excel')`;
+     AND (o.status = 'recorded' OR d.day >= DATE '${APP_SALES_FROM}')
+     AND NOT (${isTwin(twins)})
+     AND (${afterExcelLastOrderDaySql("d.day")} OR d.day >= DATE '${APP_SALES_FROM}' OR ${REVIEW_OF_ORDER} = 'not_in_excel')`;
 
 // A return (alias r) on a sale the Excel holds -- an order linked to the Excel or answered "Already in Excel", or delivered on or before
 // the Excel's last order day and not answered "Not in Excel" -- decided after the stop and never booked in the Excel: the Excel's negative
 // line will never come, so it comes off pay in its own month (the same returns money/liveDebt.js RETURNS_AFTER_STOP_SQL takes off the debt).
-const EXCEL_SALE_RETURN_SQL = `(${DECIDED_RETURN} AND ${afterExcelStopSql("COALESCE(r.decided_at, r.requested_at)")} AND ${returnNotBookedSql("r")}
+const excelSaleReturnSql = (twins) => `(${DECIDED_RETURN} AND ${afterExcelStopSql("COALESCE(r.decided_at, r.requested_at)")} AND ${returnNotBookedSql("r")}
     AND EXISTS (SELECT 1 FROM orders o JOIN customers c ON c.id = o.customer_id
                  WHERE o.id = r.order_id AND o.status IN ('delivered', 'recorded') AND o.cancelled_at IS NULL
                    AND COALESCE(btrim(c.erp_customer_id), '') <> '${INTERNAL_STOCK_ACCOUNT}'
-                   AND (NOT (${NOT_IN_EXCEL_SQL})
+                   AND (NOT (${NOT_IN_EXCEL_SQL}) OR ${isTwin(twins)}
                         OR (NOT ${afterExcelLastOrderDaySql(YEREVAN_DAY(DELIVERED_ON))} AND ${REVIEW_OF_ORDER} IS DISTINCT FROM 'not_in_excel'))))`;
 
-/** The "sales" rows while the Excel is stopped: (amount, rep, day, cust) between $1 and $2. */
-export const PAY_SALES_SOURCE_SQL = `(
-  WITH po AS MATERIALIZED (${PAY_ORDERS_SQL})
+// A replacement (po, its return r) adds nothing while the original stands in full (appSales.js sameMoney): it counts when its return comes off
+// pay (the original is counted here, or it is a return of an Excel sale) or the Excel booked the return.
+export const countsSql = (twins) => `(po.replacement_for_return_id IS NULL OR r.id IS NULL OR NOT ${returnNotBookedSql("r")} OR r.order_id IN (SELECT id FROM po)
+            OR ${excelSaleReturnSql(twins)})`;
+
+/** The "sales" rows while the Excel is stopped: (amount, rep, day, cust) between $1 and $2. twins = excelTwinIds(). */
+export const paySalesSourceSql = (twins) => `(
+  WITH po AS MATERIALIZED (${payOrdersSql(twins)})
   SELECT * FROM (
     SELECT l.revenue_amd AS amount, l.sales_rep AS rep, l.order_date AS day, l.erp_customer_id AS cust
       FROM erp_order_lines l
      WHERE l.erp_customer_id <> '${INTERNAL_STOCK_ACCOUNT}' AND l.order_date <= ${EXCEL_LAST_ORDER_DAY_SQL} AND l.order_date BETWEEN $1 AND $2
     UNION ALL
-    -- a replacement adds nothing while the original stands in full (appSales.js sameMoney): it counts when its return comes off pay
-    -- (the original is counted here, or it is a return of an Excel sale above) or the Excel booked the return
     SELECT po.amount, customer_channel_on(po.customer_id, po.day), po.day, po.erp
       FROM po LEFT JOIN order_returns r ON r.id = po.replacement_for_return_id
      WHERE po.day BETWEEN $1 AND $2
-       AND (po.replacement_for_return_id IS NULL OR r.id IS NULL OR NOT ${returnNotBookedSql("r")} OR r.order_id IN (SELECT id FROM po)
-            OR ${EXCEL_SALE_RETURN_SQL})
+       AND ${countsSql(twins)}
     UNION ALL
     SELECT -r.credit_amd, customer_channel_on(r.customer_id, ${RETURN_DAY}), ${RETURN_DAY}, NULLIF(btrim(rc.erp_customer_id), '')
       FROM order_returns r JOIN customers rc ON rc.id = r.customer_id
      WHERE COALESCE(r.decided_at, r.requested_at) >= ${T0} AND COALESCE(r.decided_at, r.requested_at) < ${T1}
-       AND ((${DECIDED_RETURN} AND r.order_id IN (SELECT id FROM po)) OR ${EXCEL_SALE_RETURN_SQL})
+       AND ((${DECIDED_RETURN} AND r.order_id IN (SELECT id FROM po)) OR ${excelSaleReturnSql(twins)})
   ) s OFFSET 0)`;
 
 // The rep of a Cashflow row (alias e): its Sales Rep, else -- after the stop day -- the customer's channel on the row's day.
@@ -102,6 +124,6 @@ export const LIVE_SALES_SOURCE_SQL = `(SELECT l.revenue_amd AS amount, l.sales_r
 export const LIVE_COLLECTED_SOURCE_SQL = `(SELECT e.amount_amd AS amount, e.sales_rep AS rep, e.entry_date AS day, e.erp_customer_id AS cust
     FROM cash_entries e JOIN cash_categories c ON c.id = e.category_id WHERE lower(c.name) = 'oil order' AND e.entry_date BETWEEN $1 AND $2)`;
 
-/** The source of one basis: live (Excel) or stopped. */
-export const paySourceSql = (basis, stopped) =>
-  basis === "collected" ? (stopped ? PAY_COLLECTED_SOURCE_SQL : LIVE_COLLECTED_SOURCE_SQL) : stopped ? PAY_SALES_SOURCE_SQL : LIVE_SALES_SOURCE_SQL;
+/** The source of one basis: live (Excel) or stopped (twins = excelTwinIds(), needed for "sales" only). */
+export const paySourceSql = (basis, stopped, twins = []) =>
+  basis === "collected" ? (stopped ? PAY_COLLECTED_SOURCE_SQL : LIVE_COLLECTED_SOURCE_SQL) : stopped ? paySalesSourceSql(twins) : LIVE_SALES_SOURCE_SQL;
