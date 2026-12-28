@@ -9,7 +9,9 @@ import { api } from "../api.js";
 import { escapeHtml, formatAmd, customerNameLinkHtml, activateCustomerNameLinks, formatDayMonth, labelColon } from "../util.js";
 import { t } from "../i18n.js";
 import { notInExcelBadgeHtml, vaghinakCheckedBadgeHtml } from "../orderFlags.js";
-import { canRecordOrders } from "../shared/roles.js";
+import { canRecordOrders, canRecordPayments } from "../shared/roles.js";
+import { moneyTabsHtml, wireMoneyTabs } from "../moneyPages.js";
+import { paintRecordCounts } from "./recordQueue.js";
 import { state } from "../state.js";
 import { renderExcelStopReview } from "./excelStopReview.js";
 
@@ -43,6 +45,7 @@ export async function renderRecorded(root, navigate) {
         </button>
         <div class="detail-header-title"><h1>${t("qa_recorded")}</h1></div>
       </div>
+      ${moneyTabsHtml("recording", "orders")}
       <div id="excel-stop-review"></div>
       <div class="segmented" id="recorded-tabs">
         <button type="button" class="chip chip-active" data-tab="unrecorded">${t("recorded_tab_unrecorded")}</button>
@@ -57,6 +60,8 @@ export async function renderRecorded(root, navigate) {
   `;
   const container = root.querySelector(".detail-view");
   container.querySelector("#back-btn").addEventListener("click", () => navigate.goBack("#/dashboard"));
+  wireMoneyTabs(root, navigate);
+  if (canRecordPayments(state.user.role)) paintRecordCounts(root);
   const listEl = container.querySelector("#recorded-list");
   const detailPane = container.querySelector("#recorded-detail-pane");
   const errorEl = container.querySelector("#recorded-error");

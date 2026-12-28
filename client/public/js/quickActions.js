@@ -111,7 +111,7 @@ export const QUICK_ACTION_ROUTE = {
   qa_check_in: "#/map",
   qa_plan_route: "#/route-plans",
   qa_add_customer: "#/map?add=1",
-  qa_money: "#/money",
+  qa_money: "#/payments",
   qa_pricelist: "#/pricelist",
   qa_warehouse: "#/warehouse",
   qa_stock_count: "#/stock-count",

@@ -35,7 +35,7 @@ test("hand-over: returned with a note, changed and sent to the CEO, approved; an
   await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
   await page.setViewportSize({ width: 390, height: 844 });
   await loginViaUi(page, rep.email);
-  await page.goto("/#/money");
+  await page.goto("/#/payments");
   const row = page.locator(`#cash-turn [data-go="#/cash-handoffs/${h.id}"]`);
   await expect(row).toContainText("14,000-ը չկա", { timeout: 15000 });
   await shot(page, "p-turn");
@@ -72,7 +72,7 @@ test("hand-over: returned with a note, changed and sent to the CEO, approved; an
   expect(rows).toEqual([{ status: "approved", holder: ceo.id }, { status: "pending", holder: rep.id }]);
 
   // the rest: handed over, taken back, deleted (two taps)
-  await page.goto("/#/money");
+  await page.goto("/#/payments");
   await page.goto("/#/cash-handoffs?handover=1");
   await page.locator("#handoff-confirm-go").click();
   await expect(page.locator("#handoff-confirm-overlay")).toHaveCount(0);

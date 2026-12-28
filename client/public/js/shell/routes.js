@@ -6,7 +6,7 @@ import { dropTabTrails, noteScreen, settleTabSwap } from "./tabs.js";
 import { state } from "../state.js";
 import { markShellShown } from "../launchTiming.js";
 import { shellAllows } from "../opsShell.js";
-import { canSeeCashflow, canRecordBankPayments, canManagePurchases } from "../shared/roles.js";
+import { canSeeCashflow, canRecordBankPayments, canManagePurchases, canRecordPayments } from "../shared/roles.js";
 import { mountInstallPrompt } from "../install.js";
 import { preloadArmeniaTiles, preloadCoreViews } from "./preload.js";
 import { applyUpdate, controllerChanged, isUpdatePending } from "../updateBanner.js";
@@ -421,7 +421,8 @@ export async function renderRoute(ctx) {
   } else if (path === "#/cash-handoffs") {
     (await fresh(import("../views/cashHandoffs.js"))).renderCashHandoffs(ctx.app, ctx.navigate, null, { handover: query.get("handover") === "1", old: query.get("old") === "1", change: Number(query.get("change")) || 0 });
   } else if (path === "#/money") {
-    ctx.currentCleanup = (await fresh(import("../views/money.js"))).renderMoney(ctx.app, ctx.navigate);
+    // the menu page of before 2026-12-28 (old links, pins): Payments has everything now
+    return ctx.navigate.replace("#/payments");
   } else if (path === "#/expenses") {
     (await fresh(import("../views/cashExpenses.js"))).renderCashExpenses(ctx.app, ctx.navigate);
   } else if (path === "#/reports") {
@@ -470,7 +471,9 @@ export async function renderRoute(ctx) {
   } else if (path === "#/sign-documents") {
     (await fresh(import("../views/signDocuments.js"))).renderSignDocuments(ctx.app, ctx.navigate, query);
   } else if (path === "#/recorded") {
-    (await fresh(import("../views/recorded.js"))).renderRecorded(ctx.app, ctx.navigate);
+    const tab = query.get("tab");
+    if ((tab === "payments" || tab === "expenses") && canRecordPayments(state.user.role)) ctx.currentCleanup = (await fresh(import("../views/recordQueue.js"))).renderRecordQueue(ctx.app, ctx.navigate, tab);
+    else (await fresh(import("../views/recorded.js"))).renderRecorded(ctx.app, ctx.navigate);
   } else if (path === "#/debt-balances") {
     ctx.currentCleanup = (await fresh(import("../views/debtBalances.js"))).renderDebtBalances(ctx.app, ctx.navigate);
   } else if (path === "#/sales") {

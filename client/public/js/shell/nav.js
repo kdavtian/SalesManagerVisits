@@ -7,7 +7,6 @@ import { applyDeliveryBadge, applyNotificationBadge, applyOrderBadge, applyPlanA
 import { opsShellFor } from "../opsShell.js";
 import { QUICK_ACTIONS, QUICK_ACTION_ROUTE, visibleQuickActionIds } from "../quickActions.js";
 import { escapeHtml } from "../util.js";
-import { canRecordBankPayments } from "../shared/roles.js";
 import { pinnedItems } from "../pins.js";
 
 // Icons for the sidebar's role-visible quick-action items that aren't
@@ -57,19 +56,20 @@ export const SIDEBAR_ITEM_ICON = {
 export const EXCLUDED_FROM_SIDEBAR = new Set(["qa_check_in", "qa_add_customer", "qa_tasks", "qa_wh_home", "qa_driver_home"]);
 
 // Screens the desktop sidebar lists that are not a Home tile (no tile on the phone's Home grid; one click on the computer).
-// Bank & cash desks (owner, 2026-11-02): the accountants work on the computer; on the phone it stays inside "Payments & expenses".
-export const SIDEBAR_ONLY_ITEMS = [
-  { id: "qa_bank_desk", hash: "#/bank-desk", icon: icons.wallet, colorClass: "quick-action-icon-payments", allowed: canRecordBankPayments },
-];
+export const SIDEBAR_ONLY_ITEMS = []; // (Bank & cash desks is inside Cashflow since 2026-12-28, moneyPages.js)
 
 // The sidebar's MORE list in groups (docs/desktop-roadmap.md, step 5). A tile not named here lands in a last "More" group,
 // so a new Home tile is never lost from the sidebar. A group folds; the folded groups are remembered on this device.
 export const SIDEBAR_GROUPS = [
   { key: "sales", label: "sidebar_group_sales", ids: ["qa_vaghinak", "qa_funnel", "qa_team_performance", "qa_sales", "qa_reports", "qa_plan_route", "qa_bonuses"] },
-  { key: "money", label: "sidebar_group_money", ids: ["qa_money", "qa_bank_desk", "qa_debt_balances", "qa_cashflow", "qa_accounting", "qa_recorded"] },
+  { key: "money", label: "sidebar_group_money", ids: ["qa_money", "qa_recorded", "qa_cashflow", "qa_debt_balances", "qa_accounting"] },
   { key: "operations", label: "sidebar_group_operations", ids: ["qa_delivery", "qa_warehouse", "qa_purchases", "qa_returns", "qa_documents", "qa_pricelist"] },
   { key: "admin", label: "sidebar_group_admin", ids: ["qa_staff", "qa_channels", "qa_ask_kad", "qa_company_dashboard"] },
 ];
+
+// The menu item an address belongs to: a tab of a money page (moneyPages.js) keeps its page marked.
+const HOME_OF = { "#/cash-handoffs": "#/payments", "#/expenses": "#/payments", "#/bank-desk": "#/cashflow" };
+const moneyPageOf = (hash) => HOME_OF[hash] ?? (hash.startsWith("#/payments/") || hash.startsWith("#/cash-handoffs/") ? "#/payments" : hash);
 
 export const SIDEBAR_FOLD_KEY = "fieldvisits_sidebar_folded";
 
@@ -113,7 +113,7 @@ export function syncNavActive(ctx, hash) {
 }
 
 export function renderNav(ctx) {
-  const hash = (location.hash || "#/dashboard").split("?")[0];
+  const hash = moneyPageOf((location.hash || "#/dashboard").split("?")[0]);
   const signature = `${getLang()}|${state.user.name}|${state.user.role}`;
   if (signature !== ctx.lastNavSignature) {
     ctx.lastNavSignature = signature;

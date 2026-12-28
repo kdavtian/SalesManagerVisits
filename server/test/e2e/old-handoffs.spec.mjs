@@ -28,7 +28,7 @@ test("old hand-overs: from the Cash screen, tick the ones in the Excel, one note
     await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
     await page.setViewportSize({ width: 390, height: 844 });
     await loginViaUi(page, admin.email);
-    await page.goto("/#/money");
+    await page.goto("/#/payments");
     await page.locator('[data-go="#/cash-handoffs?old=1"]').click();
     const section = page.locator("#old-section");
     await expect(section.locator(`[data-open-handoff="${partly}"]`)).toContainText("20,000", { timeout: 15000 });

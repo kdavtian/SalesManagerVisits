@@ -1,7 +1,6 @@
 // Bank & cash desks (payments redesign, release 2, owner 2026-11-02) -- the accountants' screen (admin and CEO too):
-//   Today      (release 4) the daily money board: cash collected, counted, received at the office, bank / card; and now: cash still in
-//              someone's hands, open shortfalls, lines to check, payments the Excel lacks. The same summary goes to the accounting
-//              Telegram group at 20:00 (the bot, erpSync money-board).
+//   (the daily "Today" board left the app 2026-12-28: the cards on Payments say who has the cash; its summary still goes to Telegram)
+// Since 2026-12-28 these are tabs of the Cashflow page (moneyPages.js).
 //   To check   statement lines the app could not give to a customer (unknown payer, several customers fit, a possible second copy) and cash
 //              held by someone without a cash desk. One tap answers each: the customer (remembered for that payer next time), not a
 //              customer payment, same money / separate payment.
@@ -14,6 +13,7 @@
 import { deskRepairCardHtml, openDeskRepair } from "../deskRepairSheet.js";
 import { cashPlaceChipHtml, cashPlaceText } from "../cashPlaceChip.js";
 import { api } from "../api.js";
+import { moneyTabsHtml, setMoneyCount, wireMoneyTabs } from "../moneyPages.js";
 import { t } from "../i18n.js";
 import { activateDialog, escapeHtml, formatDateDMY, showToast, noCustomersFoundText } from "../util.js";
 import { icons } from "../icons.js";
@@ -24,10 +24,9 @@ import { searchMatches } from "../shared/searchQuery.js";
 const nf = (n) => Math.round(Number(n) || 0).toLocaleString("en-US");
 const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replaceAll(`{${k}}`, String(v)), t(key));
 const todayYmd = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Yerevan" }).format(new Date());
-const TABS = ["today", "todo", "bank", "desks"];
+const TABS = ["todo", "bank", "desks"];
 const METHODS = ["all", "cash", "bank", "card"];
-const shiftDay = (ymd, by) => new Date(Date.parse(`${ymd}T12:00:00Z`) + by * 86400000).toISOString().slice(0, 10);
-let memo = { setup: null, board: null, todo: null, bank: null, desks: null, repair: null }; // the last answers: painted at once when the screen opens again
+let memo = { setup: null, todo: null, bank: null, desks: null, repair: null }; // the last answers: painted at once when the screen opens again
 
 function sheet(html, cls = "") {
   const overlay = document.createElement("div");
@@ -96,29 +95,28 @@ const howLabel = (p) => {
 };
 
 // The "!" stays on the line of the title's last word (never alone on a line of its own, Armenian at 320 px).
-function titleHtml() {
-  const words = t("bd_title").split(" ");
+function titleHtml(title) {
+  const words = title.split(" ");
   const last = words.pop();
   const icon = `<span role="button" tabindex="0" class="settings-inline-hint-icon" id="bd-hint-btn" aria-expanded="false" aria-controls="bd-hint" aria-label="${t("more_info")}">!</span>`;
   return `${escapeHtml(words.join(" "))} <span class="bd-nowrap">${escapeHtml(last)} ${icon}</span>`;
 }
 
 export async function renderBankDesk(root, navigate, query) {
-  let tab = TABS.includes(query?.get("tab")) ? query.get("tab") : "today";
+  let tab = TABS.includes(query?.get("tab")) ? query.get("tab") : "todo";
   let search = "";
   let method = "all";
-  let boardDay = todayYmd();
   root.innerHTML = `
     <div class="cf-view bd-view">
       <div class="cf-head">
-        <h1>${titleHtml()}</h1>
+        <h1>${titleHtml(t("qa_cashflow"))}</h1>
         <div class="cf-head-actions">
           <button type="button" class="btn" id="bd-upload">${t("bd_statement")}</button>
           <button type="button" class="btn btn-primary" id="bd-add">${icons.plus}<span>${t("bd_add")}</span></button>
         </div>
       </div>
       <p class="muted cf-note" id="bd-hint" hidden>${t("bd_hint")}</p>
-      <div class="cf-periods cf-tabs-even" role="tablist" id="bd-tabs"></div>
+      ${moneyTabsHtml("cashflow", tab)}
       <div id="bd-body" class="bd-body"></div>
       <p class="form-error" id="bd-error" hidden></p>
     </div>`;
@@ -132,63 +130,8 @@ export async function renderBankDesk(root, navigate, query) {
   });
 
   const todoCount = () => (memo.todo ? memo.todo.lines.length + memo.todo.no_desk.length : memo.setup?.unspecified ?? 0);
-  function paintTabs() {
-    const n = todoCount();
-    $("#bd-tabs").innerHTML = TABS.map(
-      (k) => `<button type="button" role="tab" aria-selected="${k === tab}" class="cf-period ${k === tab ? "cf-period-active" : ""}" data-tab="${k}">${escapeHtml(t(`bd_tab_${k}`))}${k === "todo" && n ? ` <span class="count-badge">${n}</span>` : ""}</button>`
-    ).join("");
-    // the chosen tab in view when the row scrolls (narrow phones)
-    const active = $("#bd-tabs .cf-period-active");
-    if (active && $("#bd-tabs").scrollWidth > $("#bd-tabs").clientWidth) active.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }
-  $("#bd-tabs").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-tab]");
-    if (!b || b.dataset.tab === tab) return;
-    tab = b.dataset.tab;
-    history.replaceState(null, "", `#/bank-desk${tab === "today" ? "" : `?tab=${tab}`}`);
-    paintTabs();
-    paint();
-    load(tab);
-  });
-
-  // ---- Today: the daily money board ----
-  function tile(label, amount, sub, cls = "") {
-    return `<div class="bd-tile ${cls}"><span class="bd-tile-label">${escapeHtml(label)}</span><span class="bd-tile-amt">${nf(amount)}</span>${sub ? `<span class="muted bd-tile-sub">${escapeHtml(sub)}</span>` : ""}</div>`;
-  }
-  const row = (name, amount, sub = "") =>
-    `<div class="bd-row"><span class="bd-row-name">${escapeHtml(name || "—")}${sub ? ` <span class="muted">${escapeHtml(sub)}</span>` : ""}</span><span class="bk-line-amt">${nf(amount)}</span></div>`;
-  function boardHtml() {
-    const b = memo.board;
-    const isToday = boardDay === todayYmd();
-    const nav = `<div class="bd-day">
-        <button type="button" class="btn bd-day-btn" data-day="-1" aria-label="${escapeHtml(t("bd_b_prev"))}">${icons.chevronLeft}</button>
-        <span class="bd-day-label">${escapeHtml(isToday ? `${t("bd_b_today")} · ${formatDateDMY(boardDay)}` : formatDateDMY(boardDay))}</span>
-        <button type="button" class="btn bd-day-btn" data-day="1" aria-label="${escapeHtml(t("bd_b_next"))}" ${isToday ? "disabled" : ""}>${icons.chevronRight}</button>
-      </div>`;
-    if (!b || b.day !== boardDay) return `${nav}<p class="loading-state" role="status">${t("loading")}</p>`;
-    const counted = b.counted.expected_amd !== b.counted.amd ? fill("bd_b_expected", { amount: nf(b.counted.expected_amd) }) : fill("bd_b_count", { n: b.counted.n });
-    const tiles = `<div class="bd-tiles">
-        ${tile(t("bd_b_collected"), b.collected.amd, fill("bd_b_count", { n: b.collected.n }))}
-        ${tile(t("bd_b_counted"), b.counted.amd, counted, b.counted.expected_amd > b.counted.amd ? "bd-tile-warn" : "")}
-        ${tile(t("bd_b_received"), b.received.amd, fill("bd_b_received_sub", { a: nf(b.received.handovers_amd), b: nf(b.received.direct_amd) }))}
-        ${tile(t("bd_b_bank"), b.bank.amd, fill("bd_b_bank_sub", { a: nf(b.bank.bank.amd), b: nf(b.bank.card.amd) }))}
-      </div>`;
-    const byRep = `<section class="bk-line bd-panel"><h3 class="bd-panel-title">${t("bd_b_by_rep")}</h3>
-        ${b.collected.by_rep.length ? b.collected.by_rep.map((r) => row(r.name, r.amd, `(${r.n})`)).join("") : `<p class="muted">${t("bd_b_none_today")}</p>`}
-        ${b.shortfalls.today_amd ? `<p class="bd-warn-text">${escapeHtml(fill("bd_b_short_today", { amount: nf(b.shortfalls.today_amd) }))}</p>` : ""}
-      </section>`;
-    const alert = (key, label, value, go) =>
-      `<button type="button" class="bd-alert ${key}" ${go.startsWith("#") ? `data-href="${go}"` : `data-go="${go}"`}><span>${escapeHtml(label)}</span><span class="bk-line-amt">${escapeHtml(value)}</span></button>`;
-    const now = `<section class="bk-line bd-panel"><h3 class="bd-panel-title">${t("bd_b_now")} · ${t("bd_b_in_hands")} <span class="bk-line-amt bd-panel-sum">${nf(b.in_hands.amd)}</span></h3>
-        ${b.in_hands.by_person.length ? b.in_hands.by_person.map((p) => row(p.name, p.amd, `(${p.n})`)).join("") : `<p class="muted">${t("bd_b_nobody")}</p>`}
-        <div class="bd-alerts">
-          ${b.shortfalls.open_n ? alert("bd-alert-warn", t("bd_b_short_open"), `${nf(b.shortfalls.open_amd)} (${b.shortfalls.open_n})`, "#/cash-handoffs") : ""}
-          ${b.to_check ? alert("bd-alert-warn", t("bd_b_to_check"), String(b.to_check), "todo") : ""}
-          ${alert("", t("bd_b_not_in_excel"), b.not_in_excel.n ? `${nf(b.not_in_excel.amd)} (${b.not_in_excel.n})` : "0", "bank")}
-        </div>
-      </section>`;
-    return `${nav}${tiles}${byRep}${now}<p class="muted bd-total bd-board-note">${t("bd_b_telegram")}</p>`;
-  }
+  const paintTabs = () => setMoneyCount(root, "todo", todoCount());
+  wireMoneyTabs(root, navigate);
 
   // ---- To check ----
   function lineHtml(l) {
@@ -278,7 +221,8 @@ export async function renderBankDesk(root, navigate, query) {
   // ---- Bank ----
   const cashLabel = (p) => (p.cash_state === "received" ? t("bd_cash_received") : fill(`bd_cash_${p.cash_state}`, { name: p.holder_name || "—" }));
   function paymentHtml(p) {
-    const books = p.books_state === "open" ? `<span class="badge badge-neutral">${t("bd_not_in_excel")}</span>` : `<span class="badge badge-success">${t("bd_in_excel")}</span>`;
+    // once the Excel stopped, only what it does hold is worth a word
+    const books = p.books_state === "open" && memo.setup?.excel_stopped ? "" : p.books_state === "open" ? `<span class="badge badge-neutral">${t("bd_not_in_excel")}</span>` : `<span class="badge badge-success">${t("bd_in_excel")}</span>`;
     const voided = p.voided_at ? `<span class="badge badge-danger">${t("bd_voided")}</span>` : "";
     const cash = p.method === "cash";
     const where = cash ? `${t("bd_m_cash")}${p.account ? ` · ${escapeHtml(p.account)}` : ""}` : `${escapeHtml(p.account || "—")}${p.method === "card" ? ` · ${t("bd_card")}` : ""} · ${escapeHtml(howLabel(p))}`;
@@ -333,7 +277,7 @@ export async function renderBankDesk(root, navigate, query) {
         <dt>${t("bd_f_found")}</dt><dd>${escapeHtml(howLabel(p))}</dd>`
         }
         ${p.line ? `<dt>${t("bd_f_line")}</dt><dd>${escapeHtml(formatDateDMY(p.line.day))} · ${escapeHtml([p.line.counterparty, p.line.description].filter(Boolean).join(" · "))}</dd>` : ""}
-        <dt>${t("bd_f_excel")}</dt><dd>${escapeHtml(p.books_note || (p.books_state === "open" ? t("bd_not_in_excel") : t("bd_in_excel")))}</dd>
+        ${p.books_state === "open" && memo.setup?.excel_stopped ? "" : `<dt>${t("bd_f_excel")}</dt><dd>${escapeHtml(p.books_note || (p.books_state === "open" ? t("bd_not_in_excel") : t("bd_in_excel")))}</dd>`}
         ${p.voided_at ? `<dt>${t("bd_voided")}</dt><dd>${escapeHtml(p.void_reason || "")}</dd>` : ""}
       </dl>
       <h3 class="section-title">${t("bd_history")}</h3><ul class="bd-events">${ev}</ul>
@@ -401,7 +345,7 @@ export async function renderBankDesk(root, navigate, query) {
     const card = (k) => `<${manage ? "button type=\"button\"" : "div"} class="bk-line bd-desk ${k.active ? "" : "bd-desk-off"}" data-desk="${k.id}">
         <div class="bk-line-main"><div class="bd-line-text"><strong>${escapeHtml(k.name)}</strong>${k.active ? "" : ` <span class="badge badge-neutral">${t("bd_off")}</span>`}
           <div class="bd-holders">${k.holders.length ? k.holders.map((h) => `<span class="bd-holder">${escapeHtml(h.name)}</span>`).join("") : `<span class="muted">${t("bd_no_holder")}</span>`}</div></div>
-        <div class="bd-desk-cash">${k.waiting_count ? `<span class="bk-line-amt">${nf(k.waiting_amd)}</span><span class="muted">${escapeHtml(fill("bd_waiting", { n: k.waiting_count }))}</span>` : ""}</div></div>
+        <div class="bd-desk-cash">${k.balance_amd === undefined ? "" : `<span class="bk-line-amt${k.balance_amd < 0 ? " dr-minus" : ""}">${nf(k.balance_amd)}</span>`}${k.waiting_count ? `<span class="muted">${escapeHtml(fill("bd_waiting", { n: k.waiting_count }))} · ${nf(k.waiting_amd)}</span>` : ""}</div></div>
       </${manage ? "button" : "div"}>`;
     return `${manage ? deskRepairCardHtml(memo.repair) : ""}${reps}<div class="bk-list bd-desks">${d.desks.map(card).join("") || `<p class="empty-state">${t("bd_no_desks")}</p>`}</div>
       ${manage ? `<button type="button" class="btn btn-block" id="bd-new-desk">${icons.plus}<span>${t("bd_new_desk")}</span></button>` : ""}`;
@@ -519,7 +463,7 @@ export async function renderBankDesk(root, navigate, query) {
   function paint() {
     errEl.hidden = true;
     const body = $("#bd-body");
-    body.innerHTML = tab === "today" ? boardHtml() : tab === "todo" ? todoHtml() : tab === "bank" ? bankHtml() : desksHtml();
+    body.innerHTML = tab === "todo" ? todoHtml() : tab === "bank" ? bankHtml() : desksHtml();
     const q = body.querySelector("#bd-q");
     if (q) {
       installInlineClearButton(q);
@@ -535,23 +479,7 @@ export async function renderBankDesk(root, navigate, query) {
   }
   $("#bd-body").addEventListener("click", (e) => {
     const go = e.target.closest("[data-go]");
-    if (go) {
-      tab = go.dataset.go;
-      history.replaceState(null, "", `#/bank-desk?tab=${tab}`);
-      paintTabs();
-      paint();
-      return load(tab);
-    }
-    const href = e.target.closest("[data-href]");
-    if (href) return navigate(href.dataset.href);
-    const dayBtn = e.target.closest("[data-day]");
-    if (dayBtn) {
-      const next = shiftDay(boardDay, Number(dayBtn.dataset.day));
-      if (next > todayYmd()) return;
-      boardDay = next;
-      paint();
-      return load("today");
-    }
+    if (go) return navigate.replace(`#/bank-desk?tab=${go.dataset.go}`);
     const m = e.target.closest("[data-method]");
     if (m) {
       method = m.dataset.method;
@@ -579,12 +507,7 @@ export async function renderBankDesk(root, navigate, query) {
 
   async function load(which) {
     try {
-      if (which === "today") {
-        const day = boardDay;
-        const b = await api.getPay2Board(day);
-        if (day !== boardDay) return; // the person moved on to another day meanwhile
-        memo.board = b;
-      } else if (which === "todo") memo.todo = await api.getPay2Unspecified();
+      if (which === "todo") memo.todo = await api.getPay2Unspecified();
       else if (which === "bank") memo.bank = (await api.getPay2BankPayments({ limit: 500, methods: "all" })).payments;
       else {
         memo.desks = await api.getCashDesks();
