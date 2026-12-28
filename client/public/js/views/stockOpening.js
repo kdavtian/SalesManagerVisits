@@ -5,14 +5,30 @@
 // Renders only inside the container it is given.
 import { api } from "../api.js";
 import { t } from "../i18n.js";
-import { activateDialog, escapeHtml, groupDigits, monthShort } from "../util.js";
+import { getLang } from "../i18n.js";
+import { activateDialog, escapeHtml, groupDigits, monthLong, monthShort } from "../util.js";
 
 const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replaceAll(`{${k}}`, String(v)), t(key));
 const signed = (n) => (n > 0 ? `+${groupDigits(n)}` : n < 0 ? `−${groupDigits(-n)}` : "0");
 const shortDate = (day) => (day ? `${day.slice(8, 10)}.${day.slice(5, 7)}` : "");
 const monthName = (month) => `${monthShort(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1))} ${month.slice(0, 4)}`;
 
+// the month after `month` ("YYYY-MM-01") written out, for "Counted in February" (Armenian mid-sentence: lower case)
+const nextMonthName = (month) => {
+  const name = monthLong(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 1));
+  return getLang() === "hy" ? name.toLowerCase() : name;
+};
+
+// the carry-over (server stockCount.js, owner 2026-12-28): first counted in the next month's first 7 days, or not counted at all
+function carryBadge(i, month) {
+  if (!i.counted) return i.count_by
+    ? `<span class="badge badge-warning">${escapeHtml(fill("sco_count_by", { d: shortDate(i.count_by) }))}</span>`
+    : `<span class="badge">${t("sco_not_counted")}</span>`;
+  return i.counted_next_month ? `<span class="badge badge-info">${escapeHtml(fill("sco_counted_in", { m: nextMonthName(month) }))}</span>` : "";
+}
+
 function stateBadge(i) {
+  if (!i.counted) return "";
   if (i.applied_at) return `<span class="badge badge-success">${t("sco_applied")}</span>`;
   if (i.recount_needed) return `<span class="badge badge-warning">${t("sco_recount")}</span>`;
   if (i.changed_after_count) return `<span class="badge badge-warning">${t("sco_changed")}</span>`;
@@ -20,8 +36,20 @@ function stateBadge(i) {
   return "";
 }
 
-function rowHtml(i, picked) {
+function rowHtml(i, picked, month) {
   const sub = [i.brand, i.size].filter(Boolean).map(escapeHtml).join(" · ");
+  if (!i.counted) {
+    return `
+    <li class="sc-row sco-row is-locked is-not-counted" data-id="${i.product_id}">
+      <span class="sco-pick" aria-hidden="true"></span>
+      <div class="sc-name">
+        <strong>${escapeHtml(i.name)}</strong>
+        <span class="muted">${sub}</span>
+        <span class="sc-chips">${carryBadge(i, month)}</span>
+      </div>
+      <div class="sc-month-diff sco-nums"><span class="sc-excel">${t("stock_count_counted")} –</span></div>
+    </li>`;
+  }
   const cls = i.diff_qty === 0 ? "sc-diff-ok" : "sc-diff-bad";
   const amd = i.diff_amd == null ? `<span class="sc-excel">${t("sco_no_cost")}</span>` : `<span class="sc-diff ${cls}">${signed(i.diff_amd)} ${t("amd")}</span>`;
   return `
@@ -32,7 +60,7 @@ function rowHtml(i, picked) {
       <div class="sc-name">
         <strong>${escapeHtml(i.name)}</strong>
         <span class="muted">${sub}${i.counted_day ? ` · ${shortDate(i.counted_day)}` : ""}${i.applied_by_name ? ` · ${escapeHtml(i.applied_by_name)}` : ""}</span>
-        <span class="sc-chips">${stateBadge(i)}</span>
+        <span class="sc-chips">${carryBadge(i, month)}${stateBadge(i)}</span>
       </div>
       <div class="sc-month-diff sco-nums">
         <span class="sc-excel">${t("stock_count_excel")} ${i.expected_qty ?? "–"} · ${t("stock_count_counted")} ${i.counted_qty}</span>
@@ -63,9 +91,9 @@ export async function renderStockOpening(container) {
       <section class="sco" aria-labelledby="sco-title">
         <h2 class="section-title" id="sco-title">${escapeHtml(fill("sco_title", { m: monthName(data.month) }))}</h2>
         <p class="muted sco-hint">${escapeHtml(data.can_apply ? fill("sco_hint", { pcs: data.recount_pcs, amd: groupDigits(data.recount_amd) }) : data.refusal_code === "excel_live" ? t("sco_excel_live") : t("sco_not_opening"))}</p>
-        <p class="sco-totals">${escapeHtml(fill("sco_totals", { counted: tot.counted, planned: data.planned, applied: tot.applied, recount: tot.recount, ready: tot.eligible }))}</p>
+        <p class="sco-totals">${escapeHtml(fill("sco_totals", { counted: tot.counted, planned: data.planned, applied: tot.applied, recount: tot.recount, ready: tot.eligible }))}${tot.counted_next_month ? ` · ${escapeHtml(fill("sco_totals_next", { m: nextMonthName(data.month), n: tot.counted_next_month }))}` : ""}${tot.not_counted ? ` · ${escapeHtml(fill("sco_totals_not_counted", { n: tot.not_counted }))}` : ""}</p>
         <p class="form-error" id="sco-error" role="alert" hidden></p>
-        ${data.items.length ? `<ul class="sc-list sco-list">${data.items.map((i) => rowHtml(i, picked.has(i.product_id))).join("")}</ul>` : `<p class="empty-state">${t("sco_none")}</p>`}
+        ${data.items.length ? `<ul class="sc-list sco-list">${data.items.map((i) => rowHtml(i, picked.has(i.product_id), data.month)).join("")}</ul>` : `<p class="empty-state">${t("sco_none")}</p>`}
         ${data.can_apply && ready.length ? `
           <div class="sco-actions">
             <button type="button" class="btn" id="sco-apply-picked" ${picked.size ? "" : "disabled"}>${escapeHtml(fill("sco_apply_picked", { n: picked.size }))}</button>

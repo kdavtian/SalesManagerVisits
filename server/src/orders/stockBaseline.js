@@ -15,8 +15,11 @@ import { pool } from "../db/pool.js";
 import { lockProductsInOrder } from "../products/productLocks.js";
 import { forgetExcelStopped, setExcelStopped } from "../erp/excelStopped.js";
 import { APP_STOCK_KNOWN_SQL, APP_STOCK_SQL } from "./appStock.js";
+import { yerevanToday } from "../utils/yerevanDate.js";
 
 const MONTH = /^\d{4}-\d{2}-01$/;
+/** The next month's first days in which the opening month's recount and its carry-over are counted (stockCount.js). */
+export const OPENING_WINDOW_DAYS = 7;
 
 /** { month: "YYYY-MM-01", recount_pcs, recount_amd, excel_stopped: bool, applied: number of counts applied ever }. */
 export async function openingSettings(db = pool) {
@@ -96,12 +99,16 @@ function refusal(settings, month) {
  * The month's list for the approver: per product the app's stock at the count (expected), counted, the difference in pieces and money
  * (x landing cost), recount needed, applied, eligible. { month, opening_month, can_apply, refusal, recount_pcs, recount_amd, items, totals }.
  */
-export async function openingList(db, month) {
+export async function openingList(db, month, today = yerevanToday()) {
   const settings = await openingSettings(db);
   const m = month ?? settings.month;
   const why = refusal(settings, m);
+  // the carry-over (stockCount.js, owner 2026-12-28): once the month is over, its products not counted are listed too -- in the next month's
+  // first 7 days "to count by", after them "not counted" (never applied); a product first counted in the next month is marked so
   const { rows } = await db.query(
-    `SELECT s.id AS count_id, s.product_id, p.name, p.brand, p.unit AS size, p.family, s.counted_qty, s.expected_qty,
+    `SELECT s.id AS count_id, s.product_id, p.name, p.brand, p.unit AS size, p.family, s.counted_qty, s.expected_qty, s.counted_at IS NOT NULL AS counted,
+            COALESCE((s.first_counted_at AT TIME ZONE 'Asia/Yerevan')::date, s.counted_day) >= (s.month + interval '1 month')::date AS counted_next_month,
+            CASE WHEN s.counted_at IS NULL THEN to_char((s.month + interval '1 month')::date + ${OPENING_WINDOW_DAYS - 1}, 'YYYY-MM-DD') END AS count_by,
             to_char(s.counted_day, 'YYYY-MM-DD') AS counted_day, s.counted_at, s.note,
             s.counted_qty - COALESCE(s.expected_qty, 0) AS diff_qty,
             p.landing_cost_amd::float8 AS landing_cost_amd,
@@ -112,14 +119,21 @@ export async function openingList(db, month) {
             COALESCE(p.stock_changed_at > s.counted_at, false) AND s.applied_at IS NULL AS changed_after_count,
             ${ELIGIBLE_SQL} AS eligible
        FROM stock_counts s JOIN products p ON p.id = s.product_id LEFT JOIN users u ON u.id = s.applied_by
-      WHERE s.month = $1 AND s.counted_at IS NOT NULL
-      ORDER BY (s.applied_at IS NOT NULL), lower(COALESCE(p.brand, '')), lower(p.name), p.id`,
-    [m]
+      WHERE s.month = $1 AND (s.counted_at IS NOT NULL OR ($2::date >= (s.month + interval '1 month')::date AND p.active))
+      ORDER BY (s.counted_at IS NULL), (s.applied_at IS NOT NULL), lower(COALESCE(p.brand, '')), lower(p.name), p.id`,
+    [m, today]
   );
-  const items = rows.map((r) => ({ ...r, eligible: !why && r.eligible }));
+  const items = rows.map(({ count_by: by, ...r }) => ({
+    ...r,
+    eligible: !why && r.eligible,
+    // not counted: still to count in the window (while the Excel is stopped), or "not counted" for good
+    ...(r.counted ? {} : { count_by: settings.excel_stopped && m === settings.month && today <= by ? by : null }),
+  }));
   const eligible = items.filter((i) => i.eligible);
   const totals = {
-    counted: items.length,
+    counted: items.filter((i) => i.counted).length,
+    counted_next_month: items.filter((i) => i.counted && i.counted_next_month).length,
+    not_counted: items.filter((i) => !i.counted).length,
     applied: items.filter((i) => i.applied_at).length,
     recount: items.filter((i) => i.recount_needed && !i.applied_at).length,
     eligible: eligible.length,

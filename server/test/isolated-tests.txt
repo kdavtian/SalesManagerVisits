@@ -88,6 +88,8 @@ test/integration/excelStoppedChasing.test.js
 test/integration/erpCodeRequired.test.js
 # plan step X4: stops / restarts the Excel and sets the opening stock count month (company-wide settings every stock number reads)
 test/integration/stockOpening.test.js
+# the opening month's carry-over: sets the opening month and the Excel stop, plans whole months of 2025
+test/integration/stockOpeningCarry.test.js
 # sets the company-wide "Excel stopped" setting
 test/integration/excelComparePayments.test.js
 # plan step X5a: stops / restarts the Excel (one company-wide setting) and closes a December plan
