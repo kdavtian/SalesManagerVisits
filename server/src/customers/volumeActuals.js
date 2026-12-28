@@ -10,13 +10,13 @@ import { yerevanToday } from "../utils/yerevanDate.js";
 import { DROP, followMerges } from "./volumePotentialLines.js";
 import { appSaleLines } from "../reports/appSaleLines.js";
 
-// Excel stopped (plan X5c, owner 2026-12-27): the app's delivered sales (reports/appSaleLines.js, the delivered basis of the management
+// Excel stopped (plan X5c, owner 2026-12-27): the app's recorded sales (reports/appSaleLines.js, the sales every figure counts: the management
 // figures) count next to the Excel's lines, keyed like them (SKU_KEY_SQL): the product's ERP id without case or spaces, else its brand +
 // name + pack. Live Excel: no app lines (null).
 export const appSkuKey = (l) => l.pid || `${l.brand ?? ""}${l.name ?? ""}${l.unit ?? ""}`.trim().toLowerCase();
 async function appVolumeLines(from, to, db) {
   const app = await appSaleLines({ from, to }, db);
-  return app ? app.lines.filter((l) => l.qty > 0 && appSkuKey(l)) : null;
+  return app ? app.lines.filter((l) => l.qty !== 0 && appSkuKey(l)) : null;
 }
 const dayText = (d) => (d instanceof Date ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : d == null ? null : String(d).slice(0, 10));
 

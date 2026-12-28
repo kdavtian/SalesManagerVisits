@@ -157,7 +157,7 @@ test.after(async () => {
   await pool.end();
 });
 
-test("sales: Excel lines up to the last day, delivered app orders (recorded or not) on their delivery day, returns in their own month", async () => {
+test("sales: Excel lines up to the last day, recorded app orders on their delivery day, returns in their own month", async () => {
   // the Excel: one line before its last day, one stray line after it (never counted once stopped)
   await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd, sales_rep) VALUES ($1, $2, '2026-12-05', 50000, $3), ($1, $4, '2026-12-15', 9999, $3)", [
     cust.c1.erp_customer_id, `X2-XL1-${stamp}`, CH_A, `X2-XL2-${stamp}`,
@@ -174,7 +174,7 @@ test("sales: Excel lines up to the last day, delivered app orders (recorded or n
   assert.equal(liveA, 59999);
 
   const o1 = await order(cust.c1, "2026-12-15", 100000);
-  await order(cust.c1, "2026-12-16", 7000, { status: "delivered" }); // delivered, not recorded yet: counts all the same (owner, 2026-12-28)
+  await order(cust.c1, "2026-12-16", 7000, { status: "delivered" }); // delivered, not recorded: not yet
   const o3 = await order(cust.c1, "2026-12-14", 11000, { link: `X2-XL1-${stamp}` }); // held by the Excel
   await order(cust.c1, "2026-12-14", 12000, { link: `excel-stop-${stamp}` }); // "Already in Excel"
   await order(cust.c2, "2026-12-17", 30000); // no ERP id: by channel
@@ -195,20 +195,20 @@ test("sales: Excel lines up to the last day, delivered app orders (recorded or n
   assert.equal(await base(staff.A, DEC), 59999, "nothing moves while the Excel is live");
 
   await setStopped(true);
-  assert.equal(await base(staff.A, DEC), 50000 + 100000 + 7000 + 30000 + 1000 + 60000 + 4000 + 3000, "December, rep A");
+  assert.equal(await base(staff.A, DEC), 50000 + 100000 + 30000 + 1000 + 60000 + 4000 + 3000, "December, rep A");
   assert.equal(await base(staff.A, JAN), -10000 + 12000 - 5000 + 5000 - 1000, "January, rep A: the returns in their month, the replacements");
   assert.equal(await base(staff.B, DEC), 40000, "rep B: the customer moved to B on the 20th");
   assert.equal(await base(staff.C, DEC), 20000, "rep C: the client given by name");
   const parts = await commissionPartsOf(staff.A, DEC, pool, null);
-  assert.deepEqual(parts.map((p) => [p.channel, p.amd]), [[CH_A, 255000]], "the % line by channel adds up");
+  assert.deepEqual(parts.map((p) => [p.channel, p.amd]), [[CH_A, 248000]], "the % line by channel adds up");
 
-  // recording or taking the record back moves nothing; a cancelled order drops out
+  // taken back to delivered: out; recorded again: back (no month lock); cancelled: out
   await unrecordOrder(pool, o1, { userId: users.accountant.id });
-  assert.equal(await base(staff.A, DEC), 255000);
+  assert.equal(await base(staff.A, DEC), 148000);
   await recordOrder(pool, o1, { userId: users.accountant.id, reason: "X2 test" });
-  assert.equal(await base(staff.A, DEC), 255000);
+  assert.equal(await base(staff.A, DEC), 248000);
   await pool.query("UPDATE orders SET cancelled_at = now() WHERE id = $1", [o1]);
-  assert.equal(await base(staff.A, DEC), 155000);
+  assert.equal(await base(staff.A, DEC), 148000);
   await pool.query("UPDATE orders SET cancelled_at = NULL WHERE id = $1", [o1]);
 });
 
@@ -220,7 +220,7 @@ test("pay takes the Sales screen's own matching: an order typed in the Excel too
   const c = await newCustomer();
   // the same sale in both, never linked: the Excel's line is the sale
   await pool.query("INSERT INTO erp_order_lines (erp_customer_id, order_id, order_date, revenue_amd, sales_rep) VALUES ($1, $2, '2026-12-09', 500000, $3)", [c.erp_customer_id, `X2-TW-${stamp}`, CH_A]);
-  const twin = await order(c, "2026-12-12", 500000, { status: "delivered" });
+  const twin = await order(c, "2026-12-12", 500000);
   assert.equal(await base(staff.A, DEC), before + 500000, "once, not twice");
   assert.equal((await pendingRows(pool, "sales_pending", `${DEC}-01`, CH_A)).some((x) => x.id === twin), false);
   // its return comes off: the Excel's negative line will never come
@@ -235,7 +235,7 @@ test("pay takes the Sales screen's own matching: an order typed in the Excel too
   // a person says the Excel does not hold it: two sales
   await pool.query("INSERT INTO excel_stop_reviews (order_id, decision) VALUES ($1, 'not_in_excel')", [twin]);
   assert.equal(await base(staff.A, DEC), before + 1000000);
-  // November is paid: a delivered order nobody recorded does not move it, whatever the review said
+  // November is paid: a delivered order nobody recorded does not move it, whatever the review said; nor any other month
   const late = await order(c, "2026-11-27", 300000, { status: "delivered" });
   await pool.query("INSERT INTO excel_stop_reviews (order_id, decision) VALUES ($1, 'not_in_excel')", [late]);
   assert.equal(await base(staff.A, NOV), nov);

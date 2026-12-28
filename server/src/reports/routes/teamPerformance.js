@@ -79,8 +79,8 @@ async function loadPlanDetail(planId) {
 // it's shown purely as an actual against Sales' own target, see
 // buildChannelDashboardRow).
 async function loadChannelActuals(channelCode, monthStr, stopped = null) {
-  // plan X5a: from the Excel stop month on (while stopped) the month's Map from reports/teamActuals.js -- delivered sales as pay, the
-  // Cashflow's collected, rep payments waiting for approval as pending, the delivered-not-recorded part of the sales as pending sales
+  // plan X5a: from the Excel stop month on (while stopped) the month's Map from reports/teamActuals.js -- recorded sales as pay, the
+  // Cashflow's collected, rep payments waiting for approval as pending, delivered-not-recorded orders as pending sales
   if (stopped) {
     const a = actualsOf(stopped.map, channelCode);
     return {
@@ -121,7 +121,7 @@ async function loadChannelActuals(channelCode, monthStr, stopped = null) {
   };
 }
 
-// The basis label of a stopped month, on every row and dashboard: delivered sales (as pay), and for the stop month "Excel to {last} + app from {next}".
+// The basis label of a stopped month, on every row and dashboard: recorded sales (as pay), and for the stop month "Excel to {last} + app from {next}".
 const basisOf = (b) => (b?.stopped ? { recorded: true, mixed: b.mixed, excel_last_order_day: b.excel_last_order_day, app_from: b.app_from } : null);
 
 // Combines one channel's Sales plan target with its actuals into the shape

@@ -1,17 +1,16 @@
 // Team results without the Excel (plan X5a, owner decisions 2026-12-27): plan vs actual, the month close, a rep's "my progress" (/me) and
-// Ask KAD plan_vs_actual count SALES exactly as pay (money/paySales.js paySalesSourceSql: the Excel's lines up to
-// its last order day + every delivered app order on its delivery day by the customer's channel that day, returns in the return's month, the
+// Ask KAD plan_vs_actual count SALES on the RECORDED basis, exactly as pay (money/paySales.js paySalesSourceSql: the Excel's lines up to
+// its last order day + the recorded app orders on their delivery day by the customer's channel that day, returns in the return's month, the
 // replacement rule) and COLLECTED as pay (PAY_COLLECTED_SOURCE_SQL: the accountant's Cashflow "Oil order" rows). Next to them:
-//   pending sales     = the part of those sales the accountant has not recorded yet (INSIDE sales since
-//                       2026-12-28, not on top of it): the same rows, less their returns decided in the month;
+//   pending sales     = app orders DELIVERED but not recorded yet: no sale until the accountant records them, never inside the total;
 //   pending collected = rep payments no Cashflow row holds yet (still 'pending' and not recorded, approved and held on "Check with Cashflow", or taken out of Cashflow), less
 //                       what the customer's free candidate Cashflow rows already hold (per customer, oldest payment first), by the
 //                       customer's channel on the payment day.
 // Only for months from the Excel stop month on (the month of the day after the Excel's last order day) while the Excel is stopped
-// (erp/excelStopped.js). Earlier months and live mode read sales_performance exactly as before. Home and the Sales screen count the
-// same delivered orders (reports/appSales.js), so the totals agree. Channels are matched as payroll.js mineSql does: lower(trim(code)).
+// (erp/excelStopped.js). Earlier months and live mode read sales_performance exactly as before. Home, the Sales screen and
+// every report count the same rows (reports/recordedSales.js), so the totals agree. Channels are matched as payroll.js mineSql does: lower(trim(code)).
 import { pool } from "../db/pool.js";
-import { PAY_COLLECTED_SOURCE_SQL, LIVE_SALES_SOURCE_SQL, countsSql, excelTwinIds, payOrdersSql, paySalesSourceSql } from "../money/paySales.js";
+import { PAY_COLLECTED_SOURCE_SQL, LIVE_SALES_SOURCE_SQL, appRowsSql, excelTwinIds, paySalesSourceSql } from "../money/paySales.js";
 import { DELIVERED_ON } from "./appSales.js";
 import { CANDIDATE_ROWS_SQL, waitingForCashflowSql } from "../money/paymentCashRow.js";
 import { EXCEL_LAST_ORDER_DAY_SQL, excelStopped } from "../erp/excelStopped.js";
@@ -28,18 +27,11 @@ export const monthEnd = (month) => {
 /** lower(trim(code)): the key of the Map monthActuals returns. */
 export const channelKey = (code) => String(code ?? "").trim().toLowerCase();
 
-// The part of the month's sales the accountant has not recorded yet: the very rows pay counts (paySales.js payOrdersSql, the replacement
-// rule) that are still "delivered", less their returns decided in the same days (a later return comes off its own month's sales).
+// Delivered app orders the accountant has not recorded yet, of the days $1..$2: no sale yet, shown beside the sales (paySales.js appRowsSql).
 export const pendingSalesSql = (twins) => `(
-  WITH po AS MATERIALIZED (${payOrdersSql(twins)})
-  SELECT o.id, o.order_code, o.customer_id, c.name AS customer_name, u.name AS logged_by, po.day, ${DELIVERED_ON} AS at,
-         customer_channel_on(o.customer_id, po.day) AS rep,
-         GREATEST(po.amount - COALESCE((SELECT SUM(x.credit_amd) FROM order_returns x
-                   WHERE x.order_id = o.id AND x.kind = 'return' AND x.status IN ('approved', 'done')
-                     AND ${YEREVAN_DAY("COALESCE(x.decided_at, x.requested_at)")} BETWEEN $1 AND $2), 0), 0)::float8 AS amount
-    FROM po JOIN orders o ON o.id = po.id JOIN customers c ON c.id = o.customer_id LEFT JOIN users u ON u.id = o.user_id
-    LEFT JOIN order_returns r ON r.id = po.replacement_for_return_id
-   WHERE po.status = 'delivered' AND po.day BETWEEN $1 AND $2 AND ${countsSql(twins)}
+  SELECT s.id, o.order_code, s.customer_id, c.name AS customer_name, u.name AS logged_by, s.day, ${DELIVERED_ON} AS at, s.rep, s.amount::float8 AS amount
+    FROM ${appRowsSql(twins, { waiting: true })} s JOIN orders o ON o.id = s.id JOIN customers c ON c.id = s.customer_id LEFT JOIN users u ON u.id = o.user_id
+   WHERE s.waiting
   OFFSET 0)`;
 
 // Rep payments whose money no Cashflow row holds yet, of the days $1..$2 (payment day, Yerevan): still waiting for approval, or approved
@@ -102,7 +94,7 @@ const sumBy = (sql, extra = "") =>
 /**
  * The month's team actuals, computed once (five grouped queries, none per channel):
  *   Map(lower(trim(channel code)) -> { code, sales, collected, pending_collected, pending_sales, excel_part, app_part }).
- * sales = excel_part + app_part (app_part: delivered app orders less returns; pending_sales = the not recorded part of it). A row with no channel has the key "".
+ * sales = excel_part + app_part (app_part: recorded app orders less returns). A row with no channel has the key "".
  */
 export async function monthActuals(db, month) {
   const params = [month, monthEnd(month)];

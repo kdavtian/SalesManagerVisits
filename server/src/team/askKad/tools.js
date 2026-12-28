@@ -124,13 +124,13 @@ const RUNNERS = {
         conds.push(eqCi(col, params.length));
       }
     }
-    // Excel stopped (plan X5b): + the app's delivered sales the Excel does not hold, on the delivery day, by the customer's channel that day;
+    // Excel stopped (plan X5b): + the app's recorded sales the Excel does not hold, on the delivery day, by the customer's channel that day;
     // each piece with its product's brand and litres and its share of the order's amount (reports/appSaleLines.js). Live: none.
     const app = await appSaleLines({ from, to }, db);
     const appRows = (app?.lines ?? []).map((l) => ({
-      d: l.date, erp_customer_id: l.erp_customer_id || `c${l.customer_id}`, order_id: `a:${l.order_id}`, brand: l.brand, product_name: l.name,
+      d: l.date, erp_customer_id: l.erp_customer_id || `c${l.customer_id}`, order_id: l.return_id ? null : `a:${l.order_id}`, brand: l.brand, product_name: l.name,
       // the pack size, so 1L and 4L of one product stay apart as the Excel's lines do (Codex on #845)
-      size_l: l.qty > 0 && l.liters > 0 ? String(Math.round((l.liters / l.qty) * 1000) / 1000) : null,
+      size_l: l.qty !== 0 && l.liters !== 0 ? String(Math.round((l.liters / l.qty) * 1000) / 1000) : null,
       revenue_amd: l.amount, channel: l.channel, region: l.region, liters: l.liters,
     }));
     params.push(JSON.stringify(appRows));
@@ -318,8 +318,8 @@ const RUNNERS = {
         ORDER BY sc.display_order`,
       [first]
     );
-    // from the Excel stop month on (while stopped) the team results' numbers (plan X5a, reports/teamActuals.js): delivered sales as pay,
-    // with the part not recorded yet named; earlier months and live mode: the Excel's order lines as before
+    // from the Excel stop month on (while stopped) the team results' numbers (plan X5a, reports/teamActuals.js): recorded sales as pay,
+    // with the delivered-not-recorded orders apart; earlier months and live mode: the Excel's order lines as before
     const basis = await monthBasis(db, first);
     const extra = new Map();
     let actual;
@@ -367,8 +367,8 @@ const RUNNERS = {
       ...(basis.stopped
         ? {
             sales_basis: basis.mixed
-              ? `delivered sales, as pay: Excel to ${basis.excel_last_order_day} + app orders delivered from ${basis.app_from}; of which not recorded by the accountant yet = pending_sales_amd (already included)`
-              : "delivered app orders (as pay); of which not recorded by the accountant yet = pending_sales_amd (already included)",
+              ? `recorded sales: Excel to ${basis.excel_last_order_day} + app orders recorded from ${basis.app_from}; delivered but not recorded = pending_sales_amd (not included)`
+              : "recorded app orders (as pay); delivered but not recorded = pending_sales_amd (not included)",
           }
         : {}),
     };

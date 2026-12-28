@@ -839,6 +839,7 @@ export const enProducts = {
     sales_search_placeholder: "Order, ERP ID, customer, product, >50000",
     sales_empty: "No orders in this range",
     sales_order_count: "orders",
+    sales_src_return: "Return",
     sales_src_app: "App",
     sales_src_excel: "Excel",
     pm_title: "Market",

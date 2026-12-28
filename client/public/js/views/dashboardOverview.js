@@ -228,9 +228,10 @@ function renderPlanSalesSection(leaderboard) {
     <h2 class="section-title">${t("company_dashboard_sales")}</h2>
     ${comparisonBarHtml(t("company_dashboard_sales_label"), totals.sales_amd, totals.plan_amd, totals.collected_amd)}
     ${totals.app_only_amd > 0 && !leaderboard.some((r) => r.collected_from_cashflow) ? `<p class="muted company-dashboard-app-only">${escapeHtml(t("sales_incl_app").replace("{amount}", formatAmd(Math.round(totals.app_only_amd))).replace(" ({n})", ""))}</p>` : ""}
+    ${leaderboard[0].waiting_total_amd > 0 ? `<p class="muted company-dashboard-app-only">${escapeHtml(t("sales_waiting").replace("{amount}", formatAmd(leaderboard[0].waiting_total_amd)).replace(" ({n})", ""))}</p>` : ""}
     <div class="stat-grid">
       <div class="stat-card">
-        <span class="stat-value">${formatAmd(Math.round(totals.collected_amd))}${collectedPctSuffix(totals.collected_amd, totals.sales_amd - totals.app_only_amd)}</span>
+        <span class="stat-value">${formatAmd(Math.round(totals.collected_amd))}${collectedPctSuffix(totals.collected_amd, leaderboard.some((r) => r.collected_from_cashflow) ? totals.sales_amd : totals.sales_amd - totals.app_only_amd)}</span>
         <span class="stat-label">${t("company_dashboard_collected_label")}</span>
       </div>
       <div class="stat-card">
@@ -246,7 +247,7 @@ function renderPlanSalesSection(leaderboard) {
         <div class="card">
           <strong>${escapeHtml(r.rep_name)}</strong>
           ${comparisonBarHtml(t("company_dashboard_sales_label"), safeAmd(r.sales_amd), safeAmd(r.plan_amd), safeAmd(r.collected_amd))}
-          <div class="muted">${t("company_dashboard_collected_label")}${labelColon()}${formatAmd(Math.round(safeAmd(r.collected_amd)))}${collectedPctSuffix(safeAmd(r.collected_amd), safeAmd(r.sales_amd) - safeAmd(r.app_only_amd))}</div>
+          <div class="muted">${t("company_dashboard_collected_label")}${labelColon()}${formatAmd(Math.round(safeAmd(r.collected_amd)))}${collectedPctSuffix(safeAmd(r.collected_amd), safeAmd(r.sales_amd) - (r.collected_from_cashflow ? 0 : safeAmd(r.app_only_amd)))}</div>
         </div>
       `
         )

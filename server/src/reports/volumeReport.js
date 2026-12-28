@@ -204,8 +204,8 @@ export function volumeAppLines(lines, countWindows) {
   const counts = (d) => countWindows.some((x) => d >= x.from && d <= x.to);
   const out = new Map();
   for (const l of lines) {
-    if (!(l.qty > 0)) continue;
-    const order_key = counts(l.date) ? `a:${l.order_id}` : "a:sum";
+    if (!l.qty) continue;
+    const order_key = l.return_id ? null : counts(l.date) ? `a:${l.order_id}` : "a:sum"; // a return's litres come off, it is no order
     const own_liters = l.liters / l.qty;
     const key = [l.date, order_key, l.customer_id, l.channel, l.erp_product_id, l.brand, l.family, l.name, own_liters].join("|");
     const cur = out.get(key);
@@ -222,10 +222,10 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
   const winStart = [`${+w.today.slice(0, 4) - 2}-01-01`, w.from, w.prev?.from ?? w.from].sort()[0];
   const winEnd = [w.today, w.to].sort().pop();
   const { where, params: filterParams } = buildFilters(query);
-  // the app's delivered sales while the Excel is stopped (null while it is live: the report exactly as before)
+  // the app's recorded sales while the Excel is stopped (null while it is live: the report exactly as before)
   const app = await appSaleLines({ from: winStart, to: winEnd });
   const appLines = volumeAppLines(app?.lines ?? [], [w, w.prev].filter(Boolean));
-  const pendingStatuses = app ? "('confirmed', 'packed_stock_out')" : "('confirmed', 'packed_stock_out', 'delivered', 'recorded')";
+  const pendingStatuses = app ? "('confirmed', 'packed_stock_out', 'delivered')" : "('confirmed', 'packed_stock_out', 'delivered', 'recorded')";
 
   const client = await pool.connect();
   let releaseErr;
@@ -245,7 +245,7 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
            LEFT JOIN customers c1 ON c1.erp_customer_id = eol.erp_customer_id
           WHERE eol.order_date BETWEEN $1 AND $2 AND eol.erp_customer_id <> '10000'
          UNION ALL
-         -- Excel stopped: the app's delivered sales, sold like an Excel line (an empty list while the Excel is live)
+         -- Excel stopped: the app's recorded sales, sold like an Excel line (an empty list while the Excel is live)
          SELECT 'erp', x.d, x.order_key, x.erp_customer_id, x.cid, x.brand, x.product_name, x.product_id, NULL, x.own_liters, x.qty, x.line_channel, x.family
            FROM jsonb_to_recordset(${appParam}::jsonb) AS x(d date, order_key text, erp_customer_id text, cid int, brand text, product_name text,
                                                          product_id text, family text, own_liters numeric, qty numeric, line_channel text)

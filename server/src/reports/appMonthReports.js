@@ -1,12 +1,12 @@
 // The month reports once the Excel stopped (plan X5b): Sales vs budget, Brand volume and the Company dashboard's brand litres read tables
 // only the Excel filled (sales_performance, perf_actuals_brand_monthly); Today / This week read the bot's daily snapshot (erp_daily_report).
 // From the stop month on (reports/teamActuals.js stopMonthOf) while the Excel is stopped:
-//   - Sales vs budget: the team results' month (teamActuals.js monthActuals: delivered orders, as plan vs actual and pay); the budget =
+//   - Sales vs budget: the team results' month (teamActuals.js monthActuals: recorded orders, as plan vs actual and pay); the budget =
 //     the approved plan's sales target (as the Company dashboard's plan_amd); the Excel's budget only when the month has no approved plan
 //     at all (an Excel budget of 0 or empty is none);
-//   - Brand volume / brand litres: the Excel's litres of the month (what it held up to its last order day) + the app's delivered sales
-//     (reports/appSales.js) in litres, by the customer's channel on the delivery day and the product's brand (reports/appSaleLines.js);
-//   - Today / This week: the Excel's order lines + the app's delivered sales of the day and of the week so far, collected = the Cashflow
+//   - Brand volume / brand litres: the Excel's litres of the month (what it held up to its last order day) + the app's recorded sales
+//     (reports/recordedSales.js) in litres, by the customer's channel on the delivery day and the product's brand (reports/appSaleLines.js);
+//   - Today / This week: the Excel's order lines + the app's recorded sales of the day and of the week so far, collected = the Cashflow
 //     "Oil order" rows (money/paySales.js PAY_COLLECTED_SOURCE_SQL), in the daily snapshot's field names.
 // Earlier months and live mode: null / nothing added, the reports exactly as before.
 // Collected (Today / This week here, the Monday brief in opsFeed/kpi.js): COLLECTED_IN_SQL, one filter for both.
@@ -82,7 +82,7 @@ export async function appBrandLitres(fromMonth, toMonth, db = pool) {
   const app = await appSaleLines({ from, to: monthEnd(toMonth) }, db);
   const out = new Map();
   for (const l of app?.lines ?? []) {
-    if (!(l.liters > 0)) continue;
+    if (!l.liters) continue; // (a return's litres come off in its month)
     const month = `${l.date.slice(0, 7)}-01`;
     const key = `${month}|${l.channel ?? ""}|${nameKey(l.brand ?? "")}`;
     const cur = out.get(key) ?? { month, channel_code: l.channel ?? null, brand: l.brand ?? null, liters: 0 };
@@ -143,7 +143,7 @@ export async function withAppBrandSummary(rows, today = yerevanToday(), db = poo
 
 /**
  * Today / This week while the Excel is stopped, in the daily snapshot's field names (erp_daily_report), for the day `date` (default
- * today): sales of the day and of its week so far (Monday..date) = the Excel's order lines + the app's delivered sales, collected = the
+ * today): sales of the day and of its week so far (Monday..date) = the Excel's order lines + the app's recorded sales, collected = the
  * Cashflow "Oil order" rows; each by direction. null while the Excel is live.
  */
 export async function appDayWeek(date, db = pool) {

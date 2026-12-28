@@ -14,7 +14,7 @@ const shift = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000
  */
 export async function funnelAppLines(db, days, { toDaysAgo = 0, today = yerevanToday() } = {}) {
   const to = shift(today, -toDaysAgo);
-  const app = await appSaleLines({ from: shift(to, -days + 1), to }, db);
+  const app = await appSaleLines({ from: shift(to, -days + 1), to }, db, { basis: "delivered" });
   if (!app) return null;
   const lines = app.lines.filter((l) => l.qty > 0);
   return [

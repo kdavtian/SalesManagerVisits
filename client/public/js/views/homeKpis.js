@@ -31,6 +31,7 @@ function html(k) {
   const lastMonth = fill(t("kpi_last_month"), { amount: formatAmd(s.prev_month_amd) });
   // (once the Excel is stopped every new sale is the app's: nothing to tell apart)
   const inclApp = s.app_only_amd > 0 && !k.payments.excel_stopped ? `<span class="muted">${escapeHtml(fill(t("sales_incl_app"), { amount: formatAmd(s.app_only_amd), n: fmt(s.app_only_count) }))}</span>` : "";
+  const unrecorded = s.waiting_amd > 0 ? `<span class="muted">${escapeHtml(fill(t("sales_waiting"), { amount: formatAmd(s.waiting_amd), n: fmt(s.waiting_count) }))}</span>` : "";
   const goal = plan > 0 ? plan : s.prev_month_amd;
   const bar = goal > 0 ? Math.min(100, Math.round((s.mtd_amd / goal) * 100)) : 0;
   const planLine = plan > 0 ? `<span class="home-kpi-plan">${escapeHtml(fill(t("kpi_plan"), { amount: formatAmd(plan), pct: Math.round((s.mtd_amd / plan) * 100) }))}</span>` : "";
@@ -52,7 +53,7 @@ function html(k) {
         href: "#/sales",
         label: t("kpi_sales"),
         value: escapeHtml(formatAmd(s.mtd_amd)),
-        sub: `${planLine}${trend}<span class="muted">${escapeHtml(lastMonth)}</span>${inclApp}${collected}`,
+        sub: `${planLine}${trend}<span class="muted">${escapeHtml(lastMonth)}</span>${inclApp}${unrecorded}${collected}`,
         extra: `<span class="home-kpi-bar" aria-hidden="true"><span style="width:${bar}%"></span></span>`,
       })}
       ${tile({

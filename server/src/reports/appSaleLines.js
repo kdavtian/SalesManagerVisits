@@ -1,15 +1,18 @@
-// The app's sales for the management reports once the Excel stopped (plan X5b; owner 2026-12-24: management sales totals, volume and demand
-// count on the DELIVERED basis). The sales themselves are reports/appSales.js (delivered / recorded app orders the Excel does not hold,
-// on the delivery day, less their decided returns; imported, never changed here) -- this file only gives each counted order the facts a
-// report groups by, so no report writes its own copy of the rule:
+// The app's sales for the management reports once the Excel stopped (plan X5b). Two bases, each from its one source, never copied here:
+//   basis "recorded" (the default; owner, 2026-12-28): every SALES figure -- reports/recordedSales.js, the rows payroll counts: recorded orders on
+//     their delivery day, a return as its own row with a minus (return_id, qty / litres / amount below 0) on the day it was decided;
+//   basis "delivered": what customers buy and what left the warehouse (the funnel, credit limits, the last order of a debtor) -- reports/appSales.js:
+//     delivered / recorded orders on the delivery day, less their returns.
+// This file only gives each counted order the facts a report groups by:
 //   - the direction: the customer's channel ON THE DELIVERY DAY (customer_channel_on), as pay and the team results;
-//   - its pieces: appSales.js ITEMS_SQL (ordered less returned, litres per piece by migration 255), each with the brand, name, ERP id and
+//   - its pieces (recorded: as ordered, a return's own; delivered: ordered less returned; litres per piece by migration 255), each with the brand, name, ERP id and
 //     landing cost of the line's own product (also one without an ERP id; no product: the line's brand);
 //   - each piece's share of the order's amount (by quantity x the order line's unit price; evenly by quantity when no price), only for a
 //     report that splits money by brand or product (Ask KAD sales).
 // Excel live: null, so every report reads the Excel exactly as before.
 import { pool } from "../db/pool.js";
 import { appSales, ITEMS_SQL } from "./appSales.js";
+import { recordedSales, ROW_ITEMS_SQL, rowKey } from "./recordedSales.js";
 import { excelStopped } from "../erp/excelStopped.js";
 
 const CHANNELS_SQL = `
@@ -35,7 +38,7 @@ export function forgetAppSaleLines() {
 }
 
 /**
- * The app's sales delivered from..to (YYYY-MM-DD, both included) while the Excel is stopped, else null:
+ * The app's sales of the days from..to (YYYY-MM-DD, both included) while the Excel is stopped, else null:
  *   { orders: [appSales counted row + { channel (on the delivery day), region }],
  *     lines:  [{ order_id, date, customer_id, erp_customer_id, channel, region, pid, erp_product_id, label, name, brand, family, qty,
  *                liters (qty x litres per piece), landing_cost (per piece, null when none), amount (the piece's share of the order),
@@ -44,40 +47,46 @@ export function forgetAppSaleLines() {
  * the lines add up to the orders. `withLines: false` skips the pieces (a report of totals and directions only).
  * Read through a transaction client (a snapshot), the answer is that client's own and is not kept.
  */
-export async function appSaleLines({ from, to }, db = pool, { withLines = true } = {}) {
+export async function appSaleLines({ from, to }, db = pool, { withLines = true, basis = "recorded" } = {}) {
   if (!(await excelStopped(db))) return null;
-  if (db !== pool) return readLines(from, to, db, withLines);
-  const key = `${from}|${to}|${withLines}`;
+  if (db !== pool) return readLines(from, to, db, withLines, basis);
+  const key = `${from}|${to}|${withLines}|${basis}`;
   const hit = kept.get(key);
   if (hit && Date.now() - hit.at < KEEP_MS) return hit.promise;
-  const promise = readLines(from, to, db, withLines);
+  const promise = readLines(from, to, db, withLines, basis);
   kept.set(key, { at: Date.now(), promise });
   promise.catch(() => kept.delete(key));
   for (const [k, v] of kept) if (Date.now() - v.at >= KEEP_MS) kept.delete(k);
   return promise;
 }
 
-async function readLines(from, to, db, withLines) {
-  const { counted } = await appSales({ from, to }, db);
+async function readLines(from, to, db, withLines, basis) {
+  const recorded = basis === "recorded";
+  const { counted } = recorded ? await recordedSales({ from, to }, db) : await appSales({ from, to }, db);
   if (!counted.length) return { orders: [], lines: [] };
   const ids = counted.map((o) => o.id);
   const queries = [[CHANNELS_SQL, [ids, counted.map((o) => o.customer_id), counted.map((o) => o.date)]]];
-  if (withLines) queries.push([ITEMS_SQL, [ids]], [ITEM_INFO_SQL, [ids]]);
+  const items0 = recorded ? [ROW_ITEMS_SQL, [counted.filter((o) => !o.return_id).map((o) => o.id), counted.filter((o) => o.return_id).map((o) => o.return_id)]] : [ITEMS_SQL, [ids]];
+  if (withLines) queries.push(items0, [ITEM_INFO_SQL, [ids]]);
   // side by side on the pool; one after another on a transaction client (it runs one query at a time)
   const results = [];
   if (db === pool) results.push(...(await Promise.all(queries.map(([sql, params]) => db.query(sql, params)))));
   else for (const [sql, params] of queries) results.push(await db.query(sql, params));
   const [{ rows: chans }, items = { rows: [] }, info = { rows: [] }] = results;
   const chanOf = new Map(chans.map((r) => [r.id, r]));
-  const orders = counted.map((o) => ({ ...o, channel: chanOf.get(o.id)?.channel ?? null, region: chanOf.get(o.id)?.region ?? null }));
+  // (a recorded row has its direction already: a return's is the one on its own day)
+  const orders = counted.map((o) => (recorded ? o : { ...o, channel: chanOf.get(o.id)?.channel ?? null, region: chanOf.get(o.id)?.region ?? null }));
   if (!withLines) return { orders, lines: [] };
   const infoOf = new Map(info.rows.map((r) => [`${r.order_id}|${r.pid ?? ""}|${r.label}`, r]));
   const itemsOf = new Map();
-  for (const i of items.rows) if (i.qty > 0) itemsOf.set(i.order_id, [...(itemsOf.get(i.order_id) ?? []), i]);
+  for (const i of items.rows) {
+    const k = i.row_key ?? `o${i.order_id}`;
+    if (i.qty) itemsOf.set(k, [...(itemsOf.get(k) ?? []), i]);
+  }
   const lines = [];
   for (const o of orders) {
-    const base = { order_id: o.id, date: o.date, customer_id: o.customer_id, erp_customer_id: o.erp_customer_id ?? null, channel: o.channel, region: o.region };
-    const own = itemsOf.get(o.id) ?? [];
+    const base = { order_id: o.id, return_id: o.return_id ?? null, date: o.date, customer_id: o.customer_id, erp_customer_id: o.erp_customer_id ?? null, channel: o.channel, region: o.region };
+    const own = itemsOf.get(rowKey(o)) ?? [];
     if (!own.length) {
       lines.push({ ...base, pid: null, erp_product_id: null, label: null, name: null, brand: null, family: null, qty: 0, liters: 0, landing_cost: null, amount: o.amount, product_id: null, unit: null, silver_price: null });
       continue;
@@ -99,7 +108,7 @@ async function readLines(from, to, db, withLines) {
         qty: i.qty,
         liters: i.qty * i.liters,
         landing_cost: p?.landing_cost > 0 ? p.landing_cost : null,
-        amount: o.amount * (total > 0 ? weight(i) / total : i.qty / pieces),
+        amount: o.amount * (total !== 0 ? weight(i) / total : i.qty / pieces),
         product_id: p?.product_id ?? null,
         unit: p?.unit ?? null,
         silver_price: p?.silver_price > 0 ? p.silver_price : null,

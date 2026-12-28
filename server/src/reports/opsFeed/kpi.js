@@ -6,8 +6,8 @@
 // liters = qty x pack size, gross profit at the CURRENT landing cost of the product (lines of products without one are left out of the
 // profit and reported as cost_coverage_pct).
 // PRIVACY (owner, 2026-11-07): customers appear only as their ERP customer ID; amounts are whole AMD; no names, phones, TINs or staff.
-// Once the Excel stopped (plan X5b): sales, litres, orders and active customers also hold the app's delivered sales the Excel does not hold
-// (reports/appSales.js, on the delivery day; profit = the pieces x the product's current landing cost, an order with a piece without one
+// Once the Excel stopped (plan X5b): sales, litres, orders and active customers also hold the app's recorded sales the Excel does not hold
+// (reports/recordedSales.js, on the delivery day; profit = the pieces x the product's current landing cost, an order with a piece without one
 // is left out of the profit like such an Excel line); collections = the accountant's Cashflow "Oil order" rows (money/paySales.js
 // PAY_COLLECTED_SOURCE_SQL, the same rows pay counts; money in only, never 10000: appMonthReports.js COLLECTED_IN_SQL); the data reaches today.
 import { pool } from "../../db/pool.js";
@@ -65,10 +65,15 @@ const FLOW_KEYS = ["sales_amd", "liters", "gross_profit_amd", "orders", "active_
 // The app's orders as rows of the sales query: the customer as its ERP id (else "c<id>"), the order's amount and litres, the cost of its
 // pieces at the current landing cost -- null when a piece has none (left out of the profit, like an Excel line without a cost).
 function appOrderRows({ orders, lines }) {
+  const key = (o, id) => (o.return_id ? `r${o.return_id}` : `o${id}`);
   const cost = new Map();
-  for (const l of lines) cost.set(l.order_id, cost.get(l.order_id) === null || l.landing_cost == null ? null : (cost.get(l.order_id) ?? 0) + l.qty * l.landing_cost);
+  for (const l of lines) {
+    const k = key(l, l.order_id);
+    cost.set(k, cost.get(k) === null || l.landing_cost == null ? null : (cost.get(k) ?? 0) + l.qty * l.landing_cost);
+  }
+  // a return is no order (order_id null): its money, litres and cost come off
   return orders.map((o) => ({
-    d: o.date, cust: o.erp_customer_id || `c${o.customer_id}`, order_id: `a:${o.id}`, rev: o.amount, liters: o.liters, cost: cost.has(o.id) ? cost.get(o.id) : null,
+    d: o.date, cust: o.erp_customer_id || `c${o.customer_id}`, order_id: o.return_id ? null : `a:${o.id}`, rev: o.amount, liters: o.liters, cost: cost.get(key(o, o.id)) ?? null,
   }));
 }
 

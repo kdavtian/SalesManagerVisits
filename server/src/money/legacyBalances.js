@@ -41,7 +41,7 @@ export async function legacyBalances(db, today) {
   let candidates = rows;
   if (stopped && rows.length) {
     const ids = rows.map((r) => r.customer_id);
-    const [last, app] = await Promise.all([lastPayments(db, ids), appSaleLines({ from: APP_SALES_FROM, to: today }, db, { withLines: false })]);
+    const [last, app] = await Promise.all([lastPayments(db, ids), appSaleLines({ from: APP_SALES_FROM, to: today }, db, { withLines: false, basis: "delivered" })]);
     const since90 = shiftDay(today, -90);
     const appAll = new Map();
     const app90 = new Map();

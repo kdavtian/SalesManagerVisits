@@ -776,6 +776,7 @@ export const hyProducts = {
     xl_order_id: "Պատվերի ID",
     xl_liters: "Լիտր",
     xl_qty: "Քանակ",
+    sales_src_return: "Վերադարձ",
     sales_src_app: "App",
     sales_src_excel: "Excel",
     sales_source_hint: "Վաճառք = Excel-ի պատվերները + հավելվածի առաքված պատվերները, որոնք Excel-ում դեռ չկան (հանած վերադարձները), առաքման օրով։ Երկուսում էլ եղած պատվերը հաշվվում է մեկ անգամ։",

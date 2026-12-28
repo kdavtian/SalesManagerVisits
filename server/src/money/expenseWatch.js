@@ -34,7 +34,7 @@ const median = (xs) => {
 };
 
 // All spend per month and category for the last 7 months (this one included), plus the sales of those months. Once the Excel stopped
-// (plan X5b) the sales also hold the app's delivered sales the Excel does not hold (reports/appSales.js), so the spend / sales share has
+// (plan X5b) the sales also hold the app's recorded sales the Excel does not hold (reports/recordedSales.js), so the spend / sales share has
 // no false spike when the Excel's lines end.
 export async function expenseSummary(now = new Date(), db = pool) {
   const today = yerevanToday(now);

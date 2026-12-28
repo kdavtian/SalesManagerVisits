@@ -7,8 +7,9 @@ import { liveDebtors } from "../money/liveDebt.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { IN_EXCEL_SQL, DAYS_OLD_SQL, EXCEL_GRACE_DAYS } from "../money/paymentExcelMatch.js";
 import { PAYMENT_AFTER_EXCEL_STOP_SQL, excelStopped } from "../erp/excelStopped.js";
-import { PAY_COLLECTED_SOURCE_SQL } from "../money/paySales.js";
+import { PAY_COLLECTED_SOURCE_SQL, excelTwinIds, paySalesSourceSql } from "../money/paySales.js";
 import { appSales } from "./appSales.js";
+import { recordedSales } from "./recordedSales.js";
 import { PENDING_COLLECTED_SQL } from "./teamActuals.js";
 import { rolesWhere, seesHomeKpis } from "../shared/roles.js";
 
@@ -47,6 +48,15 @@ async function salesFigures(today) {
       WHERE pt.plan_id = (SELECT id FROM perf_plans WHERE month = $1::date AND status IN ('approved', 'closed') ORDER BY version DESC LIMIT 1)`,
     [monthStart]
   );
+  // once the Excel stopped: the rows payroll and the team results count (money/paySales.js), nothing else (owner, 2026-12-28)
+  let own = null;
+  let waiting = null;
+  if (stopped) {
+    const { rows: days } = await pool.query(`SELECT to_char(s.day, 'YYYY-MM-DD') AS d, SUM(s.amount)::float8 AS amd FROM ${paySalesSourceSql(await excelTwinIds())} s GROUP BY 1`, [prevStart, today]);
+    const between = (from, to) => Math.round(days.reduce((n, r) => n + (r.d >= from && r.d <= to ? r.amd : 0), 0));
+    own = { mtd_amd: between(monthStart, today), prev_mtd_amd: between(prevStart, prevEnd), prev_month_amd: between(prevStart, prevMonthEnd) };
+    waiting = await recordedSales({ from: monthStart, to: today }, pool, { withItems: false });
+  }
   return {
     plan_amd: Math.round(num(plan.rows[0].amd)),
     mtd_amd: Math.round(num(rows[0].mtd)) + now.amount,
@@ -54,6 +64,7 @@ async function salesFigures(today) {
     prev_month_amd: Math.round(num(rows[0].prev_month)) + prevAll.amount,
     app_only_amd: now.amount,
     app_only_count: now.counted.length,
+    ...(own ? { ...own, app_only_amd: waiting.amount, app_only_count: waiting.counted.filter((o) => !o.return_id).length, waiting_amd: waiting.waiting_amount, waiting_count: waiting.waiting.length } : {}),
     ...(cash ? { collected_mtd_amd: Math.round(num(cash[0].amd)) } : {}),
     day: d,
     days_in_month: new Date(Date.UTC(y, m, 0)).getUTCDate(),
