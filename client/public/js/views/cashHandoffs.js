@@ -9,6 +9,7 @@
 //   "To confirm" -- incoming handoffs awaiting this user's decision, each
 //                   with its sum, to count the physical notes against
 //                   before confirming.
+import { moneyTabsHtml, wireMoneyTabs } from "../moneyPages.js";
 import { api } from "../api.js";
 import { escapeHtml, formatAmd, formatDateTime, formatDateDMY, activateDialog, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, bindAmdInput, downloadFromUrl, showToast } from "../util.js";
 import { t } from "../i18n.js";
@@ -42,9 +43,9 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
         <button class="icon-btn" id="back-btn" aria-label="${t("back")}">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
         </button>
-        <div class="detail-header-title"><h1>${t("cash_handoffs_title")}</h1></div>
+        <div class="detail-header-title"><h1>${t("payments_title")}</h1></div>
       </div>
-      <p class="muted">${t("cash_handoffs_intro")}</p>
+      ${moneyTabsHtml("payments", "handovers")}
 
       <section id="handoff-incoming-section" hidden>
         <h2 class="list-group-heading">${t("handoff_pending_confirmations")}</h2>
@@ -85,6 +86,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
 
   const container = root.querySelector(".detail-view");
   container.querySelector("#back-btn").addEventListener("click", () => navigate.goBack("#/payments"));
+  wireMoneyTabs(root, navigate);
   const incomingSection = container.querySelector("#handoff-incoming-section");
   const incomingEl = container.querySelector("#handoff-incoming");
   const availableSection = container.querySelector("#handoff-available-section");
@@ -197,15 +199,19 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
         }</div>
         <div class="cash-sheet-status">
           <span class="badge ${s.posted_at ? "badge-success" : "badge-neutral"}">${t(s.posted_at ? "cash_sheet_posted" : "cash_sheet_not_posted")}</span>
-          <span class="badge ${s.recorded_at ? "badge-success" : "badge-warning"}">${
-            s.recorded_at ? (s.recorded_auto ? t("cash_sheet_recorded_auto") : t("cash_sheet_recorded")) : t("cash_sheet_not_recorded")
-          }</span>
+          ${
+            data.excel_stopped
+              ? ""
+              : `<span class="badge ${s.recorded_at ? "badge-success" : "badge-warning"}">${
+                  s.recorded_at ? (s.recorded_auto ? t("cash_sheet_recorded_auto") : t("cash_sheet_recorded")) : t("cash_sheet_not_recorded")
+                }</span>`
+          }
         </div>
         <div class="cash-sheet-actions">
           <button type="button" class="btn btn-sm" data-sheet-xlsx="${s.id}">${t("cash_sheet_excel")}</button>
           ${
             // the sheet closes by itself when the Excel has its payments; the mark by hand is only the way out for one still open after 2 days
-            data.can_record && s.late
+            data.can_record && s.late && !data.excel_stopped
               ? `<button type="button" class="btn btn-sm" data-sheet-record="${s.id}" data-on="1">${t("cash_sheet_mark")}</button>`
               : ""
           }
@@ -313,6 +319,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
     let data;
     try {
       data = await api.getExcelBalance();
+      if (data.excel_stopped) return; // the Excel writes no Balance any more: nothing to show
     } catch {
       return;
     }
@@ -783,9 +790,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
       }
       ${
         handoff.cash_sheet
-          ? `<p class="muted">${t("cash_sheet_line").replace("{id}", handoff.cash_sheet.id)} · ${t(handoff.cash_sheet.posted_at ? "cash_sheet_posted" : "cash_sheet_not_posted")} · ${t(
-              handoff.cash_sheet.recorded_at ? "cash_sheet_recorded" : "cash_sheet_not_recorded"
-            )}</p>`
+          ? `<p class="muted">${t("cash_sheet_line").replace("{id}", handoff.cash_sheet.id)} · ${t(handoff.cash_sheet.posted_at ? "cash_sheet_posted" : "cash_sheet_not_posted")}${handoff.cash_sheet.recorded_at ? ` · ${t("cash_sheet_recorded")}` : ""}</p>`
           : ""
       }
       ${

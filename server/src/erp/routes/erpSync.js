@@ -766,9 +766,10 @@ erpSyncRouter.post("/purchases", syncKeyLimiter, requireSyncKey, refuseWhilePaus
 erpSyncRouter.get("/cash-sheets/pending", pollLimiter, requireSyncKey, async (_req, res) => {
   const { rows } = await pool.query("SELECT id FROM cash_sheets WHERE posted_at IS NULL AND post_attempts < 10 ORDER BY id LIMIT 20");
   const sheets = [];
+  const stopped = Boolean(await excelStopped());
   for (const { id } of rows) {
     const data = await loadCashSheet(id);
-    if (data) sheets.push({ id, text: cashSheetText(data), filename: cashSheetFilename(data) });
+    if (data) sheets.push({ id, text: cashSheetText(data, { stopped }), filename: cashSheetFilename(data) });
   }
   res.json({ sheets });
 });

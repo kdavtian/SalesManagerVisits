@@ -33,7 +33,7 @@ export function screenItems(settings) {
   }
   const groupOf = new Map(SIDEBAR_GROUPS.flatMap((g) => g.ids.map((id) => [id, g.key])));
   const tabs = TAB_SCREENS.map((s) => ({ kind: "screen", id: s.id, hash: s.hash, label: t(s.label), icon: TAB_ICON[s.id], colorClass: "", group: "tabs" }));
-  const extra = SIDEBAR_ONLY_ITEMS.filter((x) => x.allowed(role)).map((x) => ({ kind: "screen", id: x.id, hash: x.hash, label: t(x.id), icon: x.icon, colorClass: x.colorClass, group: groupOf.get(x.id) || "more" }));
+  const extra = SIDEBAR_ONLY_ITEMS.filter((x) => x.allowed(role) && !tiles.includes(x.insideOf)).map((x) => ({ kind: "screen", id: x.id, hash: x.hash, label: t(x.id), icon: x.icon, colorClass: x.colorClass, group: groupOf.get(x.id) || "more" }));
   const order = new Map(QUICK_ACTIONS.map((a, i) => [a.id, i]));
   const tileItems = tiles.sort((a, b) => order.get(a) - order.get(b)).map((id) => ({ ...tileItem(id), group: groupOf.get(id) || "more" }));
   return [...tabs, ...tileItems, ...extra];

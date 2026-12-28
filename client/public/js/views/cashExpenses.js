@@ -1,3 +1,4 @@
+import { moneyTabsHtml, wireMoneyTabs } from "../moneyPages.js";
 import { api } from "../api.js";
 import { escapeHtml, formatAmd, activateDialog, parseDateOnly, monthShort, formatDateTime } from "../util.js";
 import { t } from "../i18n.js";
@@ -27,9 +28,10 @@ export async function renderCashExpenses(root, navigate) {
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
         </button>
         <div class="detail-header-title">
-          <h1>${t("cash_expenses")}</h1>
+          <h1>${t("payments_title")}</h1>
         </div>
       </div>
+      ${moneyTabsHtml("payments", "expenses")}
       <button type="button" class="btn btn-primary btn-block desk-inline" id="add-expense-btn">+ ${t("add_expense")}</button>
       <div class="expenses-filters">
         <input type="search" id="expenses-search" placeholder="${t("search_expenses")}" />
@@ -48,7 +50,8 @@ export async function renderCashExpenses(root, navigate) {
     </div>
   `;
   const container = root.querySelector(".detail-view");
-  container.querySelector("#back-btn").addEventListener("click", () => navigate.goBack("#/money"));
+  container.querySelector("#back-btn").addEventListener("click", () => navigate.goBack("#/dashboard"));
+  wireMoneyTabs(root, navigate);
 
   const listEl = container.querySelector("#expenses-list");
   const errorEl = container.querySelector("#expenses-error");

@@ -41,7 +41,7 @@ test("desktop: Payments cells never overlap, totals stand in the Amount column, 
   await page.setViewportSize({ width: 1470, height: 860 });
   const middle = async (sel) => page.locator(sel).first().boundingBox().then((b) => b.y + b.height / 2);
   expect(Math.abs((await middle(".pay-tools .list-toolbar")) - (await middle("#payment-quick-filters")))).toBeLessThanOrEqual(2);
-  expect(Math.abs((await middle("#payments-handoffs-btn")) - (await middle("#payments-new-btn")))).toBeLessThanOrEqual(2);
+  expect(Math.abs((await middle("#payments-select-btn")) - (await middle("#payments-new-btn")))).toBeLessThanOrEqual(2);
   // taking the place filter off: the line still says the list's own count and money
   await page.locator("#payment-active-filters [data-clear-filter]").click();
   await expect(page.locator("#payments-pending-summary")).toHaveText("1 վճարում · 5,511,850 դր");

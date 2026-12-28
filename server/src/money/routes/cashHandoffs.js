@@ -33,6 +33,7 @@ import {
 } from "../../shared/roles.js";
 import { excelBalanceOverview, setExcelBalanceMode } from "../excelBalanceHandoffs.js";
 import { notifyUser } from "../../shared/notifications.js";
+import { excelStopped } from "../../erp/excelStopped.js";
 import { confirmHandoffInTx } from "../handoffConfirm.js";
 import { ReviseError, addHandoffEvent, deleteHandoff, giveBack, handoffEvents, mayRevise, sendAgain, takeBack, takeCash } from "../handoffRevise.js";
 import { oldHandoffs, oldHandoffView, closeOldHandoffs } from "../oldHandoffs.js";
@@ -117,7 +118,7 @@ export function checkOnBehalf(actor, sender, recipient) {
 // Excel "Balance" rows -> handovers (money/excelBalanceHandoffs.js): the mode and the last pairs with what was (or would be) done.
 cashHandoffsRouter.get("/excel-balance", async (req, res) => {
   if (!seesExcelBalance(req.user.role)) return res.status(403).json({ error: "Not allowed" });
-  res.json(await excelBalanceOverview());
+  res.json({ ...(await excelBalanceOverview()), excel_stopped: Boolean(await excelStopped()) });
 });
 
 // Old hand-overs nobody confirmed (money/oldHandoffs.js; owner, 2026-12-27): admin sees them with what the Excel holds, and closes the
@@ -163,7 +164,7 @@ cashHandoffsRouter.put("/excel-balance/mode", async (req, res) => {
   } catch (err) {
     return res.status(err.status ?? 500).json({ error: err.message });
   }
-  res.json(await excelBalanceOverview());
+  res.json({ ...(await excelBalanceOverview()), excel_stopped: Boolean(await excelStopped()) });
 });
 
 cashHandoffsRouter.get("/available", async (req, res) => {

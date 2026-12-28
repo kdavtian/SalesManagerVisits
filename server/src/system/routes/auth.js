@@ -10,7 +10,7 @@ import { saveOwnSignature } from "../../orders/signedActs.js";
 import { photoUpload, uploadDirPath } from "../../shared/upload.js";
 import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
 import { normalizePhoneForStorage } from "../../shared/phoneFormat.js";
-import { MAX_PINS, cleanPins, pinnableScreenIds } from "../../shared/screens.js";
+import { MAX_PINS, cleanPins, movedPins, pinnableScreenIds } from "../../shared/screens.js";
 import { getQuickActionVisibility } from "../../shared/settings.js";
 import { getBonusesEnabled } from "../../bonus/bonusSettings.js";
 
@@ -133,11 +133,12 @@ meRouter.get("/pins", requireAuth, async (req, res) => {
   res.json({ pins: cleanPins(rows[0]?.pinned_screens ?? [], await pinnableFor(req.user.role)), max: MAX_PINS });
 });
 meRouter.put("/pins", requireAuth, async (req, res) => {
-  const pins = req.body?.pins;
+  let pins = req.body?.pins;
   if (!Array.isArray(pins) || pins.length > MAX_PINS || !pins.every((id) => typeof id === "string" && id.length <= 60)) {
     return res.status(400).json({ error: `Send at most ${MAX_PINS} screens as a list` });
   }
   const allowed = new Set(await pinnableFor(req.user.role));
+  pins = movedPins(pins, allowed);
   const unknown = pins.filter((id) => !allowed.has(id));
   if (unknown.length) return res.status(400).json({ error: "This screen cannot be pinned", ids: unknown });
   const value = [...new Set(pins)];

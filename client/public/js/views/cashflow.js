@@ -3,6 +3,9 @@
 // in / out per category (moves between our own accounts are not counted), and the list of movements. Admin / CEO / accountant / operations director.
 import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
+import { canRecordBankPayments } from "../shared/roles.js";
+import { state } from "../state.js";
+import { moneyTabsHtml, setMoneyCount, wireMoneyTabs } from "../moneyPages.js";
 import { t } from "../i18n.js";
 import { catName } from "../cashCategoryNames.js";
 import { activateDialog, activateCombobox, escapeHtml, formatDateDMY, formatDateTime, showToast, formatDuration, bindAmdInput, parseAmd } from "../util.js";
@@ -49,6 +52,7 @@ export async function renderCashflow(root, navigate) {
           <button type="button" class="btn btn-primary" id="cf-add" hidden>${t("cf_add")}</button>
         </div>
       </div>
+      ${moneyTabsHtml("cashflow", "moves")}
       <p class="muted cf-note" id="cf-hint-text" hidden>${t("cf_hint_internal")}</p>
       <div class="cf-periods" role="tablist" id="cf-periods"></div>
       <div class="cf-custom" id="cf-custom" hidden>
@@ -86,6 +90,9 @@ export async function renderCashflow(root, navigate) {
     </div>`;
   const $ = (id) => root.querySelector(id);
   const errorEl = $("#cf-error");
+  wireMoneyTabs(root, navigate);
+  // bank lines the app could not give to a customer (only who records bank payments has the tab)
+  if (canRecordBankPayments(state.user.role)) api.getPay2Setup().then((s) => setMoneyCount(root, "todo", s.unspecified), () => {});
 
   const range = () => {
     if (st.all) return {};

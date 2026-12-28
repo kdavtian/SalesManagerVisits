@@ -10247,33 +10247,7 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
 .customer-files-sheet .list-group-heading { margin: 18px 0 8px; }
 .payments-received-list > .btn-block, .erp-card > .btn-block { margin: 8px 0; }
 
-/* Payments & expenses page: two big buttons under a back button (owner, 2026-10-26). */
 .list-header-row .icon-btn + h1 { margin-right: auto; }
-.money-actions { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
-.money-action {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  width: 100%;
-  min-height: 72px;
-  padding: 12px 16px;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.money-action:active { background: var(--bg-card-pressed); }
-.money-action .quick-action-icon { width: 44px; height: 44px; flex: none; }
-.money-action .quick-action-icon svg { width: 24px; height: 24px; }
-.money-action-label { flex: 1; min-width: 0; font-size: 1.05rem; font-weight: 600; }
-.money-action .chevron { font-size: 1.5rem; }
-@media (min-width: 900px) {
-  .money-actions { flex-direction: row; max-width: 640px; }
-  .money-action { flex: 1; }
-}
 
 /* "KAD products" sheet: Castrol on the left, Lotos with Royal under it on the right. */
 .brand-sheet-columns {
