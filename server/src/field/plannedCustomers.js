@@ -10,7 +10,10 @@
 import { pool } from "../db/pool.js";
 import { dropRecentlyVisited, getPlanSkipRecentVisitDays } from "../utils/planSkipRecent.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
-import { mayReachCustomerRow } from "../customers/customerAccess.js";
+import { accessScope } from "../customers/customerAccess.js";
+import { reachesRow } from "../customers/ownerRules.js";
+import { ownerLive } from "../customers/owner.js";
+import { seesAllActivity } from "../shared/roles.js";
 
 // Pay counts the weekly rule from this day on (app_settings.weekly_plan_pay_from); earlier days keep the old count (approved one-off
 // plans only) so months already paid are never recalculated.
@@ -67,22 +70,34 @@ export function fallbackForChange(existing, newStatus) {
 // A weekly rule may still list a customer reassigned to another rep, or an area holding other reps' customers: only the customers the
 // person may check in at (customers/customerAccess.js: their own and the offices; management reaches all) count, or a rep would lose a
 // day's pay for visits the server refuses. byUser: Map(user_id -> ids iterable) -> Map(user_id -> ids[]).
-async function onlyReachable(db, byUser) {
+// Owner by channel on (plan D1c): the rep of each customer ON THAT DAY (customer_rep_on: the channel the customer had that day, held by
+// whom that day), so a frozen past day counts what was true when it was worked, not today's channels.
+async function onlyReachable(db, byUser, day) {
   const all = [...new Set([...byUser.values()].flatMap((ids) => [...ids]))];
   const out = new Map();
   if (!all.length) {
     for (const userId of byUser.keys()) out.set(userId, []);
     return out;
   }
+  const live = await ownerLive(db);
   const [{ rows: customers }, { rows: users }] = await Promise.all([
-    db.query("SELECT id, assigned_manager_id, checkin_for_all FROM customers WHERE id = ANY($1)", [all]),
+    live
+      ? db.query("SELECT id, checkin_for_all, customer_rep_on(id, $2::date) AS rep_on_day FROM customers WHERE id = ANY($1)", [all, day])
+      : db.query("SELECT id, assigned_manager_id, sales_channel, checkin_for_all FROM customers WHERE id = ANY($1)", [all]),
     db.query("SELECT id, role FROM users WHERE id = ANY($1)", [[...byUser.keys()]]),
   ]);
   const byId = new Map(customers.map((c) => [c.id, c]));
   const roleOf = new Map(users.map((u) => [u.id, u.role]));
   for (const [userId, ids] of byUser) {
-    const user = { id: userId, role: roleOf.get(userId) };
-    out.set(userId, [...ids].filter((id) => byId.has(id) && mayReachCustomerRow(user, byId.get(id))));
+    const role = roleOf.get(userId);
+    let reaches;
+    if (seesAllActivity(role)) reaches = () => true;
+    else if (live) reaches = (c) => Boolean(c.checkin_for_all) || c.rep_on_day === userId;
+    else {
+      const scope = await accessScope({ id: userId, role }, db);
+      reaches = (c) => reachesRow(scope, c);
+    }
+    out.set(userId, [...ids].filter((id) => byId.has(id) && reaches(byId.get(id))));
   }
   return out;
 }
@@ -96,7 +111,7 @@ async function liveRuleIds(db, userIds, day) {
   if (!rules.length) return out;
   const areaIds = await batchExpandAreas(rules, db);
   const windowDays = await getPlanSkipRecentVisitDays(db);
-  const reachable = await onlyReachable(db, new Map(rules.map((rule) => [rule.user_id, new Set([...(areaIds.get(rule.id) ?? []), ...(rule.customer_ids ?? [])])])));
+  const reachable = await onlyReachable(db, new Map(rules.map((rule) => [rule.user_id, new Set([...(areaIds.get(rule.id) ?? []), ...(rule.customer_ids ?? [])])])), day);
   for (const rule of rules) out.set(rule.user_id, await dropRecentlyVisited(reachable.get(rule.user_id) ?? [], day, { db, windowDays }));
   return out;
 }
@@ -149,7 +164,8 @@ async function ruleIdsForDays(db, userIds, days, today) {
       if (!byWeekday.has(rule.day_of_week)) byWeekday.set(rule.day_of_week, new Map());
       byWeekday.get(rule.day_of_week).set(rule.user_id, new Set([...(areaIds.get(rule.id) ?? []), ...(rule.customer_ids ?? [])]));
     }
-    for (const [dow, byUser] of byWeekday) byWeekday.set(dow, await onlyReachable(db, byUser));
+    // a forecast: today's owners (a future channel change is not known yet)
+    for (const [dow, byUser] of byWeekday) byWeekday.set(dow, await onlyReachable(db, byUser, today));
     for (const d of future) out.set(d, byWeekday.get(weekdayOf(d)) ?? new Map());
   }
   return out;

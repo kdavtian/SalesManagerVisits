@@ -4,7 +4,11 @@ import { cashPlace } from "../../shared/cashPlace.js";
 import { VOICE_NOTES_JSON_SQL } from "../../field/voiceNotes.js";
 import { Router } from "express";
 import { customerIdsMatching } from "../customerSearch.js";
-import { customerAccess, reachableCustomersSql } from "../customerAccess.js";
+import { customerAccess, reachableCustomersSql, accessScope, ownsCustomerRow, ownCustomersSql, mineCustomersSql } from "../customerAccess.js";
+import { ownsRow } from "../ownerRules.js";
+import { repFilterSql, repJoinSql, ownerLive, myChannelKeys, myChannelCodes } from "../owner.js";
+import { statementCustomer } from "../statementCustomer.js";
+import { sameChannelKey } from "../channelHistoryRules.js";
 import { pool } from "../../db/pool.js";
 import { placeNewCustomer } from "../../field/autoRoutePlan.js";
 import { CHECKIN_ORDER_LINKS_SQL, DELIVERY_DUE_SQL } from "../../field/checkinDelivery.js";
@@ -158,7 +162,9 @@ customersRouter.get("/", async (req, res) => {
   // file's GET /:id/checkins) already does this the same way; this list
   // endpoint was the one gap left wide open, returning every customer in
   // the company to any authenticated role with no filter at all.
-  const assigned_manager_id = seesAllActivity(req.user.role) ? req.query.assigned_manager_id : req.user.id;
+  // Since plan D1c the rule is customerAccess.js (own customers + offices; "own" = by channel once owner_live is on). Someone who sees
+  // everyone may still filter by a rep (?assigned_manager_id): that rep's customers by the same rule, plus the offices.
+  const scope = await accessScope(req.user);
   const conditions = [];
   const params = [];
 
@@ -194,10 +200,10 @@ customersRouter.get("/", async (req, res) => {
     params.push(subregion);
     conditions.push(`c.subregion = $${params.length}`);
   }
-  if (assigned_manager_id) {
-    params.push(assigned_manager_id);
-    // The office-style "check in for everyone" customers stay visible to every rep.
-    conditions.push(`(c.assigned_manager_id = $${params.length} OR c.checkin_for_all)`);
+  // The office-style "check in for everyone" customers stay visible to every rep.
+  if (!scope.all) conditions.push(await reachableCustomersSql(req.user, "c", params));
+  else if (req.query.assigned_manager_id && Number.isInteger(Number(req.query.assigned_manager_id))) {
+    conditions.push(`(${await repFilterSql(req.query.assigned_manager_id, "c", params)} OR c.checkin_for_all)`);
   }
   // "Only our customers" (owner, 2026-11-03): the ones that exist in the Excel -- bronze / silver / gold, which all have an ERP customer ID
   // the offices (Settings -> Offices, owner 2026-11-07)
@@ -228,10 +234,12 @@ customersRouter.get("/", async (req, res) => {
   // when the Customers list toggle actually asks for it.
   const debtJoin = include_debt ? "LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id" : "";
   const debtColumn = include_debt ? "erp.debt_amd AS debt_amd," : "";
+  // the rep shown per customer (name / colour on the map): assigned_manager_id, or the rep by channel once owner_live is on (same fields)
+  const repJoin = await repJoinSql("c", params);
   const { rows } = await pool.query(
-    `SELECT c.*, ${debtColumn} am.name AS assigned_manager_name, am.map_color AS assigned_manager_color, ${STATUS_COLUMNS}, ${REORDER_COLUMNS}
+    `SELECT c.*, ${debtColumn} ${repJoin.idExpr} AS owner_rep_id, am.name AS assigned_manager_name, am.map_color AS assigned_manager_color, ${STATUS_COLUMNS}, ${REORDER_COLUMNS}
      FROM customers c
-     LEFT JOIN users am ON am.id = c.assigned_manager_id
+     ${repJoin.join}
      ${VISIT_STATUS_JOIN}
      ${REORDER_JOIN}
      ${debtJoin}
@@ -239,18 +247,22 @@ customersRouter.get("/", async (req, res) => {
      ORDER BY ${searchOrder && !page?.after ? `array_position($${params.indexOf(searchOrder) + 1}::int[], c.id), ` : ""}c.name, c.id${page ? ` LIMIT ${page.limit} OFFSET ${page.offset}` : ""}`,
     params
   );
+  for (const row of rows) {
+    row.assigned_manager_id = row.owner_rep_id;
+    delete row.owner_rep_id;
+  }
   // debt_amd is ERP commercial data -- a sales_manager only sees it for
-  // customers assigned to them (see seesCustomerErpData); everyone else's
+  // his own customers (see seesCustomerErpData); everyone else's
   // rows still come back, just without that one field.
   if (include_debt && req.user.role === "sales_manager") {
     for (const row of rows) {
-      if (!seesCustomerErpData(req.user.role, row.assigned_manager_id, req.user.id)) row.debt_amd = null;
+      if (!seesCustomerErpData(req.user.role, ownsRow(scope, row))) row.debt_amd = null;
     }
   }
   // Excel stopped (plan X3): the debt column and the last payment both come from the live debt's own rows: computed ONCE for the rows this
   // user may see (the slow part of a long list), then read by both
   const listStopped = (include_debt || include_payment) && (await excelStopped(pool));
-  const moneyRows = rows.filter((r) => seesCustomerErpData(req.user.role, r.assigned_manager_id, req.user.id));
+  const moneyRows = rows.filter((r) => seesCustomerErpData(req.user.role, ownsRow(scope, r)));
   const listAdj = listStopped ? await liveAdjustments(pool, moneyRows.map((r) => r.id)) : null;
   // the list shows the same live debt as the card (not the Excel figure alone)
   if (include_debt) {
@@ -267,7 +279,7 @@ customersRouter.get("/", async (req, res) => {
     for (const row of rows) {
       const last = stoppedLast
         ? (stoppedLast.get(row.id) ?? null)
-        : seesCustomerErpData(req.user.role, row.assigned_manager_id, req.user.id) && lines ? lastPayment(lines.get(row.erp_customer_id)) : null;
+        : seesCustomerErpData(req.user.role, ownsRow(scope, row)) && lines ? lastPayment(lines.get(row.erp_customer_id)) : null;
       row.last_payment_date = last?.date ?? null;
       row.last_payment_amd = last?.amount ?? null;
     }
@@ -400,6 +412,14 @@ customersRouter.post("/", async (req, res) => {
   }
   if (!RESERVED_CODES.includes(String(sales_channel ?? "").toUpperCase()) && !(await isKnownChannel(sales_channel))) {
     return res.status(400).json({ error: "Unknown sales direction", code: "unknown_sales_channel" });
+  }
+  // Owner by channel (plan D1c, owner 2026-12-24): once it is on, a rep's new customer must be in a channel he holds, or it would belong
+  // to nobody (or someone else) and leave his list at once. The phone preselects his channel when he holds one.
+  if (req.user.role === "sales_manager" && (await ownerLive())) {
+    const mine = await myChannelKeys(pool, req.user.id);
+    if (!mine.includes(sameChannelKey(sales_channel))) {
+      return res.status(400).json({ error: "Choose one of your own sales channels", code: "channel_required", channels: await myChannelCodes(pool, req.user.id) });
+    }
   }
   if (typeof lat !== "number" || typeof lng !== "number") {
     return res.status(400).json({ error: "lat and lng must be numbers" });
@@ -539,13 +559,14 @@ customersRouter.get("/regions", async (req, res) => {
 // checked this way just doesn't appear.
 // A sales manager gets only the customers he reaches (customerAccess.js): his own and the offices.
 customersRouter.get("/brand-status", async (req, res) => {
-  const scope = reachableCustomersSql(req.user, "c", 1);
+  const params = [];
+  const scope = await reachableCustomersSql(req.user, "c", params);
   const { rows } = await pool.query(
     `SELECT DISTINCT ON (ch.customer_id) ch.customer_id, ch.brand_status, ch.timestamp
      FROM checkins ch ${scope ? `JOIN customers c ON c.id = ch.customer_id AND ${scope}` : ""}
      WHERE ch.brand_status IS NOT NULL
      ORDER BY ch.customer_id, ch.timestamp DESC`,
-    scope ? [req.user.id] : []
+    params
   );
   res.json(rows);
 });
@@ -560,15 +581,14 @@ customersRouter.get("/brand-status", async (req, res) => {
 //   ever    -- every value any visit ever recorded, with the latest date it
 //              was recorded (powers the Customers search/filter: "which shops
 //              ever had fake Castrol").
-// A sales manager only gets their own assigned customers.
+// A sales manager only gets their own customers (customerAccess.js; the offices not included, as before).
 const BRAND_GROUPS = ["castrol", "lotos", "royal", "competitors"];
 customersRouter.get("/brand-summary", async (req, res) => {
   const params = [BRAND_GROUPS];
   let join = "";
   let where = "";
   if (req.user.role === "sales_manager") {
-    params.push(req.user.id);
-    join = `JOIN customers c ON c.id = ch.customer_id AND c.assigned_manager_id = $${params.length}`;
+    join = `JOIN customers c ON c.id = ch.customer_id AND ${await ownCustomersSql(req.user, "c", params)}`;
   }
   const customerId = Number(req.query.customer_id);
   if (Number.isInteger(customerId) && customerId > 0) {
@@ -622,12 +642,13 @@ async function liveDebtById(rows, { adj = null } = {}) {
 customersRouter.get("/debt-flags", async (req, res) => {
   // Excel stopped (plan X1, third review L2): customers without an ERP code owe on the live debt too
   const stopped = await excelStopped(pool);
+  const scope = await accessScope(req.user);
   const { rows } = await pool.query(
-    `SELECT c.id, c.erp_customer_id, c.assigned_manager_id, COALESCE(c.credit_term_days, 45) AS credit_term_days, COALESCE(erp.debt_amd, 0)::float8 AS debt_amd
+    `SELECT c.id, c.erp_customer_id, c.assigned_manager_id, c.sales_channel, COALESCE(c.credit_term_days, 45) AS credit_term_days, COALESCE(erp.debt_amd, 0)::float8 AS debt_amd
      FROM customers c LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
      WHERE ${stopped ? "" : "c.erp_customer_id IS NOT NULL AND "}${LIVE_DEBT_CANDIDATE_SQL}`
   );
-  const visible = rows.filter((r) => seesCustomerErpData(req.user.role, r.assigned_manager_id, req.user.id));
+  const visible = rows.filter((r) => seesCustomerErpData(req.user.role, ownsRow(scope, r)));
   const live = await liveDebtById(visible);
   res.json(visible.filter((r) => live.get(r.id) > 0).map((r) => ({ customer_id: r.id, debt_amd: live.get(r.id) })));
 });
@@ -646,6 +667,9 @@ const MAP_FACTS_BATCH_MAX = 60;
 customersRouter.get("/map-facts", async (req, res) => {
   const ids = [...new Set(String(req.query.ids ?? "").split(",").map(Number).filter(Number.isInteger))].slice(0, MAP_FACTS_BATCH_MAX);
   if (!ids.length) return res.json({});
+  const scope = await accessScope(req.user);
+  const params = [ids];
+  const reach = await reachableCustomersSql(req.user, "c", params); // a rep: his own customers and the offices only
   const [ctx, { rows }] = await Promise.all([
     loadScheduleContext(req),
     pool.query(
@@ -653,15 +677,15 @@ customersRouter.get("/map-facts", async (req, res) => {
               (SELECT max(ch.timestamp) FROM checkins ch WHERE ch.customer_id = c.id AND ${repVisitSql("ch")}) AS last_visit_at,
               ${LAST_ORDER_DATE_SQL} AS last_order_date
        FROM customers c LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id ${REORDER_JOIN}
-       WHERE c.id = ANY($1) ${seesAllActivity(req.user.role) ? "" : "AND (c.assigned_manager_id = $2 OR c.checkin_for_all)"}`, // a rep: his own customers and the offices only
-      seesAllActivity(req.user.role) ? [ids] : [ids, req.user.id]
+       WHERE c.id = ANY($1) ${reach ? `AND ${reach}` : ""}`,
+      params
     ),
   ]);
   const out = {};
-  const liveDebt = await liveDebtById(rows.filter((r) => seesCustomerErpData(req.user.role, r.assigned_manager_id, req.user.id)));
+  const liveDebt = await liveDebtById(rows.filter((r) => seesCustomerErpData(req.user.role, ownsRow(scope, r))));
   for (const row of rows) {
     const schedule = scheduleForCustomer(row, ctx);
-    const sees = seesCustomerErpData(req.user.role, row.assigned_manager_id, req.user.id);
+    const sees = seesCustomerErpData(req.user.role, ownsRow(scope, row));
     withReorderState(row);
     out[row.id] = {
       ...schedule,
@@ -691,17 +715,16 @@ customersRouter.get("/potential-reason-memory", async (req, res) => {
 customersRouter.get("/potential-summary", async (req, res) => {
   const all = canManagePotentialAll(req.user.role) || req.user.role === "accountant";
   const params = [yerevanToday()];
-  let scope = "";
-  if (!all) {
-    params.push(req.user.id);
-    scope = `AND c.assigned_manager_id = $2`;
-  }
+  // a rep: his own customers (customerAccess.js); the breakdown by rep follows the same owner rule (by channel once owner_live is on)
+  const own = all ? "" : await mineCustomersSql(req.user, "c", params);
+  const scope = own ? `AND ${own}` : "";
+  const repJoin = await repJoinSql("c", params);
   const { rows } = await pool.query(
-    `SELECT c.assigned_manager_id AS manager_id, u.name AS manager_name, COALESCE(c.potential_level, 0) AS level,
+    `SELECT ${repJoin.idExpr} AS manager_id, am.name AS manager_name, COALESCE(c.potential_level, 0) AS level,
             COUNT(*)::int AS n,
             COUNT(*) FILTER (WHERE c.counterfeit_flag)::int AS counterfeit,
             COUNT(*) FILTER (WHERE c.next_followup_date IS NOT NULL AND c.next_followup_date <= $1::date)::int AS followup_due
-     FROM customers c LEFT JOIN users u ON u.id = c.assigned_manager_id
+     FROM customers c ${repJoin.join}
      WHERE c.customer_tier = 'potential' ${scope}
      GROUP BY 1, 2, 3`,
     params
@@ -754,6 +777,13 @@ customersRouter.get("/next-erp-id", async (req, res) => {
   res.json({ erp_customer_id: stopped ? await suggestErpId(pool) : null, excel_stopped: stopped });
 });
 
+// The new-customer form (plan D1c): is "owner by channel" on, and which channels the signed-in person holds today (the form preselects
+// the one when there is exactly one; once it is on, a rep must pick one of them). Registered before "/:id".
+customersRouter.get("/my-channels", async (req, res) => {
+  const [live, channels] = await Promise.all([ownerLive(), myChannelCodes(pool, req.user.id)]);
+  res.json({ live, channels });
+});
+
 // Next free running number for a suggested new-customer name ("Ajapnyak / Yuxman ket" -> 3). Counts every customer, not
 // only the ones the rep can see, so two reps do not both get "1". Registered before "/:id".
 customersRouter.get("/name-suggestion", async (req, res) => {
@@ -766,12 +796,12 @@ customersRouter.get("/name-suggestion", async (req, res) => {
 
 // Signed accounting documents (from Lily) of all this customer's orders.
 // ---- Potential Customer classification (see ../potential.js) ----------------------------------------------------------------------
-// Management: any customer. A sales manager: only the customers assigned to them.
+// Management: any customer. A sales manager: only his own customers (customerAccess.js).
 async function potentialAccess(req, res) {
   const id = Number(req.params.id);
-  const { rows: [c] } = Number.isInteger(id) ? await pool.query("SELECT id, assigned_manager_id FROM customers WHERE id = $1", [id]) : { rows: [] };
+  const { rows: [c] } = Number.isInteger(id) ? await pool.query("SELECT id, assigned_manager_id, sales_channel FROM customers WHERE id = $1", [id]) : { rows: [] };
   if (!c) return res.status(404).json({ error: "Customer not found" }), null;
-  if (canManagePotentialAll(req.user.role) || (req.user.role === "sales_manager" && c.assigned_manager_id === req.user.id)) return c;
+  if (canManagePotentialAll(req.user.role) || (req.user.role === "sales_manager" && ownsRow(await accessScope(req.user), c))) return c;
   return res.status(403).json({ error: "Not allowed" }), null;
 }
 const potentialFail = (res, err) => (err instanceof PotentialError ? res.status(err.status).json({ error: err.message }) : null);
@@ -838,9 +868,13 @@ customersRouter.get("/:id/documents", async (req, res) => {
 });
 
 customersRouter.get("/:id", async (req, res) => {
+  // the rep shown (assigned_manager_id / assigned_manager_name keep their names): the assigned rep, or the rep by channel once owner_live
+  // is on (customers/owner.js) -- the card's Manager line, its potential and the task form's default assignee follow it
+  const cardParams = [req.params.id];
+  const rep = await repJoinSql("c", cardParams);
   const { rows } = await pool.query(
     `SELECT c.*, ${STATUS_COLUMNS}, (SELECT u.name FROM users u WHERE u.id = c.closed_by) AS closed_by_name,
-       am.name AS assigned_manager_name,
+       ${rep.idExpr} AS owner_rep_id, am.name AS assigned_manager_name,
        erp.assigned_sales_rep AS erp_assigned_sales_rep,
        erp.debt_amd AS erp_debt_amd,
        erp.balance0_amd AS erp_balance0_amd,
@@ -894,20 +928,22 @@ customersRouter.get("/:id", async (req, res) => {
      FROM customers c
      ${VISIT_STATUS_JOIN}
      LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
-     LEFT JOIN users am ON am.id = c.assigned_manager_id
+     ${rep.join}
      ${REORDER_JOIN}
      WHERE c.id = $1`,
-    [req.params.id]
+    cardParams
   );
   const customer = rows[0];
   if (!customer) return res.status(404).json({ error: "Customer not found" });
+  customer.assigned_manager_id = customer.owner_rep_id ?? null;
+  delete customer.owner_rep_id;
   withReorderState(customer);
   // Excel stopped (plan X5c): the usual order counts the delivered app sales too (customers/customerAppSales.js, read for this customer
   // alone); live: the Excel's figure above. Only for a person who sees the customer's sales (the figures are withheld below otherwise).
   // ?app=1 (the client that lists the app's sales in GET /:id/erp-orders?app=1): the "Last order" tile is the newest sale of that list
   // and app_orders_not_in_excel holds only the orders on their way; an older client keeps the old shape (it lists the app orders itself).
   const listsAppSales = listsAppSalesFor(req);
-  const cardAppSales = seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id) ? await customerAppSales(customer.id) : null;
+  const cardAppSales = seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, customer)) ? await customerAppSales(customer.id) : null;
   if (cardAppSales) {
     customer.usual_order_amd = await usualOrderAmd(customer, pool, { sales: cardAppSales });
     const newestApp = cardAppSales[0]?.date ?? null;
@@ -933,7 +969,7 @@ customersRouter.get("/:id", async (req, res) => {
   // chip on the customer card.
   // Excel stopped (plan X1, erp/excelStopped.js): a customer with no Excel figure has an Excel debt of 0, the app's orders and payments make it
   const excelStop = await excelStopped(pool);
-  if ((excelStop || (customer.erp_customer_id && customer.erp_debt_amd != null)) && seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id)) {
+  if ((excelStop || (customer.erp_customer_id && customer.erp_debt_amd != null)) && seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, customer))) {
     // The live debt (payments redesign, release 3c, owner 2026-11-02: "everywhere, show the gap"): the Excel debt + the app's delivered
     // orders - the app's payments the Excel does not have yet; the oldest orders are paid first; the gap is shown under the number.
     const [orders, adj] = await Promise.all([loadOrdersNewestFirst(pool, [customer.erp_customer_id]), liveAdjustments(pool, [customer.id])]);
@@ -962,7 +998,7 @@ customersRouter.get("/:id", async (req, res) => {
   // ERP commercial data (debt, payment/order history) is withheld from a
   // sales_manager for a customer that isn't theirs -- everything else on
   // the card (name, address, category, ...) still comes back.
-  if (!seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id)) {
+  if (!seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, customer))) {
     customer.erp_assigned_sales_rep = null;
     customer.erp_debt_amd = null;
     customer.erp_balance0_amd = null;
@@ -984,7 +1020,7 @@ customersRouter.get("/:id", async (req, res) => {
   // Orders placed in the app that the Excel does not have yet (owner, 2026-12-11: "everything related to a customer is visible on his
   // card"): the card's "Last order" and "Sales this month" tiles count them until the ERP sync links them to their Excel order. Not a
   // draft, a cancelled one, one created from the Excel, or a "recorded" one (recorded means the accountant has it in the Excel already).
-  customer.app_orders_not_in_excel = seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id)
+  customer.app_orders_not_in_excel = seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, customer))
     ? (
         await pool.query(
           `SELECT id, order_code, status, total_amd::float8 AS total_amd, to_char(created_at AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS order_date
@@ -1003,7 +1039,7 @@ customersRouter.get("/:id", async (req, res) => {
   // plan X3b: a customer without an ERP code that has an app order shows "No Excel code" on the card (with "Give a code" for those who may)
   customer.needs_erp_code = !String(customer.erp_customer_id ?? "").trim()
     && (await pool.query("SELECT 1 FROM orders WHERE customer_id = $1 AND cancelled_at IS NULL LIMIT 1", [customer.id])).rows.length > 0;
-  customer.pending_return_credit = seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id) ? await pendingCreditFor(customer.id) : null;
+  customer.pending_return_credit = seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, customer)) ? await pendingCreditFor(customer.id) : null;
 
   await applyPlannedOverdue([customer]);
   res.json(customer);
@@ -1398,12 +1434,12 @@ function monthsBefore(day, n) {
 customersRouter.get("/:id/erp-orders", async (req, res) => {
   // recent = the last 3 months (the card's list); year = this calendar year in Yerevan (the card's totals); all = the whole history.
   const scope = ["all", "year"].includes(req.query.scope) ? req.query.scope : "recent";
-  const { rows: customerRows } = await pool.query("SELECT erp_customer_id, assigned_manager_id FROM customers WHERE id = $1", [
+  const { rows: customerRows } = await pool.query("SELECT erp_customer_id, assigned_manager_id, sales_channel FROM customers WHERE id = $1", [
     req.params.id,
   ]);
   const erpCustomerId = customerRows[0]?.erp_customer_id;
   if (!customerRows[0]) return res.json([]);
-  if (!seesCustomerErpData(req.user.role, customerRows[0].assigned_manager_id, req.user.id)) return res.json([]);
+  if (!seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, customerRows[0]))) return res.json([]);
   // Excel stopped (plan X5c, owner 2026-12-27): the app's delivered sales join the list and its totals (customers/customerAppSales.js,
   // net of returns, on the delivery day), flagged source "app"; also for a customer without an ERP id. Live: the Excel's orders only.
   const today = yerevanToday();
@@ -1467,9 +1503,9 @@ async function liveUnpaid(customerId, erpCustomerId) {
 
 // The app's delivered orders the Excel does not have yet, each Paid / Partly paid / Unpaid by the live debt, and the advance (release 3c).
 customersRouter.get("/:id/app-orders-paid", async (req, res) => {
-  const { rows: [c] } = await pool.query("SELECT erp_customer_id, assigned_manager_id FROM customers WHERE id = $1", [req.params.id]);
+  const { rows: [c] } = await pool.query("SELECT erp_customer_id, assigned_manager_id, sales_channel FROM customers WHERE id = $1", [req.params.id]);
   // Excel stopped (plan X1, third review L2): a customer without an ERP code has a live debt too
-  if (!c || (!c.erp_customer_id && !(await excelStopped(pool))) || !seesCustomerErpData(req.user.role, c.assigned_manager_id, req.user.id)) return res.json({ orders: {}, live: null });
+  if (!c || (!c.erp_customer_id && !(await excelStopped(pool))) || !seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, c))) return res.json({ orders: {}, live: null });
   const unpaid = await liveUnpaid(Number(req.params.id), c.erp_customer_id);
   if (!unpaid) return res.json({ orders: {}, live: null });
   const orders = {};
@@ -1487,7 +1523,7 @@ customersRouter.get("/:id/app-orders-paid", async (req, res) => {
 // "in Excel" rule of money/paymentExcelMatch.js (since the payments v2 cutover
 // the books track, which also sees 30,000 + 20,000 booked as one 50,000 row).
 customersRouter.get("/:id/payments-received", async (req, res) => {
-  const { rows: customerRows } = await pool.query("SELECT id, erp_customer_id, assigned_manager_id FROM customers WHERE id = $1", [req.params.id]);
+  const { rows: customerRows } = await pool.query("SELECT id, erp_customer_id, assigned_manager_id, sales_channel FROM customers WHERE id = $1", [req.params.id]);
   const customer = customerRows[0];
   if (!customer) return res.status(404).json({ error: "Customer not found" });
 
@@ -1496,7 +1532,7 @@ customersRouter.get("/:id/payments-received", async (req, res) => {
   // payment (a rep ...) sees the customer's other money only on their own customer, and always their own collections (also once approved:
   // as the Cashflow row that holds them).
   if (await excelStopped(pool)) {
-    const seesMoney = seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id);
+    const seesMoney = seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, customer));
     const ownOnly = !seesAllPayments(req.user.role);
     const all = (await paymentHistory(pool, [customer.id])).get(customer.id) ?? [];
     const own = (e) => e.rep_ids.includes(req.user.id);
@@ -1530,7 +1566,7 @@ customersRouter.get("/:id/payments-received", async (req, res) => {
   }
 
   const excel =
-    customer.erp_customer_id && seesCustomerErpData(req.user.role, customer.assigned_manager_id, req.user.id)
+    customer.erp_customer_id && seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, customer))
       ? (
           await pool.query(
             "SELECT to_char(cashflow_date, 'YYYY-MM-DD') AS date, amount_amd FROM erp_cashflow_lines WHERE erp_customer_id = $1 ORDER BY cashflow_date DESC, id DESC",
@@ -1578,12 +1614,12 @@ customersRouter.get("/:id/payments-received", async (req, res) => {
 // Line-item detail for one order (product/brand/qty/price), for the
 // click-into-an-order view. Grouped by brand client-side.
 customersRouter.get("/:id/erp-orders/:orderId", async (req, res) => {
-  const { rows: customerRows } = await pool.query("SELECT erp_customer_id, assigned_manager_id FROM customers WHERE id = $1", [
+  const { rows: customerRows } = await pool.query("SELECT erp_customer_id, assigned_manager_id, sales_channel FROM customers WHERE id = $1", [
     req.params.id,
   ]);
   const erpCustomerId = customerRows[0]?.erp_customer_id;
   if (!erpCustomerId) return res.status(404).json({ error: "Customer not linked to an ERP record" });
-  if (!seesCustomerErpData(req.user.role, customerRows[0].assigned_manager_id, req.user.id)) {
+  if (!seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, customerRows[0]))) {
     return res.status(403).json({ error: "Not allowed" });
   }
 
@@ -1662,9 +1698,9 @@ customersRouter.put("/:id/product-prices", async (req, res) => {
 customersRouter.get("/:id/reorder-profile", async (req, res) => {
   const customerId = Number(req.params.id);
   if (!Number.isInteger(customerId)) return res.status(400).json({ error: "Invalid customer id" });
-  const { rows } = await pool.query("SELECT assigned_manager_id FROM customers WHERE id = $1", [customerId]);
+  const { rows } = await pool.query("SELECT assigned_manager_id, sales_channel FROM customers WHERE id = $1", [customerId]);
   if (!rows[0]) return res.status(404).json({ error: "Customer not found" });
-  if (!seesCustomerErpData(req.user.role, rows[0].assigned_manager_id, req.user.id)) {
+  if (!seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, rows[0]))) {
     return res.json({ cadence: { median_gap_days: null, days_since_order: null, state: null }, orders_considered: 0, items: [], skipped: 0, lines: null });
   }
   res.json(await buildReorderProfile(customerId, { from: req.query.from ? String(req.query.from) : null }));
@@ -1674,9 +1710,9 @@ customersRouter.get("/:id/reorder-profile", async (req, res) => {
 customersRouter.get("/:id/recent-orders", async (req, res) => {
   const customerId = Number(req.params.id);
   if (!Number.isInteger(customerId)) return res.status(400).json({ error: "Invalid customer id" });
-  const { rows } = await pool.query("SELECT assigned_manager_id FROM customers WHERE id = $1", [customerId]);
+  const { rows } = await pool.query("SELECT assigned_manager_id, sales_channel FROM customers WHERE id = $1", [customerId]);
   if (!rows[0]) return res.status(404).json({ error: "Customer not found" });
-  if (!seesCustomerErpData(req.user.role, rows[0].assigned_manager_id, req.user.id)) return res.json({ orders: [] });
+  if (!seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, rows[0]))) return res.json({ orders: [] });
   res.json({ orders: await recentOrdersFor(customerId) });
 });
 
@@ -1711,9 +1747,9 @@ export async function orderedProductIdsOf(customerId, erpCustomerId) {
 customersRouter.get("/:id/ordered-product-ids", async (req, res) => {
   const customerId = Number(req.params.id);
   if (!Number.isInteger(customerId)) return res.status(400).json({ error: "Invalid customer id" });
-  const { rows } = await pool.query("SELECT erp_customer_id, assigned_manager_id FROM customers WHERE id = $1", [customerId]);
+  const { rows } = await pool.query("SELECT erp_customer_id, assigned_manager_id, sales_channel FROM customers WHERE id = $1", [customerId]);
   if (!rows[0]) return res.status(404).json({ error: "Customer not found" });
-  if (!seesCustomerErpData(req.user.role, rows[0].assigned_manager_id, req.user.id)) return res.json([]);
+  if (!seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, rows[0]))) return res.json([]);
   const found = await orderedProductIdsOf(customerId, rows[0].erp_customer_id);
   res.json(found);
 });
@@ -1911,7 +1947,7 @@ customersRouter.get("/:id/map-facts", async (req, res) => {
   const [schedule, { rows }] = await Promise.all([
     buildVisitSchedule(req, customerId),
     pool.query(
-      `SELECT c.id, c.erp_customer_id, c.credit_term_days, c.assigned_manager_id, erp.debt_amd,
+      `SELECT c.id, c.erp_customer_id, c.credit_term_days, c.assigned_manager_id, c.sales_channel, erp.debt_amd,
               ${LAST_ORDER_DATE_SQL} AS last_order_date
        FROM customers c LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
        WHERE c.id = $1`,
@@ -1919,7 +1955,7 @@ customersRouter.get("/:id/map-facts", async (req, res) => {
     ),
   ]);
   if (!schedule || !rows[0]) return res.status(404).json({ error: "Customer not found" });
-  const sees = seesCustomerErpData(req.user.role, rows[0].assigned_manager_id, req.user.id);
+  const sees = seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, rows[0]));
   const liveDebt = sees ? await liveDebtById([rows[0]]) : new Map();
   res.json({
     ...schedule,
@@ -1992,9 +2028,9 @@ customersRouter.get("/:id/order-defaults", async (req, res) => {
 customersRouter.get("/:id/credit-status", async (req, res) => {
   const customerId = Number(req.params.id);
   if (!Number.isInteger(customerId)) return res.status(400).json({ error: "Invalid customer id" });
-  const { rows } = await pool.query("SELECT assigned_manager_id FROM customers WHERE id = $1", [customerId]);
+  const { rows } = await pool.query("SELECT assigned_manager_id, sales_channel FROM customers WHERE id = $1", [customerId]);
   if (!rows[0]) return res.status(404).json({ error: "Customer not found" });
-  if (!seesCustomerErpData(req.user.role, rows[0].assigned_manager_id, req.user.id)) {
+  if (!seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, rows[0]))) {
     return res.status(403).json({ error: "Not allowed" });
   }
   const snap = await creditSnapshot(pool, customerId);
@@ -2007,19 +2043,10 @@ customersRouter.get("/:id/credit-status", async (req, res) => {
 customersRouter.get("/:id/debt-statement", async (req, res) => {
   const customerId = Number(req.params.id);
   if (!Number.isInteger(customerId)) return res.status(400).json({ error: "Invalid customer id" });
-  const { rows } = await pool.query(
-    `SELECT c.name, c.erp_customer_id, c.legal_name, c.tin, c.assigned_manager_id, COALESCE(c.credit_term_days, 45) AS term_days,
-            erp.debt_amd, to_char(erp.synced_at AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS synced_on,
-            u.name AS rep_name, u.name_hy AS rep_name_hy, u.phone AS rep_phone
-     FROM customers c
-     LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
-     LEFT JOIN users u ON u.id = c.assigned_manager_id
-     WHERE c.id = $1`,
-    [customerId]
-  );
-  const c = rows[0];
+  // the customer, its Excel debt and the rep printed on the paper (by channel once owner_live is on): statementCustomer.js
+  const c = await statementCustomer(customerId);
   if (!c) return res.status(404).json({ error: "Customer not found" });
-  if (!seesCustomerErpData(req.user.role, c.assigned_manager_id, req.user.id) || !seesAmountPapers(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  if (!seesCustomerErpData(req.user.role, await ownsCustomerRow(req.user, c)) || !seesAmountPapers(req.user.role)) return res.status(403).json({ error: "Not allowed" });
   // the LIVE debt (owner, 2026-11-03): the Excel debt + delivered app orders the Excel does not have yet - app payments it does not have
   // yet, so the paper the customer gets matches the customer card; the unpaid list holds those app orders too (oldest paid first)
   const today = yerevanToday();

@@ -3,6 +3,7 @@
 // Filters: places (the "region::subregion" keys of the shared region tree), product lines, reps, services the workshop does. Totals by
 // region and by rep.
 import { pool } from "../db/pool.js";
+import { repFilterSql, repsFilterSql, repJoinSql } from "./owner.js";
 import { customerActuals, skuMappings, walletOf, actualsWindow, kgLineIds } from "./volumeActuals.js";
 
 const NO_SUB = "__none__"; // the region tree's "no subregion" leaf
@@ -15,21 +16,18 @@ export async function buildOpportunities({ query = {}, scopeUserId = null } = {}
   const services = list(query.services);
   const params = [];
   const where = ["c.closed_at IS NULL", "(p.customer_id IS NOT NULL OR c.expected_volume_l > 0)"];
-  if (scopeUserId) {
-    params.push(scopeUserId);
-    where.push(`c.assigned_manager_id = $${params.length}`);
-  }
-  if (reps.length) {
-    params.push(reps);
-    where.push(`c.assigned_manager_id = ANY($${params.length}::int[])`);
-  }
+  // whose customer (the scope, the Reps filter, the rep shown and totalled): customers/owner.js -- assigned_manager_id, or the rep by
+  // channel once owner_live is on (plan D1c)
+  if (scopeUserId) where.push(await repFilterSql(scopeUserId, "c", params, db));
+  if (reps.length) where.push(await repsFilterSql(reps, "c", params, db));
+  const repJoin = await repJoinSql("c", params, db);
   const { rows: customers } = await db.query(
-    `SELECT c.id, c.name, c.region, c.subregion, c.erp_customer_id, c.assigned_manager_id, c.expected_volume_l::float8 AS total_l,
-            COALESCE(u.name_hy, u.name) AS rep_name, p.services, p.updated_at AS potential_at,
+    `SELECT c.id, c.name, c.region, c.subregion, c.erp_customer_id, ${repJoin.idExpr} AS assigned_manager_id, c.expected_volume_l::float8 AS total_l,
+            COALESCE(am.name_hy, am.name) AS rep_name, p.services, p.updated_at AS potential_at,
             COALESCE((SELECT json_agg(json_build_object('line_id', a.line_id, 'amount', a.amount_month::float8)) FROM volume_potential_amounts a WHERE a.customer_id = c.id), '[]') AS lines
        FROM customers c
        LEFT JOIN volume_potential_profiles p ON p.customer_id = c.id
-       LEFT JOIN users u ON u.id = c.assigned_manager_id
+       ${repJoin.join}
       WHERE ${where.join(" AND ")}`,
     params
   );

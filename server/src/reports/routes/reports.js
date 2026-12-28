@@ -3,6 +3,8 @@ import { wishReport } from "../../orders/productWishes.js";
 import { cashflowByCustomer, lastPayment } from "../../money/cashflowCopy.js";
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
+import { ownCustomersSql } from "../../customers/customerAccess.js";
+import { repFilterSql } from "../../customers/owner.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
 import { ROLES } from "../../shared/roles.js";
 import { REPORTS, findReport, canAccessReport } from "../reports.js";
@@ -302,10 +304,8 @@ reportsRouter.get("/brand-availability", requireReportAccess("brand_availability
     params.push(subregion);
     conditions.push(`c.subregion = $${params.length}`);
   }
-  if (manager_id) {
-    params.push(manager_id);
-    conditions.push(`c.assigned_manager_id = $${params.length}`);
-  }
+  // the rep filter: customers whose rep is this person (owner by channel: the channels he holds today; customers/owner.js)
+  if (manager_id) conditions.push(await repFilterSql(manager_id, "c", params));
 
   const { rows } = await pool.query(
     `SELECT DISTINCT ON (c.id)
@@ -443,10 +443,9 @@ reportsRouter.get("/erp-payments", requireReportAccess("erp_payments"), async (r
   }
   const scope = [];
   const scopeParams = [];
-  // A sales manager only sees payments of customers assigned to them.
+  // A sales manager only sees payments of his own customers (customers/customerAccess.js: assigned rep, or the rep by channel once on).
   if (req.user.role === "sales_manager") {
-    scopeParams.push(req.user.id);
-    scope.push(`c.assigned_manager_id = $${scopeParams.length}`);
+    scope.push(await ownCustomersSql(req.user, "c", scopeParams));
   }
 
   const conditions = [...scope];
@@ -686,13 +685,11 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
     params.push(channels);
     conditions.push(`erp.assigned_sales_rep = ANY($${params.length})`);
   }
-  // A sales manager only sees the ERP customers assigned to them (same rule
-  // as seesCustomerErpData in roles.js).
+  // A sales manager only sees the ERP customers that are his own (same rule as seesCustomerErpData in roles.js; customerAccess.js:
+  // assigned rep, or the rep by channel once on).
   if (req.user.role === "sales_manager") {
-    params.push(req.user.id);
-    conditions.push(
-      `erp.erp_customer_id IN (SELECT erp_customer_id FROM customers WHERE assigned_manager_id = $${params.length} AND erp_customer_id IS NOT NULL)`
-    );
+    const own = await ownCustomersSql(req.user, "own_c", params);
+    conditions.push(`erp.erp_customer_id IN (SELECT own_c.erp_customer_id FROM customers own_c WHERE ${own} AND own_c.erp_customer_id IS NOT NULL)`);
   }
 
   // Live mode (release 5, owner 2026-11-03): the LIVE debt -- Excel + app orders it does not have yet - app payments it does not have yet
@@ -773,10 +770,8 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
       extraParams.push(channels);
       extraWhere.push(`c.sales_channel = ANY($${extraParams.length})`);
     }
-    if (req.user.role === "sales_manager") {
-      extraParams.push(req.user.id);
-      extraWhere.push(`c.assigned_manager_id = $${extraParams.length}`);
-    }
+    // his own customers (customers/customerAccess.js: assigned rep, or the rep by channel once owner_live is on)
+    if (req.user.role === "sales_manager") extraWhere.push(await ownCustomersSql(req.user, "c", extraParams));
     const { rows: extra } = await pool.query(
       `SELECT c.erp_customer_id, c.name AS customer_name, c.sales_channel AS assigned_sales_rep, NULL::numeric AS debt_amd,
               (SELECT max((p.payment_date AT TIME ZONE 'Asia/Yerevan')::date) FROM payments p WHERE p.customer_id = c.id AND p.status = 'approved') AS last_payment_date,

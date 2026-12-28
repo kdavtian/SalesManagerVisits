@@ -105,3 +105,5 @@ test/integration/moneyFromApp.test.js
 test/integration/tenders.test.js
 # record / unrecord in Cashflow: sets the company-wide "Excel stopped" setting
 test/integration/paymentRecording.test.js
+# plan step D1c1: switches app_settings.channel_owner_live (owner by channel), which every sales manager's request reads
+test/integration/ownerByChannel.test.js

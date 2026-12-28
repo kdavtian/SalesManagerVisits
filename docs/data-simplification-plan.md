@@ -313,8 +313,25 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
         rename changes the CODE too (every app copy rewritten in one transaction; Excel is renamed by hand, the screen warns "Excel still
         uses OLD: N lines" until it is); merge = the app moves A's customers and ends A's rep from the day, closes A, Excel renamed by the
         owner; remove only a channel nothing ever used, otherwise close. Every action is logged in `sales_channel_changes` (migration 265).
-  - [ ] **D1c** One owner rule (`ownerOn(customer, date)`) and visibility, debt tasks and notifications read it instead of
-        `assigned_manager_id`.
+  - D1c One owner rule (`ownerOn(customer, date)`) instead of `assigned_manager_id`. Owner decisions (2026-12-24): (1) rewrite EVERY
+        reader to the channel rule (no auto-filled copy of the column); (2) a customer with no channel, or whose channel has no rep (or
+        an unknown / closed channel, or a rep whose login is not active), belongs to NOBODY: reps do not see it, directors and everyone
+        who sees all activity do; the offices (`checkin_for_all`) stay open to every rep; (3) preview, then switch: the setting
+        `app_settings.channel_owner_live` (default off) changes nothing until admin or CEO switch it on from Channels & reps after the
+        preview "N customers would change rep" (grouped by rep, loses / gains). Steps, one PR each:
+    - [x] **D1c1** The rule in SQL (migration 279: `channel_holders_on`, `customer_rep_on`, `rep_channel_keys_on`), `customers/owner.js`
+          + `ownerRules.js`, the preview card and the switch (logged `owner_live_on` / `owner_live_off`), and VISIBILITY: every reader
+          that limits a rep to his customers goes through `customerAccess.js` (list, map, card guard, ERP masking, debt flags, orders,
+          check-ins, files, shelf, social, returns, potential, plans, route plans, the rep-scoped reports: ERP payments, customer debt,
+          unpaid invoices, Products & liters, the product card's market, the Home totals); the card and the debt statement name the rep
+          by channel; a rep's new customer must be in a channel he holds (`channel_required`) once it is on, never an old guess.
+          Orchestrator's owner decision (2026-12-24): the switch cannot be turned ON until D1c2-D1c4 ship (`OWNER_LIVE_READY = false` in
+          `ownerRules.js`: the API answers 409 `owner_live_not_ready`, the button is disabled and says why); OFF always works.
+          D1c4 sets `OWNER_LIVE_READY = true`.
+    - [ ] **D1c2** Debt tasks, chasers, notifications, the KAD OS contact read the rule.
+    - [ ] **D1c3** Payment / delivery snapshots take the rep on the payment / delivery day (`customer_rep_on(customer, day)`); anti-fraud.
+    - [ ] **D1c4** Writers (create / edit / bulk assign / offboarding / edit requests / autofill) stop writing `assigned_manager_id`, the
+          client screens stop reading it (the card's rep, the edit sheet); flips `OWNER_LIVE_READY` so the switch can go on.
   - [ ] **D1d** Reports, the pivot and the payments snapshot take the channel that owned the customer on the document's date.
         Reports join customer_channel_history by range (LATERAL / from_date <= day AND (to_date IS NULL OR to_date >= day)), not
         customer_channel_on per row.
@@ -524,3 +541,4 @@ Owner decisions (2026-12-24):
 - 2026-12-27 X5b management reports from app data while the Excel is stopped (overhead 1 Jan run does not wait, expense watch, Products & litres, Monday brief KPI, Sales vs budget, Brand volume / brand litres, Today / This week, dead stock, win-back, Ask KAD sales / lapsed; delivered basis, collected from the Cashflow), PR #845, 1.711.0
 - 2026-12-27 X5c-B screens from app data while the Excel is stopped (Vaghinak funnel + one-time repair of false moves, usual order delivered only, customer sales history, margin, product card, volume potential, pivot; customer-scoped app sales), PR #850, 1.713.0
 - 2026-12-27 X5c-A money from app data while the Excel is stopped (credit-limit suggestion, debt as of a date, Payments report by kind, legacy balances, last payment / last order), PR #851, 1.720.0
+- 2026-12-28 D1c1 owner by channel: rule (migration 279, one definition for the rep of a customer on a day), preview card and Switch on / off for admin and CEO on Channels & reps, visibility through customerAccess.js for every reader of a rep's own customers (and the rep-scoped reports), channel_required for a rep's new customer when on, Switch on held back until D1c4 (409 owner_live_not_ready), PR #NEW, version at ship

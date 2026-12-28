@@ -3,11 +3,12 @@
 // from a day, move some of its customers, rename it (the code changes everywhere the app keeps it; Excel is renamed by hand), merge it
 // into another channel, close / reopen it, remove it when nothing ever used it. On top: "+ New channel", the "Excel still uses OLD"
 // warnings and the "To sort out" list of plan D1a. Admin, CEO, sales director, accountant (canArrangeChannels); the server checks the same.
+// Admin and CEO also get "Owner by channel" (plan D1c, owner 2026-12-24): the preview of whose customers change rep, then Switch on / off.
 import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { state } from "../state.js";
 import { escapeHtml, formatDayMonth, loadSalesChannels, showToast, yerevanToday } from "../util.js";
-import { canArrangeChannels, canBackdateChannelMove, canSortOutChannels, canReassignCustomers } from "../shared/roles.js";
+import { canArrangeChannels, canBackdateChannelMove, canSortOutChannels, canReassignCustomers, canSwitchChannelOwner } from "../shared/roles.js";
 import { fill, ymdDate, openSheet } from "./staffShared.js";
 import { blockersHtml, wireBlockers } from "./channelBlockers.js";
 
@@ -34,6 +35,7 @@ export async function renderChannels(root, navigate) {
       <div class="st-head"><button type="button" class="btn st-back" id="chr-back" aria-label="${escapeHtml(t("back"))}">‹</button><h1>${escapeHtml(t("chr_title"))}</h1></div>
       <p class="muted st-small">${escapeHtml(t("chr_hint"))}</p>
       <button type="button" class="btn btn-primary chr-new" id="chr-new">${escapeHtml(t("chr_new"))}</button>
+      ${canSwitchChannelOwner(role) ? `<div id="chr-owner"></div>` : ""}
       <div id="chr-warn" class="chr-stack"></div>
       ${canSortOutChannels(role) ? `<div id="chr-sort"></div>` : ""}
       <div id="chr-list" class="st-list"><p class="muted">${escapeHtml(t("loading"))}</p></div>
@@ -475,6 +477,64 @@ export async function renderChannels(root, navigate) {
     });
   }
 
+  // ---- "Owner by channel" (plan D1c): how many customers change rep, grouped by rep, and the switch ---------------------------------
+  const OWNER_ROWS = 50; // customers listed per rep before "+N more"
+  async function loadOwner() {
+    const box = root.querySelector("#chr-owner");
+    if (!box) return;
+    let p;
+    try {
+      p = await api.getOwnerPreview();
+    } catch (err) {
+      box.innerHTML = `<p class="form-error">${escapeHtml(errText(err))}</p>`;
+      return;
+    }
+    const who = (id, name) => (id == null ? t("chr_owner_nobody") : name || "?");
+    const row = (c) => `<li><strong>${escapeHtml(c.name)}</strong>
+      <span class="muted">${escapeHtml(fill("chr_owner_move", { from: who(c.now_id, c.now_name), to: who(c.channel_rep_id, c.channel_rep_name) }))} · ${escapeHtml(c.sales_channel || "—")} · ${escapeHtml(t(`chr_owner_reason_${c.reason}`))}</span></li>`;
+    const group = (r) => {
+      const mine = p.customers.filter((c) => (c.now_id ?? null) === r.id || (c.channel_rep_id ?? null) === r.id);
+      return `<details class="chr-sort-group"><summary>${escapeHtml(fill("chr_owner_rep", { name: who(r.id, r.name), lose: r.loses, gain: r.gains }))}</summary>
+        <ul class="chr-sort-list">${mine.slice(0, OWNER_ROWS).map(row).join("")}</ul>
+        ${mine.length > OWNER_ROWS ? `<p class="muted st-small">${escapeHtml(fill("chr_more_rows", { n: mine.length - OWNER_ROWS }))}</p>` : ""}</details>`;
+    };
+    // switching ON waits for D1c2-D1c4 (the server answers 409 owner_live_not_ready until then); OFF always works
+    const blocked = !p.live && p.ready === false;
+    const count = p.total ? fill(p.live ? "chr_owner_count_on" : "chr_owner_count", { n: p.total.toLocaleString("en-US") }) : t("chr_owner_none");
+    box.innerHTML = `<details class="chr-sort chr-owner"><summary><strong>${escapeHtml(t("chr_owner_title"))}</strong>
+        <span class="chr-pill${p.live ? " chr-pill-on" : ""}">${escapeHtml(t(p.live ? "chr_owner_on" : "chr_owner_off"))}</span>
+        <span class="st-small">${escapeHtml(count)}</span></summary>
+      <p class="st-small chr-owner-hint">${escapeHtml(t(p.live ? "chr_owner_hint_on" : "chr_owner_hint"))}</p>
+      ${p.reps.map(group).join("")}
+      <div class="chr-actions"><button type="button" class="btn ${p.live ? "chr-danger" : "btn-primary"}" data-owner-switch${blocked ? " disabled" : ""}>${escapeHtml(t(p.live ? "chr_owner_switch_off" : "chr_owner_switch_on"))}</button>
+        <p class="form-error" hidden></p></div>
+      ${blocked ? `<p class="st-small muted chr-owner-wait" data-owner-wait>${escapeHtml(t("chr_owner_not_ready"))}</p>` : ""}
+    </details>`;
+    const btn = box.querySelector("[data-owner-switch]");
+    const errEl = btn.nextElementSibling;
+    btn.addEventListener("click", async () => {
+      if (btn.disabled) return;
+      errEl.hidden = true;
+      if (!btn.dataset.armed) {
+        btn.dataset.armed = "1";
+        btn.textContent = p.live ? t("chr_owner_confirm_off") : fill("chr_owner_confirm_on", { n: p.total.toLocaleString("en-US") });
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const out = await api.setOwnerLive(!p.live);
+        showToast(t(out.live ? "chr_owner_done_on" : "chr_owner_done_off"));
+        await loadOwner();
+        box.querySelector(".chr-owner")?.setAttribute("open", "");
+      } catch (err) {
+        btn.disabled = false;
+        errEl.textContent = errText(err);
+        errEl.hidden = false;
+      }
+    });
+  }
+
   await load();
+  loadOwner();
   loadSortOut();
 }

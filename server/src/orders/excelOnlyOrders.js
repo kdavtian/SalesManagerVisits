@@ -1,7 +1,7 @@
 // Excel-only orders in the Orders list (owner 2026-12-01): an order entered only in the Excel / ERP, never through the app, was invisible
 // on the Orders screen. These are the ERP orders (erp_order_lines grouped by order id + customer + date) that no app order is linked to
 // (orders.erp_matched_order_id), shown as read-only "Excel" rows on the All and Recorded tabs. Who sees which follows the app orders' rule:
-// the roles that see all activity see all; a sales rep sees the Excel orders of the customers assigned to him. The search is the Orders
+// the roles that see all activity see all; a sales rep sees the Excel orders of his own customers (customers/customerAccess.js). The search is the Orders
 // search (orderSearch.js): every word must match the ERP order number, the customer, a line's product or brand, the Excel sales rep / channel,
 // or a date; a 5-digit search is the customer's ERP ID only. The internal stock account (ERP id 10000) is never listed.
 import { pool } from "../db/pool.js";
@@ -9,6 +9,8 @@ import { seesAllActivity } from "../shared/roles.js";
 import { customerIdsMatching } from "../customers/customerSearch.js";
 import { searchWords, parseSearchDate, like } from "./orderSearch.js";
 import { exactErpId } from "../shared/searchQuery.js";
+import { ownCustomersSql } from "../customers/customerAccess.js";
+import { repFilterSql } from "../customers/owner.js";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export const EXCEL_ROWS_DEFAULT = 100;
@@ -27,14 +29,9 @@ export async function listExcelOnlyOrders(user, { from, to, q, region, userId, l
     "l.erp_customer_id <> '10000'", // the company's own stock account
     "NOT EXISTS (SELECT 1 FROM orders x WHERE x.erp_matched_order_id = l.order_id)", // an app order shows it already
   ];
-  if (!seesAllActivity(user.role)) {
-    params.push(user.id);
-    where.push(`c.assigned_manager_id = $${params.length}`);
-  }
-  if (userId != null && /^\d+$/.test(String(userId))) {
-    params.push(Number(userId));
-    where.push(`c.assigned_manager_id = $${params.length}`);
-  }
+  // a rep: his own customers (customerAccess.js; by channel once owner_live is on); the Rep filter: that rep's customers by the same rule
+  if (!seesAllActivity(user.role)) where.push(await ownCustomersSql(user, "c", params, db));
+  if (userId != null && /^\d+$/.test(String(userId))) where.push(await repFilterSql(Number(userId), "c", params, db));
   if (region) {
     params.push(String(region));
     where.push(`c.region = $${params.length}`);

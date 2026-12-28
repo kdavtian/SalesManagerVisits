@@ -1,11 +1,12 @@
 // Customer volume potential (../volumePotential.js): the card's data, its save, its history, and the product-line catalogue.
 // Access is the same rule as the prospect level on the same card (customers.js potentialAccess): management (canManagePotentialAll) any
-// customer, a sales manager only the customers assigned to them. The catalogue is read by everyone signed in and changed by management.
+// customer, a sales manager only his own customers (customerAccess.js ownsCustomerRow). The catalogue is read by everyone signed in and changed by management.
 import express, { Router } from "express";
 import { requireAuth } from "../../middleware/auth.js";
 import { pool } from "../../db/pool.js";
 import { canManagePotentialAll, canEditCustomerPotential, canRequestPotentialLine } from "../../shared/roles.js";
 import { canAccessReport } from "../../reports/reports.js";
+import { ownsCustomerRow } from "../customerAccess.js";
 import { customerActuals, actualsWindow, walletOf, skuMappings, saveSkuMapping, saveSkuMappingsBulk, clearSkuMappings, kgLineIds } from "../volumeActuals.js";
 import { buildOpportunities } from "../volumeOpportunities.js";
 import { loadVolumePotential, saveVolumePotential, volumePotentialHistory, VolumePotentialError, SERVICES, VEHICLES } from "../volumePotential.js";
@@ -17,9 +18,9 @@ volumePotentialRouter.use(express.json());
 
 async function access(req, res) {
   const id = Number(req.params.id);
-  const { rows: [c] } = Number.isInteger(id) && id > 0 ? await pool.query("SELECT id, assigned_manager_id, erp_customer_id FROM customers WHERE id = $1", [id]) : { rows: [] };
+  const { rows: [c] } = Number.isInteger(id) && id > 0 ? await pool.query("SELECT id, assigned_manager_id, sales_channel, erp_customer_id FROM customers WHERE id = $1", [id]) : { rows: [] };
   if (!c) return res.status(404).json({ error: "Customer not found" }), null;
-  if (canEditCustomerPotential(req.user, c.assigned_manager_id)) return c;
+  if (canEditCustomerPotential(req.user, await ownsCustomerRow(req.user, c))) return c;
   return res.status(403).json({ error: "Not allowed" }), null;
 }
 const failed = (res, err) =>

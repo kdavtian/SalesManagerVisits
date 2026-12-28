@@ -11,6 +11,7 @@ import { distM, hasLocation } from "../orders/routePlanner.js";
 import { MAIN_SCOPE, scopeOfChannel } from "./planScopes.js";
 import { isNoVisitChannel } from "../shared/salesChannelRules.js";
 import { notifyUser } from "../shared/notifications.js";
+import { repFilterSql } from "../customers/owner.js";
 
 export const MIN_OUTLIER_M = 3000;
 export const OUTLIER_FACTOR = 2.5;
@@ -81,9 +82,11 @@ export async function runRoutePlanAnalysis(db = pool) {
   for (const rep of reps) {
     const { rows: rules } = await db.query("SELECT day_of_week, areas, customer_ids FROM visit_plan_rules WHERE user_id = $1 AND active", [rep.id]);
     if (rules.length < 2) continue;
+    const params = [[...new Set(rules.flatMap((r) => r.customer_ids ?? []))]];
+    const own = await repFilterSql(rep.id, "c", params, db); // the rep's customers (customers/owner.js)
     const { rows: mine } = await db.query(
-      `SELECT id, region, subregion, sales_channel, checkin_for_all, customer_tier, closed_at, lat::float8 AS lat, lng::float8 AS lng FROM customers WHERE assigned_manager_id = $1 OR id = ANY($2)`,
-      [rep.id, [...new Set(rules.flatMap((r) => r.customer_ids ?? []))]]
+      `SELECT c.id, c.region, c.subregion, c.sales_channel, c.checkin_for_all, c.customer_tier, c.closed_at, c.lat::float8 AS lat, c.lng::float8 AS lng FROM customers c WHERE ${own} OR c.id = ANY($1)`,
+      params
     );
     const visitable = (c) => scopeOfChannel(c.sales_channel) === MAIN_SCOPE && !isNoVisitChannel(c.sales_channel) && !c.checkin_for_all && !c.closed_at && c.customer_tier !== "competitor";
     const eligible = mine.filter(visitable);

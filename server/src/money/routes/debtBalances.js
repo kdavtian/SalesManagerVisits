@@ -10,6 +10,7 @@ import { NO_ROW_DEBT_CANDIDATE_SQL, liveAdjustments, liveDebtOf } from "../liveD
 import { excelStopped } from "../../erp/excelStopped.js";
 import { lastPayments } from "../customerPayments.js";
 import { debtAsOfMap, stopForAsOf } from "../debtAsOf.js";
+import { ownCustomersSql } from "../../customers/customerAccess.js";
 
 export const debtBalancesRouter = Router();
 
@@ -20,7 +21,7 @@ debtBalancesRouter.use(requireAuth);
 // deliberately kept out of the payment-approval/aging-workflow scope that
 // migration 051's comment block explicitly rejected.
 //
-// A sales_manager only sees their own book (customers.assigned_manager_id);
+// A sales_manager only sees their own book (customers/customerAccess.js ownCustomersSql);
 // every other role (sales_director/admin/ceo/accountant) sees the full
 // company-wide list, same visibility line used for financial data
 // elsewhere (see seesFinancialExports in roles.js) -- accountant is
@@ -267,10 +268,8 @@ debtBalancesRouter.get("/", async (req, res) => {
     where = `WHERE (COALESCE(ecd.debt_amd, 0) <> 0 OR ${NO_ROW_DEBT_CANDIDATE_SQL})`;
   }
 
-  if (req.user.role === "sales_manager") {
-    params.push(req.user.id);
-    where += ` AND c.assigned_manager_id = $${params.length}`;
-  }
+  // his own customers (customers/customerAccess.js: by channel once owner_live is on)
+  if (req.user.role === "sales_manager") where += ` AND ${await ownCustomersSql(req.user, "c", params)}`;
 
   let balanceJoin = "";
   let balanceExpr = "ecd.debt_amd";

@@ -557,6 +557,25 @@ export function openNewCustomerForm(ctx, latlng) {
       }
       if (channelLabel) channelLabel.hidden = true;
     }
+    // Owner by channel (plan D1c, owner 2026-12-24): once it is on, a rep's channels are the ones he HOLDS (Channels & reps). One is
+    // preselected, several are offered; anything else the server refuses (channel_required, shown next to Save).
+    api
+      .getMyChannels()
+      .then(({ live, channels }) => {
+        if (live && overlay.isConnected) offerOwnChannels(channels ?? []);
+      })
+      .catch(() => {});
+  }
+  function offerOwnChannels(channels) {
+    const channelLabel = channelSelect.closest("label");
+    if (!channels.length) {
+      if (channelLabel) channelLabel.hidden = false;
+      return;
+    }
+    const keep = channels.includes(channelSelect.value) ? channelSelect.value : channels[0];
+    channelSelect.innerHTML = channels.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
+    channelSelect.value = keep;
+    if (channelLabel) channelLabel.hidden = channels.length === 1;
   }
   const managerSelect = overlay.querySelector("#new-customer-manager");
   let managerOptionsHtml = `<option value="">${t("unassigned")}</option>`;
@@ -786,7 +805,17 @@ export function openNewCustomerForm(ctx, latlng) {
         form.removeAttribute("aria-busy");
         return;
       }
-      errorEl.textContent = err.body?.code === "erp_id_assigned" ? t("erp_id_assigned").replace("{name}", err.body.assigned_manager_name) : err.message;
+      if (err.body?.code === "channel_required") {
+        offerOwnChannels(Array.isArray(err.body.channels) ? err.body.channels : []);
+        const channelLabel = channelSelect.closest("label");
+        if (channelLabel) channelLabel.hidden = false;
+      }
+      errorEl.textContent =
+        err.body?.code === "erp_id_assigned"
+          ? t("erp_id_assigned").replace("{name}", err.body.assigned_manager_name)
+          : err.body?.code === "channel_required"
+            ? t("channel_required")
+            : err.message;
       errorEl.hidden = false;
       submitBtn.disabled = false;
       submitBtn.textContent = t("save_customer");

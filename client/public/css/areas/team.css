@@ -407,3 +407,7 @@
 .chr-all { min-height: 44px; align-items: center; }
 .chr-search { min-height: 44px; }
 .chr-blockers[hidden] { display: none; }
+/* "Owner by channel" (plan D1c): the preview card and its switch on the Channels & reps screen; On / Off said in words, not colour alone */
+.chr-owner { margin-bottom: 8px; }
+.chr-owner-hint { margin: 4px 0 8px; overflow-wrap: anywhere; }
+.chr-pill-on { background: color-mix(in srgb, var(--success) 22%, var(--bg-card)); font-weight: 600; }

@@ -345,7 +345,7 @@ checkinsRouter.post("/", (req, res, next) => {
   const confirmation = customerSignature ? "signed" : slipFiles.length || blankFiles.length ? "photo" : "none";
 
   const { rows: customerRows } = await pool.query(
-    "SELECT id, name, lat, lng, erp_customer_id, assigned_manager_id, checkin_for_all FROM customers WHERE id = $1",
+    "SELECT id, name, lat, lng, erp_customer_id, assigned_manager_id, sales_channel, checkin_for_all FROM customers WHERE id = $1",
     [customerId]
   );
   const customer = customerRows[0];
@@ -356,7 +356,7 @@ checkinsRouter.post("/", (req, res, next) => {
   // A rep checks in (and so records money and marks orders delivered) only at a customer he reaches: his own and the offices
   // (customerAccess.js, the card's rule). 403, not 404: an offline-queued visit refused this way stays on the phone as "needs attention"
   // (offlineQueue.js) instead of being dropped, so collected money is never silently lost.
-  if (!mayReachCustomerRow(req.user, customer)) {
+  if (!(await mayReachCustomerRow(req.user, customer))) {
     files.forEach((f) => fs.unlink(f.path, () => {}));
     return res.status(403).json({ error: "This customer is not assigned to you", code: "customer_not_assigned" });
   }
@@ -790,7 +790,7 @@ checkinsRouter.get("/voice-notes/:noteId/audio", async (req, res) => {
 
 checkinsRouter.get("/photos/:photoId", async (req, res) => {
   const { rows } = await pool.query(
-    `SELECT cp.photo_path, cp.photo_type, ch.user_id, c.assigned_manager_id, c.checkin_for_all
+    `SELECT cp.photo_path, cp.photo_type, ch.user_id, c.assigned_manager_id, c.sales_channel, c.checkin_for_all
      FROM checkin_photos cp
      JOIN checkins ch ON ch.id = cp.checkin_id
      LEFT JOIN customers c ON c.id = ch.customer_id
@@ -799,7 +799,7 @@ checkinsRouter.get("/photos/:photoId", async (req, res) => {
   );
   const photo = rows[0];
   if (!photo) return res.status(404).json({ error: "Photo not found" });
-  if (!mayOpenCheckinPhoto(req.user, photo)) return res.status(403).json({ error: "Not allowed" });
+  if (!(await mayOpenCheckinPhoto(req.user, photo))) return res.status(403).json({ error: "Not allowed" });
 
   // A stored photo never changes (a new one gets a new id), so the phone may keep it for a year: it is downloaded once, not on every
   // open. ?size=thumb sends a small copy for grids; the original is the fallback when none can be made.

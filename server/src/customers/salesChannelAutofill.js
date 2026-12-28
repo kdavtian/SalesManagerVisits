@@ -1,4 +1,6 @@
 import { pool } from "../db/pool.js";
+import { ownerLive, myChannelCodes } from "./owner.js";
+import { sameChannelKey } from "./channelHistoryRules.js";
 
 export function channelFromPosition(position = "") {
   const value = String(position).trim().toLowerCase();
@@ -13,6 +15,19 @@ export function channelFromPosition(position = "") {
 
 export async function autoAssignSalesChannel(req, res, next) {
   if (req.method !== "POST" || req.user?.role !== "sales_manager") return next();
+
+  // Owner by channel ON (plan D1c): the channel decides whose customer it is, so a guess from the old fields (manager_user_id, position, the
+  // rep's assigned customers) could hand the new customer to someone else or make it refused as "not your channel". Only the channels
+  // he holds today count: the one he chose, if he holds it; the only one he holds; otherwise what he sent stays and the customer route
+  // asks him to choose (channel_required).
+  if (await ownerLive(pool)) {
+    const submitted = sameChannelKey(req.body?.sales_channel);
+    const codes = await myChannelCodes(pool, req.user.id); // his active channels, as sales_channels writes them
+    const chosen = submitted ? codes.find((c) => sameChannelKey(c) === submitted) : undefined;
+    if (chosen) req.body.sales_channel = chosen; // written the way the channel list writes it
+    else if (codes.length === 1) req.body.sales_channel = codes[0];
+    return next();
+  }
 
   // sales_channels.manager_user_id is the canonical channel<->manager association (migration 055). A rep who owns SEVERAL directions
   // (owner, 2026-11-12 review: Artak owns SM Davtashen and SM B2B) may choose which one the new customer belongs to; otherwise the first of

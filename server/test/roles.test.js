@@ -295,12 +295,13 @@ test("seesGeneratedReports: mirrors seesFinancialExports", () => {
   assert.equal(seesGeneratedReports("sales_manager"), false);
 });
 
-test("seesCustomerErpData: every role sees it, except a sales_manager viewing a customer not assigned to them", () => {
+test("seesCustomerErpData: every role sees it, except a sales_manager viewing a customer that is not his own", () => {
   for (const role of ["admin", "ceo", "operations_director", "sales_director", "accountant", "warehouse_manager", "delivery_manager"]) {
-    assert.equal(seesCustomerErpData(role, 99, 1), true, role);
+    assert.equal(seesCustomerErpData(role, false), true, role);
   }
-  assert.equal(seesCustomerErpData("sales_manager", 1, 1), true, "own customer");
-  assert.equal(seesCustomerErpData("sales_manager", 2, 1), false, "someone else's customer");
+  assert.equal(seesCustomerErpData("sales_manager", true), true, "own customer");
+  assert.equal(seesCustomerErpData("sales_manager", false), false, "someone else's customer");
+  assert.equal(seesCustomerErpData("sales_manager", 7), false, "only a real yes (the owner rule's boolean) opens it");
 });
 
 test("canManageBonusChallenges: admin/ceo/operations_director only", () => {
@@ -346,11 +347,11 @@ test("KAD OS link: campaigns for admin/ceo/sales_director, perks + account links
 
 test("canEditCustomerPotential: management any customer, a sales manager only their own", async () => {
   const { canEditCustomerPotential } = await import("../src/shared/roles.js");
-  assert.equal(canEditCustomerPotential({ id: 1, role: "sales_director" }, 9), true);
-  assert.equal(canEditCustomerPotential({ id: 9, role: "sales_manager" }, 9), true);
-  assert.equal(canEditCustomerPotential({ id: 8, role: "sales_manager" }, 9), false);
+  assert.equal(canEditCustomerPotential({ id: 1, role: "sales_director" }, false), true);
+  assert.equal(canEditCustomerPotential({ id: 9, role: "sales_manager" }, true), true);
+  assert.equal(canEditCustomerPotential({ id: 8, role: "sales_manager" }, false), false);
   assert.equal(canEditCustomerPotential({ id: 9, role: "sales_manager" }, null), false);
-  assert.equal(canEditCustomerPotential({ id: 9, role: "accountant" }, 9), false);
+  assert.equal(canEditCustomerPotential({ id: 9, role: "accountant" }, true), false);
 });
 
 test("canApproveCompetitorBrands: admin and CEO only", async () => {

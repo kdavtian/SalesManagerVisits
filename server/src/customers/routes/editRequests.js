@@ -13,6 +13,8 @@ import { supersedePending } from "../pendingEdits.js";
 import { excelLockedBody, excelLockedChanges, getExcelSwitches } from "../../erp/excelSwitches.js";
 import { checkErpCode, logErpCodeChange } from "../erpCode.js";
 import { submitWaitingDrafts } from "../../orders/draftSubmit.js";
+import { accessScope } from "../customerAccess.js";
+import { ownsRow } from "../ownerRules.js";
 
 // A proposed ERP code that fails the check every code the app saves goes through (customers/erpCode.js: 5 digits or known to the Excel,
 // never 10000): the approval is refused with that answer and nothing is saved (plan X3b, review X3b-final 2).
@@ -29,15 +31,18 @@ editRequestsRouter.use(requireAuth);
 
 // Pin corrections (lat + lng only) are applied at once -- nobody should have to wait for approval to fix
 // a wrong pin, and with the check-in allowance a wrong pin blocks a rep from checking in. A sales manager
-// may correct the pin of their OWN customers (assigned to them or created by them); management roles any
-// customer. Everything else (and a rep's request for someone else's customer) still waits for review.
-function canAutoApprovePin(user, customer, filtered) {
+// may correct the pin of their OWN customers (assigned to them or created by them; once owner_live is on (plan D1c, owner 2026-12-24)
+// only the customers the owner rule gives them, customerAccess.js: the channels they hold); management roles any customer. Everything
+// else (and a rep's request for someone else's customer) still waits for review.
+async function canAutoApprovePin(user, customer, filtered) {
   const keys = Object.keys(filtered);
   if (keys.length !== 2 || filtered.lat === undefined || filtered.lng === undefined) return false;
   if (typeof filtered.lat !== "number" || typeof filtered.lng !== "number" || !isWithinArmenia(filtered.lat, filtered.lng)) return false;
   if (customer.checkin_for_all) return false; // the office pin is not a rep's to move
   if (movesAnyPinAtOnce(user.role)) return true;
-  return user.role === "sales_manager" && (customer.assigned_manager_id === user.id || customer.created_by === user.id);
+  if (user.role !== "sales_manager") return false;
+  const scope = await accessScope(user);
+  return ownsRow(scope, customer) || (!scope.live && customer.created_by === user.id);
 }
 
 // An approved request's changes written to the customer (the reviewer's Approve, and a reviewer's own change): the same fields and
@@ -122,7 +127,7 @@ editRequestsRouter.post("/", async (req, res) => {
   }
 
   const { rows: customerRows } = await pool.query(
-    "SELECT id, lat, lng, created_by, assigned_manager_id, checkin_for_all FROM customers WHERE id = $1",
+    "SELECT id, lat, lng, created_by, assigned_manager_id, sales_channel, checkin_for_all FROM customers WHERE id = $1",
     [customerId]
   );
   if (!customerRows[0]) return res.status(404).json({ error: "Customer not found" });
@@ -138,7 +143,7 @@ editRequestsRouter.post("/", async (req, res) => {
     }
   }
 
-  if (canAutoApprovePin(req.user, customerRows[0], filtered)) {
+  if (await canAutoApprovePin(req.user, customerRows[0], filtered)) {
     const client = await pool.connect();
     let releaseErr;
     try {

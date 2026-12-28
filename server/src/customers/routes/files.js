@@ -28,7 +28,7 @@ filesRouter.get("/customer/:customerId", async (req, res) => {
   const customerId = Number(req.params.customerId);
   if (!Number.isInteger(customerId)) return res.status(400).json({ error: "Invalid customer id" });
   const params = [customerId];
-  const visible = visibleFilesCondition(req.user, params);
+  const visible = await visibleFilesCondition(req.user, params);
   const { rows } = await pool.query(`SELECT ${FILE_COLUMNS} ${FROM} WHERE f.customer_id = $1 AND ${visible} ORDER BY f.created_at DESC, f.id DESC`, params);
   res.json(rows);
 });
@@ -38,7 +38,7 @@ filesRouter.get("/order/:orderId", async (req, res) => {
   const orderId = Number(req.params.orderId);
   if (!Number.isInteger(orderId)) return res.status(400).json({ error: "Invalid order id" });
   const params = [orderId];
-  const visible = visibleFilesCondition(req.user, params);
+  const visible = await visibleFilesCondition(req.user, params);
   const { rows } = await pool.query(`SELECT ${FILE_COLUMNS} ${FROM} WHERE $1 = ANY(f.order_ids) AND ${visible} ORDER BY f.created_at DESC, f.id DESC`, params);
   res.json(rows);
 });
@@ -47,7 +47,7 @@ filesRouter.get("/order/:orderId", async (req, res) => {
 filesRouter.get("/", async (req, res) => {
   const { period, user_id, kind, linked, issues, customer_id, offset } = req.query;
   const params = [];
-  const conditions = [visibleFilesCondition(req.user, params)];
+  const conditions = [await visibleFilesCondition(req.user, params)];
   if (PERIOD_KEYS.includes(period)) conditions.push(periodTimestampCondition("f.created_at", period, params));
   if (Number.isInteger(Number(user_id)) && Number(user_id) > 0) {
     params.push(Number(user_id));
@@ -79,7 +79,7 @@ async function loadFile(req, res) {
     return null;
   }
   const params = [id];
-  const visible = visibleFilesCondition(req.user, params);
+  const visible = await visibleFilesCondition(req.user, params);
   const { rows } = await pool.query(`SELECT f.*, c.name AS customer_name FROM customer_files f JOIN customers c ON c.id = f.customer_id WHERE f.id = $1 AND ${visible}`, params);
   if (!rows[0]) {
     res.status(404).json({ error: "File not found" });
@@ -141,7 +141,7 @@ filesRouter.post("/print-slips", async (req, res) => {
   const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger).slice(0, 40);
   if (!ids.length) return res.status(400).json({ error: "Choose the payment slips" });
   const params = [ids];
-  const visible = visibleFilesCondition(req.user, params);
+  const visible = await visibleFilesCondition(req.user, params);
   const { rows } = await pool.query(
     `SELECT f.id, f.file_path, f.mime FROM customer_files f JOIN customers c ON c.id = f.customer_id
      WHERE f.id = ANY($1) AND f.kind = 'payment_slip' AND ${visible}`,

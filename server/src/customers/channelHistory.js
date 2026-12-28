@@ -1,7 +1,7 @@
 // A customer's sales channel by date, and the rep of a channel by date (plan D1a; owner decisions 2026-12-22): the store.
 // customer_channel_history (migration 263) is the single source; customers.sales_channel is its value for today. Every writer of
 // customers.sales_channel is kept in step by a database trigger (a change made elsewhere starts today), and a dated change goes through
-// setCustomerChannel. Nothing reads the history yet: visibility (D1c) and reports (D1d) will, through channelOn / customer_channel_on.
+// setCustomerChannel. Visibility reads it through customers/owner.js (D1c, migration 279); reports (D1d) will, through customer_channel_on.
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { fromDateProblem } from "./channelHistoryRules.js";
@@ -51,17 +51,19 @@ export async function setCustomerChannel(client, { customerId, channelCode, from
 }
 
 /**
- * The rep holding a channel on a day, from the channel rows of staff_assignments (channel_key: case, outer and double spaces ignored). Nothing reads it yet (D1c).
- * Two reps on one day exist only from before the one-rep rule (the "To sort out" list shows them): the later-started one is returned.
- * -> { staff_id, name, user_id, from_date, to_date } | null
+ * The holder of a channel on a day, from the ONE SQL definition (migration 279 channel_holders_on; channel_key: case, outer and double
+ * spaces ignored). Two reps on one day exist only from before the one-rep rule (the "To sort out" list shows them): the later-started one
+ * holds it. owner_user_id is the login that owns the channel's customers under the owner rule of plan D1c (customers/owner.js): NULL when
+ * the staff member is inactive, has no login, the login is not active, or the channel is not an active sales channel.
+ * -> { staff_id, name, user_id, owner_user_id, from_date, to_date } | null
  */
 export async function repOn(db, channelCode, day) {
   const { rows } = await (db ?? pool).query(
-    `SELECT a.staff_id, s.name, s.user_id, a.from_date::text AS from_date, a.to_date::text AS to_date
-       FROM staff_assignments a JOIN staff_members s ON s.id = a.staff_id
-      WHERE a.channel_code IS NOT NULL AND channel_key(a.channel_code) = channel_key($1)
-        AND a.from_date <= $2::date AND (a.to_date IS NULL OR a.to_date >= $2::date)
-      ORDER BY a.from_date DESC, a.id DESC LIMIT 1`,
+    `SELECT a.staff_id, s.name, s.user_id, h.owner_user_id, a.from_date::text AS from_date, a.to_date::text AS to_date
+       FROM channel_holders_on($2::date) h
+       JOIN staff_assignments a ON a.id = h.assignment_id
+       JOIN staff_members s ON s.id = a.staff_id
+      WHERE h.channel_key = channel_key($1)`,
     [String(channelCode ?? ""), day]
   );
   return rows[0] ?? null;

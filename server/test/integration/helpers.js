@@ -46,6 +46,9 @@ const CLEANUP_ORDER = [
   "customer_level_audit",
   "customers",
   "products",
+  // giveChannel (plan D1c): a staff member's rows go with it (staff_assignments ON DELETE CASCADE)
+  "staff_members",
+  "sales_channels",
   "users",
 ];
 const created = new Map(CLEANUP_ORDER.map((t) => [t, new Set()]));
@@ -129,6 +132,26 @@ export async function createProduct(overrides = {}) {
   );
   track("products", rows[0].id);
   return rows[0];
+}
+
+// Owner by channel (plan D1c): make `userId` hold sales channel `code` from `from` (default 2000-01-01) -- the channel (created when
+// missing, active), the person's staff card linked to the login (made once per login) and the dated channel row. A customer created with
+// sales_channel: code then belongs to that login once app_settings.channel_owner_live is on. Made-up codes only. -> { channelId, staffId }
+export async function giveChannel(userId, code, from = "2000-01-01", to = null) {
+  const { rows: [ch] } = await pool.query("SELECT id FROM sales_channels WHERE code = $1", [code]);
+  let channelId = ch?.id;
+  if (!channelId) {
+    const { rows } = await pool.query("INSERT INTO sales_channels (code, name, active, display_order) VALUES ($1, $1, true, 9500) RETURNING id", [code]);
+    channelId = track("sales_channels", rows[0].id);
+  }
+  const { rows: [st] } = await pool.query("SELECT id FROM staff_members WHERE user_id = $1", [userId]);
+  let staffId = st?.id;
+  if (!staffId) {
+    const { rows } = await pool.query("INSERT INTO staff_members (user_id, name, position, kind) VALUES ($1, $2, $2, 'rep') RETURNING id", [userId, `ITEST rep ${userId}`]);
+    staffId = track("staff_members", rows[0].id);
+  }
+  await pool.query("INSERT INTO staff_assignments (staff_id, channel_code, from_date, to_date) VALUES ($1, $2, $3::date, $4::date)", [staffId, code, from, to]);
+  return { channelId, staffId };
 }
 
 export function trackCustomer(id) {
