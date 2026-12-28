@@ -352,6 +352,8 @@ const APP_SHELL = [
   "/js/views/purchases/form.js",
   "/js/views/purchases/importSheet.js",
   "/js/views/purchases/priceAlerts.js",
+  "/js/views/purchases/packWeights.js",
+  "/js/shared/packWeight.js",
   "/js/views/purchases/liveDraft.js",
   "/js/views/purchases/productCards.js",
   "/js/views/purchases/scorecardSheet.js",

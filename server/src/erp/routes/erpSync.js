@@ -529,7 +529,8 @@ erpSyncRouter.post("/", syncKeyLimiter, requireSyncKey, refuseWhilePaused, refus
       const packBefore = packSent && packFor.length ? await optionalSyncStep(client, "read product cost history inputs", () => readCostInputs(client, { erpIds: packFor }), syncWarnings) : null;
       if (packSent && packFor.length) {
         await client.query(
-          `UPDATE products SET pack_cost_usd = t.pack_cost_usd, items_per_pack = t.items_per_pack, pack_netto_kg = t.pack_netto_kg, size_l = t.size_l
+          `UPDATE products SET pack_cost_usd = t.pack_cost_usd, items_per_pack = t.items_per_pack, pack_netto_kg = t.pack_netto_kg, size_l = t.size_l, cost_inputs_checked_at = CASE WHEN products.items_per_pack IS DISTINCT FROM t.items_per_pack
+             OR products.pack_netto_kg IS DISTINCT FROM t.pack_netto_kg OR products.size_l IS DISTINCT FROM t.size_l THEN NULL ELSE products.cost_inputs_checked_at END
            FROM unnest($1::text[], $2::numeric[], $3::numeric[], $4::numeric[], $5::numeric[]) AS t(erp_product_id, pack_cost_usd, items_per_pack, pack_netto_kg, size_l)
            WHERE products.erp_product_id = t.erp_product_id AND products.erp_product_id = ANY($6::text[])`,
           [prodErpIds, prodPackCostUsd, prodItemsPerPack, prodPackNettoKg, prodSizeL, packFor]

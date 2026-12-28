@@ -7,7 +7,7 @@
 //   - litres are what makes sizes comparable: every family number is given in pieces AND litres;
 //   - the landing cost of an order = what it costs on our shelf (supplier price + freight, customs, ecology, excise, import VAT, clearance):
 //     the same model as the Products calculator and the catalogue's Landing Cost (costModel.js landingCost), at the price typed here.
-import { landingCost, COST_RATES_DEFAULT } from "../costModel.js";
+import { landingCost, COST_RATES_DEFAULT, isExciseFree } from "../costModel.js";
 
 /** The size is on its chip: it is taken out of the name ("Edge 0W-30 1L" + unit "1L" -> "Edge 0W-30"). */
 export function nameWithoutSize(name, unit) {
@@ -49,7 +49,7 @@ export function pieceLandingAmd(l, costUsd, landing) {
   const kg = Number(l.kg_per_piece);
   const liters = Number(l.liters_per_piece);
   const { amd } = landingCost(
-    { brand: l.brand, size: liters > 0 ? liters : 0, items: 1, packKg: kg > 0 ? kg : 0, packCostUsd: cost },
+    { brand: l.brand, size: liters > 0 ? liters : 0, items: 1, packKg: kg > 0 ? kg : 0, packCostUsd: cost, noExcise: isExciseFree(l) },
     { ...COST_RATES_DEFAULT, ...(landing?.rates ?? {}), rate }
   );
   return Number.isFinite(amd) && amd > 0 ? amd : null;

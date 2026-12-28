@@ -1,6 +1,7 @@
 import { app, warmCss } from "./app.js";
 import { startBackgroundJobs, stopBackgroundJobs } from "./jobs/index.js";
 import { loadCustomPlaces } from "./customers/places.js";
+import { recalcExciseFree } from "./products/landingCalc.js";
 import { runPricelistSeedOnce } from "./products/pricelistSeed.js";
 import { loadChannelRulesAtStart } from "./shared/salesChannelRules.js";
 import { useWebLimits, runLongWork, endPools } from "./db/pool.js";
@@ -17,6 +18,7 @@ const server = app.listen(port, () => {
   startBackgroundJobs(); // every background job, one scheduler (jobs/index.js)
   runLongWork(() => {
     loadCustomPlaces().catch((err) => console.error("custom places failed to load", err));
+    recalcExciseFree().catch((err) => console.error("antifreeze cost recalculation failed", err));
     runPricelistSeedOnce().catch((err) => console.error("Pricelist seed failed:", err.message));
   });
 });

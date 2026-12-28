@@ -44,10 +44,11 @@ test("@smoke @iphone purchase price change: the invoice is marked, the card show
     const card = page.locator(".ppc-card", { hasText: product.name });
     await expect(card).toBeVisible();
     await expect(card).toContainText("$2.00 → $1.80");
-    await expect(card.locator(".ppc-change")).toHaveText("↓ -10 %");
+    await expect(card.locator(".ppc-end")).toContainText("-10 %");
+    await card.locator(".ppc-open").click(); // a short row; a tap opens the figures and the buttons
     await expect(card).toContainText("5,000 AMD → 4,500 AMD");
     await expect(card).toContainText("28.6 % → 35.7 %");
-    await expect(card).toContainText("Suggested Silver: 6,300 AMD");
+    await expect(card).toContainText("7,000 AMD → 6,300 AMD");
     const apply = card.locator("[data-apply]");
     const box = await apply.boundingBox();
     expect(box.height).toBeGreaterThanOrEqual(44);
@@ -58,14 +59,14 @@ test("@smoke @iphone purchase price change: the invoice is marked, the card show
     expect(Number(mid.silver_price_amd)).toBe(7000);
     await apply.click();
     const done = page.locator(".ppc-card", { hasText: product.name });
-    await expect(done.locator(".ppc-done")).toContainText("Silver set to 6,300 AMD");
+    await expect(done.locator(".ppc-ok")).toContainText("Silver set to 6,300 AMD");
     const { rows: [after] } = await pool.query("SELECT silver_price_amd FROM products WHERE id = $1", [product.id]);
     expect(Number(after.silver_price_amd)).toBe(6300);
     // the notification's link opens the invoice's changes, now handled
     // one fresh load of the link, as a tap on the notification (a hash change + reload would race the app removing the link)
     await page.goto("about:blank");
     await page.goto(`/#/purchases?prices=${saved.id}`);
-    await expect(page.locator(".ppc-sheet .ppc-card", { hasText: product.name }).locator(".ppc-done")).toContainText("Silver set to 6,300 AMD");
+    await expect(page.locator(".ppc-sheet .ppc-card", { hasText: product.name }).locator(".ppc-ok")).toContainText("Silver set to 6,300 AMD");
     await expect(page.locator(".ppc-sheet [data-apply]")).toHaveCount(0);
     await expect(page.locator(".ppc-sheet")).toHaveCount(1); // the screen drawn twice at start-up never stacks two sheets
     // closed: the link leaves the address (a reload does not open it again)

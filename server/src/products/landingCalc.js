@@ -3,9 +3,9 @@
 // legal transport and real freight, ecology, customs, excise, import VAT, clearance) at the USD rate set in App configuration.
 // The workbook's own Landing Cost AMD (rate 377.5, Excel formulas) stays in landing_workbook_amd: the fallback for a product
 // without pack data and for an outlier, and the reference the Data quality check compares with.
-import { pool } from "../db/pool.js";
+import { inTransaction, pool } from "../db/pool.js";
 import { lockProductsInOrder } from "./productLocks.js";
-import { COST_MODEL_FIELDS, COST_RATES_DEFAULT, LANDING_RATE_KEYS, landingCost } from "../../../client/public/js/costModel.js";
+import { COST_MODEL_FIELDS, COST_RATES_DEFAULT, LANDING_RATE_KEYS, landingCost, isExciseFree } from "../../../client/public/js/costModel.js";
 import { getCostModel, setCostModel } from "./costModelStore.js";
 import { costInputChanges, writeCostLog } from "./productCostLog.js";
 
@@ -69,7 +69,7 @@ export function exactPack(row) {
   const items = positive(row.items_per_pack);
   const packKg = positive(row.pack_netto_kg);
   if (!packCostUsd || !items || !packKg) return null;
-  return { brand: row.brand, size: positive(row.size_l) ?? 0, items, packKg, packCostUsd };
+  return { brand: row.brand, size: positive(row.size_l) ?? 0, items, packKg, packCostUsd, ...(isExciseFree(row) && { noExcise: true }) };
 }
 
 // Oil weighs about 0.9 kg a litre: the weight of a pack when the product card leaves it empty (owner 2026-12-10: weight optional)
@@ -85,7 +85,7 @@ export function estimatePack(row) {
   const size = positive(row.size_l);
   const items = positive(row.items_per_pack) ?? 1;
   const packKg = positive(row.pack_netto_kg) ?? (size ? Math.round(size * items * KG_PER_LITER_ESTIMATE * 1000) / 1000 : 0);
-  return { brand: row.brand, size: size ?? 0, items, packKg, packCostUsd };
+  return { brand: row.brand, size: size ?? 0, items, packKg, packCostUsd, ...(isExciseFree(row) && { noExcise: true }) };
 }
 
 /** The rates landingCost takes: the company's landing rates at the USD rate `rate`. */
@@ -134,9 +134,11 @@ export function decideLanding(row, settings) {
   const appMade = row.erp_product_id == null;
   const keepsWorkbook = workbook && !positive(row.size_l);
   const calc = settings.enabled && !keepsWorkbook ? calculatedLandingAmd(row, settings.rate, settings.rates) : null;
-  // The workbook computes at its own rate (377.5), so the comparison is made at that rate: only a data error shows as a big gap.
-  const likeWorkbook = calc && workbook ? calculatedLandingAmd(row, 377.5) : null;
-  const outlier = likeWorkbook && workbook && Math.abs(likeWorkbook / workbook - 1) > OUTLIER_SHARE;
+  // The workbook computes at its own rate (377.5), so the comparison is made at that rate: only a data error shows as a big gap. Antifreeze is
+  // compared with excise too (the workbook has it) as well as without (once it is corrected there).
+  const far = (noExcise) => Math.abs(landingAmdOf({ ...exactPack(row), noExcise }, 377.5) / workbook - 1) > OUTLIER_SHARE;
+  // pack figures a person corrected or confirmed (cost_inputs_checked_at) are not judged by the Excel's old cost: it had the same mistakes
+  const outlier = !row.cost_inputs_checked_at && calc && workbook && far(false) && (!isExciseFree(row) || far(true));
   if (calc && !outlier) return { amount: calc, source: "calculated" };
   if (!workbook && appMade && settings.enabled) {
     // only a product added in the app: an Excel product without its pack figures keeps the workbook's answer (the estimate's
@@ -169,7 +171,7 @@ export async function applyLandingCosts(
 ) {
   const settings = await getLandingSettings(db);
   const { rows } = await db.query(
-    `SELECT id, brand, pack_cost_usd, items_per_pack, pack_netto_kg, size_l, landing_workbook_amd, erp_product_id, landing_cost_amd, landing_source
+    `SELECT id, name, family, brand, pack_cost_usd, items_per_pack, pack_netto_kg, size_l, landing_workbook_amd, erp_product_id, landing_cost_amd, landing_source, cost_inputs_checked_at
        FROM products WHERE ($1::text[] IS NULL OR erp_product_id = ANY($1)) AND ($2::int[] IS NULL OR id = ANY($2))`,
     [erpIds, productIds]
   );
@@ -224,6 +226,20 @@ export async function applyLandingCosts(
   }
   if (history) await writeCostLog(db, log, { source, userId });
   return { calculated: sources.filter((s) => s === "calculated").length, workbook: sources.filter((s) => s === "workbook").length, log };
+}
+
+/**
+ * At every start (index.js): the antifreeze and coolants whose stored cost still holds excise get the cost without it, logged in their cost
+ * history like any recalculation. Nothing is written once they are right. One whose cost is the Excel's own figure (pack data missing) keeps it.
+ */
+export async function recalcExciseFree() {
+  const { rows } = await pool.query("SELECT id, name, family FROM products");
+  const ids = rows.filter(isExciseFree).map((r) => r.id);
+  if (!ids.length) return null;
+  return inTransaction(async (client) => {
+    await lockProductsInOrder(client, ids); // before the figures are read: an edit saved in the same moment is not overwritten by an older cost
+    return applyLandingCosts(client, null, { productIds: ids });
+  });
 }
 
 const sameAmount = (a, b) => (a === null ? b === null : b !== null && Math.abs(a - b) < 1e-9);
