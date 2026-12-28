@@ -12,21 +12,25 @@ export const deskRepairCardHtml = (r) =>
         <div class="bk-actions"><button type="button" class="btn btn-primary" id="bd-repair">${t("dr_show")}</button></div></div>`
     : "";
 
-export function openDeskRepair(r, onDone) {
+/** The numbers are asked for again on the tap: what is agreed to is what stands now. */
+export async function openDeskRepair(onDone) {
+  const r = await api.getDeskRepair();
+  if (!r.count) return onDone();
   const overlay = document.createElement("div");
   overlay.className = "sheet-overlay";
   const line = (main, sub, amount) => `<div class="rec-row"><span class="rec-row-main">${main}<span class="muted">${sub}</span></span><strong class="text-amount">${amount}</strong></div>`;
+  const warning = (key, moves, n) =>
+    n
+      ? `<div class="dr-warn"><strong>${t("dr_typed_title")} (${n})</strong><p>${t(key)}</p>${moves.map((x) => line(`${formatDateDMY(x.date)} · ${escapeHtml(x.desk)}`, escapeHtml([x.category, x.info].filter(Boolean).join(" · ")), formatAmd(x.amount))).join("")}${n > moves.length ? `<p class="muted">${escapeHtml(fill("dr_more", { n: n - moves.length }))}</p>` : ""}</div>`
+      : "";
   overlay.innerHTML = `<div class="sheet">
     <h2>${t("dr_title")}</h2>
     <p>${t("dr_text")}</p>
     <div class="dr-desks">${r.desks
       .map((d) => `<div class="dr-desk"><strong>${escapeHtml(d.name)}</strong><span><span class="muted">${formatAmd(d.before)}</span> → <strong class="${d.after < 0 ? "dr-minus" : ""}">${formatAmd(d.after)}</strong></span></div>`)
       .join("")}</div>
-    ${
-      r.typed.length
-        ? `<div class="dr-warn"><strong>${t("dr_typed_title")}</strong><p>${t("dr_typed_text")}</p>${r.typed.map((x) => line(`${formatDateDMY(x.date)} · ${escapeHtml(x.desk)}`, escapeHtml([x.category, x.info].filter(Boolean).join(" · ")), formatAmd(x.amount))).join("")}</div>`
-        : ""
-    }
+    ${warning("dr_typed_text", r.typed, r.typed_n)}
+    ${warning("dr_excel_text", r.in_excel, r.in_excel_n)}
     <details class="dr-list"><summary>${escapeHtml(fill("dr_rows", { n: r.count }))}</summary>${r.rows
       .map((x) => line(`${formatDateDMY(x.date)} · ${escapeHtml(x.customer)}`, `${escapeHtml(x.from ?? "—")} → ${escapeHtml(x.to)}`, formatAmd(x.amount)))
       .join("")}</details>
@@ -41,7 +45,7 @@ export function openDeskRepair(r, onDone) {
     const btn = e.currentTarget;
     btn.disabled = true;
     try {
-      const { moved } = await api.repairDesks(r.rows.map((x) => x.id));
+      const { moved } = await api.repairDesks(r.seen);
       overlay.remove();
       showToast(fill("dr_done", { n: moved }));
       onDone();

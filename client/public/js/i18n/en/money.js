@@ -43,6 +43,8 @@ export const enMoney = {
     dr_text: "Each payment moves to the desk of the person who holds the cash. Dates and amounts stay the same, and the total does not change.",
     dr_typed_title: "Check first",
     dr_typed_text: "Somebody already typed moves between these desks. If they corrected the same money, delete them in Cashflow first, or it is corrected twice.",
+    dr_excel_text: "The Excel already moved cash between these desks (Balance). If that is the same money, do not correct the desks.",
+    dr_more: "and {n} more, older",
     dr_rows: "The payments ({n})",
     dr_go: "Correct the desks",
     dr_done: "Desks corrected: {n} payments",

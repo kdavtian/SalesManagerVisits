@@ -71,9 +71,15 @@ test("the preview says what would move and saves nothing; the button moves it on
   assert.deepEqual(r.typed.map((x) => [x.amount, x.info]), [[-7000, "to the office"]]);
   assert.equal(await deskOf(a.entry), box);
 
-  assert.equal((await api("admin", "POST", "/api/payments2/desk-repair", { ids: [a.entry] })).data.code, "changed", "not the list that was shown");
+  // another desk for the accountant while the sheet was open: not what was shown, so nothing is saved -- no desk made on the way either
+  const { rows: [other] } = await pool.query("INSERT INTO cash_accounts (name, kind, sort_order) VALUES ($1, 'cash', 1) RETURNING id", [`Other ${stamp}`]);
+  await pool.query("INSERT INTO cash_desk_holders (account_id, user_id) VALUES ($1, $2)", [other.id, users.accountant.id]);
+  const now = await accounts();
+  assert.equal((await api("admin", "POST", "/api/payments2/desk-repair", { seen: r.seen })).data.code, "changed");
   assert.equal(await deskOf(a.entry), box);
-  const both = await Promise.all([1, 2].map(() => api("admin", "POST", "/api/payments2/desk-repair", { ids: [a.entry, b.entry] })));
+  assert.equal(await accounts(), now);
+  await pool.query("DELETE FROM cash_accounts WHERE id = $1", [other.id]);
+  const both = await Promise.all([1, 2].map(() => api("admin", "POST", "/api/payments2/desk-repair", { seen: r.seen })));
   assert.deepEqual(both.map((x) => x.status).sort(), [200, 409], "two taps: once");
   assert.equal(await deskOf(a.entry), office);
   const { rows: [director] } = await pool.query("SELECT account_id FROM cash_desk_holders WHERE user_id = $1", [users.director.id]);
@@ -83,6 +89,46 @@ test("the preview says what would move and saves nothing; the button moves it on
   assert.equal(log[0].user_id, users.admin.id);
   assert.match(log[0].note, /December repair/);
   assert.equal((await api("admin", "GET", "/api/payments2/desk-repair")).data.count, 0);
+  // the accountant gets another desk later: December is done, nothing is offered again
+  const { rows: [later] } = await pool.query("INSERT INTO cash_accounts (name, kind, sort_order) VALUES ($1, 'cash', 1) RETURNING id", [`Later ${stamp}`]);
+  await pool.query("INSERT INTO cash_desk_holders (account_id, user_id) VALUES ($1, $2)", [later.id, users.accountant.id]);
+  assert.equal((await api("admin", "GET", "/api/payments2/desk-repair")).data.count, 0);
+  await pool.query("DELETE FROM cash_accounts WHERE id = $1", [later.id]);
+  await pool.query("DELETE FROM cash_entry_log WHERE note LIKE '%(December repair)'"); // for the tests below
+  await pool.query("UPDATE payment_cash_links SET by_hand = true");
+});
+
+test("what it warns about: moves of cash typed or from the Excel, never the bank; one typed after the preview stops it; the books keep their booking", async () => {
+  const p = await oldRow(6000, "2026-12-21");
+  const erp = `DR${stamp}`;
+  await pool.query("UPDATE cash_entries SET erp_customer_id = $2 WHERE id = $1", [p.entry, erp]);
+  const { rows: [pay] } = await pool.query("SELECT * FROM payments WHERE id = $1", [p.payment]);
+  const { rows: [copy] } = await pool.query(
+    `INSERT INTO customer_payments (customer_id, customer_name_snapshot, amount_amd, method, paid_at, pay_day, sales_manager_id, created_by, collected_by, legacy_payment_id, source, books_state, cash_state)
+     VALUES ($1, $2, 6000, 'cash', $3, '2026-12-21', $4, $4, $4, $5, 'bridge', 'matched', 'received') RETURNING id`,
+    [pay.customer_id, pay.customer_name_snapshot, pay.payment_date, users.rep.id, p.payment]);
+  await pool.query("INSERT INTO payment_book_links (payment_id, entry_key, entry_date, entry_amount_amd, amount_amd, how) VALUES ($1, $2, '2026-12-21', 6000, 6000, 'auto')", [copy.id, `${erp}|2026-12-21|6000|${box}|1`]);
+  const move = (category, origin, info) => pool.query(
+    "INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, account_id, info, origin) SELECT '2026-12-22', -500, 'AMD', -500, id, $1, $2, $3 FROM cash_categories WHERE lower(name) = $4", [box, info, origin, category]);
+  await move("to bank", "manual", "bank");
+  await move("balance", "excel", "from the Excel");
+  await pool.query("INSERT INTO cash_entries (entry_date, amount, currency, fx_rate, amount_amd, account_id, origin) VALUES ('2026-12-22', 1000, 'USD', 390, 390000, $1, 'manual')", [box]);
+  const r = (await api("admin", "GET", "/api/payments2/desk-repair")).data;
+  assert.deepEqual(r.in_excel.map((x) => x.info), ["from the Excel"]);
+  assert.ok(!r.typed.some((x) => x.info === "bank"));
+  const { rows: [amd] } = await pool.query("SELECT SUM(amount)::float8 AS s FROM cash_entries WHERE account_id = $1 AND currency = 'AMD'", [box]);
+  assert.equal(r.desks.find((d) => d.name.startsWith("Direction box")).before, amd.s, "dram only");
+  await move("transfer", "manual", "typed after");
+  assert.equal((await api("admin", "POST", "/api/payments2/desk-repair", { seen: r.seen })).data.code, "changed");
+  const again = (await api("admin", "GET", "/api/payments2/desk-repair")).data;
+  assert.equal(again.typed[0].info, "typed after", "the newest first");
+  assert.equal((await api("admin", "POST", "/api/payments2/desk-repair", { seen: again.seen })).data.moved, 1);
+  assert.equal((await pool.query("SELECT entry_key FROM payment_book_links WHERE payment_id = $1", [copy.id])).rows[0].entry_key, `${erp}|2026-12-21|6000|${office}|1`);
+  await pool.query("DELETE FROM payment_book_links WHERE payment_id = $1", [copy.id]);
+  await pool.query("DELETE FROM customer_payment_events WHERE payment_id = $1", [copy.id]);
+  await pool.query("DELETE FROM customer_payments WHERE id = $1", [copy.id]);
+  await pool.query("DELETE FROM cash_entry_log WHERE note LIKE '%(December repair)'");
+  await pool.query("UPDATE payment_cash_links SET by_hand = true");
 });
 
 test("a row a hand-over has moved since is left alone; only who manages desks may do it", async () => {
@@ -92,7 +138,7 @@ test("a row a hand-over has moved since is left alone; only who manages desks ma
   assert.equal((await api("admin", "GET", "/api/payments2/desk-repair")).data.count, 0);
   for (const who of ["accountant", "rep", "director"]) {
     assert.equal((await api(who, "GET", "/api/payments2/desk-repair")).status, 403);
-    assert.equal((await api(who, "POST", "/api/payments2/desk-repair", { ids: [] })).status, 403);
+    assert.equal((await api(who, "POST", "/api/payments2/desk-repair", { seen: "" })).status, 403);
   }
   await pool.query("DELETE FROM cash_desk_moves WHERE id = $1", [m.id]);
 });

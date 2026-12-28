@@ -569,7 +569,7 @@ export async function renderBankDesk(root, navigate, query) {
     const pay = e.target.closest("[data-pay]");
     if (pay) return openPayment(Number(pay.dataset.pay));
     if (e.target.closest("#bd-new-desk")) return editDesk(null);
-    if (e.target.closest("#bd-repair")) return openDeskRepair(memo.repair, () => load("desks"));
+    if (e.target.closest("#bd-repair")) return openDeskRepair(() => load("desks")).catch((x) => fail(x.message));
     if (e.target.closest("#bd-auto")) {
       return api.autoRepDesks().then((r) => (showToast(fill("bd_desks_made", { n: r.made })), load("desks")), (x) => fail(x.message));
     }
