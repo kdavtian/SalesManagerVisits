@@ -138,7 +138,7 @@ async function answer(res, work) {
     res.json(await work());
   } catch (err) {
     if (err instanceof ExpenseError) return res.status(err.status).json({ error: err.message, code: err.code, ...err.extra });
-    if (err.code === "23505") return res.status(409).json({ error: "This row is no longer free: look again", code: "changed" }); // two expenses, one row, one moment
+    if (err.code === "23505") return res.status(409).json({ error: "This row is no longer free: look again", code: "row_taken" }); // two expenses, one row, one moment
     throw err;
   }
 }
@@ -155,10 +155,10 @@ cashExpensesRouter.get("/:id/record", mayRecord, (req, res) =>
     }
   })
 );
-// Body { category_id, desk_id? } and, as the answer to code "held", { answer: 'add_row' | 'in_cashflow', row_id }
+// Body { amount: the sum on the screen, category_id, desk_id? } and, as the answer to code "held", { answer: 'add_row' | 'in_cashflow', row_id }
 cashExpensesRouter.post("/:id/record", mayRecord, (req, res) => {
   const b = req.body ?? {};
-  return answer(res, () => inTransaction((db) => recordExpense(db, { id: idOf(req), user: req.user, categoryId: b.category_id, deskId: b.desk_id ?? null, answer: b.answer ?? null, rowId: b.row_id ?? null })));
+  return answer(res, () => inTransaction((db) => recordExpense(db, { id: idOf(req), user: req.user, amount: b.amount ?? null, categoryId: b.category_id, deskId: b.desk_id ?? null, answer: b.answer ?? null, rowId: b.row_id ?? null })));
 });
 // Body { reason, amount: what the warning showed }
 cashExpensesRouter.post("/:id/unrecord", mayRecord, (req, res) =>

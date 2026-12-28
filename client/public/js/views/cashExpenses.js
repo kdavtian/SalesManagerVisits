@@ -86,10 +86,13 @@ export async function renderCashExpenses(root, navigate) {
   // local search/date filter is active there's no meaningful "next page"
   // of that filtered view to fetch, only of the whole list, so the button
   // hides (same reasoning as orders.js).
+  let asked = 0;
   async function load() {
+    const mine = ++asked;
     listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
     try {
       const { rows, has_more } = await api.listCashExpenses(listParams());
+      if (mine !== asked) return; // the filter was changed meanwhile: this answer is to the old question
       allExpenses = rows;
       hasMore = has_more;
       paintFiltered();
@@ -100,8 +103,10 @@ export async function renderCashExpenses(root, navigate) {
   }
 
   async function loadMore() {
+    const mine = asked;
     try {
       const { rows, has_more } = await api.listCashExpenses({ ...listParams(), offset: allExpenses.length });
+      if (mine !== asked) return;
       allExpenses = allExpenses.concat(rows);
       hasMore = has_more;
       paintFiltered();

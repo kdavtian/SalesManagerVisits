@@ -8,10 +8,16 @@ import { changeIn, logEntry, rowOf } from "./cashEntryStore.js";
 
 export const EXPENSE_MATCH_DAYS = 5;
 const DAY = "((ce.created_at AT TIME ZONE 'Asia/Yerevan')::date)";
-/** The old Excel holds expense ce: a row of the same sum within 5 days. Never for one made after the Excel stopped. */
-const EXCEL_HAS_SQL = `(NOT ${afterExcelStopSql("ce.created_at")} AND EXISTS (
-  SELECT 1 FROM cash_entries x JOIN cash_categories k ON k.id = x.category_id
-   WHERE x.origin = 'excel' AND k.kind = 'expense' AND ABS(x.amount_amd + ce.amount_amd) <= 1 AND x.entry_date BETWEEN ${DAY} - ${EXPENSE_MATCH_DAYS} AND ${DAY} + ${EXPENSE_MATCH_DAYS}))`;
+/** The old Excel holds expense ce: a row of the same sum within 5 days, one row for one expense (the earlier ones take theirs first). Never
+ *  for one made after the Excel stopped. */
+const EXCEL_HAS_SQL = `(NOT ${afterExcelStopSql("ce.created_at")} AND (
+  SELECT count(*) FROM cash_entries x JOIN cash_categories k ON k.id = x.category_id
+   WHERE x.origin = 'excel' AND k.kind = 'expense' AND ABS(x.amount_amd + ce.amount_amd) <= 1 AND x.entry_date BETWEEN ${DAY} - ${EXPENSE_MATCH_DAYS} AND ${DAY} + ${EXPENSE_MATCH_DAYS})
+  > (SELECT count(*) FROM cash_expenses o WHERE o.cash_entry_id IS NULL AND ABS(o.amount_amd - ce.amount_amd) <= 1 AND (o.created_at, o.id) < (ce.created_at, ce.id)
+        AND (o.created_at AT TIME ZONE 'Asia/Yerevan')::date >= ${DAY} - ${EXPENSE_MATCH_DAYS}))`;
+// Kinds that are not a person's cash expense: salary is paid on the Staff screen (a "Salary" row with somebody's name counts as paid to them),
+// the tender rows are made by the tender.
+const NOT_OFFERED = ["salary", "lost tender deposit", "bank guarantee fee"];
 export const EXPENSE_RECORDED_SQL = `(ce.cash_entry_id IS NOT NULL OR ${EXCEL_HAS_SQL})`;
 
 export class ExpenseError extends Error {
@@ -32,13 +38,21 @@ async function lockExpense(db, id) {
   return e;
 }
 
-// Rows typed in the app for the same sum around the day, tied to nothing: the same money may be in Cashflow already.
+// Rows typed in the app for the same sum around the day: the same money may be in Cashflow already. fits: it can be this expense's row; one that
+// pays a purchase cost or belongs to a tender is only shown (it may be the same money too), and stays what it is.
 const NEAR_SQL = `
-  SELECT x.id, to_char(x.entry_date, 'YYYY-MM-DD') AS date, (-x.amount_amd)::float8 AS amount, x.info, a.name AS account, k.name AS category
+  SELECT x.id, (x.tender_id IS NULL AND NOT x.tender_kept AND NOT EXISTS (SELECT 1 FROM purchase_costs pc WHERE pc.cash_entry_id = x.id)) AS fits, to_char(x.entry_date, 'YYYY-MM-DD') AS date, (-x.amount_amd)::float8 AS amount, x.info, a.name AS account, k.name AS category
     FROM cash_entries x JOIN cash_categories k ON k.id = x.category_id AND k.kind = 'expense' LEFT JOIN cash_accounts a ON a.id = x.account_id
    WHERE x.origin = 'manual' AND x.currency = 'AMD' AND round(x.amount_amd) = -round($1::numeric) AND x.entry_date BETWEEN $2::date - ${EXPENSE_MATCH_DAYS} AND $2::date + ${EXPENSE_MATCH_DAYS}
-     AND NOT EXISTS (SELECT 1 FROM cash_expenses o WHERE o.cash_entry_id = x.id) AND NOT EXISTS (SELECT 1 FROM purchase_costs pc WHERE pc.cash_entry_id = x.id)
+     AND NOT EXISTS (SELECT 1 FROM cash_expenses o WHERE o.cash_entry_id = x.id)
    ORDER BY x.entry_date, x.id`;
+// 3: an expense from before the stop: the Excel may hold it inside a bigger row (three expenses booked as one). The closest sums first.
+const EXCEL_NEAR_SQL = `
+  SELECT to_char(x.entry_date, 'YYYY-MM-DD') AS date, (-x.amount_amd)::float8 AS amount, x.info, k.name AS category
+    FROM cash_expenses ce JOIN cash_entries x ON x.entry_date BETWEEN ${DAY} - ${EXPENSE_MATCH_DAYS} AND ${DAY} + ${EXPENSE_MATCH_DAYS}
+    JOIN cash_categories k ON k.id = x.category_id AND k.kind = 'expense'
+   WHERE ce.id = $1 AND NOT ${afterExcelStopSql("ce.created_at")} AND x.origin = 'excel' AND -x.amount_amd >= ce.amount_amd - 1
+   ORDER BY -x.amount_amd, x.entry_date LIMIT 20`;
 
 const auditLine = (e, user, action, extra) =>
   ({ user, area: "money", action, entity: "cash_expense", entityId: e.id, label: `${e.user_name} · ${e.purpose}`, amount: e.amount_amd, ...extra });
@@ -52,7 +66,8 @@ export async function expenseChoices(db, id) {
     db.query("SELECT id, name FROM cash_accounts WHERE kind = 'cash' AND active AND id <> $1 ORDER BY sort_order, lower(name)", [d?.id ?? 0]),
     db.query(
       `SELECT c.id, c.name, c.name_hy, g.name AS group_name, g.name_hy AS group_name_hy FROM cash_categories c LEFT JOIN cash_categories g ON g.id = c.parent_id
-        WHERE c.kind = 'expense' AND c.active AND NOT c.is_group AND lower(c.name) NOT IN ('lost tender deposit', 'bank guarantee fee') ORDER BY g.sort_order NULLS LAST, g.name, c.sort_order, c.name`
+        WHERE c.kind = 'expense' AND c.active AND NOT c.is_group AND lower(c.name) <> ALL ($1) ORDER BY g.sort_order NULLS LAST, g.name, c.sort_order, c.name`,
+      [NOT_OFFERED]
     ),
     // the category the same words got last time
     db.query(
@@ -66,29 +81,32 @@ export async function expenseChoices(db, id) {
 
 /**
  * Inside a transaction. deskId null = the desk of whoever paid. A row of the same sum typed by hand nearby: nothing is saved and the error
- * (409 "held") carries the rows; the answer comes with the next call: 'add_row', or 'in_cashflow' + rowId.
+ * (409 "held") carries the rows (and, for an expense from before the stop, what the Excel has around it); the answer comes with the next call: 'add_row', or 'in_cashflow' + rowId.
  */
-export async function recordExpense(db, { id, user, categoryId, deskId = null, answer = null, rowId = null }) {
+export async function recordExpense(db, { id, user, amount = null, categoryId, deskId = null, answer = null, rowId = null }) {
   const e = await lockExpense(db, id);
+  if (amount !== null && Number(amount) !== Number(e.amount_amd)) throw new ExpenseError(409, "The amount changed meanwhile: look again", "changed");
   if (e.cash_entry_id) throw new ExpenseError(409, "This expense is already recorded", "recorded");
   const { rows: [s] } = await db.query(`SELECT excel_stopped_at IS NOT NULL AS stopped FROM app_settings WHERE id = 1`);
   if (!s?.stopped) throw new ExpenseError(409, "The Excel is still in charge: it records the expenses", "excel_live");
   const { rows: [x] } = await db.query(`SELECT ${EXCEL_HAS_SQL} AS held FROM cash_expenses ce WHERE ce.id = $1`, [e.id]);
   if (x.held) throw new ExpenseError(409, "The Excel already holds this expense", "in_excel");
+  const made = answer !== "in_cashflow";
+  // the chosen row locked FIRST, then looked for: an edit that was being saved at this moment is seen, and two expenses never take one row
+  const before = made ? null : await rowOf(db, Number.isInteger(Number(rowId)) ? Number(rowId) : 0, { lock: true });
   const { rows: near } = await db.query(NEAR_SQL, [e.amount_amd, e.day]);
   let entryId;
-  const made = answer !== "in_cashflow";
   if (!made) {
-    entryId = near.find((r) => r.id === Number(rowId))?.id;
-    if (!entryId) throw new ExpenseError(409, "This row is no longer free: look again", "changed");
-    // locked, then looked at again: two expenses never take one row (the unique index would refuse the second one too)
-    const before = await rowOf(db, entryId, { lock: true });
-    if (!before || before.expense_id) throw new ExpenseError(409, "This row is no longer free: look again", "changed");
+    entryId = near.find((r) => r.fits && r.id === before?.id)?.id;
+    if (!entryId) throw new ExpenseError(409, "This row is no longer free: look again", "row_taken");
     await db.query("UPDATE cash_expenses SET cash_entry_id = $2, row_made = false, recorded_by = $3, recorded_at = now() WHERE id = $1", [e.id, entryId, user.id]);
     await logEntry(db, entryId, "update", user.id, { before, after: await rowOf(db, entryId), note: `Holds app expense ${e.id}` });
   } else {
-    if (near.length && answer !== "add_row") throw new ExpenseError(409, "Cashflow has a row of the same sum around that day", "held", { rows: near });
-    const { rows: [cat] } = await db.query("SELECT id FROM cash_categories WHERE id = $1 AND kind = 'expense' AND active AND NOT is_group", [Number.isInteger(Number(categoryId)) ? Number(categoryId) : 0]);
+    if (answer !== "add_row") {
+      const { rows: excel } = await db.query(EXCEL_NEAR_SQL, [e.id]);
+      if (near.length || excel.length) throw new ExpenseError(409, "Cashflow has a row of the same sum around that day", "held", { rows: near, excel });
+    }
+    const { rows: [cat] } = await db.query("SELECT id FROM cash_categories WHERE id = $1 AND kind = 'expense' AND active AND NOT is_group AND lower(name) <> ALL ($2)", [Number.isInteger(Number(categoryId)) ? Number(categoryId) : 0, NOT_OFFERED]);
     if (!cat) throw new ExpenseError(400, "Choose what kind of expense it is", "category");
     const { rows: [desk] } = deskId
       ? await db.query("SELECT id FROM cash_accounts WHERE id = $1 AND kind = 'cash' AND active", [Number.isInteger(Number(deskId)) ? Number(deskId) : 0])

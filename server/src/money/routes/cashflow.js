@@ -221,6 +221,9 @@ cashflowRouter.post("/import", (req, res, next) => {
 // Rows that came from Excel are read-only while Excel is the source (the next refresh would replace them); rows made here (origin manual / bank) are
 // never touched by a refresh. The form sends a direction (in / out) and a positive amount; the ledger stores the signed amount.
 // a row an app payment made or adopted (plan X2, paymentCashRow.js): it changes through the payment only
+// (the same words as cashEntryStore.js changeIn)
+const FROM_EXPENSE = { error: "This row records a cash expense: take the expense out of Cashflow first", code: "from_expense" };
+const FROM_HANDOVER = { error: "This row moves cash between desks after a hand-over: correct the hand-over", code: "from_handover" };
 const fromPayment = (res) => res.status(409).json({ error: FROM_PAYMENT_REFUSAL, code: "from_payment" });
 // one of the two rows of a tender deposit that is not coming back: undone on the tender, both together (tenders.js)
 const ofTender = (res) => res.status(409).json({ error: "This row belongs to a tender: undo it there", code: "tender_kept" });
@@ -330,6 +333,8 @@ cashflowRouter.put("/entries/:id", async (req, res) => {
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
   if (isPaymentRow(row)) return fromPayment(res);
+  if (row.expense_id) return res.status(409).json(FROM_EXPENSE);
+  if (row.desk_move_id) return res.status(409).json(FROM_HANDOVER);
   if (row.tender_kept) return ofTender(res);
   if (changeRight(req.user, row) !== "now") return tooOld(res);
   const c = await cleanEntry(req.body ?? {}, { tenderId: row.tender_id });
@@ -357,6 +362,8 @@ cashflowRouter.delete("/entries/:id", async (req, res) => {
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
   if (isPaymentRow(row)) return fromPayment(res);
+  if (row.expense_id) return res.status(409).json(FROM_EXPENSE);
+  if (row.desk_move_id) return res.status(409).json(FROM_HANDOVER);
   if (row.tender_kept) return ofTender(res);
   if (changeRight(req.user, row) !== "now") return tooOld(res);
   try {
@@ -390,6 +397,8 @@ cashflowRouter.post("/entries/:id/requests", async (req, res) => {
   if (!row) return res.status(404).json({ error: "Not found" });
   if (row.origin === "excel") return res.status(409).json({ error: "This row comes from Excel and changes there" });
   if (isPaymentRow(row)) return fromPayment(res);
+  if (row.expense_id) return res.status(409).json(FROM_EXPENSE);
+  if (row.desk_move_id) return res.status(409).json(FROM_HANDOVER);
   if (row.tender_kept) return ofTender(res);
   const action = req.body?.action === "delete" ? "delete" : "update";
   // a row that paid a purchase cost: only who may change the cost asks (C6); a delete keeps the screen's choice for its cost

@@ -98,11 +98,34 @@ test("the same sum typed by hand: asked, never guessed; tied it is not counted t
   assert.equal((await record(e, { answer: "in_cashflow", row_id: mine })).status, 200);
   assert.equal(await count(), 1);
   const other = await expense(8800);
-  assert.equal((await record(other, { answer: "in_cashflow", row_id: mine })).data.code, "changed", "one row, one expense");
+  assert.equal((await record(other, { answer: "in_cashflow", row_id: mine })).data.code, "row_taken", "one row, one expense");
   await unrecord(e);
   assert.equal(await count(), 1);
   assert.equal((await record(e, { category_id: fuel, answer: "add_row" })).status, 200);
   assert.equal(await count(), 2);
+});
+
+test("a row being changed at the moment it is chosen is not taken; clearing a person's records waits for the recorded ones", async () => {
+  const e = await expense(6600);
+  const mine = await typed(6600);
+  const other = await pool.connect();
+  try {
+    await other.query("BEGIN");
+    await other.query("UPDATE cash_entries SET amount = -9900, amount_amd = -9900 WHERE id = $1", [mine]);
+    const waiting = record(e, { answer: "in_cashflow", row_id: mine });
+    await new Promise((r) => setTimeout(r, 300));
+    await other.query("COMMIT");
+    assert.equal((await waiting).data.code, "row_taken");
+  } finally {
+    other.release();
+  }
+  const gone = await createUser("sales_manager");
+  const { rows: [x] } = await pool.query("INSERT INTO cash_expenses (user_id, amount_amd, purpose) VALUES ($1, 3300, 'x') RETURNING *", [gone.id]);
+  await record(x);
+  const refused = await api("admin", "DELETE", `/api/users/${gone.id}/records`);
+  assert.deepEqual([refused.status, refused.data.mustResolve.cash_expenses_in_cashflow], [409, 1]);
+  await unrecord(x);
+  assert.equal((await api("admin", "DELETE", `/api/users/${gone.id}/records`)).status, 204);
 });
 
 test("two at once: once; other people cannot; the old Excel's own is not recorded again; while the Excel leads, nothing is", async () => {
@@ -122,6 +145,37 @@ test("two at once: once; other people cannot; the old Excel's own is not recorde
   const live = await expense(9300);
   assert.equal((await record(live)).data.code, "excel_live");
   await stop(true);
+});
+
+test("money that already belongs to something else is shown, not tied; salary is no cash expense; the sum on the screen counts", async () => {
+  const e = await expense(5100);
+  assert.equal((await record(e, { category_id: fuel, amount: 5000 })).data.code, "changed");
+  const salary = (await pool.query("SELECT id FROM cash_categories WHERE lower(name) = 'salary'")).rows[0].id;
+  assert.equal((await record(e, { category_id: salary })).data.code, "category");
+  assert.ok(!(await api("accountant", "GET", `/api/cash-expenses/${e.id}/record`)).data.categories.some((c) => c.id === salary));
+  const tender = await typed(5100);
+  await pool.query("UPDATE cash_entries SET tender_kept = true WHERE id = $1", [tender]);
+  const asked = await record(e);
+  assert.deepEqual([asked.data.code, asked.data.rows.map((r) => r.fits)], ["held", [false]]);
+  assert.equal((await record(e, { answer: "in_cashflow", row_id: tender })).data.code, "row_taken");
+  assert.equal((await record(e, { category_id: fuel, answer: "add_row" })).status, 200);
+  const put = await api("admin", "PUT", `/api/cashflow/entries/${(await row(e)).cash_entry_id}`, {});
+  assert.deepEqual([put.status, put.data.code], [409, "from_expense"]);
+});
+
+test("the old Excel: one row answers for one expense, the second is asked about; three booked as one bigger row are asked about", async () => {
+  const past = async (e, days) => pool.query("UPDATE cash_expenses SET created_at = now() - make_interval(days => $2) WHERE id = $1", [e.id, days]);
+  const excel = (amount) => pool.query("INSERT INTO cash_entries (entry_date, amount, currency, amount_amd, category_id, origin) VALUES ((now() - interval '40 days')::date, $1, 'AMD', $1, $2, 'excel')", [-amount, fuel]);
+  const [a, b, part] = [await expense(5103), await expense(5103), await expense(10105)];
+  for (const e of [a, b, part]) await past(e, 41);
+  await excel(5103);
+  await excel(30315);
+  assert.deepEqual([(await row(a)).recorded, (await row(b)).recorded], [true, false]);
+  assert.equal((await record(a, { category_id: fuel, answer: "add_row" })).data.code, "in_excel");
+  assert.equal((await record(b)).data.code, "held");
+  assert.equal((await record(b, { category_id: fuel, answer: "add_row" })).status, 200);
+  const asked = await record(part);
+  assert.deepEqual([asked.data.code, asked.data.excel.map((r) => r.amount)], ["held", [30315]]);
 });
 
 test("a purged test user's recorded expenses leave Cashflow with them", async () => {

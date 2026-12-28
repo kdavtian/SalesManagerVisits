@@ -1,9 +1,11 @@
 // A cash expense in Cashflow (docs/money-plan.md M4; server money/expenseRecording.js): what it is, the "Record" form (what kind of expense,
 // from which desk), the question when the same sum was typed by hand, and the warning before taking it out. Accountant, CEO, admin.
 import { api } from "./api.js";
-import { getLang, t } from "./i18n.js";
+import { getLang, hasText, t } from "./i18n.js";
 import { activateDialog, escapeHtml, formatAmd, formatDateDMY, formatDateTime, labelColon, showToast } from "./util.js";
 import { recordBadgeHtml, recordErrorText } from "./paymentRecordSheet.js";
+
+const errorText = (err) => (hasText(`exp_err_${err.body?.code}`) ? t(`exp_err_${err.body.code}`) : recordErrorText(err));
 
 const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replace(`{${k}}`, () => String(v)), t(key));
 const named = (c, base = "name") => (getLang() === "hy" ? c[`${base}_hy`] : null) || c[base];
@@ -51,7 +53,7 @@ export function openExpense(e, { can, onEdit, onChange }) {
         form(await api.getExpenseChoices(e.id));
       } catch (err) {
         lock(false);
-        fail(recordErrorText(err));
+        fail(errorText(err));
       }
     });
     box.querySelector("[data-unrecord]")?.addEventListener("click", takeOut);
@@ -88,21 +90,26 @@ export function openExpense(e, { can, onEdit, onChange }) {
   async function send(body) {
     lock(true);
     try {
-      const r = await api.recordExpense(e.id, body);
+      const r = await api.recordExpense(e.id, { ...body, amount: Number(e.amount_amd) });
       done(fill("rec_done", { desk: r.desk ?? "" }));
     } catch (err) {
       lock(false);
-      if (err.body?.code === "held") return same(err.body.rows, body);
-      fail(recordErrorText(err));
+      if (err.body?.code === "held") return same(err.body.rows, err.body.excel ?? [], body);
+      fail(errorText(err));
     }
   }
 
   // the same sum typed by hand around the day: is it this expense?
-  function same(rows, body) {
-    box.innerHTML = `<h2>${t("rec_same_title")}</h2>${head}<p>${t("exp_same_text")}</p>
-      <div class="rec-rows">${rows
+  // (one that pays a purchase or belongs to a tender is only shown; so are the old Excel's rows, for an expense from its time)
+  function same(rows, excel, body) {
+    const shown = (r, sub) => `<div class="rec-row rec-row-excel"><span class="rec-row-main">${formatDateDMY(r.date)}<span class="muted">${escapeHtml([sub, r.category, r.account, r.info].filter(Boolean).join(" · "))}</span></span><strong class="text-amount">${formatAmd(r.amount)}</strong></div>`;
+    const fits = rows.filter((r) => r.fits);
+    const others = rows.filter((r) => !r.fits);
+    box.innerHTML = `<h2>${t("rec_same_title")}</h2>${head}<p>${t(fits.length ? "exp_same_text" : "exp_same_seen")}</p>
+      <div class="rec-rows">${fits
         .map((r) => `<button type="button" class="rec-row exp-same" data-row="${r.id}"><span class="rec-row-main">${formatDateDMY(r.date)}<span class="muted">${escapeHtml([r.category, r.account, r.info].filter(Boolean).join(" · "))}</span></span><strong class="text-amount">${formatAmd(r.amount)}</strong></button>`)
-        .join("")}</div>
+        .join("")}${others.map((r) => shown(r, t("exp_same_other"))).join("")}${excel.map((r) => shown(r, t("rec_same_excel"))).join("")}</div>
+      ${others.length || excel.length ? `<p class="muted">${t("exp_same_counted")}</p>` : ""}
       <p class="form-error" hidden></p>
       <div class="sheet-actions sheet-actions-stack"><button type="button" class="btn" data-other>${t("rec_same_no")}</button><button type="button" class="btn" data-back>${t("cancel")}</button></div>`;
     box.querySelectorAll("[data-row]").forEach((b) => b.addEventListener("click", () => send({ answer: "in_cashflow", row_id: Number(b.dataset.row) })));
@@ -129,7 +136,7 @@ export function openExpense(e, { can, onEdit, onChange }) {
         done(t("rec_out_done"));
       } catch (err) {
         lock(false);
-        fail(recordErrorText(err));
+        fail(errorText(err));
       }
     });
   }

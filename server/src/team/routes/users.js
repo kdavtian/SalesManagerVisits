@@ -402,6 +402,8 @@ const MUST_RESOLVE = [
   { table: "pod_records", column: "driver_id", label: "deliveries_as_driver" },
   { table: "delivery_routes", column: "driver_id", label: "delivery_routes_as_driver" },
   { table: "delivery_routes", column: "created_by", label: "delivery_routes_created" },
+  // recorded in Cashflow: taken out there first, or the money stays there with nothing behind it (money/expenseRecording.js)
+  { table: "cash_expenses", column: "user_id", label: "cash_expenses_in_cashflow", extra: "cash_entry_id IS NOT NULL" },
   { table: "cash_handoffs", column: "from_user_id", label: "cash_handoffs_sent" },
   { table: "cash_handoffs", column: "to_user_id", label: "cash_handoffs_received" },
   { table: "cash_handoffs", column: "submitted_by", label: "cash_handoffs_submitted" },
