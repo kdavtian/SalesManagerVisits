@@ -117,12 +117,18 @@ test("backup.sh: a good night writes database + uploads, copies off-server and r
   assert.equal(tgMessages.length, 0, "no message on a clean night");
 });
 
-test("backup.sh: of several copies of one day only the newest stays; other days and other files are left alone", { skip: SKIP ?? false }, async () => {
+test("backup.sh: of several copies of one day only the newest complete one stays; other days and other files are left alone", { skip: SKIP ?? false }, async () => {
   const dir = path.join(tmp, "several");
   fs.mkdirSync(dir);
   const day = (n) => new Date(Date.now() - n * 86400000).toLocaleDateString("sv-SE").replaceAll("-", "");
-  const keep = [`db-${day(1)}-233001.sql.gz`, `uploads-${day(1)}-233001.tar.gz`, `db-${day(2)}-090000.sql.gz`, `pre-deploy-${day(1)}-100000.sql.gz`, `pre-deploy-${day(1)}-110000.sql.gz`, "db-mine.sql.gz"];
-  const go = [`db-${day(0)}-000000.sql.gz`, `uploads-${day(0)}-000000.tar.gz`, `db-${day(1)}-101500.sql.gz`, `db-${day(1)}-120000.sql.gz`, `uploads-${day(1)}-101500.tar.gz`];
+  const pair = (d, time) => [`db-${d}-${time}.sql.gz`, `uploads-${d}-${time}.tar.gz`];
+  const keep = [
+    ...pair(day(1), "120000"), `db-${day(1)}-233001.sql.gz`, // the day's last run failed after its dump: the complete copy before it stays, whole
+    `db-${day(2)}-090000.sql.gz`, `db-${day(2)}-100000.sql.gz`, // no complete copy that day: nothing goes
+    ...pair(day(3), "233001"),
+    `pre-deploy-${day(1)}-100000.sql.gz`, `pre-deploy-${day(1)}-110000.sql.gz`, "db-mine.sql.gz",
+  ];
+  const go = [...pair(day(0), "000000"), ...pair(day(1), "101500"), `db-${day(1)}-090000.sql.gz`, ...pair(day(3), "120000")];
   for (const f of [...keep, ...go]) fs.writeFileSync(path.join(dir, f), "x");
   const r = await run("backup.sh", { BACKUP_DIR: dir, BACKUP_RCLONE_TARGET: "", BACKUP_REQUIRE_OFFSITE: "0" });
   assert.equal(r.code, 0, r.out);
