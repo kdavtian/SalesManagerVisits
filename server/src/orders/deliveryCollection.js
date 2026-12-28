@@ -4,6 +4,7 @@
 // were), but HELD by the driver, who hands it over through the normal cash hand-over (rep -> sales director / accountant). The customer's
 // live debt drops at once (liveDebt.js counts app payments the Excel does not show yet), so the credit check no longer blocks the next order.
 import { insertPayment } from "../money/routes/payments.js";
+import { repOnDay } from "../customers/ownerSnapshot.js";
 
 // More than this at one delivery is a typing slip (an extra zero or three), not a payment: refused, the driver corrects it.
 export const MAX_DELIVERY_COLLECTION_AMD = 100_000_000;
@@ -28,8 +29,9 @@ export function parseCollectedAmount(raw) {
 export async function createDeliveryPayment(db, { pod, customer, createdBy }) {
   const amount = Math.round(Number(pod.amount_collected_amd));
   if (!(amount > 0)) return null;
-  // the customer's rep is credited; a customer with no rep: the driver (the payment must name somebody, and he collected it)
-  const creditedId = customer.assigned_manager_id ?? pod.driver_id;
+  // the customer's rep is credited; a customer with no rep: the driver (the payment must name somebody, and he collected it). The rep is
+  // the one ON THE DELIVERY DAY (plan D1c3, ownerSnapshot.js; switch off: assigned_manager_id as before), and the payment keeps him.
+  const creditedId = (await repOnDay(db, customer, pod.delivered_at ?? new Date())) ?? pod.driver_id;
   const { rows } = await db.query("SELECT id, name, position, role FROM users WHERE id = $1", [creditedId]);
   const manager = rows[0];
   if (!manager) throw Object.assign(new Error("The person to credit this payment to was not found"), { status: 409 });

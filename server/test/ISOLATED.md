@@ -24,7 +24,7 @@
   weekly-picks test of `salesFunnel.test.js` counts as "already picked this week".
 - `speedBudget.test.js` (step 12): fills its database with 4,000 customers and 60,000 order lines to time the busiest endpoints; the
   data would change other files' counts and slow them down.
-- `ownerByChannel.test.js` (plan step D1c1): switches `app_settings.channel_owner_live`, the one setting that decides whose customers every
+- `ownerByChannel.test.js` (plan step D1c1) and `ownerSnapshots.test.js` (D1c3): switch `app_settings.channel_owner_live`, the one setting that decides whose customers every
   sales manager sees; another file's rep would see a different list while it is on.
 - `ownerReaders.test.js` (plan step D1c2): switches the same `channel_owner_live` and runs the whole-database jobs (debt and reorder tasks,
   Vaghinak's data chaser, the data scorecard) whose counts it checks exactly.

@@ -531,6 +531,7 @@ export const enTeam = {
   chr_from: "From",
   chr_give_preview: "From {a} the channel is {name}'s.",
   chr_give_ends: "{name} has it until {a}.",
+  chr_give_tomorrow: "Starts tomorrow: visits, plan and pay of today stay with whoever has the channel now. Pick today only if it must change at once.",
   chr_give_btn: "Give",
   chr_given: "Given",
   chr_search: "Search customers",

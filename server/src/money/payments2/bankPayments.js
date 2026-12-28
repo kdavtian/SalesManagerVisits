@@ -11,6 +11,7 @@ import { pool } from "../../db/pool.js";
 import { autoCompleteCollectionTasks } from "../../team/taskAutoComplete.js";
 import { addEvent, getCutover } from "./service.js";
 import { buildPayerIndex, identifyPayer, payerKey } from "./payerMatch.js";
+import { repOnDay } from "../../customers/ownerSnapshot.js";
 
 export const SAME_DAYS = 5;
 const ymd = (d) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10));
@@ -83,7 +84,8 @@ async function attachLine(db, line, customerId, how, actorId, { checkCopy = true
     `INSERT INTO customer_payments (customer_id, customer_name_snapshot, erp_customer_id_snapshot, amount_amd, paid_at, pay_day, method, account_id,
        collected_by, sales_manager_id, note, source, bank_line_id, payer_match, created_by)
      VALUES ($1, $2, $3, $4, ($5::date + time '12:00') AT TIME ZONE 'Asia/Yerevan', $5, 'bank', $6, $7, $8, $9, 'bank', $10, $11, $7) RETURNING id`,
-    [c.id, c.name, c.erp_customer_id ?? null, amount, day, line.account_id, actor, c.assigned_manager_id ?? null, lineNote(line), line.id, how]
+    // the customer's rep on the payment day (plan D1c3, ownerSnapshot.js; switch off: assigned_manager_id as before)
+    [c.id, c.name, c.erp_customer_id ?? null, amount, day, line.account_id, actor, await repOnDay(db, c, day), lineNote(line), line.id, how]
   );
   await db.query(
     "UPDATE bank_statement_lines SET pay_state = 'recorded', pay_reason = NULL, pay_customer_id = $2, pay_checked_at = now(), pay_decided_by = $3 WHERE id = $1",
@@ -294,7 +296,8 @@ export async function recordByHand(db, user, body) {
       `INSERT INTO customer_payments (customer_id, customer_name_snapshot, erp_customer_id_snapshot, amount_amd, paid_at, pay_day, method, account_id,
          collected_by, sales_manager_id, note, source, payer_match, client_ref, created_by)
        VALUES ($1, $2, $3, $4, ($5::date + time '12:00') AT TIME ZONE 'Asia/Yerevan', $5, $6, $7, $8, $9, $10, 'app', 'typed', $11, $8) RETURNING *`,
-      [c.id, c.name, c.erp_customer_id ?? null, amount, day, method, accountId, user.id, c.assigned_manager_id ?? null, note, clientRef]
+      // the customer's rep on the payment day (plan D1c3, ownerSnapshot.js; switch off: assigned_manager_id as before)
+      [c.id, c.name, c.erp_customer_id ?? null, amount, day, method, accountId, user.id, await repOnDay(client, c, day), note, clientRef]
     );
     await addEvent(client, p.id, user.id, "recorded_by_hand", { method, separate: body?.separate === true });
     // a statement line already waiting for exactly this customer and amount (suggested, or a possible copy of it) is this payment's proof
@@ -335,7 +338,7 @@ export async function changeCustomer(db, user, paymentId, body) {
   const client = await db.connect();
   try {
     await client.query("BEGIN");
-    const { rows: [p] } = await client.query("SELECT * FROM customer_payments WHERE id = $1 FOR UPDATE", [paymentId]);
+    const { rows: [p] } = await client.query("SELECT *, to_char(pay_day, 'YYYY-MM-DD') AS pay_ymd FROM customer_payments WHERE id = $1 FOR UPDATE", [paymentId]);
     const stop = async (status, error) => {
       await client.query("ROLLBACK");
       return { status, error };
@@ -351,7 +354,8 @@ export async function changeCustomer(db, user, paymentId, body) {
     const { rows: [payment] } = await client.query(
       `UPDATE customer_payments SET customer_id = $2, customer_name_snapshot = $3, erp_customer_id_snapshot = $4, sales_manager_id = $5,
          books_state = 'open', books_note = NULL, payer_match = 'hand', updated_at = now() WHERE id = $1 RETURNING *`,
-      [p.id, c.id, c.name, c.erp_customer_id ?? null, c.assigned_manager_id ?? null]
+      // the new customer's rep on the payment day (plan D1c3, ownerSnapshot.js; switch off: assigned_manager_id as before)
+      [p.id, c.id, c.name, c.erp_customer_id ?? null, await repOnDay(client, c, p.pay_ymd)]
     );
     await addEvent(client, p.id, user.id, "customer_changed", { from: p.customer_id, from_name: p.customer_name_snapshot, to: c.id, reason });
     if (p.bank_line_id) {

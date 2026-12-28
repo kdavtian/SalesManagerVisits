@@ -96,5 +96,8 @@ export function pastReasonProblem(from, today, reason) {
 /** The day before a YYYY-MM-DD day. */
 export const dayBefore = (ymd) => new Date(Date.parse(`${ymd}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
 
+/** The day after a YYYY-MM-DD day. */
+export const dayAfter = (ymd) => new Date(Date.parse(`${ymd}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+
 /** The later of two YYYY-MM-DD days (null counts as earliest). */
 export const laterDay = (a, b) => (!a ? b : !b ? a : a > b ? a : b);

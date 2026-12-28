@@ -19,6 +19,7 @@ import { lockSignedOrders, createSignedActs, balanceBeforeVisit } from "../signe
 import { getDocumentTexts } from "../../shared/documentTexts.js";
 import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
 import { parseCollectedAmount, createDeliveryPayment } from "../deliveryCollection.js";
+import { repOnDay } from "../../customers/ownerSnapshot.js";
 import { getAppOrderSettings } from "../appOrders.js";
 import { orderWaiting } from "../../reports/opsReports.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
@@ -568,8 +569,8 @@ deliveryRouter.post("/orders/:id/fail", async (req, res) => {
 // into a real, reviewable row in the Payments approval table -- mirrors
 // checkins.js's "payment collected" outcome, except the money here was
 // collected by the driver at delivery, not by a rep during a visit, so
-// the sales manager credited is the customer's *owner*
-// (customers.assigned_manager_id), not whoever is clicking this button.
+// the sales manager credited is the customer's *owner* on the delivery
+// day (ownerSnapshot.js repOnDay), not whoever is clicking this button.
 // Gated the same as manual payment creation (canSubmitPaymentsForOthers);
 // that role set is already a superset of who sees this screen at all
 // (seesUnrecordedBadge), so a single check is enough -- nobody who can see
@@ -595,7 +596,8 @@ deliveryRouter.post("/pod-records/:id/create-payment", async (req, res) => {
   if (pod.payment_id) {
     return res.status(409).json({ error: "Payment already created for this delivery" });
   }
-  if (!pod.assigned_manager_id && !pod.driver_id) {
+  // the rep on the delivery day (plan D1c3, ownerSnapshot.js; switch off: assigned_manager_id as before)
+  if (!pod.driver_id && !(await repOnDay(pool, { id: pod.customer_id, assigned_manager_id: pod.assigned_manager_id }, pod.delivered_at))) {
     return res.status(409).json({ error: "This customer has no assigned sales manager to credit the payment to" });
   }
 

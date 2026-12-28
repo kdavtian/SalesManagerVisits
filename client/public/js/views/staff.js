@@ -15,6 +15,8 @@ const TABS = ["pay", "people", "tree", "rules"];
 const KINDS = ["executive", "director", "rep", "office", "warehouse", "driver"];
 // the company's month (Yerevan), not the phone's clock: a phone set to another zone opened the wrong month around midnight
 const thisMonth = () => yerevanToday().slice(0, 7);
+// a channel or client given here starts TOMORROW by default (owner 2026-12-28, plan D1c3 (a)): today stays with whoever has it now
+const tomorrow = () => new Date(Date.parse(`${yerevanToday()}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
 const shiftMonth = (m, delta) => {
   const [y, mo] = m.split("-").map(Number);
   const d = new Date(Date.UTC(y, mo - 1 + delta, 1));
@@ -528,7 +530,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
           ${p ? `<div id="st-ch-list"></div>
           <div class="st-ch-add">
             <select id="st-ch-code" aria-label="${escapeHtml(t("st_channel_pick"))}"><option value="">${t("st_channel_pick")}</option></select>
-            <label class="st-ch-from">${t("st_channel_from")}<input id="st-ch-from" type="date" value="${yerevanToday()}" /></label>
+            <label class="st-ch-from">${t("st_channel_from")}<input id="st-ch-from" type="date" value="${tomorrow()}" /></label>
             <button type="button" class="btn" id="st-ch-give">${t("st_channel_add")}</button>
           </div>
           <label class="st-cl-search">${t("st_client_add")}<input id="st-cl-q" type="search" autocomplete="off" placeholder="${escapeHtml(t("st_client_search"))}" /></label>
