@@ -218,7 +218,8 @@ export async function applyExcelValues(client, key, { userId = null, ids = null,
       );
     }
     // the pack data decides the landing cost (landingCalc.js): recalculated for the products that changed, as the sync does
-    if (key === "product_pack" && rows.length) {
+    // (the brand and, for antifreeze, the name and the group decide it too)
+    if ((key === "product_pack" || key === "product_identity") && rows.length) {
       await applyLandingCosts(client, rows.map((r) => r.erp_product_id), { source: ids ? "take_excel" : "excel_sync", userId, inputsBefore: packBefore });
     }
     return rows.map((r) => r.id);

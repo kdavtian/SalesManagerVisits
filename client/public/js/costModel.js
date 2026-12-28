@@ -105,10 +105,12 @@ export function commissionPct(channel, rates = COST_RATES_DEFAULT) {
  * No excise is paid on antifreeze and coolants (owner, 2026-12-28); on oils and fluids it is, by weight. Known by the product's group, or by
  * its name when the group says something else. EV fluids (Castrol ON) are not antifreeze.
  */
+const EV_FAMILIES = ["ON", "EV FLUIDS"];
 export const isExciseFree = (p) => {
-  if (String(p?.family ?? "").trim().toLowerCase() === "antifreeze") return true;
-  const name = ` ${p?.name ?? p?.product_name ?? ""} `;
-  return /antifreeze|coolant|radicool|antifriz|антифриз|անտիֆրիզ/i.test(name) && !/ (ON|EV) /.test(name) && String(p?.family ?? "").trim().toUpperCase() !== "ON";
+  const family = String(p?.family ?? "").trim().toUpperCase();
+  if (family === "ANTIFREEZE") return true;
+  const name = String(p?.name ?? p?.product_name ?? "");
+  return /antifreeze|coolant|radicool|antifriz|антифриз|անտիֆրիզ|հակասառ/i.test(name) && !EV_FAMILIES.includes(family) && !/\b(ON|EV)\b|e-thermal/i.test(name);
 };
 
 // pack: { brand, size (L per item), items (per pack), packKg, packCostUsd, noExcise (isExciseFree) }

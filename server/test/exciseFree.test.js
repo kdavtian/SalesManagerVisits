@@ -9,8 +9,8 @@ import { pieceLandingAmd } from "../../client/public/js/shared/purchaseFamily.js
 const RED5 = { name: "Antifreeze Coolant Red", family: "Antifreeze", brand: "Royal", size_l: 5, items_per_pack: 4, pack_netto_kg: 16.45, pack_cost_usd: 13.6 };
 
 test("which products are excise free", () => {
-  for (const p of [{ family: "Antifreeze", name: "X" }, { family: "antifreeze " }, { name: "Royal Coolant Blue" }, { name: "Castrol Radicool SF" }, { name: "CAR RADIATOR COOLANT CONCENTRATE", family: "Other" }]) assert.ok(isExciseFree(p), JSON.stringify(p));
-  for (const p of [{ name: "75w90 GL5", family: "Transmission" }, { name: "Dot4", family: "Brake fluid" }, { name: "Castrol ON EV Coolant", family: "ON" }, { name: "ON EV Thermal coolant" }, {}, null]) assert.ok(!isExciseFree(p), JSON.stringify(p));
+  for (const p of [{ family: "Antifreeze", name: "X" }, { family: "antifreeze " }, { name: "Royal Coolant Blue" }, { name: "Castrol Radicool SF" }, { name: "Հակասառիչ կարմիր" }, { name: "CAR RADIATOR COOLANT CONCENTRATE", family: "Other" }]) assert.ok(isExciseFree(p), JSON.stringify(p));
+  for (const p of [{ name: "75w90 GL5", family: "Transmission" }, { name: "Dot4", family: "Brake fluid" }, { name: "Castrol ON EV Coolant", family: "ON" }, { name: "ON EV Thermal coolant" }, { name: "e-Thermal Coolant", family: "EV fluids" }, { name: "EV-Coolant W5" }, {}, null]) assert.ok(!isExciseFree(p), JSON.stringify(p));
 });
 
 test("antifreeze costs exactly its excise and the VAT on it less; oil is unchanged", () => {
@@ -26,7 +26,11 @@ test("the Excel's old cost, which had the excise, does not win over the calculat
   const settings = { enabled: true, rate: 365, rates: null };
   const workbook = landingCost({ brand: "Royal", size: 5, items: 4, packKg: 16.45, packCostUsd: 13.6 }, { ...COST_RATES_DEFAULT, rate: 377.5 }).amd;
   const d = decideLanding({ ...RED5, landing_workbook_amd: workbook, erp_product_id: "X" }, settings);
-  assert.deepEqual(d, { amount: calculatedLandingAmd(RED5, 365), source: "calculated" });
+  const right = { amount: calculatedLandingAmd(RED5, 365), source: "calculated" };
+  assert.deepEqual(d, right);
+  // the Excel corrected to no excise as well: still the app's own calculation
+  assert.deepEqual(decideLanding({ ...RED5, landing_workbook_amd: right.amount, erp_product_id: "X" }, settings), right);
+  assert.equal(decideLanding({ ...RED5, landing_workbook_amd: 15000, erp_product_id: "X" }, settings).source, "workbook", "a real gap is still an outlier");
 });
 
 test("the excise typed on a purchase goes to the oils only, to the last dram; other costs to every line", () => {

@@ -134,11 +134,11 @@ export function decideLanding(row, settings) {
   const appMade = row.erp_product_id == null;
   const keepsWorkbook = workbook && !positive(row.size_l);
   const calc = settings.enabled && !keepsWorkbook ? calculatedLandingAmd(row, settings.rate, settings.rates) : null;
-  // The workbook computes at its own rate (377.5), so the comparison is made at that rate: only a data error shows as a big gap
-  // (with excise on antifreeze too, as the workbook has it).
-  const likeWorkbook = calc && workbook ? landingAmdOf({ ...exactPack(row), noExcise: false }, 377.5) : null;
+  // The workbook computes at its own rate (377.5), so the comparison is made at that rate: only a data error shows as a big gap. Antifreeze is
+  // compared with excise too (the workbook has it) as well as without (once it is corrected there).
+  const far = (noExcise) => Math.abs(landingAmdOf({ ...exactPack(row), noExcise }, 377.5) / workbook - 1) > OUTLIER_SHARE;
   // pack figures a person corrected or confirmed (cost_inputs_checked_at) are not judged by the Excel's old cost: it had the same mistakes
-  const outlier = !row.cost_inputs_checked_at && likeWorkbook && workbook && Math.abs(likeWorkbook / workbook - 1) > OUTLIER_SHARE;
+  const outlier = !row.cost_inputs_checked_at && calc && workbook && far(false) && (!isExciseFree(row) || far(true));
   if (calc && !outlier) return { amount: calc, source: "calculated" };
   if (!workbook && appMade && settings.enabled) {
     // only a product added in the app: an Excel product without its pack figures keeps the workbook's answer (the estimate's
@@ -230,12 +230,16 @@ export async function applyLandingCosts(
 
 /**
  * At every start (index.js): the antifreeze and coolants whose stored cost still holds excise get the cost without it, logged in their cost
- * history like any recalculation. Nothing is written once they are right.
+ * history like any recalculation. Nothing is written once they are right. One whose cost is the Excel's own figure (pack data missing) keeps it.
  */
 export async function recalcExciseFree() {
   const { rows } = await pool.query("SELECT id, name, family FROM products");
   const ids = rows.filter(isExciseFree).map((r) => r.id);
-  return ids.length ? inTransaction((client) => applyLandingCosts(client, null, { productIds: ids })) : null;
+  if (!ids.length) return null;
+  return inTransaction(async (client) => {
+    await lockProductsInOrder(client, ids); // before the figures are read: an edit saved in the same moment is not overwritten by an older cost
+    return applyLandingCosts(client, null, { productIds: ids });
+  });
 }
 
 const sameAmount = (a, b) => (a === null ? b === null : b !== null && Math.abs(a - b) < 1e-9);
