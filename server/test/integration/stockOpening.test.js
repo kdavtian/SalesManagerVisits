@@ -34,8 +34,8 @@ const NEXT = (() => {
   d.setUTCMonth(d.getUTCMonth() + 1);
   return d.toISOString().slice(0, 10);
 })(); // the month after the opening month
-const N3 = shift(NEXT, 2); // its 3rd day: inside the 7-day recount window
-const N9 = shift(NEXT, 8); // its 9th day: outside
+const N3 = shift(NEXT, 2); // its 3rd day: inside the recount window (the first 7 working days)
+const N9 = shift(NEXT, 14); // its 15th day: outside, whatever the month's Sundays and holidays
 const at = (day, hh, mm = 0) => new Date(`${day}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:00+04:00`).toISOString(); // Yerevan
 const STOP = new Date(Date.parse(`${OPEN}T00:00:00Z`) - 40 * 86400000).toISOString();
 const STOP_MONTH_BEFORE = (() => {
@@ -359,7 +359,7 @@ test("demand: a product delivered in the app after the stop counts in every dema
   }
 });
 
-test("the last-day recount: in the next month's first 7 days it is saved on the opening month's row and can be applied; day 9 cannot", async () => {
+test("the last-day recount: in the next month's first 7 working days it is saved on the opening month's row and can be applied; day 15 cannot", async () => {
   // R also has a row in the new month: the recount still goes to the opening month's row
   await pool.query("INSERT INTO stock_counts (month, product_id, planned_date) VALUES ($1, $2, $3)", [NEXT, P.R, N3]);
   assert.equal((await count(P.R, 70, N3, at(N3, 9))).item.recount_needed, false);
@@ -387,7 +387,7 @@ test("the last-day recount: in the next month's first 7 days it is saved on the 
   assert.ok(saved.counted >= 1 && saved.differences >= 1, JSON.stringify(saved));
   const applied = await applyCount(pool, { month: OPEN, productIds: [P.R] }, users.accountant);
   assert.deepEqual(applied.applied.map((x) => [x.product_id, x.counted_qty]), [[P.R, 79]]);
-  // S on the 9th: outside the window, it stays "recount needed" and is never applied
+  // S on the 15th: outside the window, it stays "recount needed" and is never applied
   const s9 = await count(P.S, 79, N9, at(N9, 10));
   assert.equal(s9.status, 404);
   assert.ok((await row(P.S)).recount_required_at, "still recount needed");

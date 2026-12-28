@@ -4,8 +4,7 @@
 // shows the total value difference. The counter never sees this (he counts blind). Rules: server/src/orders/stockBaseline.js.
 // Renders only inside the container it is given.
 import { api } from "../api.js";
-import { t } from "../i18n.js";
-import { getLang } from "../i18n.js";
+import { getLang, t } from "../i18n.js";
 import { activateDialog, escapeHtml, groupDigits, monthLong, monthShort } from "../util.js";
 
 const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replaceAll(`{${k}}`, String(v)), t(key));
