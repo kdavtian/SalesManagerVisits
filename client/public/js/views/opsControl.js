@@ -1,6 +1,7 @@
 // Operations control (Vaghinak -> quick actions): the operations director's console. Each card answers: which decision, who
 // takes it, which action follows. Tabs: Cash (legacy balances, credit limits), Margin (price realization, USD/AMD),
 // Stock (dead stock actions), Customers (win-back result), Flow (order step timing), Data (scorecard, Excel upload).
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { state } from "../state.js";
 import { decidesOpsControl } from "../shared/roles.js";
@@ -383,5 +384,6 @@ export async function renderOpsControl(root, navigate, startTab) {
     body.querySelector("#ops-data-info").addEventListener("click", () => infoPopup(t("ops_data_info")));
   }
 
+  refreshOnPull(root.firstElementChild, load);
   load();
 }

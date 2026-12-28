@@ -1,4 +1,5 @@
 // Part of the `api` object of ../api.js (docs/architecture-roadmap.md, step 8): joined back there with ...systemApi.
+import { rememberCategoryNames } from "../cashCategoryNames.js";
 import { APP_VERSION } from "../version.js";
 import { getCsrfToken, json, request } from "./core.js";
 
@@ -8,6 +9,8 @@ export const systemApi = {
   wishBirthday: (staffId) => json(`/birthdays/${staffId}/wish`, "POST", {}),
   // usage analytics: the app's batch of screens / taps (answers { enabled }) and the admin's report (system/usageAnalytics.js)
   postUsageEvents: (events) => json("/usage/events", "POST", { events }),
+  getAudit: (params) => request(`/audit?${new URLSearchParams(params)}`),
+  getAuditPeople: () => request("/audit/people"),
   getUsageReport: (days) => request(`/usage/report?days=${days}`),
   login: (email, password) => json("/auth/login", "POST", { email, password }),
   logout: () => request("/auth/logout", { method: "POST" }),
@@ -66,7 +69,7 @@ export const systemApi = {
   getLandingFromPurchases: () => request("/settings/landing-from-purchases", { fresh: true }),
   setLandingFromPurchases: (on) => json("/settings/landing-from-purchases", "PUT", { on }),
   // the overhead items measured from the cash ledger every month (server/src/products/overheadFromLedger.js; admin, CEO, accountant)
-  getCostOverhead: () => request("/settings/cost-model/overhead", { fresh: true }),
+  getCostOverhead: () => request("/settings/cost-model/overhead", { fresh: true }).then(rememberCategoryNames),
   recalcCostOverhead: () => json("/settings/cost-model/overhead/recalculate", "POST", {}),
   freezeCostItem: (itemId, frozen) => json(`/settings/cost-model/overhead/items/${encodeURIComponent(itemId)}/freeze`, "PUT", { frozen }),
   confirmCostProposal: (id) => json(`/settings/cost-model/overhead/proposals/${Number(id)}/confirm`, "POST", {}),

@@ -2,6 +2,7 @@
 // invoices of a period, from the app and from the Excel Purchase_IN sheet, each marked: matches Excel / differs / only in the app / only in
 // the Excel. A tap opens the invoice with the app lines beside the Excel lines; an Excel-only invoice is copied into the app in one tap.
 // Server: server/src/products/routes/purchases.js. Who: admin, CEO, operations and sales directors, accountant (canManagePurchases).
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { compareProducts, sortedBrands, FAMILY_PRIORITY } from "../productSort.js";
@@ -445,6 +446,7 @@ export function renderPurchases(root, navigate) {
       listEl.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
     }
   }
+  refreshOnPull(root.firstElementChild, load);
   load();
 }
 

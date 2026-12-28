@@ -6,7 +6,8 @@ const LANG_KEY = "fieldvisits_lang";
 // Texts in two parts (docs/architecture-roadmap.md step 11): before the first screen only `common` (shell, login, Home, errors, texts
 // several areas use) and the areas the screen being opened needs (i18nAreas.js) are loaded -- for Home in Armenian about 36 KB instead of
 // 73 KB compressed (common + orders, the warehouse manager's Home) -- and the other areas follow right after, in the background. index.html's head script (theme-init.js) already starts
-// fetching `common` before this module runs. Top-level await: no other module sees `t` before the first part is in.
+// fetching `common` before this module runs. bootGate.js waits for `firstTexts` before it loads the app, so no screen sees `t` before the
+// first part is in. Never a top-level await here (or in any file of the app: a lint rule): Safari runs the files that wait out of order.
 const dicts = {}; // lang -> the texts of the areas loaded so far
 // The address of a text file, made at run time rather than written in the import: the deploy build (server/scripts/build-client.mjs) then
 // leaves every text file at its own address instead of bundling it, and theme-init.js's early fetch of `common` is the same file. From
@@ -71,7 +72,7 @@ export function inUsd(text) {
   return out;
 }
 
-await loadAreas(getLang(), typeof location === "undefined" ? TEXT_AREAS : firstTextAreas(location.hash));
+export const firstTexts = loadAreas(getLang(), typeof location === "undefined" ? TEXT_AREAS : firstTextAreas(location.hash));
 
 // The other areas, once the first screen has had its turn. A text needed before they arrive loads them at once (see t below).
 // one load per language: the language can change while the other one is still loading (Settings, another tab)

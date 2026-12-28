@@ -4,6 +4,7 @@
 // up) checks it off against the Excel books. This screen never decides
 // whether an order is paid -- Excel remains that source of truth -- it
 // only tracks whether someone has looked at each delivered order.
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { escapeHtml, formatAmd, customerNameLinkHtml, activateCustomerNameLinks, formatDayMonth, labelColon } from "../util.js";
 import { t } from "../i18n.js";
@@ -296,5 +297,6 @@ export async function renderRecorded(root, navigate) {
     }
   }
 
+  refreshOnPull(root.firstElementChild, load);
   load();
 }

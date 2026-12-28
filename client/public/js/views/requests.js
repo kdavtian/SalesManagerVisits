@@ -6,6 +6,7 @@
 // inline field, no dialog); Approve is one tap, except a payment: two taps, as on the Payments screen.
 import { api } from "../api.js";
 import { t } from "../i18n.js";
+import { catName, rememberCategoryNames } from "../cashCategoryNames.js";
 import { escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, showToast, noCostNoteHtml } from "../util.js";
 import { refreshAllBadgesFromServer } from "../badges.js";
 import { promoTagHtml } from "../promoTag.js";
@@ -351,17 +352,18 @@ function detailsHtml(r) {
         </section>`;
     case "cashflow": {
       const e = d.entry ?? {};
+      rememberCategoryNames(d);
       const cur = d.currency && d.currency !== "AMD" ? ` ${d.currency}` : "";
       return `
         <section class="card req-section">
           <h3 class="req-section-title">${escapeHtml(t(d.action === "delete" ? "req_cf_delete" : "req_cf_update"))}</h3>
           ${row(t("req_cf_date"), escapeHtml(valueText(e.entry_date)))}
           ${row(t("req_cf_amount"), escapeHtml(e.amount === null || e.amount === undefined ? "–" : `${groupDigits(Math.round(Number(e.amount)))}${cur || ` ${t("amd")}`}`))}
-          ${row(t("req_cf_category"), escapeHtml(valueText(e.category)))}
+          ${row(t("req_cf_category"), escapeHtml(valueText(catName(e.category))))}
           ${row(t("req_cf_account"), escapeHtml(valueText(e.account)))}
           ${e.info ? row(t("req_cf_info"), escapeHtml(e.info)) : ""}
         </section>
-        ${d.action === "delete" ? "" : changesHtml((d.changes ?? []).map((c) => ({ label: t(`req_cf_${c.field === "entry_date" ? "date" : c.field}`), old: c.field === "amount" ? groupDigits(Math.round(Number(c.old))) : c.old, new: c.field === "amount" ? groupDigits(Math.round(Number(c.new))) : c.new })))}`;
+        ${d.action === "delete" ? "" : changesHtml((d.changes ?? []).map((c) => ({ label: t(`req_cf_${c.field === "entry_date" ? "date" : c.field}`), old: c.field === "amount" ? groupDigits(Math.round(Number(c.old))) : c.field === "category" ? catName(c.old) : c.old, new: c.field === "amount" ? groupDigits(Math.round(Number(c.new))) : c.field === "category" ? catName(c.new) : c.new })))}`;
     }
     case "visit_plan":
       return `

@@ -1,3 +1,4 @@
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { escapeHtml, formatAmd, activateDialog, labelColon } from "../util.js";
 import { icons } from "../icons.js";
@@ -368,6 +369,7 @@ async function renderMyPerformanceView(root, navigate) {
       month = newMonth;
       paintShell();
     });
+    refreshOnPull(container, load);
     load();
   }
 
@@ -430,6 +432,7 @@ async function renderManagementView(root, navigate, managerId, initialTab = null
     const container = root.querySelector(".detail-view");
     container.querySelector("#back-btn").addEventListener("click", () => navigate.goBack("#/dashboard"));
 
+    refreshOnPull(container, loadTab);
     const tabWrap = container.querySelector("#perf-tab-filter-wrap");
     const tabBtn = tabWrap.querySelector("#perf-tab-filter-btn");
     const tabMenu = tabWrap.querySelector("#perf-tab-filter-menu");

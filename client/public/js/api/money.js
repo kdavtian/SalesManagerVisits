@@ -1,8 +1,9 @@
 // Part of the `api` object of ../api.js (docs/architecture-roadmap.md, step 8): joined back there with ...moneyApi.
 import { bankForm, json, request } from "./core.js";
+import { rememberCategoryNames } from "../cashCategoryNames.js";
 
 export const moneyApi = {
-  expenses: () => request("/expenses", { fresh: true }),
+  expenses: () => request("/expenses", { fresh: true }).then(rememberCategoryNames),
   expensesRunNow: () => json("/expenses/run-now", "POST", {}),
   expensesDismiss: (id) => json(`/expenses/alerts/${id}/dismiss`, "POST", {}),
   antiFraud: () => request("/anti-fraud", { fresh: true }),
@@ -11,9 +12,16 @@ export const moneyApi = {
   antiFraudSpotCheck: (id, status, note) => json(`/anti-fraud/spot-checks/${id}`, "PATCH", { status, note }),
   antiFraudSettings: (patch) => json("/anti-fraud/settings", "PUT", patch),
   // Warehouse (see server/src/orders/routes/warehouse.js)
-  getCashMeta: (params = {}) => request(`/cashflow/meta?${new URLSearchParams(params)}`, { fresh: true }),
-  getCashSummary: (params = {}) => request(`/cashflow/summary?${new URLSearchParams(params)}`, { fresh: true }),
-  getCashEntries: (params = {}) => request(`/cashflow/entries?${new URLSearchParams(params)}`, { fresh: true }),
+  getCashMeta: (params = {}) => request(`/cashflow/meta?${new URLSearchParams(params)}`, { fresh: true }).then(rememberCategoryNames),
+  getCashSummary: (params = {}) => request(`/cashflow/summary?${new URLSearchParams(params)}`, { fresh: true }).then(rememberCategoryNames),
+  getCashEntries: (params = {}) => request(`/cashflow/entries?${new URLSearchParams(params)}`, { fresh: true }).then(rememberCategoryNames),
+  listTenders: () => request("/cashflow/tenders", { fresh: true }),
+  getTender: (id) => request(`/cashflow/tenders/${Number(id)}`, { fresh: true }).then(rememberCategoryNames),
+  addTender: (data) => json("/cashflow/tenders", "POST", data),
+  linkTender: (data) => json("/cashflow/tenders/link", "POST", data),
+  updateTender: (id, data) => json(`/cashflow/tenders/${Number(id)}`, "PATCH", data),
+  tenderMoney: (id, data) => json(`/cashflow/tenders/${Number(id)}/money`, "POST", data),
+  deleteTender: (id) => json(`/cashflow/tenders/${Number(id)}`, "DELETE", {}),
   addCashEntry: (data) => json("/cashflow/entries", "POST", data),
   updateCashEntry: (id, data) => json(`/cashflow/entries/${id}`, "PUT", data),
   // partner (plan step C6): a row that paid a purchase cost, "delete" removes the cost too, "unlink" leaves it unpaid
@@ -72,6 +80,9 @@ export const moneyApi = {
   getEligiblePaymentManagers: () => request("/payments/eligible-managers"),
   // with the amount on the screen: corrected meanwhile = refused, never approved unseen
   approvePayment: (id, amount) => json(`/payments/${id}/approve`, "POST", { amount: amount === undefined ? undefined : Number(amount) }),
+  recordPayments: (ids, more = {}) => json("/payments/record", "POST", { ids, ...more }),
+  getUnrecord: (id) => request(`/payments/${id}/unrecord`),
+  unrecordPayment: (id, body) => json(`/payments/${id}/unrecord`, "POST", body),
   approvePayments: (rows) => json("/payments/approve-many", "POST", { ids: rows.map((p) => p.id), amounts: Object.fromEntries(rows.map((p) => [p.id, Number(p.amount_amd)])) }),
   deletePayment: (id, reason) => json(`/payments/${id}`, "DELETE", { reason }),
   getDeletedPayments: () => request("/payments/deleted/list", { fresh: true }),

@@ -1,3 +1,4 @@
+import { refreshOnPull } from "../pullRefresh.js";
 import { state } from "../state.js";
 import { seesTierPrices, canManagePurchases, canReceivePurchases } from "../shared/roles.js";
 import { api } from "../api.js";
@@ -973,5 +974,6 @@ export async function renderWarehouse(root, navigate) {
     await paint("");
   }
 
+  refreshOnPull(root.firstElementChild, load);
   load();
 }

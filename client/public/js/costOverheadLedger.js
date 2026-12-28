@@ -5,6 +5,7 @@
 // ledger" box and of each item's source line, and hands it its own element to bind; it never touches another screen.
 //   per item: a source chip (Ledger / Manual / Frozen / Pending), the measured value with its period, Freeze / Unfreeze, "How measured";
 //   the box: the last run, the proposals waiting for a confirmation (Confirm / Reject), "Recalculate now".
+import { catName } from "./cashCategoryNames.js";
 import { api } from "./api.js";
 import { t } from "./i18n.js";
 import { escapeHtml, formatDateTime, groupDigits, openInfoPopup, showToast } from "./util.js";
@@ -159,7 +160,7 @@ export function createLedgerPanel({ session, repaint }) {
     if (!m) return "";
     const totals = run.breakdown?.totals ?? {};
     const cats = (m.categories || [])
-      .map((c) => `<li>${escapeHtml(c.category || c.name)}${c.id == null ? ` <em class="muted">(${escapeHtml(t("cc_led_how_missing"))})</em>` : ""}</li>`)
+      .map((c) => `<li>${escapeHtml(catName(c.category || c.name))}${c.id == null ? ` <em class="muted">(${escapeHtml(t("cc_led_how_missing"))})</em>` : ""}</li>`)
       .join("");
     const rows = [[t("cc_led_how_spend"), amd(m.spend_amd)]];
     if (m.commission_amd != null) {

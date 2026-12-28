@@ -4,6 +4,7 @@
 //   findings (live):   category_spike, big_entry, duplicate_entry, app_expense_not_in_excel, no_description, rep_cash_spike
 //   weekly (Monday 09:00 Yerevan): one report -> management gets a push, the page shows it
 //   recommendations:   plain rules over the numbers, shown on the Expenses tab (codes + figures, the client words them)
+import { categoryNames, nameHy } from "./cashCategoryNames.js";
 import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
@@ -244,7 +245,8 @@ export async function runExpenseWatch(now = new Date(), db = pool) {
   }
   await clearGone(db, "rep_cash_spike", repKeys);
 
-  if (created.length) await notifyExpenseRoles("Ծախսերի ազդանշան՝ " + created.length, bullets(created.slice(0, 4).map(labelOf)));
+  const names = created.length ? await categoryNames(db) : {};
+  if (created.length) await notifyExpenseRoles("Ծախսերի ազդանշան՝ " + created.length, bullets(created.slice(0, 4).map((a) => labelOf(a, names))));
   const weekly = await maybeWeeklyReport(now, db, summary);
   return { created: created.length, weekly };
 }
@@ -258,7 +260,7 @@ const KIND_HY = {
   rep_cash_spike: "ներկայացուցչի կանխիկ ծախսը շատ է",
 };
 const amdHy = (n) => `${Math.round(Number(n)).toLocaleString("en-US")} դր`;
-const labelOf = (a) => `${KIND_HY[a.kind] ?? a.kind}${a.category ? ` · ${a.category}` : ""}${a.amount ? ` · ${amdHy(a.amount)}` : ""}`;
+const labelOf = (a, names) => `${KIND_HY[a.kind] ?? a.kind}${a.category ? ` · ${nameHy(names, a.category)}` : ""}${a.amount ? ` · ${amdHy(a.amount)}` : ""}`;
 
 async function notifyExpenseRoles(title, body) {
   const { rows } = await pool.query("SELECT id FROM users WHERE role = ANY($1) AND status = 'active'", [EXPENSE_ROLES]);
@@ -298,11 +300,12 @@ async function maybeWeeklyReport(now, db, summary) {
   const { rowCount } = await db.query("INSERT INTO expense_reports (week_start, summary) VALUES ($1, $2::jsonb) ON CONFLICT (week_start) DO NOTHING", [thisWeek, JSON.stringify(report)]);
   if (!rowCount) return false;
   const delta = totalBefore > 0 ? Math.round(((totalLast - totalBefore) / totalBefore) * 100) : null;
+  const names = await categoryNames(db);
   await notifyExpenseRoles(
     "Շաբաթվա ծախսերը",
     bullets([
       `Անցած շաբաթ՝ ${amdHy(totalLast)}${delta == null ? "" : ` (${delta >= 0 ? "+" : ""}${delta}% նախորդ շաբաթվա նկատմամբ)`}`,
-      ...last.slice(0, 3).map((r) => `${r.category}՝ ${amdHy(r.spend)}`),
+      ...last.slice(0, 3).map((r) => `${nameHy(names, r.category)}՝ ${amdHy(r.spend)}`),
       open ? `Բաց ազդանշաններ՝ ${open}` : null,
     ])
   );
@@ -332,6 +335,7 @@ export async function expenseOverview(now = new Date(), db = pool) {
   ]);
   return {
     ...summary,
+    category_names: await categoryNames(db),
     alerts: alerts.rows,
     reports: reports.rows,
     recommendations: recommendationsFor(summary, { noDescription: noDesc.rows[0].n, appNotInExcel: appMissing.rows[0].n }),

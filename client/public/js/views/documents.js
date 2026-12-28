@@ -1,5 +1,6 @@
 // The Documents inbox (owner, 2026-10-26): every customer document in one list -- signed order blanks, signed acts, payment slips --
 // filtered by period, rep and type, with "Not linked" (no order / payment yet) and "Problems" (found by the AI check, when it is on).
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { escapeHtml, formatDateTime, yerevanToday } from "../util.js";
@@ -178,5 +179,6 @@ export function renderDocuments(root, navigate) {
   };
   moreBtn.addEventListener("click", () => load(true));
   paintFilters();
+  refreshOnPull(root.firstElementChild, () => load(false));
   load(false);
 }

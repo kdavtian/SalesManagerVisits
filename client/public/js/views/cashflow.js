@@ -1,8 +1,10 @@
 // Cashflow (owner, 2026-10-23): every money movement of the company, the Excel Cashflow sheet inside the app.
 // Phase 1: the ledger comes from Excel (bot push or the workbook uploaded here), shown structured and searchable: balances per account, money
 // in / out per category (moves between our own accounts are not counted), and the list of movements. Admin / CEO / accountant / operations director.
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { t } from "../i18n.js";
+import { catName } from "../cashCategoryNames.js";
 import { activateDialog, activateCombobox, escapeHtml, formatDateDMY, formatDateTime, showToast, formatDuration, bindAmdInput, parseAmd } from "../util.js";
 import { openBankSheet } from "../bankStatements.js";
 import { periodLabel, periodKey, periodAria, tapPeriod, periodDates } from "../periodButtons.js";
@@ -54,6 +56,7 @@ export async function renderCashflow(root, navigate) {
         <label>${t("date_to")}<input type="date" id="cf-to" /></label>
       </div>
       <div id="cf-summary"></div>
+      <button type="button" class="card cf-tenders" id="cf-tenders" hidden></button>
       <div id="cf-twins" role="status" hidden></div>
       <div id="cf-paychecks" role="status" hidden></div>
       <div class="cf-body">
@@ -163,7 +166,7 @@ export async function renderCashflow(root, navigate) {
       return `<details class="cf-kind" ${k === "internal" ? "" : "open"}>
         <summary><span>${t(`cf_kind_${k}`)}</span><span class="cf-kind-total">${kin ? `<span class="cf-in">+${nf(kin)}</span>` : ""}${kout ? `<span class="cf-out">−${nf(kout)}</span>` : ""}</span></summary>
         ${rows
-          .map((r) => `<button type="button" class="cf-cat ${picked.has(String(r.id)) ? "cf-cat-active" : ""}" data-category="${r.id}" aria-pressed="${picked.has(String(r.id))}"><span>${r.parent ? `<small class="muted">${escapeHtml(r.parent)} › </small>` : ""}${escapeHtml(r.name)} <small class="muted">${r.n}</small></span><span>${r.in_amd ? `<span class="cf-in">+${nf(r.in_amd)}</span>` : ""}${r.out_amd ? `<span class="cf-out">−${nf(r.out_amd)}</span>` : ""}</span></button>${channelsOf(r)}`)
+          .map((r) => `<button type="button" class="cf-cat ${picked.has(String(r.id)) ? "cf-cat-active" : ""}" data-category="${r.id}" aria-pressed="${picked.has(String(r.id))}"><span>${r.parent ? `<small class="muted">${escapeHtml(catName(r.parent))} › </small>` : ""}${escapeHtml(catName(r.name))} <small class="muted">${r.n}</small></span><span>${r.in_amd ? `<span class="cf-in">+${nf(r.in_amd)}</span>` : ""}${r.out_amd ? `<span class="cf-out">−${nf(r.out_amd)}</span>` : ""}</span></button>${channelsOf(r)}`)
           .join("")}
       </details>`;
     }).join("");
@@ -184,7 +187,7 @@ export async function renderCashflow(root, navigate) {
     // the purchase cost this row paid (C6)
     const paidFor = e.purchase_id ? `<span class="cf-row-purchase">${escapeHtml(purchaseLineText({ invoice_no: e.purchase_no, invoice_id: e.purchase_id, kind: e.purchase_kind }))}</span>` : "";
     return `<button type="button" data-entry="${e.id}" class="cf-row">
-      <div class="cf-row-main"><strong>${escapeHtml(e.category || "—")}</strong>${e.category_kind === "internal" ? `<span class="badge badge-neutral">${t("cf_kind_internal_short")}</span>` : ""}${e.payment_id ? `<span class="badge badge-success">${t("cf_from_payment")}</span>` : e.origin !== "excel" ? `<span class="badge badge-info">${t("cf_manual")}</span>` : ""}${e.bank_ok ? `<span class="badge badge-success" title="${escapeHtml(t("bk_matched"))}">✓ ${t("bk_bank_ok")}</span>` : ""}<span class="muted cf-row-sub">${escapeHtml(sub)}</span>${paidFor}</div>
+      <div class="cf-row-main"><strong>${escapeHtml(catName(e.category) || "—")}</strong>${e.category_kind === "internal" ? `<span class="badge badge-neutral">${t("cf_kind_internal_short")}</span>` : ""}${e.payment_id ? `<span class="badge badge-success">${t("cf_from_payment")}</span>` : e.origin !== "excel" ? `<span class="badge badge-info">${t("cf_manual")}</span>` : ""}${e.bank_ok ? `<span class="badge badge-success" title="${escapeHtml(t("bk_matched"))}">✓ ${t("bk_bank_ok")}</span>` : ""}<span class="muted cf-row-sub">${escapeHtml(sub)}</span>${paidFor}</div>
       <div class="cf-row-amt ${neg ? "cf-out" : "cf-in"}">${neg ? "−" : "+"}${money(Math.abs(e.amount), e.currency)}${e.currency === "USD" ? `<small class="muted">${nf(Math.abs(e.amount_amd))}</small>` : ""}</div>
     </button>`;
   }
@@ -256,6 +259,9 @@ export async function renderCashflow(root, navigate) {
       paintAccounts();
       paintFoot();
       $("#cf-add").hidden = !meta.can_edit;
+      // the tender deposits still to get back: always there for who edits (a new one starts here)
+      $("#cf-tenders").hidden = !meta.tenders || (!meta.can_edit && !meta.tenders.n);
+      $("#cf-tenders").innerHTML = `<span>${escapeHtml(t("tn_title"))}${meta.tenders?.owed_amd ? ` <small class="muted">${escapeHtml(t("tn_owed"))}</small>` : ""}</span><strong>${meta.tenders?.owed_amd ? escapeHtml(nf(meta.tenders.owed_amd)) : "›"}</strong>`;
       $("#cf-settings").hidden = !meta.can_manage_categories && !meta.can_edit;
       $("#cf-bank").hidden = !meta.can_edit;
       $("#cf-requests").hidden = !meta.pending_requests;
@@ -281,6 +287,8 @@ export async function renderCashflow(root, navigate) {
     }
   }
   $("#cf-bank").addEventListener("click", () => openBankSheet(meta, () => reload()));
+  const openTenders = async (start = {}) => (await import("./tenders.js")).openTenders({ meta, start, onChanged: () => reload() });
+  $("#cf-tenders").addEventListener("click", () => openTenders());
 
   // ---- "Check with Cashflow" (plan X2): approved rep payments the app did not record, because the customer has rows she typed herself
   // near the day. She answers each: these rows of mine hold it ("Already in Cashflow"), or it is other money ("Add a row").
@@ -386,7 +394,7 @@ export async function renderCashflow(root, navigate) {
       `<li><span class="cf-log-when">${escapeHtml(formatDateTime(l.at, { year: true }))}</span> · <strong>${escapeHtml(t(`cf_log_${l.action}`))}</strong>${l.user_name ? ` · ${escapeHtml(l.user_name)}` : ""}${l.note ? `<br /><small class="muted">${escapeHtml(l.note)}</small>` : ""}</li>`;
     const neg = e ? e.amount < 0 : false;
     overlay.querySelector(".sheet").innerHTML = e
-      ? `<div class="cf-d-head"><h2>${escapeHtml(e.category || t("cf_details"))}</h2><span class="cf-chip-static">${escapeHtml(formatDateDMY(e.date))}</span></div>
+      ? `<div class="cf-d-head"><h2>${escapeHtml(catName(e.category) || t("cf_details"))}</h2><span class="cf-chip-static">${escapeHtml(formatDateDMY(e.date))}</span></div>
         <p class="cf-d-amount ${neg ? "cf-out" : "cf-in"}">${neg ? "−" : "+"}${money(Math.abs(e.amount), e.currency)}${e.currency === "USD" ? ` USD <small class="muted">${nf(Math.abs(e.amount_amd))}</small>` : ""}</p>
         <div class="cf-d-lines">
           ${line(t("cf_d_account"), escapeHtml(e.account || ""))}
@@ -398,8 +406,11 @@ export async function renderCashflow(root, navigate) {
           ${line(t("cf_d_source"), escapeHtml(t(`cf_src_${e.origin}`)))}
         </div>
         ${e.payment_id ? `<p class="muted cf-d-hint">${escapeHtml(t("cf_from_payment_hint"))}</p><button type="button" class="btn btn-block" id="cf-d-payment">${t("cf_open_payment")}</button>` : ""}
+        ${e.desk_move_id ? `<p class="muted cf-d-hint">${escapeHtml(t("rec_move_hint"))}</p>` : ""}
         ${e.customer_id ? `<button type="button" class="btn btn-block" id="cf-d-customer">${t("cf_open_customer")}</button>` : ""}
         ${d.purchase_link ? `<button type="button" class="btn btn-block cf-d-purchase" id="cf-d-purchase" aria-label="${escapeHtml(`${t("pcl_open_purchase")}: ${purchaseLineText(d.purchase_link)}`)}">${escapeHtml(purchaseLineText(d.purchase_link))}</button>` : ""}
+        ${d.tender ? `<button type="button" class="btn btn-block" id="cf-d-tender">${escapeHtml(t("tn_one"))} ${escapeHtml(d.tender.code)}</button>` : ""}
+        ${!d.tender && e.origin === "excel" && meta.excel_stopped && meta.is_management && !e.payment_id && e.currency === "AMD" ? `<button type="button" class="btn btn-block" id="cf-d-to-tender">${escapeHtml(t("tn_link"))}</button>` : ""}
         ${d.pending_request ? `<p class="cf-d-pending">${escapeHtml(fill("cf_request_waiting", { a: t(`cf_req_${d.pending_request.action}`) }))}${d.pending_request.reason ? ` · ${escapeHtml(d.pending_request.reason)}` : ""}</p>` : ""}
         ${d.right === "request" && !d.pending_request ? `<p class="muted cf-d-hint">${escapeHtml(fill("cf_too_old_hint", { n: meta.edit_window_days }))}</p>` : ""}
         <h3 class="cf-d-subtitle">${t("cf_history")}</h3>
@@ -427,6 +438,14 @@ export async function renderCashflow(root, navigate) {
     overlay.querySelector("#cf-d-customer")?.addEventListener("click", () => {
       overlay.remove();
       navigate(`#/customers/${e.customer_id}`);
+    });
+    overlay.querySelector("#cf-d-tender")?.addEventListener("click", () => {
+      overlay.remove();
+      openTenders({ id: d.tender.id });
+    });
+    overlay.querySelector("#cf-d-to-tender")?.addEventListener("click", () => {
+      overlay.remove();
+      openTenders({ entry: e });
     });
     overlay.querySelector("#cf-d-purchase")?.addEventListener("click", () => {
       overlay.remove();
@@ -497,7 +516,7 @@ export async function renderCashflow(root, navigate) {
       listEl.innerHTML = rows
         .map(
           (r) => `<div class="cf-twin" data-twin="${r.id}">
-            <button type="button" class="cf-twin-main" data-open="${r.id}"><span><strong>${escapeHtml(r.customer_name || r.category || "—")}</strong><span class="muted cf-row-sub">${escapeHtml([formatDateDMY(r.date), r.customer_name ? r.category : "", r.account].filter(Boolean).join(" · "))}</span></span><span class="cf-row-amt ${r.amount < 0 ? "cf-out" : "cf-in"}">${r.amount < 0 ? "−" : "+"}${money(Math.abs(r.amount), r.currency)}</span></button>
+            <button type="button" class="cf-twin-main" data-open="${r.id}"><span><strong>${escapeHtml(r.customer_name || catName(r.category) || "—")}</strong><span class="muted cf-row-sub">${escapeHtml([formatDateDMY(r.date), r.customer_name ? catName(r.category) : "", r.account].filter(Boolean).join(" · "))}</span></span><span class="cf-row-amt ${r.amount < 0 ? "cf-out" : "cf-in"}">${r.amount < 0 ? "−" : "+"}${money(Math.abs(r.amount), r.currency)}</span></button>
             <div class="cf-twin-actions"><button type="button" class="btn btn-danger" data-twin-del="${r.id}">${t("cf_twin_delete")}</button><button type="button" class="btn" data-twin-ok="${r.id}">${t("cf_twin_keep")}</button></div>
           </div>`
         )
@@ -550,7 +569,7 @@ export async function renderCashflow(root, navigate) {
               const neg = q.amount < 0;
               return `<div class="cf-req">
                 <button type="button" class="cf-row" data-open="${q.entry_id}">
-                  <div class="cf-row-main"><strong>${escapeHtml(q.category || "—")} · ${escapeHtml(t(`cf_req_${q.action}`))}</strong>
+                  <div class="cf-row-main"><strong>${escapeHtml(catName(q.category) || "—")} · ${escapeHtml(t(`cf_req_${q.action}`))}</strong>
                     <span class="muted cf-row-sub">${escapeHtml([formatDateDMY(q.date), q.account, q.info, q.requested_by_name, q.reason].filter(Boolean).join(" · "))}</span></div>
                   <div class="cf-row-amt ${neg ? "cf-out" : "cf-in"}">${q.amount == null ? "" : `${neg ? "−" : "+"}${money(Math.abs(q.amount), q.currency)}`}</div>
                 </button>
@@ -600,7 +619,8 @@ export async function renderCashflow(root, navigate) {
     const cash = meta.accounts.find((a) => a.name.toLowerCase() === "cash") ?? meta.accounts[0];
     // IN / OUT / Transfer -> category (a group) -> subcategory (owner, 2026-11-07). Groups say which way their money goes; "both" groups
     // (owner, loans) are offered under IN and OUT. A subcategory the Excel invented and nobody sorted yet sits under "Unsorted".
-    const cats = meta.categories.filter((c) => c.active !== false || String(c.id) === String(e?.category_id));
+    // (a request to change an old row cannot name a tender, so it is not offered there)
+    const cats = meta.categories.filter((c) => (c.active !== false && (mode !== "request" || c.name.toLowerCase() !== "tender deposits")) || String(c.id) === String(e?.category_id));
     const groupOk = (g, dir) => (dir === "transfer" ? g.direction === "transfer" : g.direction === dir || g.direction === "both");
     const groupsFor = (dir) => {
       const list = cats.filter((c) => c.is_group && groupOk(c, dir));
@@ -623,7 +643,7 @@ export async function renderCashflow(root, navigate) {
       date: e?.date ?? localToday(),
       account: String(e?.account_id ?? cash?.id ?? ""),
       currency: e?.currency ?? (/usd/i.test(cash?.name ?? "") ? "USD" : "AMD"),
-      dir: startGroup?.direction === "transfer" || catById.get(startLeaf)?.kind === "internal" ? "transfer" : e ? (e.amount < 0 ? "out" : "in") : "in",
+      dir: startGroup?.direction === "transfer" || (catById.get(startLeaf)?.kind === "internal" && startGroup?.direction !== "both") ? "transfer" : e ? (e.amount < 0 ? "out" : "in") : "in",
       flow: e ? (e.amount < 0 ? "out" : "in") : "out", // a transfer: into this account, or out of it
       group: groupOf(startLeaf),
       category: startLeaf,
@@ -735,11 +755,11 @@ export async function renderCashflow(root, navigate) {
         b.classList.toggle("cf-dir-on", b.dataset.dir === f.dir);
         b.setAttribute("aria-pressed", String(b.dataset.dir === f.dir));
       });
-      overlay.querySelector("#cf-group-text").textContent = f.group === "unsorted" ? t("cf_unsorted") : catById.get(f.group)?.name ?? "—";
+      overlay.querySelector("#cf-group-text").textContent = f.group === "unsorted" ? t("cf_unsorted") : catName(catById.get(f.group)?.name) || "—";
       const subs = subsOf(f.group);
       // a category without subcategories is chosen as it is: the second chip says so
       overlay.querySelector("#cf-cat-chip").hidden = !subs.length && f.category !== "__new";
-      overlay.querySelector("#cf-cat-text").textContent = f.category === "__new" ? t("cf_new_subcategory") : f.category && f.category !== f.group ? catById.get(f.category)?.name ?? "—" : t("cf_choose");
+      overlay.querySelector("#cf-cat-text").textContent = f.category === "__new" ? t("cf_new_subcategory") : f.category && f.category !== f.group ? catName(catById.get(f.category)?.name) || "—" : t("cf_choose");
       overlay.querySelector("#cf-fx-row").hidden = f.currency !== "USD";
       overlay.querySelector("#cf-new-account").hidden = f.account !== "__new";
       overlay.querySelector("#cf-new-category").hidden = f.category !== "__new";
@@ -801,8 +821,14 @@ export async function renderCashflow(root, navigate) {
     });
     overlay.querySelector("#cf-group-chip").addEventListener("click", async () => {
       const groups = groupsFor(f.dir);
-      const v = await pickOne(t("cf_pick_category"), groups.map((g) => ({ value: String(g.id), label: g.name })), f.group);
+      const v = await pickOne(t("cf_pick_category"), groups.map((g) => ({ value: String(g.id), label: catName(g.name) })), f.group);
       if (v == null) return;
+      // a tender deposit is made (or this row put on a tender) in its own sheet: it needs the tender's ID
+      if (mode !== "request" && catById.get(v)?.name.toLowerCase() === "tender deposits") {
+        overlay.remove();
+        openTenders(e ? { entry: e } : f.dir === "out" ? { create: true } : {});
+        return;
+      }
       f.group = v;
       const subs = subsOf(v);
       f.category = subs.length === 1 ? String(subs[0].id) : subs.length ? "" : v;
@@ -812,7 +838,7 @@ export async function renderCashflow(root, navigate) {
     });
     overlay.querySelector("#cf-cat-chip").addEventListener("click", async () => {
       const subs = subsOf(f.group);
-      const opts = subs.map((c) => ({ value: String(c.id), label: c.name }));
+      const opts = subs.map((c) => ({ value: String(c.id), label: catName(c.name) }));
       const canAdd = f.group && f.group !== "unsorted";
       const v = await pickOne(t("cf_pick_subcategory"), canAdd ? [...opts, { value: "__new", label: t("cf_new_subcategory") }] : opts, f.category);
       if (v == null) return;
@@ -1029,10 +1055,10 @@ export async function renderCashflow(root, navigate) {
         const cats = meta.categories.filter((c) => (g.id ? String(c.parent_id) === String(g.id) || c.id === g.id : !c.is_group && !c.parent_id));
         return {
           key: `g${i}`,
-          name: g.name,
+          name: catName(g.name),
           allIds: cats.map((c) => String(c.id)),
           customerCount: cats.reduce((s, c) => s + (counts.get(String(c.id)) ?? 0), 0),
-          leaves: cats.map((c) => ({ id: String(c.id), name: `${c.name}${counts.get(String(c.id)) ? ` (${counts.get(String(c.id))})` : ""}` })),
+          leaves: cats.map((c) => ({ id: String(c.id), name: `${catName(c.name)}${counts.get(String(c.id)) ? ` (${counts.get(String(c.id))})` : ""}` })),
           children: null,
         };
       })
@@ -1097,6 +1123,7 @@ export async function renderCashflow(root, navigate) {
   // a link to one row (#/cashflow?entry=<id>: the "Paid" chip of a purchase cost, plan step C6): opened once, the address loses it
   const entryLink = new URLSearchParams(location.hash.split("?")[1] ?? "").get("entry");
   if (entryLink && /^\d{1,9}$/.test(entryLink)) history.replaceState(history.state, "", "#/cashflow");
+  refreshOnPull(root.firstElementChild, reload);
   await reload();
   if (entryLink && /^\d{1,9}$/.test(entryLink) && root.isConnected) openDetails(Number(entryLink));
 }

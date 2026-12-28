@@ -35,6 +35,7 @@ import { runWeeklyRoutePlanAnalysis } from "../field/routePlanAnalysisJob.js";
 import { deleteOldUsage } from "../system/usageAnalytics.js";
 import { deleteOldNavTimings } from "../system/navTimings.js";
 import { remindOverdueDocuments } from "../orders/partnerDocuments.js";
+import { checkLateTenders } from "../money/tenders.js";
 import { checkLatePurchases } from "../products/purchaseFollowUp.js";
 import { recordStockDay } from "../products/stockHistory.js";
 import { checkPriceDrops } from "../reports/market/priceAlerts.js";
@@ -62,6 +63,8 @@ export const JOBS = [
   { name: "stock-count-close", everyMs: 15 * MINUTE, run: (now) => closeOpenDays(now) },
   // an Ordered / On the way purchase past its expected date: a task to ask the supplier (products/purchaseFollowUp.js)
   { name: "purchase-late", everyMs: HOUR, run: (now) => checkLatePurchases(now) },
+  // a tender deposit past its return date and not back: a task (money/tenders.js)
+  { name: "tender-late", everyMs: HOUR, run: (now) => checkLateTenders(now) },
   // today's stock of every product into the stock history, also on a day without an Excel upload (products/stockHistory.js)
   { name: "stock-history", everyMs: 6 * HOUR, run: () => recordStockDay() },
   // the redesigned payments: copy what the old module recorded since the cutover, then match with the Excel (money/payments2)

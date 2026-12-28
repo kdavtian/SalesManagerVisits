@@ -1,6 +1,7 @@
 // The SQL of the request card and the Requests list (rules.js says who may decide). Every kind is read from its OWN table -- this module
 // stores nothing: approving or denying still goes through each kind's own endpoint, with its own checks (orders.js, editRequests.js,
 // payments.js, cashflow.js, visitPlans.js, teamPerformance.js, bonusRewardClaims.js, orderReturns.js).
+import { categoryNames } from "../../money/cashCategoryNames.js";
 import { orderCostCheck, effectiveDiscountPct } from "../../orders/discountPolicy.js";
 import { getAccountantDirectApproval } from "../../money/cashRoute.js";
 import { CASH_COUNTED_SQL } from "../../money/cashCustody.js";
@@ -331,7 +332,7 @@ const LOADERS = {
       amount_amd: r.entry_amount === null || r.currency === "USD" ? null : Math.round(Number(r.entry_amount)),
       note: r.reason,
       facts: {},
-      details: { action: r.action, currency: r.currency, entry: now, changes },
+      details: { action: r.action, currency: r.currency, entry: now, changes, category_names: await categoryNames(db) },
       source_url: "/#/cashflow",
     };
   },

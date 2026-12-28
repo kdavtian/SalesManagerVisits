@@ -54,3 +54,18 @@ Model: the direct-method cash flow statement (IAS 7). A row is **IN / OUT / Tran
    `Poxarutyun` -> Loan received (short-term), `Veradarcvox` -> Refundable deposit, `Balance` -> Opening balance correction.
 3. Keep the credit line as an account (`Evoca Credit Line`) and record drawdowns / repayments as transfers; interest as `Interest`.
 4. Give `Source` a dropdown too (EvocaBank AMD / Evocabank AMD are the same account written two ways).
+
+### Names in two languages (1.714.0, migration 275, owner 2026-12-27)
+`cash_categories.name` stays the key and the English name (the Excel, payments, payroll and purchase costs read it); `name_hy` is what an
+Armenian screen shows. The admin / CEO edits both in Cashflow -> Categories; "Oil order", "Salary" and "Goods & import" keep the English one.
+Every answer with a category carries `category_names`; a screen words a category through `catName()` (`client/public/js/cashCategoryNames.js`).
+The Pivot report still shows the English names (saved pivots filter by them).
+
+### Tender deposits (1.716.0, migration 276, owner 2026-12-27)
+A deposit paid for a tender comes back, so it is money to get back and never a cost. `tenders` holds the tender's ID, who holds the money, the
+result (waiting / won / lost) and the return date (lost: 7 days, won: chosen); its Cashflow rows carry `tender_id`. Everything is done in
+Cashflow -> Tenders (`views/tenders.js`, `money/tenders.js`, `/api/cashflow/tenders`): pay, returned (parts too), not coming back (moves what is
+left to the expense "Lost tender deposit", on no account because no money moves; undone there, both rows together), a bank guarantee (no money moves, only its fee is an expense).
+Owed = the rows of the category "Tender deposits" (kind internal). An existing row joins a tender by its category in Edit; an Excel row by "This
+is a tender deposit", once the Excel stopped, by management. Job `tender-late`: a task for the accountant when the date passed, for the admin 7
+days later, once per date.

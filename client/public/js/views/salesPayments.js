@@ -5,6 +5,7 @@
 // Excel stopped (plan X5c-A, owner 2026-12-27): the server lists every payment the customer debt counts (from_app), each with its kind
 // (the accountant's Cashflow row, bank, card, a rep payment not in Cashflow yet, the Excel's line up to the stop); the subtotal splits the
 // total by kind and each row names its kind.
+import { refreshOnPull } from "../pullRefresh.js";
 import { api } from "../api.js";
 import { escapeHtml, openInfoPopup, formatAmd, channelDisplayLabel, syncBadgeHtml, parseDateOnly, regionLabelHy, monthShort, labelColon } from "../util.js";
 import { t } from "../i18n.js";
@@ -224,6 +225,7 @@ export async function renderPaymentsTab(root, navigate) {
     });
   });
 
+  refreshOnPull(root.closest(".detail-view"), load);
   load();
 
   const hintBtn = $("#pay-sync-hint-btn");

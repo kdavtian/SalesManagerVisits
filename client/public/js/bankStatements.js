@@ -2,6 +2,7 @@
 // (matched), and for the lines it does not have: add them to Cashflow or ignore them. Excel stays the main ledger, so nothing is counted twice.
 import { api } from "./api.js";
 import { t } from "./i18n.js";
+import { catName } from "./cashCategoryNames.js";
 import { activateDialog, escapeHtml, formatDateDMY, showToast } from "./util.js";
 
 const nf = (n) => Math.round(Number(n) || 0).toLocaleString("en-US");
@@ -67,7 +68,7 @@ export async function openBankSheet(meta, onChanged) {
         : l.state === "ignored"
           ? `<div class="bk-actions"><button type="button" class="btn" data-act="reopen">${escapeHtml(t("bk_reopen"))}</button></div>`
           : "";
-    const badge = l.state === "matched" ? `<span class="badge badge-success">${escapeHtml(t("bk_matched"))}${l.matched_category ? ` · ${escapeHtml(l.matched_category)}` : ""}</span>` : l.state === "added" ? `<span class="badge badge-info">${escapeHtml(t("bk_added"))}</span>` : l.state === "ignored" ? `<span class="badge badge-neutral">${escapeHtml(t("bk_ignored"))}</span>` : "";
+    const badge = l.state === "matched" ? `<span class="badge badge-success">${escapeHtml(t("bk_matched"))}${l.matched_category ? ` · ${escapeHtml(catName(l.matched_category))}` : ""}</span>` : l.state === "added" ? `<span class="badge badge-info">${escapeHtml(t("bk_added"))}</span>` : l.state === "ignored" ? `<span class="badge badge-neutral">${escapeHtml(t("bk_ignored"))}</span>` : "";
     return `<div class="bk-line" data-id="${l.id}">
       <div class="bk-line-main"><div><strong>${escapeHtml(formatDateDMY(l.date))}</strong> ${badge}<div class="muted bk-line-sub">${escapeHtml(l.account)}${sub ? ` · ${escapeHtml(sub)}` : ""}</div></div>
       <div class="bk-line-amt ${neg ? "cf-out" : "cf-in"}">${neg ? "−" : "+"}${money(Math.abs(l.amount), l.currency)}</div></div>
@@ -193,7 +194,7 @@ export async function openBankSheet(meta, onChanged) {
         <p><strong>${escapeHtml(formatDateDMY(c.period.from))} – ${escapeHtml(formatDateDMY(c.period.to))}</strong> · ${escapeHtml(t("bk_check_summary").replace("{lines}", c.counts.lines).replace("{matched}", c.counts.matched))}</p>
         ${c.counts.missing_in_excel + c.counts.excel_only + c.counts.near === 0 ? `<p class="bk-check-ok">✓ ${escapeHtml(t("bk_check_all_ok"))}</p>` : ""}
         ${section("bk_check_missing", c.missing_in_excel, (l) => row(l.date, l.amount, [l.counterparty, l.description].filter(Boolean).join(" · ")))}
-        ${section("bk_check_excel_only", c.excel_only, (e) => row(e.date, e.amount, [e.category, e.info].filter(Boolean).join(" · ")))}
+        ${section("bk_check_excel_only", c.excel_only, (e) => row(e.date, e.amount, [catName(e.category), e.info].filter(Boolean).join(" · ")))}
         ${section("bk_check_near", c.near, (n) => row(n.line.date, n.line.amount, `${n.line.counterparty || n.line.description || ""} ↔ ${formatDateDMY(n.entry.date)} (${n.days > 0 ? "+" : ""}${n.days} ${t("bk_days")})`))}`;
     } catch (err) {
       $("#bk-check-out").innerHTML = "";
@@ -227,7 +228,7 @@ export async function openBankSheet(meta, onChanged) {
     const extra = el.querySelector(".bk-extra");
     extra.hidden = false;
     extra.innerHTML = `
-      <label>${escapeHtml(t("cf_f_category"))}<select name="category_id">${KINDS.map((k) => `<optgroup label="${escapeHtml(t(`cf_kind_${k}`))}">${meta.categories.filter((c) => c.kind === k).map((c) => `<option value="${c.id}" ${c.id === line.suggested_category_id && line.suggested_confidence === "high" ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}</optgroup>`).join("")}</select>${line.suggested_category_id ? `<span class="muted bk-suggest">${escapeHtml(t(line.suggested_confidence === "high" ? "bk_suggested_sure" : "bk_suggested"))}</span>` : ""}</label>
+      <label>${escapeHtml(t("cf_f_category"))}<select name="category_id">${KINDS.map((k) => `<optgroup label="${escapeHtml(t(`cf_kind_${k}`))}">${meta.categories.filter((c) => c.kind === k && c.name.toLowerCase() !== "tender deposits" /* it needs its tender: Cashflow > Tenders */).map((c) => `<option value="${c.id}" ${c.id === line.suggested_category_id && line.suggested_confidence === "high" ? "selected" : ""}>${escapeHtml(catName(c.name))}</option>`).join("")}</optgroup>`).join("")}</select>${line.suggested_category_id ? `<span class="muted bk-suggest">${escapeHtml(t(line.suggested_confidence === "high" ? "bk_suggested_sure" : "bk_suggested"))}</span>` : ""}</label>
       ${line.amount > 0 ? `<label>${escapeHtml(t("cf_f_customer"))}<input name="erp_customer_id" inputmode="numeric" maxlength="40" /></label>` : ""}
       <label>${escapeHtml(t("cf_f_info"))}<input name="info" maxlength="300" value="${escapeHtml([line.counterparty, line.description].filter(Boolean).join(" - ").slice(0, 300))}" /></label>
       <div class="bk-actions"><button type="button" class="btn" data-x="cancel">${escapeHtml(t("cancel"))}</button><button type="button" class="btn btn-primary" data-x="save">${escapeHtml(t("save"))}</button></div>`;

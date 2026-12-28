@@ -11257,3 +11257,46 @@ html.ios-statusbar-scroll::after { content: ""; display: block; height: 1px; }
 .sco-field { display: flex; flex-direction: column; gap: 4px; margin: 10px 0 0; font-weight: 600; }
 .sco-field input { min-height: 44px; font-weight: 400; }
 .sco-applied-note { margin: 6px 0 0; color: var(--warning); font-weight: 600; }
+
+/* Pull down to refresh (pullRefresh.js): the iPhone's grey spokes in the space the page leaves at the top */
+.pull-spinner { position: fixed; left: 50%; z-index: 1; width: 26px; height: 26px; margin-left: -13px; color: var(--text-dim); pointer-events: none; }
+.pull-spinner[hidden] { display: none; }
+.pull-spinner line { stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+.pull-spinner.is-spinning svg { animation: pull-spin 0.8s steps(8) infinite; }
+.pull-spinner.is-spinning line:nth-child(1) { opacity: 0.2; }
+.pull-spinner.is-spinning line:nth-child(2) { opacity: 0.3; }
+.pull-spinner.is-spinning line:nth-child(3) { opacity: 0.4; }
+.pull-spinner.is-spinning line:nth-child(4) { opacity: 0.5; }
+.pull-spinner.is-spinning line:nth-child(5) { opacity: 0.6; }
+.pull-spinner.is-spinning line:nth-child(6) { opacity: 0.75; }
+.pull-spinner.is-spinning line:nth-child(7) { opacity: 0.9; }
+@keyframes pull-spin { to { transform: rotate(360deg); } }
+
+/* The audit library (views/auditLog.js): one line = when, who did what, about what; it opens in place */
+.aud-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 6px; align-items: end; }
+.aud-filters > #aud-q, .aud-filters > #aud-user, .aud-filters > .aud-auto { grid-column: 1 / -1; }
+.aud-filters label { display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; min-width: 0; }
+.aud-filters :is(select, input[type="date"]) { width: 100%; min-width: 0; min-height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card); color: var(--text); font: inherit; font-size: 16px; }
+.aud-view .detail-header-title { flex: 1 1 auto; }
+.aud-filters .aud-auto { flex-direction: row; align-items: center; gap: 10px; min-height: 44px; font-size: 0.9rem; }
+.aud-export { flex: none; width: auto; min-height: 44px; padding: 0 14px; }
+.aud-day { margin: 14px 4px 6px; font-size: 0.9rem; font-weight: 600; color: var(--text-dim); }
+.aud-card { list-style: none; margin: 0; padding: 0 14px; }
+.aud-line + .aud-line { border-top: 1px solid var(--border); }
+.aud-row { display: flex; align-items: baseline; gap: 10px; width: 100%; min-height: 48px; padding: 9px 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.aud-time { flex: none; width: 42px; font-size: 0.82rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.aud-main { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-size: 0.92rem; }
+.aud-what, .aud-change { display: block; font-size: 0.84rem; color: var(--text-dim); }
+.aud-change { color: var(--text); }
+.aud-amd { flex: none; white-space: nowrap; font-size: 0.9rem; font-weight: 600; }
+.aud-more { padding: 0 0 12px 52px; font-size: 0.88rem; overflow-wrap: anywhere; }
+.aud-diff { display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 4px 12px; margin: 0 0 8px; }
+.aud-diff dt { color: var(--text-dim); }
+.aud-diff dd { margin: 0; }
+.aud-was { color: var(--text-dim); text-decoration: line-through; }
+.aud-note { margin: 0 0 6px; }
+.aud-ref { margin: 0; font-size: 0.8rem; }
+@media (min-width: 1024px) {
+  .aud-filters { grid-template-columns: minmax(200px, 2fr) minmax(150px, 1fr) 150px 150px auto; }
+  .aud-filters > #aud-q, .aud-filters > #aud-user, .aud-filters > .aud-auto { grid-column: auto; }
+}

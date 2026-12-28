@@ -251,7 +251,8 @@ export async function applyCashLedger(rawRows, { via, userId = null, fileName = 
 
 // A manual ledger row from the form's fields (shared by the entry routes and "add from a bank line"). { error } or { value }.
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-export async function cleanEntry(b) {
+// tenderId: the tender the row already is on. Money to get back always names its tender (money/tenders.js), or nobody would ask for it.
+export async function cleanEntry(b, { tenderId = null } = {}) {
   const err = (m) => ({ error: m });
   if (!DATE_RE.test(String(b.date ?? ""))) return err("Choose the date");
   const direction = b.direction === "in" ? 1 : b.direction === "out" ? -1 : 0;
@@ -272,12 +273,13 @@ export async function cleanEntry(b) {
   const categoryId = Number(b.category_id);
   if (!Number.isInteger(accountId)) return err("Choose the account");
   if (!Number.isInteger(categoryId)) return err("Choose the category");
-  const [{ rowCount: hasAccount }, { rowCount: hasCategory }] = await Promise.all([
+  const [{ rowCount: hasAccount }, { rows: [category] }] = await Promise.all([
     pool.query("SELECT 1 FROM cash_accounts WHERE id = $1", [accountId]),
-    pool.query("SELECT 1 FROM cash_categories WHERE id = $1", [categoryId]),
+    pool.query("SELECT lower(name) AS name FROM cash_categories WHERE id = $1", [categoryId]),
   ]);
   if (!hasAccount) return err("Choose the account");
-  if (!hasCategory) return err("Choose the category");
+  if (!category) return err("Choose the category");
+  if (category.name === "tender deposits" && !tenderId) return err("Add a tender deposit in Cashflow > Tenders, with the tender's ID");
   const text = (k, max) => (typeof b[k] === "string" ? b[k].trim().slice(0, max) || null : null);
   const signed = direction * amount;
   return {

@@ -1,4 +1,5 @@
 // Part of the `api` object of ../api.js (docs/architecture-roadmap.md, step 8): joined back there with ...productsApi.
+import { rememberCategoryNames } from "../cashCategoryNames.js";
 import { APP_VERSION } from "../version.js";
 import { t } from "../i18n.js";
 import { getCsrfToken, json, request } from "./core.js";
@@ -25,7 +26,7 @@ export const productsApi = {
   updatePurchaseCost: (id, costId, data) => json(`/purchases/${id}/costs/${costId}`, "PATCH", data),
   // partner (plan step C6): "delete" removes the Cashflow row that paid it too, "unlink" keeps it unlinked
   deletePurchaseCost: (id, costId, partner = null) => request(`/purchases/${id}/costs/${costId}${partner ? `?partner=${encodeURIComponent(partner)}` : ""}`, { method: "DELETE" }),
-  getPurchaseCashCandidates: (id, amountAmd = null) => request(`/purchases/${id}/costs/cash-candidates${amountAmd ? `?amount_amd=${encodeURIComponent(amountAmd)}` : ""}`, { fresh: true }),
+  getPurchaseCashCandidates: (id, amountAmd = null) => request(`/purchases/${id}/costs/cash-candidates${amountAmd ? `?amount_amd=${encodeURIComponent(amountAmd)}` : ""}`, { fresh: true }).then(rememberCategoryNames),
   listSuppliers: () => request("/purchases/suppliers", { fresh: true }),
   // adds a supplier, or makes an existing one active again (the same name, any case): the row the product card can choose
   addSupplier: (name) => json("/purchases/suppliers", "POST", { name }),

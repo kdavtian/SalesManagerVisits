@@ -28,6 +28,15 @@ export function clearSession(res) {
   clearCsrfToken(res);
 }
 
+/** The cookie is a real session of ours (its signature; the person is checked by requireAuth). For the audit, which runs before it. */
+export function hasValidSessionToken(req) {
+  try {
+    return !!jwt.verify(req.cookies?.[COOKIE_NAME] ?? "", process.env.JWT_SECRET);
+  } catch {
+    return false;
+  }
+}
+
 // Re-checks the DB on every request (not just role/signature from the JWT)
 // so a deleted account or a password reset takes effect immediately instead
 // of the old cookie continuing to work for up to its 30-day expiry.

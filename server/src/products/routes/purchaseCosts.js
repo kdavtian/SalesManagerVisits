@@ -3,6 +3,7 @@
 // delete; paying or linking also needs the Cashflow right: purchaseCashLinkRules.js mayLink). Mounted inside the purchases router (routes/purchases.js), so only who sees the purchases gets here;
 // reading also needs seesProductCosts (the purchase costs are product costs), typing needs canEditPurchaseCosts (accountant, operations
 // director, CEO, admin). The rules and SQL: products/purchaseCosts.js and shared/purchaseCostAllocation.js.
+import { categoryNames } from "../../money/cashCategoryNames.js";
 import { Router } from "express";
 import { canEditPurchaseCosts, seesProductCosts } from "../../shared/roles.js";
 import { addPurchaseCost, landedPreview, listPurchaseCosts, PurchaseCostError, purchaseExists } from "../purchaseCosts.js";
@@ -62,7 +63,7 @@ purchaseCostsRouter.get("/:id/costs/cash-candidates", async (req, res) => {
   const id = idOf(req.params.id);
   const rows = id ? await cashCandidates(id, { amountAmd: req.query.amount_amd }) : null;
   if (!rows) return res.status(404).json({ error: "Purchase not found" });
-  res.json({ entries: rows });
+  res.json({ entries: rows, category_names: await categoryNames() });
 });
 
 const PAY_MODES = ["now", "link"];
