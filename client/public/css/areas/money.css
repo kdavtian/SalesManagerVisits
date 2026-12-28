@@ -370,6 +370,7 @@
   text-decoration: none;
   color: inherit;
 }
+.report-row > strong { white-space: nowrap; }
 .report-row-multiline {
   display: flex;
   flex-direction: column;
