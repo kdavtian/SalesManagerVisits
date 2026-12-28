@@ -1,5 +1,5 @@
 // Whose customer is this (plan D1c, docs/data-simplification-plan.md Phase D; owner decisions 2026-12-24): the queries.
-// The rule is in SQL once (migration 279: channel_holders_on, customer_rep_on, rep_channel_keys_on); the pure parts are ownerRules.js.
+// The rule is in SQL once (migration 281: channel_holders_on, customer_rep_on, rep_channel_keys_on); the pure parts are ownerRules.js.
 // The switch app_settings.channel_owner_live decides which rule visibility follows: off (default) = customers.assigned_manager_id as
 // before D1c, on = the rep by channel. Everything that limits a sales manager to "his" customers goes through accessScope + scopeSql
 // (customerAccess.js is the one entry point the routes use).
@@ -126,7 +126,7 @@ export function ownSql(scope, alias, params) {
 /** SQL condition: the user reaches customer alias `alias` (his own, or an office); pushes onto `params`. "" when unrestricted. */
 export function scopeSql(scope, alias, params) {
   if (scope.all) return "";
-  // checkin_for_all is NOT NULL: written plainly so the offices' partial index (migration 279) can serve this half of the OR
+  // checkin_for_all is NOT NULL: written plainly so the offices' partial index (migration 281) can serve this half of the OR
   return `(${ownSql(scope, alias, params)} OR ${alias}.checkin_for_all)`;
 }
 

@@ -1,6 +1,6 @@
 // Whose customer is this (plan D1c, docs/data-simplification-plan.md Phase D; owner decisions 2026-12-24): the pure rules.
 // The rep of a customer on a day = the person holding the customer's channel that day (SQL: customer_rep_on / channel_holders_on,
-// migration 279). No channel, an unknown or closed channel, or a channel without a rep = NO owner: reps do not see the customer, everyone
+// migration 281). No channel, an unknown or closed channel, or a channel without a rep = NO owner: reps do not see the customer, everyone
 // who sees all activity still does; the offices (checkin_for_all) stay open to every rep. The queries are owner.js.
 //
 // A "scope" is what one request may reach, worked out once per request (owner.js accessScope):

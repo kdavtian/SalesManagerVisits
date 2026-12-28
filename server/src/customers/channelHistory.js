@@ -1,7 +1,7 @@
 // A customer's sales channel by date, and the rep of a channel by date (plan D1a; owner decisions 2026-12-22): the store.
 // customer_channel_history (migration 263) is the single source; customers.sales_channel is its value for today. Every writer of
 // customers.sales_channel is kept in step by a database trigger (a change made elsewhere starts today), and a dated change goes through
-// setCustomerChannel. Visibility reads it through customers/owner.js (D1c, migration 279); reports (D1d) will, through customer_channel_on.
+// setCustomerChannel. Visibility reads it through customers/owner.js (D1c, migration 281); reports (D1d) will, through customer_channel_on.
 import { pool } from "../db/pool.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { fromDateProblem } from "./channelHistoryRules.js";
@@ -51,7 +51,7 @@ export async function setCustomerChannel(client, { customerId, channelCode, from
 }
 
 /**
- * The holder of a channel on a day, from the ONE SQL definition (migration 279 channel_holders_on; channel_key: case, outer and double
+ * The holder of a channel on a day, from the ONE SQL definition (migration 281 channel_holders_on; channel_key: case, outer and double
  * spaces ignored). Two reps on one day exist only from before the one-rep rule (the "To sort out" list shows them): the later-started one
  * holds it. owner_user_id is the login that owns the channel's customers under the owner rule of plan D1c (customers/owner.js): NULL when
  * the staff member is inactive, has no login, the login is not active, or the channel is not an active sales channel.
