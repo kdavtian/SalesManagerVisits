@@ -107,8 +107,9 @@ test.before(async () => {
   await pool.query("SELECT customer_channel_set($1, $2, '2026-12-14', 'R5 test', NULL)", [c2.id, CH_B]);
   // the Excel up to its last day; the app after it
   await excelLine(c1, "1", "2026-12-05", 2, 20000, CH_A);
-  await order(c2, "2026-12-15", 100000, 5); // delivered: 20 L, channel B on the delivery day
+  await order(c2, "2026-12-15", 100000, 5, { status: "recorded" }); // 20 L, channel B on the delivery day
   await order(c1, "2026-12-20", 40000, 2, { status: "recorded" }); // recorded: 8 L, channel A
+  await order(c1, "2026-12-17", 777000, 7); // delivered, not recorded by the accountant: no sale in any report (owner, 2026-12-28)
   await order(c1, "2026-12-16", 50000, 2, { status: "confirmed" }); // confirmed: never sold, "pending" only
   await cash(c1, "2026-12-22", 30000, CH_A);
   await cash(c1, "2026-12-26", 10000, CH_A);
@@ -169,9 +170,9 @@ test("Products & litres: app deliveries are sold (month, channel on the delivery
   assert.equal(ch(r.live, CH_B), 0);
   assert.equal(ch(r.stopped, CH_B), 20);
   assert.equal(ch(r.stopped, CH_A) - ch(r.live, CH_A), 8);
-  // live: every app order not in the Excel is "pending"; stopped: only the confirmed one (8 L)
-  assert.deepEqual([r.live.pending.liters, r.live.pending.orders], [36, 3]);
-  assert.deepEqual([r.stopped.pending.liters, r.stopped.pending.orders], [8, 1]);
+  // live: every app order not in the Excel is "pending"; stopped: the confirmed one (8 L) and the delivered one not recorded yet (28 L)
+  assert.deepEqual([r.live.pending.liters, r.live.pending.orders], [64, 4]);
+  assert.deepEqual([r.stopped.pending.liters, r.stopped.pending.orders], [36, 2]);
   assert.equal(r.live.excel_stopped, undefined);
   assert.equal(r.stopped.data_through, TODAY);
   const monthly = (x) => x.monthly.rows.find((m) => m.key === "2026-12")?.liters ?? 0;
@@ -193,13 +194,13 @@ test("Monday brief KPI: sales, litres, orders, customers, profit at landing cost
   assert.deepEqual(k.live.flows.last_year, k.stopped.flows.last_year);
 });
 
-test("Sales vs budget: the stopped month on the recorded basis (the delivered-only order is not a sale there)", async () => {
+test("Sales vs budget: the stopped month counts recorded orders only", async () => {
   const r = await both(() => get("/api/reports/sales-budget?month=2026-12"));
   assert.deepEqual(r.live.rows.filter((x) => [CH_A, CH_B].includes(x.rep_name)), []);
   const a = r.stopped.rows.find((x) => x.rep_name === CH_A);
   assert.equal(a.sales_amd, 60000, "Excel 20,000 + recorded 40,000");
   assert.equal(a.collected_amd, 40000);
-  assert.equal(r.stopped.rows.find((x) => x.rep_name === CH_B)?.sales_amd ?? 0, 0);
+  assert.equal(r.stopped.rows.find((x) => x.rep_name === CH_B)?.sales_amd, 100000);
   assert.equal(r.stopped.recorded_basis, true);
   assert.deepEqual([r.stopped.basis.mixed, r.stopped.basis.excel_last_order_day, r.stopped.basis.app_from], [true, LAST_DAY, "2026-12-10"]);
   // a month before the stop month stays sales_performance
@@ -310,12 +311,12 @@ test("app pieces: a product without an ERP id shows under its own brand; an orde
   await setStopped(true);
   const shell = (await pool.query("INSERT INTO products (name, brand, family, unit, size_l, unit_price_amd, landing_cost_amd, active) VALUES ('Helix HX7', 'Shell', 'HelixFam', '1L', 1, 5000, 3000, true) RETURNING id")).rows[0];
   const shell4 = (await pool.query("INSERT INTO products (name, brand, family, unit, size_l, unit_price_amd, landing_cost_amd, active) VALUES ('Helix HX7', 'Shell', 'HelixFam', '4L', 4, 18000, 11000, true) RETURNING id")).rows[0];
-  const shellOrder = await order(c1, "2026-12-21", 15000, 3, { item: shell }); // 3 L of Shell, no ERP id
-  const shell4Order = await order(c1, "2026-12-21", 18000, 1, { item: shell4 }); // the same oil in 4 L, no ERP id
+  const shellOrder = await order(c1, "2026-12-21", 15000, 3, { item: shell, status: "recorded" }); // 3 L of Shell, no ERP id
+  const shell4Order = await order(c1, "2026-12-21", 18000, 1, { item: shell4, status: "recorded" }); // the same oil in 4 L, no ERP id
   const bare = (await pool.query(
-    `INSERT INTO orders (customer_id, user_id, status, total_amd, order_code, created_at, updated_at) VALUES ($1, $2, 'delivered', 25000, $3, $4::timestamptz - interval '1 day', $4::timestamptz + interval '2 day') RETURNING id`,
+    `INSERT INTO orders (customer_id, user_id, status, total_amd, order_code, created_at, updated_at) VALUES ($1, $2, 'recorded', 25000, $3, $4::timestamptz - interval '1 day', $4::timestamptz + interval '2 day') RETURNING id`,
     [c3.id, admin.id, `R5-${stamp}-bare`, noon("2026-12-21")]
-  )).rows[0].id; // delivered, no lines at all
+  )).rows[0].id; // recorded, no lines at all
   trackOrder(bare);
   await pool.query("INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) VALUES ($1, 'on_the_way', 'delivered', $2)", [bare, noon("2026-12-21")]);
   forgetAppSaleLines();
@@ -366,4 +367,48 @@ test("Products & litres: the app's pieces summed per day / customer / product, o
   const line = (order_id, date, qty) => ({ order_id, date, customer_id: 7, erp_customer_id: "E7", channel: "A", erp_product_id: "P1", brand: "Castrol", name: "Edge", qty, liters: qty * 4 });
   const rows = volumeAppLines([line(1, "2026-12-15", 2), line(2, "2026-12-15", 3), line(3, "2026-11-15", 1), line(4, "2026-11-15", 4), { ...line(5, "2026-11-15", 0), liters: 0 }], [{ from: "2026-12-01", to: "2026-12-31" }]);
   assert.deepEqual(rows.map((r) => [r.d, r.order_key, r.qty, r.own_liters]).sort(), [["2026-11-15", "a:sum", 5, 4], ["2026-12-15", "a:1", 2, 4], ["2026-12-15", "a:2", 3, 4]]);
+});
+
+test("a delivered order not recorded yet waits with what the customer kept: amount and litres less its return", async () => {
+  await setStopped(true);
+  const { rows: [item] } = await pool.query("SELECT oi.id, oi.order_id FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.customer_id = $1 AND o.total_amd = 777000", [c1.id]);
+  const { rows: [ret] } = await pool.query(
+    `INSERT INTO order_returns (order_id, customer_id, kind, status, reason, order_status_at_request, credit_amd, resolution, requested_at, decided_at)
+     VALUES ($1, $2, 'return', 'approved', 'damaged', 'delivered', 333000, 'credit', '2026-12-19 12:00+04', '2026-12-19 12:00+04') RETURNING id`, [item.order_id, c1.id]);
+  await pool.query("INSERT INTO order_return_items (return_id, order_item_id, product_name, quantity) VALUES ($1, $2, 'Edge', 3)", [ret.id, item.id]);
+  forgetAppSaleLines();
+  try {
+    const late = (await appSaleLines(DEC, pool, { basis: "waiting" })).lines.filter((l) => l.order_id === item.order_id);
+    assert.deepEqual(late.map((l) => [l.qty, l.liters, l.amount]), [[4, 16, 444000]]);
+    assert.equal((await appSaleLines(DEC)).lines.some((l) => l.order_id === item.order_id), false, "no sale and no return of a sale");
+  } finally {
+    await pool.query("DELETE FROM order_returns WHERE id = $1", [ret.id]);
+    forgetAppSaleLines();
+  }
+});
+
+test("a return comes off in its own month: money, litres and cost with a minus, by the direction of that day; it is no order", async () => {
+  await setStopped(true);
+  forgetAppSaleLines();
+  const JAN = { from: "2027-01-01", to: "2027-01-31" };
+  const before = { dec: await appSaleLines(DEC), jan: await kpi(pool, { period: "month", mode: "to_date", today: "2027-01-20" }) };
+  const { rows: [item] } = await pool.query("SELECT oi.id, oi.order_id FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.customer_id = $1 AND o.total_amd = 40000 AND o.status = 'recorded' LIMIT 1", [c1.id]);
+  const { rows: [ret] } = await pool.query(
+    `INSERT INTO order_returns (order_id, customer_id, kind, status, reason, order_status_at_request, credit_amd, resolution, requested_at, decided_at)
+     VALUES ($1, $2, 'return', 'approved', 'damaged', 'recorded', 20000, 'credit', '2027-01-10 12:00+04', '2027-01-10 12:00+04') RETURNING id`, [item.order_id, c1.id]);
+  await pool.query("INSERT INTO order_return_items (return_id, order_item_id, product_name, quantity) VALUES ($1, $2, 'Edge', 1)", [ret.id, item.id]);
+  forgetAppSaleLines();
+  try {
+    assert.deepEqual((await appSaleLines(DEC)).orders.map((o) => o.amount), before.dec.orders.map((o) => o.amount), "December stays as it was");
+    const jan = (await appSaleLines(JAN)).lines.filter((l) => l.return_id === ret.id);
+    assert.deepEqual(jan.map((l) => [l.qty, l.liters, l.amount, l.channel, l.brand]), [[-1, -4, -20000, CH_A, "Castrol"]]);
+    const now = await kpi(pool, { period: "month", mode: "to_date", today: "2027-01-20" });
+    const diff = (k) => now.flows.current[k] - before.jan.flows.current[k];
+    assert.deepEqual([diff("sales_amd"), diff("liters"), diff("gross_profit_amd"), diff("orders")], [-20000, -4, -14000, 0]);
+    const v = await buildVolumeReport({ query: { ...JAN, group_by: "channel", compare: "none" } });
+    assert.deepEqual([v.totals.liters, v.totals.orders, v.totals.customers], [-4, 0, 0], "a shop that only gave goods back bought nothing");
+  } finally {
+    await pool.query("DELETE FROM order_returns WHERE id = $1", [ret.id]);
+    forgetAppSaleLines();
+  }
 });

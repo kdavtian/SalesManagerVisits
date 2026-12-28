@@ -138,7 +138,7 @@ export async function monthLanded({ to }, db = pool) {
 /**
  * Sales and litres per month, exactly as the Sales report counts them (reports/routes/sales.js): every Excel order line
  * (erp_order_lines) by its order date, revenue_amd (VAT-inclusive selling prices) and qty x line_liters(size_l) (migration 255).
- * Once the Excel stopped (plan X5b): + the app's delivered sales the Excel does not hold, on the delivery day (reports/appSales.js);
+ * Once the Excel stopped (plan X5b): + the app's recorded sales the Excel does not hold, on the delivery day (reports/recordedSales.js);
  * `app` = appSaleLines' answer for the window when the caller already has it.
  */
 export async function salesByMonth({ from, to }, db = pool, app) {
@@ -165,7 +165,7 @@ export async function ledgerMonths({ from, to }, db = pool) {
 
 /**
  * The month's sales by direction (the line's Sales Rep column, else the customer's channel), for the commission at the model's rates.
- * Once the Excel stopped (plan X5b): + the app's delivered sales, by the customer's channel on the delivery day (reports/appSaleLines.js).
+ * Once the Excel stopped (plan X5b): + the app's recorded sales, by the customer's channel on the delivery day (reports/appSaleLines.js).
  */
 export async function salesByChannel({ from, to }, db = pool, app) {
   const { rows } = await db.query(

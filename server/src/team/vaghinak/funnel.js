@@ -140,7 +140,7 @@ export async function stagesAsOf(db, funnel, pairs) {
   const from = shiftDay(days[0], -cfg.windowDays + 1);
   const to = days.at(-1);
   const wanted = new Set(ids);
-  const app = ((await appSaleLines({ from, to }, db))?.lines ?? []).filter((l) => l.qty > 0 && wanted.has(l.customer_id));
+  const app = ((await appSaleLines({ from, to }, db, { basis: "delivered" }))?.lines ?? []).filter((l) => l.qty > 0 && wanted.has(l.customer_id));
   const { rows } = await db.query(
     `SELECT lc.id AS customer_id, to_char(l.order_date, 'YYYY-MM-DD') AS day,
             CASE WHEN p.id IS NOT NULL AND l.qty > 0 THEN ${PRODUCT_GROUP_SQL("p.family")} END AS grp, (l.qty * ${SIZE_SQL("l.size_l")})::float8 AS litres

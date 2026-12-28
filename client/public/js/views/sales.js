@@ -9,7 +9,8 @@ import { loadWithCache } from "../listCache.js";
 import { escapeHtml, saveBlob, openInfoPopup, formatAmd, formatLiters, channelDisplayLabel, activateDialog, syncBadgeHtml, parseDateOnly, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, monthShort, labelColon, formatDateDMY } from "../util.js";
 import { t } from "../i18n.js";
 import { erpOrderLinesHtml } from "../erpOrderLines.js";
-import { seesFinancialExports } from "../state.js";
+import { seesFinancialExports, state } from "../state.js";
+import { seesUnrecordedBadge } from "../shared/roles.js";
 import { icons } from "../icons.js";
 import { unpaidRowClass, dueChipHtml } from "../debtChip.js";
 import { deskHeadHtml, wireDeskHead, paintDeskHead } from "../deskTable.js";
@@ -103,6 +104,8 @@ function openCheckSheet(orders, navigate) {
   overlay.querySelectorAll(".sales-check-row").forEach((b) => b.addEventListener("click", () => leaveSheetTo(overlay, navigate, `#/orders?open=${b.dataset.id}`)));
 }
 
+const orderCount = (rows) => rows.filter((o) => !o.is_return).length; // a return is no order
+
 // The Sales tab: renders into `root` (the page body under the Sales | Payments
 // switch). Returns what the shell needs: the Excel rows.
 async function renderSalesTab(root, navigate) {
@@ -167,6 +170,8 @@ async function renderSalesTab(root, navigate) {
   const checkBtn = container.querySelector("#sales-check-btn");
   container.querySelector("#sales-compare-btn").addEventListener("click", async () => (await import("./sales/compareSheet.js")).openCompareSheet({ from, to, navigate }));
   let toCheck = [];
+  let waiting = null; // delivered, not recorded yet (null: Excel live)
+  inclAppEl.addEventListener("click", (e) => e.target.closest("button") && navigate("#/recorded"));
   checkBtn.addEventListener("click", () => openCheckSheet(toCheck.filter((o) => !channel || o.channel === channel), navigate));
   let lastRows = [];
   let channelPills = [{ value: "", label: t("all_statuses"), count: 0 }];
@@ -205,8 +210,9 @@ async function renderSalesTab(root, navigate) {
   // Where the order came from (owner, 2026-11-12): "App" = placed in the app and found in the Excel by the sync, "Excel" = entered in the
   // Excel directly, "App · not in Excel" = a delivered app order the Excel does not hold yet (2026-12-24). Sits just left of the amount.
   const sourceChipHtml = (o) =>
-    o.app_order_id
-      ? `<span class="badge badge-warning sales-src-chip">${t("sales_not_in_excel")}</span>`
+    o.is_return ? `<span class="badge badge-warning sales-src-chip">${t("sales_src_return")}</span>`
+      : o.recorded ? "" // Excel stopped: every new sale is the app's, nothing to tell apart
+      : o.app_order_id ? `<span class="badge badge-warning sales-src-chip">${t("sales_not_in_excel")}</span>`
       : `<span class="badge ${o.from_app ? "badge-info" : "badge-neutral"} sales-src-chip">${t(o.from_app ? "sales_src_app" : "sales_src_excel")}</span>`;
   const appAttr = (o) => (o.app_order_id ? `data-app-order-id="${Number(o.app_order_id)}" ` : "");
   // an order only the app has opens as the app order; the others as the Excel order
@@ -273,7 +279,7 @@ async function renderSalesTab(root, navigate) {
     // natural direction (the arrow down): newest, biggest and longest first; names, orders and channels A-Z
     const biggestFirst = ["date", "amount", "liters"].includes(deskSort);
     if (biggestFirst !== deskReversed) sorted.reverse();
-    const day = (rs) => ({ total: rs.reduce((n, o) => n + Number(o.total_amd || 0), 0), liters: rs.reduce((n, o) => n + Number(o.total_liters || 0), 0), count: rs.length });
+    const day = (rs) => ({ total: rs.reduce((n, o) => n + Number(o.total_amd || 0), 0), liters: rs.reduce((n, o) => n + Number(o.total_liters || 0), 0), count: orderCount(rs) });
     let body;
     if (deskSort === "date") {
       const groups = [];
@@ -317,8 +323,15 @@ async function renderSalesTab(root, navigate) {
   // date range doesn't re-scan `rows` once per row it contains.
   function renderAppNotes(rows) {
     const own = rows.filter((o) => o.app_order_id);
-    inclAppEl.hidden = !own.length;
-    inclAppEl.textContent = own.length ? t("sales_incl_app").replace("{amount}", formatAmd(own.reduce((n, o) => n + Number(o.total_amd || 0), 0))).replace("{n}", own.length) : "";
+    const late = waiting?.filter((o) => !channel || o.channel === channel);
+    // Excel stopped: the delivered orders the accountant has not recorded yet (no sale until then); a tap opens them
+    inclAppEl.hidden = late ? !late.length : !own.length;
+    inclAppEl.classList.toggle("sales-waiting", Boolean(late?.length));
+    if (late) {
+      const text = late.length ? escapeHtml(t("sales_waiting").replace("{amount}", formatAmd(late.reduce((n, o) => n + o.amount, 0))).replace("{n}", late.length)) : "";
+      inclAppEl.innerHTML = text && seesUnrecordedBadge(state.user.role) ? `<button type="button" class="link-btn">${text}</button>` : text; // (the list itself: who may open it)
+    }
+    else inclAppEl.textContent = own.length ? t("sales_incl_app").replace("{amount}", formatAmd(own.reduce((n, o) => n + Number(o.total_amd || 0), 0))).replace("{n}", own.length) : "";
     const check = toCheck.filter((o) => !channel || o.channel === channel);
     checkBtn.hidden = !check.length;
     checkBtn.textContent = check.length ? t("sales_check_btn").replace("{n}", check.length).replace("{amount}", formatAmd(check.reduce((n, o) => n + o.amount, 0))) : "";
@@ -333,7 +346,7 @@ async function renderSalesTab(root, navigate) {
     }
     const subtotal = rows.reduce((sum, o) => sum + Number(o.total_amd || 0), 0);
     const subtotalLiters = rows.reduce((sum, o) => sum + Number(o.total_liters || 0), 0);
-    subtotalEl.textContent = `${t("sales_subtotal")}${labelColon()}${formatAmd(subtotal)} (${formatLiters(subtotalLiters)} | ${rows.length} ${t("sales_order_count")})`;
+    subtotalEl.textContent = `${t("sales_subtotal")}${labelColon()}${formatAmd(subtotal)} (${formatLiters(subtotalLiters)} | ${orderCount(rows)} ${t("sales_order_count")})`;
     if (deskQuery.matches) return renderDesk(rows);
     listEl.classList.remove("dtl-list", "sales-desk-list");
 
@@ -343,7 +356,7 @@ async function renderSalesTab(root, navigate) {
       const day = dayTotals.get(dateKey) ?? { total: 0, liters: 0, count: 0 };
       day.total += Number(o.total_amd || 0);
       day.liters += Number(o.total_liters || 0);
-      day.count += 1;
+      day.count += o.is_return ? 0 : 1;
       dayTotals.set(dateKey, day);
     }
 
@@ -383,9 +396,9 @@ async function renderSalesTab(root, navigate) {
 
   function paintPills() {
     const counts = new Map();
-    for (const r of allRows) if (r.channel) counts.set(r.channel, (counts.get(r.channel) || 0) + 1);
+    for (const r of allRows) if (r.channel) counts.set(r.channel, (counts.get(r.channel) || 0) + (r.is_return ? 0 : 1));
     channelPills = [
-      { value: "", label: t("all_statuses"), count: allRows.length },
+      { value: "", label: t("all_statuses"), count: orderCount(allRows) },
       ...[...counts.entries()].map(([code, count]) => ({ value: code, label: channelDisplayLabel(code), count })).sort((a, b) => b.count - a.count),
     ];
     // a channel that has no rows in this period any more stays visible (with 0) while it is the chosen one
@@ -425,11 +438,12 @@ async function renderSalesTab(root, navigate) {
       if (!painted && seq === loadSeq) listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
     }, 120);
     try {
-      await loadWithCache(baseKey(), () => api.getSales(baseParams()), ({ rows, sync, to_check }) => {
+      await loadWithCache(baseKey(), () => api.getSales(baseParams()), ({ rows, sync, to_check, waiting: late }) => {
         if (seq !== loadSeq) return;
         painted = true;
         allRows = rows;
         toCheck = to_check ?? [];
+        waiting = late ?? null;
         allComplete = rows.length < ROW_LIMIT();
         syncBadgeEl.innerHTML = syncBadgeHtml(sync);
         paintPills();

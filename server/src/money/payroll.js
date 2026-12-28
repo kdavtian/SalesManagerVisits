@@ -23,7 +23,7 @@ import { yerevanToday } from "../utils/yerevanDate.js";
 import { assignmentsOf, coveringRows } from "../team/staffAssignments.js";
 import { plannedDaysOf, weeklyPlanPayFrom } from "../field/plannedCustomers.js";
 import { rulesOf, ruleOn, ruleSpans, ruleFieldsOf, basisOnSql } from "./payRules.js";
-import { paySourceSql } from "./paySales.js";
+import { excelTwinIds, paySourceSql } from "./paySales.js";
 import { excelStopped } from "../erp/excelStopped.js";
 
 export const STAFF_DEFAULTS = Object.freeze({ min_visit_pct: 75 });
@@ -449,7 +449,8 @@ async function baseBetween(staff, basis, from, to, db, byChannel = false) {
   const params = [from, to, staff.id ?? null, excludedOf(staff)];
   const stopped = !!(await excelStopped(db));
   const [amount, rep] = ["s.amount", "s.rep"];
-  const where = `${paySourceSql(basis, stopped)} s WHERE ${mineSql(staff, "s.rep", "s.day", "s.cust")}`;
+  const twins = stopped && basis !== "collected" ? await excelTwinIds(db) : [];
+  const where = `${paySourceSql(basis, stopped, twins)} s WHERE ${mineSql(staff, "s.rep", "s.day", "s.cust")}`;
   if (!byChannel) {
     const { rows } = await db.query(`SELECT COALESCE(SUM(${amount}), 0)::float8 AS base FROM ${where}`, params);
     return rows[0].base;

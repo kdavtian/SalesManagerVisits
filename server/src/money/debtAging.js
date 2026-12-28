@@ -127,13 +127,13 @@ export async function loadOrdersNewestFirst(db, erpIds, { asOf = null } = {}) {
 
 // Excel stopped (plan X5c-A): the app's DELIVERED sales of the customers (internal ids) delivered from..to, as orders newest first --
 // reports/appSales.js through appSaleLines (delivered / recorded app orders the Excel does not hold, less their decided returns, on the
-// delivery day), so "last order" and "orders of 12 months" count what Home counts. Map(customerId -> [{ order_id: 'app-<id>', code,
+// delivery day), so "last order" and "orders of 12 months" are what the customer received (his debt). Map(customerId -> [{ order_id: 'app-<id>', code,
 // date, total }]); empty while the Excel is live (the Excel's order lines are the whole story then).
 export async function appOrdersNewestFirst(db, customerIds, { from, to }) {
   const map = new Map();
   const ids = new Set((customerIds ?? []).map(Number).filter(Number.isInteger));
   if (!ids.size) return map;
-  const app = await appSaleLines({ from, to }, db, { withLines: false });
+  const app = await appSaleLines({ from, to }, db, { withLines: false, basis: "delivered" });
   for (const o of app?.orders ?? []) {
     if (!ids.has(o.customer_id)) continue;
     map.set(o.customer_id, [...(map.get(o.customer_id) ?? []), { order_id: `app-${o.id}`, code: o.order_code, date: o.date, total: o.amount }]);

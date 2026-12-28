@@ -11,7 +11,6 @@ import { NAME_SHOWN_JOIN } from "../../products/nameKeySql.js";
 import { shownNetCost } from "../../orders/discountPolicy.js";
 import { getCostModel } from "../../products/costModelStore.js";
 import { appSaleLines } from "../appSaleLines.js";
-import { APP_SALES_FROM } from "../appSales.js";
 
 const L = (en, hy) => ({ en, hy });
 const day = (col) => `((${col} AT TIME ZONE 'Asia/Yerevan')::date)`;
@@ -67,16 +66,19 @@ export async function productNetCostParams(db) {
   return [ids, nets];
 }
 
-// The app's delivered sales for the "sales" source (Excel stopped; [] while live), in the Excel lines' columns: the order code, the
+// from the first day an order can be the app's: the review card of the stop looks at the last weeks before it (orders/excelStopReview.js)
+const REVIEW_FROM = "2026-11-01";
+
+// The app's recorded sales for the "sales" source (Excel stopped; [] while live), in the Excel lines' columns: the order code, the
 // product's ERP id and name, the pack, the piece's share of the order (revenue, unit price), the customer's channel on the delivery day.
 async function pivotAppSales(db) {
-  const app = await appSaleLines({ from: APP_SALES_FROM, to: yerevanToday() }, db);
+  const app = await appSaleLines({ from: REVIEW_FROM, to: yerevanToday() }, db);
   if (!app) return [];
   const codeOf = new Map(app.orders.map((o) => [o.id, o.order_code]));
   return app.lines.map((l) => ({
     erp_customer_id: l.erp_customer_id, order_id: codeOf.get(l.order_id) || `#${l.order_id}`, order_date: l.date, product_id: l.erp_product_id,
     brand: l.brand, product_name: l.name, size_l: l.unit, qty: l.qty, revenue_amd: Math.round(l.amount * 100) / 100,
-    unit_price_amd: l.qty > 0 ? Math.round((l.amount / l.qty) * 100) / 100 : null, sales_rep: l.channel, customer_id: l.customer_id, liters: l.liters,
+    unit_price_amd: l.qty !== 0 ? Math.round((l.amount / l.qty) * 100) / 100 : null, sales_rep: l.channel, customer_id: l.customer_id, liters: l.liters,
     app_product_id: l.product_id,
   }));
 }
@@ -137,7 +139,7 @@ export const SOURCES = [
   {
     key: "sales",
     label: L("Sales (Excel order lines + app deliveries)", "Վաճառք (Excel-ի պատվերի տողեր + հավելվածի առաքումներ)"),
-    // Excel stopped (plan X5c): + the app's delivered sales (reports/appSaleLines.js, the delivered basis; one row per piece kept, its share
+    // Excel stopped (plan X5c): + the app's recorded sales (reports/appSaleLines.js; one row per piece kept, its share
     // of the order's amount, by the customer's channel on the delivery day), passed in :p0 as JSON. Each Excel line keeps its customer(s)
     // by Customer ID as before; an app line its own customer (also one without an ID). Live: no app rows.
     from: `FROM (SELECT x.erp_customer_id, x.order_id, x.order_date, x.product_id, x.brand, x.product_name, x.size_l, x.qty, x.revenue_amd,

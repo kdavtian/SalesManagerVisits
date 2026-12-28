@@ -189,7 +189,7 @@ const num = (v) => (v === null || v === undefined ? 0 : Number(v));
 const aggs = (cond) => `
   COALESCE(sum(liters) FILTER (WHERE ${cond}), 0) AS liters,
   count(DISTINCT order_key) FILTER (WHERE ${cond}) AS orders,
-  count(DISTINCT cust_key) FILTER (WHERE ${cond}) AS customers`;
+  count(DISTINCT cust_key) FILTER (WHERE (${cond}) AND order_key IS NOT NULL) AS customers`; // (a shop that only returned goods bought nothing)
 const inWin = (w, src = "erp") => `src = '${src}' AND d BETWEEN '${w.from}' AND '${w.to}'`;
 const shape = (r, prefix = "") => ({
   liters: num(r[`${prefix}liters`]),
@@ -201,17 +201,17 @@ const shape = (r, prefix = "") => ({
 // product and brand. Only the selected window and its comparison count orders (count DISTINCT order_key), so only their rows keep the
 // order; every other day (the standard periods, the months, the filter options: litres only) is one row per customer and product.
 // A line without a piece (an order whose pieces were all returned) carries no litres and is no row.
-export function volumeAppLines(lines, countWindows) {
+export function volumeAppLines(lines, countWindows, src = "erp") {
   const counts = (d) => countWindows.some((x) => d >= x.from && d <= x.to);
   const out = new Map();
   for (const l of lines) {
-    if (!(l.qty > 0)) continue;
-    const order_key = counts(l.date) ? `a:${l.order_id}` : "a:sum";
+    if (!l.qty) continue;
+    const order_key = l.return_id ? null : counts(l.date) ? `a:${l.order_id}` : "a:sum"; // a return's litres come off, it is no order
     const own_liters = l.liters / l.qty;
-    const key = [l.date, order_key, l.customer_id, l.channel, l.erp_product_id, l.brand, l.family, l.name, own_liters].join("|");
+    const key = [src, l.date, order_key, l.customer_id, l.channel, l.erp_product_id, l.brand, l.family, l.name, own_liters].join("|");
     const cur = out.get(key);
     if (cur) cur.qty += l.qty;
-    else out.set(key, { d: l.date, order_key, erp_customer_id: l.erp_customer_id, cid: l.customer_id, brand: l.brand, product_name: l.name, product_id: l.erp_product_id, family: l.family, own_liters, qty: l.qty, line_channel: l.channel });
+    else out.set(key, { src, d: l.date, order_key, erp_customer_id: l.erp_customer_id, cid: l.customer_id, brand: l.brand, product_name: l.name, product_id: l.erp_product_id, family: l.family, own_liters, qty: l.qty, line_channel: l.channel });
   }
   return [...out.values()];
 }
@@ -223,9 +223,12 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
   const winStart = [`${+w.today.slice(0, 4) - 2}-01-01`, w.from, w.prev?.from ?? w.from].sort()[0];
   const winEnd = [w.today, w.to].sort().pop();
   const { where, params: filterParams } = buildFilters(query);
-  // the app's delivered sales while the Excel is stopped (null while it is live: the report exactly as before)
+  // the app's recorded sales while the Excel is stopped (null while it is live: the report exactly as before)
   const app = await appSaleLines({ from: winStart, to: winEnd });
-  const appLines = volumeAppLines(app?.lines ?? [], [w, w.prev].filter(Boolean));
+  const windows = [w, w.prev].filter(Boolean);
+  // ... and, as "pending" beside them, the delivered orders the accountant has not recorded yet
+  const late = app ? await appSaleLines({ from: winStart, to: winEnd }, pool, { basis: "waiting" }) : null;
+  const appLines = [...volumeAppLines(app?.lines ?? [], windows), ...volumeAppLines(late?.lines ?? [], windows, "app")];
   const pendingStatuses = app ? "('confirmed', 'packed_stock_out')" : "('confirmed', 'packed_stock_out', 'delivered', 'recorded')";
 
   // a sales manager: only his own customers (assigned rep, or the rep by channel once on; customers/owner.js)
@@ -250,9 +253,9 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
            LEFT JOIN customers c1 ON c1.erp_customer_id = eol.erp_customer_id
           WHERE eol.order_date BETWEEN $1 AND $2 AND eol.erp_customer_id <> '10000'
          UNION ALL
-         -- Excel stopped: the app's delivered sales, sold like an Excel line (an empty list while the Excel is live)
-         SELECT 'erp', x.d, x.order_key, x.erp_customer_id, x.cid, x.brand, x.product_name, x.product_id, NULL, x.own_liters, x.qty, x.line_channel, x.family
-           FROM jsonb_to_recordset(${appParam}::jsonb) AS x(d date, order_key text, erp_customer_id text, cid int, brand text, product_name text,
+         -- Excel stopped: the app's recorded sales, sold like an Excel line (an empty list while the Excel is live)
+         SELECT x.src, x.d, x.order_key, x.erp_customer_id, x.cid, x.brand, x.product_name, x.product_id, NULL, x.own_liters, x.qty, x.line_channel, x.family
+           FROM jsonb_to_recordset(${appParam}::jsonb) AS x(src text, d date, order_key text, erp_customer_id text, cid int, brand text, product_name text,
                                                          product_id text, family text, own_liters numeric, qty numeric, line_channel text)
          UNION ALL
          SELECT 'app', (o.created_at AT TIME ZONE 'Asia/Yerevan')::date, 'a:' || o.id, c0.erp_customer_id, c0.id,

@@ -159,7 +159,7 @@ export const enReports = {
     perf_total_all_channels: "Total (all channels)",
     perf_pending_not_recorded: "not yet recorded in Excel",
     perf_pending_approval: "rep payments not in Cashflow yet",
-    perf_pending_sales: "delivered, not recorded yet",
+    perf_pending_sales: "waiting to be recorded",
     perf_basis_mixed: "Excel to {last} + app from {from}",
     perf_closed_on_excel: "Closed on Excel figures",
     perf_outside_plan_app: "Not in this total: sales or money of a direction that is not in this plan.",

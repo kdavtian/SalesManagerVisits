@@ -44,7 +44,8 @@ const ORDERS_SQL = `
            to_char(${DELIVERED_ON} AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS date,
            (SELECT COALESCE(SUM(r.credit_amd), 0)::float8 FROM order_returns r
              WHERE r.order_id = o.id AND r.kind = 'return' AND r.status IN ('approved', 'done')) AS returned,
-           rr.order_id AS replaces, rr.recorded_at IS NOT NULL AS return_booked
+           rr.order_id AS replaces, rr.recorded_at IS NOT NULL AS return_booked,
+           (SELECT x.decision FROM excel_stop_reviews x WHERE x.order_id = o.id ORDER BY x.id DESC LIMIT 1) IS NOT DISTINCT FROM 'not_in_excel' AS surely_new
       FROM orders o JOIN customers c ON c.id = o.customer_id
       LEFT JOIN order_returns rr ON rr.id = o.replacement_for_return_id
       LEFT JOIN erp_customer_data ecd ON ecd.erp_customer_id = c.erp_customer_id
@@ -65,6 +66,7 @@ export const ITEMS_SQL = `
   SELECT oi.order_id, lower(btrim(p.erp_product_id)) AS pid, concat_ws(' ', oi.brand, oi.product_name, p.unit) AS label,
          GREATEST(oi.quantity - COALESCE((SELECT SUM(ri.quantity) FROM order_return_items ri JOIN order_returns r ON r.id = ri.return_id
              WHERE ri.order_item_id = oi.id AND r.kind = 'return' AND r.status IN ('approved', 'done')), 0), 0)::float8 AS qty,
+         oi.quantity::float8 AS ordered,
          COALESCE(product_liters(p.size_l, p.unit), 0)::float8 AS liters
     FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ANY($1::int[])`;
 
@@ -179,12 +181,14 @@ export function pairAlike(orders, excelOrders) {
 /**
  * The app's sales the Excel does not hold, delivered from..to (YYYY-MM-DD, both included):
  *   { counted, to_check, amount } -- `counted` are added to the Excel's sales (amount = their sum), `to_check` are not (see above).
+ * `excel_held` = every order (whatever its day) the Excel holds unlinked, also replacements: [{ id, date of the Excel order }].
+ * asSold: the matching by what was sold, before any return (pay and every recorded figure: money/paySales.js excelTwins).
  * A row: { id, order_code, customer_id, customer_name, erp_customer_id, channel, date, amount, liters, qty, labels, excel }, where
  * excel = { order_id, date, total } on a to_check row.
  */
 //  { customerId }: only that customer's rows (and those of the customers sharing its Customer ID), read without the rest of the company.
-export async function appSales({ from, to }, db = pool, { customerId = null } = {}) {
-  const none = { counted: [], to_check: [], amount: 0 };
+export async function appSales({ from, to }, db = pool, { customerId = null, asSold = false } = {}) {
+  const none = { counted: [], to_check: [], amount: 0, excel_held: [] };
   if (to < APP_SALES_FROM || from > to) return none;
   // every open order, not only the period's: which Excel order answers for which app order must not depend on the dates asked for
   const { rows: open } = customerId == null
@@ -198,36 +202,38 @@ export async function appSales({ from, to }, db = pool, { customerId = null } = 
     if (list) list.push(i);
     else itemsOf.set(i.order_id, [i]);
   }
-  const orders = open
-    .map((o) => {
-      const own = itemsOf.get(o.id) ?? [];
-      return {
-        ...o,
-        amount: Math.max(0, Math.round(o.gross - o.returned)),
-        items: own,
-        qty: own.reduce((n, i) => n + i.qty, 0),
-        liters: own.reduce((n, i) => n + i.qty * i.liters, 0),
-        labels: own.map((i) => i.label),
-      };
-    })
-    .filter((o) => o.amount > 0); // a fully returned order is no sale
-  const erpIds = [...new Set(orders.map((o) => o.erp_customer_id).filter(Boolean))];
+  const all = open.map((o) => {
+    const own = itemsOf.get(o.id) ?? [];
+    return {
+      ...o,
+      amount: Math.max(0, Math.round(o.gross - o.returned)),
+      items: own,
+      qty: own.reduce((n, i) => n + i.qty, 0),
+      liters: own.reduce((n, i) => n + i.qty * i.liters, 0),
+      labels: own.map((i) => i.label),
+    };
+  });
+  const orders = all.filter((o) => o.amount > 0); // a fully returned order is no sale
+  const erpIds = [...new Set(all.map((o) => o.erp_customer_id).filter(Boolean))];
   let twins = new Map();
   if (erpIds.length) {
-    const first = orders.reduce((d, o) => (o.created < d ? o.created : d), orders[0].created);
-    const last = orders.reduce((d, o) => (o.date > d ? o.date : d), orders[0].date);
+    const first = all.reduce((d, o) => (o.created < d ? o.created : d), all[0].created);
+    const last = all.reduce((d, o) => (o.date > d ? o.date : d), all[0].date);
     const { rows: excel } = await db.query(FREE_EXCEL_SQL, [erpIds, shift(first, -DAYS_BEFORE), shift(last, DAYS_AFTER_SAME)]);
-    twins = pairAlike(orders, excel);
+    // (never one a person saw the Excel does not hold: the Excel-stopped review)
+    // asSold: every order as it was sold, whatever came back later -- a return must not break the match of a month already paid (review 2026-12-28)
+    const sold = asSold ? all.map((o) => ({ ...o, amount: Math.round(o.gross), items: o.items.map((i) => ({ ...i, qty: i.ordered })) })) : orders;
+    twins = pairAlike(sold.filter((o) => !o.surely_new), excel);
   }
   // the original sale is counted here (less its return) or stands in the Excel in full (linked, paired above, or of a closed month)
   const isOpen = new Set(open.map((o) => o.id));
   const sameMoney = (o) => o.replaces != null && !o.return_booked && !(isOpen.has(o.replaces) && !twins.has(o.replaces));
   const inPeriod = orders
     .filter((o) => o.date >= from && o.date <= to && !sameMoney(o))
-    .map(({ items: _items, gross: _gross, returned: _returned, created: _created, replaces: _replaces, return_booked: _booked, ...o }) => {
+    .map(({ items: _items, gross: _gross, returned: _returned, created: _created, replaces: _replaces, return_booked: _booked, surely_new: _new, ...o }) => {
       const e = twins.get(o.id);
       return { ...o, excel: e ? { order_id: e.order_id, date: e.date, total: Math.round(e.total) } : null };
     });
   const counted = inPeriod.filter((o) => !o.excel);
-  return { counted, to_check: inPeriod.filter((o) => o.excel), amount: counted.reduce((n, o) => n + o.amount, 0) };
+  return { counted, to_check: inPeriod.filter((o) => o.excel), amount: counted.reduce((n, o) => n + o.amount, 0), excel_held: [...twins].map(([id, e]) => ({ id, date: e.date })) };
 }

@@ -4,6 +4,8 @@
 // Made-up data only. Runs alone (isolated-tests.txt): it sets the one company-wide "Excel stopped" setting.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { recordedSales } from "../../src/reports/recordedSales.js";
+import { appSaleLines, forgetAppSaleLines } from "../../src/reports/appSaleLines.js";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer, apiRequest, loginAs, trackOrder, trackPayment } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
 import { forgetExcelStopped } from "../../src/erp/excelStopped.js";
@@ -268,14 +270,59 @@ test("stopped: plan dashboard, my performance, /me, Ask KAD, Home, outside plan,
   assert.ok((await get("/api/team-performance/data-quality")).data.staleChannels.some((c) => c.code === CH_B), "live: still listed");
   await setStopped(true);
 
-  // the company dashboard keeps the delivered sales and takes collected from the Cashflow for the stopped months
+  // the company dashboard: the same month, sales and collected
   const period = { "2026-12": "mtd", "2027-01": "last_month" }[month];
   if (period) {
     const board = (await get(`/api/sales-performance/?period=${period}`)).data;
     const rowA = board.find((r) => r.rep_name === CH_A);
+    assert.equal(Number(rowA.sales_amd), a.sales, "the same sales as the team results and pay");
     assert.equal(Number(rowA.collected_amd), 6000, "not the frozen 8,888");
     assert.equal(rowA.collected_from_cashflow, true);
   }
+});
+
+test("one number everywhere: the Sales screen, Home, the company dashboard, the team results, the reports and pay count RECORDED orders only (owner, 2026-12-28)", async () => {
+  await setStopped(true);
+  const month = async (from, to) => {
+    forgetAppSaleLines();
+    const map = await monthActuals(pool, from);
+    const team = [...map.values()].reduce((n, v) => n + v.sales, 0);
+    const screen = (await get(`/api/sales?from=${from}&to=${to}`)).data;
+    const perChannel = (code) => screen.rows.filter((r) => r.channel === code).reduce((n, r) => n + Number(r.total_amd), 0);
+    const app = await recordedSales({ from, to });
+    const lines = await appSaleLines({ from, to });
+    return {
+      map, team, screen, perChannel, app,
+      totals: [
+        screen.rows.reduce((n, r) => n + Number(r.total_amd), 0),
+        app.amount + [...map.values()].reduce((n, v) => n + v.excel_part, 0),
+        Math.round(lines.lines.reduce((n, l) => n + l.amount, 0)) + [...map.values()].reduce((n, v) => n + v.excel_part, 0),
+      ],
+    };
+  };
+  const dec = await month(DEC, "2026-12-31");
+  assert.deepEqual(dec.totals, [dec.team, dec.team, dec.team]);
+  for (const [code, s] of [[CH_A, staff.A], [CH_B, staff.B]]) assert.equal(dec.perChannel(code), await payBase(s, DEC), `${code}: the screen's direction = pay`);
+  const kpis = await computeKpis(new Date("2026-12-31T18:00:00Z"));
+  assert.equal(kpis.sales.mtd_amd, dec.team, "Home");
+  // delivered, not recorded: beside the total, the same on both screens, never inside
+  const mine = new Set([cust.c1, cust.c3, cust.cx].map((c) => c.id));
+  assert.deepEqual(dec.app.waiting.filter((o) => mine.has(o.customer_id)).map((o) => o.amount).sort((x, y) => x - y), [3000, 7000]);
+  assert.equal(dec.screen.waiting.reduce((n, o) => n + o.amount, 0), [...dec.map.values()].reduce((n, v) => n + v.pending_sales, 0));
+  assert.equal(kpis.sales.waiting_amd, dec.app.waiting_amount);
+  // January's return: its own row with a minus, in January, on every screen; December stays
+  const jan = await month(JAN, "2027-01-31");
+  assert.deepEqual(jan.totals, [jan.team, jan.team, jan.team]);
+  const back = jan.screen.rows.filter((r) => r.is_return);
+  assert.deepEqual(back.map((r) => [Number(r.total_amd), r.channel]), [[-10000, CH_A]]);
+  // the accountant records them: they are sales now, everywhere
+  const ids = dec.app.waiting.filter((o) => mine.has(o.customer_id)).map((o) => o.id);
+  await pool.query("UPDATE orders SET status = 'recorded', recorded = true WHERE id = ANY($1)", [ids]);
+  const after = await month(DEC, "2026-12-31");
+  await pool.query("UPDATE orders SET status = 'delivered', recorded = false WHERE id = ANY($1)", [ids]);
+  forgetAppSaleLines();
+  assert.equal(after.team, dec.team + 10000);
+  assert.deepEqual(after.totals, [after.team, after.team, after.team]);
 });
 
 test("pending collected: a payment held on Check with Cashflow counts; one her free row of its amount holds does not (counted once)", async () => {

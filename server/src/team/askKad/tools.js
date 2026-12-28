@@ -124,13 +124,13 @@ const RUNNERS = {
         conds.push(eqCi(col, params.length));
       }
     }
-    // Excel stopped (plan X5b): + the app's delivered sales the Excel does not hold, on the delivery day, by the customer's channel that day;
+    // Excel stopped (plan X5b): + the app's recorded sales the Excel does not hold, on the delivery day, by the customer's channel that day;
     // each piece with its product's brand and litres and its share of the order's amount (reports/appSaleLines.js). Live: none.
     const app = await appSaleLines({ from, to }, db);
     const appRows = (app?.lines ?? []).map((l) => ({
-      d: l.date, erp_customer_id: l.erp_customer_id || `c${l.customer_id}`, order_id: `a:${l.order_id}`, brand: l.brand, product_name: l.name,
+      d: l.date, erp_customer_id: l.erp_customer_id || `c${l.customer_id}`, order_id: l.return_id ? null : `a:${l.order_id}`, brand: l.brand, product_name: l.name,
       // the pack size, so 1L and 4L of one product stay apart as the Excel's lines do (Codex on #845)
-      size_l: l.qty > 0 && l.liters > 0 ? String(Math.round((l.liters / l.qty) * 1000) / 1000) : null,
+      size_l: l.qty !== 0 && l.liters !== 0 ? String(Math.round((l.liters / l.qty) * 1000) / 1000) : null,
       revenue_amd: l.amount, channel: l.channel, region: l.region, liters: l.liters,
     }));
     params.push(JSON.stringify(appRows));
@@ -147,7 +147,7 @@ const RUNNERS = {
           FROM jsonb_to_recordset(${appParam}::jsonb) AS x(d date, erp_customer_id text, order_id text, brand text, product_name text, size_l text,
                                                         revenue_amd numeric, channel text, region text, liters numeric))
       SELECT %KEY% COALESCE(sum(revenue_amd), 0) AS revenue_amd, COALESCE(sum(liters), 0) AS liters,
-             count(DISTINCT erp_customer_id || ':' || order_id) AS orders, count(DISTINCT erp_customer_id) AS customers
+             count(DISTINCT erp_customer_id || ':' || order_id) AS orders, count(DISTINCT erp_customer_id) FILTER (WHERE order_id IS NOT NULL) AS customers
         FROM l ${conds.length ? `WHERE ${conds.join(" AND ")}` : ""}`;
     const shape = (r) => ({ revenue_amd: Math.round(num(r.revenue_amd)), liters: Math.round(num(r.liters) * 10) / 10, orders: num(r.orders), customers: num(r.customers) });
     const { rows: tot } = await db.query(base.replace("%KEY%", ""), params);
@@ -367,8 +367,8 @@ const RUNNERS = {
       ...(basis.stopped
         ? {
             sales_basis: basis.mixed
-              ? `recorded sales: Excel to ${basis.excel_last_order_day} + app orders recorded from ${basis.app_from}; delivered but not recorded = pending_sales_amd`
-              : "recorded app orders (as pay); delivered but not recorded = pending_sales_amd",
+              ? `recorded sales: Excel to ${basis.excel_last_order_day} + app orders recorded from ${basis.app_from}; delivered but not recorded = pending_sales_amd (not included)`
+              : "recorded app orders (as pay); delivered but not recorded = pending_sales_amd (not included)",
           }
         : {}),
     };

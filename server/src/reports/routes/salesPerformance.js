@@ -3,10 +3,11 @@ import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { seesAllPerformance } from "../../shared/roles.js";
 import { appSales } from "../appSales.js";
+import { recordedSales } from "../recordedSales.js";
+import { excelTwinIds, excelTwins } from "../../money/paySales.js";
 import { periodWindow } from "../../utils/periodWindows.js";
-import { actualsOf, channelKey, monthEnd, monthActuals, stopMonthOf } from "../teamActuals.js";
+import { actualsOf, channelKey, monthActuals, stopMonthOf } from "../teamActuals.js";
 import { channelCodesForUser } from "../channelsOfUser.js";
-import { PAY_COLLECTED_SOURCE_SQL } from "../../money/paySales.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { excelStopped } from "../../erp/excelStopped.js";
 
@@ -56,7 +57,7 @@ async function channelsOfRep(user) {
   return channelCodesForUser(user);
 }
 
-// A year with a month counted from the app (from the Excel stop month on, while stopped; reports/teamActuals.js: sales recorded as pay,
+// A year with a month counted from the app (from the Excel stop month on, while stopped; reports/teamActuals.js: sales as pay,
 // collected = the Cashflow, one Map per month) reads every month over ONE set of channels: a sales manager's earlier months are the Excel's
 // figures (sales_performance) summed over the same directions; a sales director's earlier months stay the Excel's "Sales Director" block.
 // A year with no such month: exactly as before (the rows given).
@@ -80,8 +81,9 @@ async function withStoppedMonths(user, excelRows) {
   }
   const byMonth = new Map(excel.filter((r) => monthText(r.month) < stoppedMonths[0]).map((r) => [monthText(r.month), r]));
   const budgets = new Map(excel.map((r) => [monthText(r.month), r]));
+  const twins = stoppedMonths.length ? await excelTwinIds() : [];
   for (const m of stoppedMonths) {
-    const map = await monthActuals(pool, m);
+    const map = await monthActuals(pool, m, twins);
     const sum = (f) => codes.reduce((n, c) => n + actualsOf(map, c)[f], 0);
     byMonth.set(m, {
       month: excelRows.find((r) => monthText(r.month) === m)?.month ?? new Date(`${m}T00:00:00Z`),
@@ -171,10 +173,9 @@ salesPerformanceRouter.get("/", async (req, res) => {
   const w = periodWindow(key);
   const firstOfMonth = (d) => `${d.slice(0, 7)}-01`;
   const monthParams = [firstOfMonth(w.from), firstOfMonth(w.to)];
-  // Sales = the Excel's figure per rep + the app's delivered orders the Excel does not hold, by the customer's channel (appSales.js; owner,
+  // Sales (Excel live) = the Excel's figure per rep + the app's delivered orders the Excel does not hold, by the customer's channel (appSales.js; owner,
   // 2026-12-24). A channel whose only sales are the app's gets its own row. app_only_amd = the added part (inside sales_amd).
   const lastDay = new Date(Date.UTC(Number(w.to.slice(0, 4)), Number(w.to.slice(5, 7)), 0)).toISOString().slice(0, 10);
-  const app = await appSales({ from: monthParams[0], to: lastDay });
   // Every source is grouped as pay matches a channel -- lower(trim(code)) -- and each group is shown under its channel's code (second
   // review of X5a: "SM A" in the Excel and "sm a " in the app made two rows); a group with no channel is "—".
   const add = (map, code, amd) => {
@@ -184,26 +185,35 @@ salesPerformanceRouter.get("/", async (req, res) => {
     map.set(k, cur);
   };
   const byChannel = new Map();
-  for (const o of app.counted) add(byChannel, o.channel, o.amount);
   // Collected (plan X5a): the months from the Excel stop month on (while stopped) are the Cashflow "Oil order" rows by channel (pay's
-  // PAY_COLLECTED_SOURCE_SQL), not the frozen sales_performance; earlier months as before. Sales keep the delivered basis (owner).
+  // PAY_COLLECTED_SOURCE_SQL), not the frozen sales_performance; earlier months as before. Sales of those months too: the team results' month
+  // (teamActuals.js monthActuals: the rows payroll counts), so the two screens and pay cannot differ (owner, 2026-12-28).
   const first = stopMonthOf(await excelStopped(pool));
   const stopMonth = first && first <= monthParams[1] ? (first > monthParams[0] ? first : monthParams[0]) : null;
   const cash = new Map();
+  let waiting = 0;
   if (stopMonth) {
-    const { rows: cashRows } = await pool.query(
-      `SELECT trim(COALESCE(x.rep, '')) AS rep, SUM(x.amount)::float8 AS amd FROM ${PAY_COLLECTED_SOURCE_SQL} x GROUP BY 1`,
-      [stopMonth, monthEnd(monthParams[1])]
-    );
-    for (const r of cashRows) add(cash, r.rep, r.amd);
-  }
+    const twins = await excelTwins();
+    // an order of the last days before the stop month that the Excel never got (the review card's "Not in Excel"): pay counts it in its month
+    if (stopMonth > monthParams[0]) {
+      const early = await recordedSales({ from: monthParams[0], to: new Date(Date.parse(`${stopMonth}T00:00:00Z`) - 86400000).toISOString().slice(0, 10) }, pool, { withItems: false, twins });
+      for (const o of early?.counted ?? []) add(byChannel, o.channel, o.amount);
+    }
+    for (let m = stopMonth; m <= monthParams[1]; m = nextMonth(m)) {
+      for (const v of (await monthActuals(pool, m, twins.ids)).values()) {
+        add(byChannel, v.code, v.sales);
+        add(cash, v.code, v.collected);
+        waiting += v.pending_sales;
+      }
+    }
+  } else for (const o of (await appSales({ from: monthParams[0], to: lastDay })).counted) add(byChannel, o.channel, o.amount);
   cash.delete(channelKey(SALES_DIRECTOR_REP_NAME));
   const arr = (map) => [[...map.keys()], [...map.values()].map((v) => v.shown), [...map.values()].map((v) => v.amd)];
   const [appK, appShown, appAmd] = arr(byChannel);
   const [cashK, cashShown, cashAmd] = arr(cash);
   const { rows } = await pool.query(
     `WITH sales AS (
-       SELECT lower(trim(sp.rep_name)) AS k, max(trim(sp.rep_name)) AS shown, sum(sp.sales_amd) AS excel_amd,
+       SELECT lower(trim(sp.rep_name)) AS k, max(trim(sp.rep_name)) AS shown, COALESCE(sum(sp.sales_amd) FILTER (WHERE $6::date IS NULL OR sp.month < $6::date), 0) AS excel_amd,
               COALESCE(sum(sp.collected_amd) FILTER (WHERE $6::date IS NULL OR sp.month < $6::date), 0) AS collected_amd
        FROM sales_performance sp WHERE sp.month >= $2::date AND sp.month <= $3::date AND lower(trim(sp.rep_name)) <> lower($1)
        GROUP BY 1
@@ -236,5 +246,7 @@ salesPerformanceRouter.get("/", async (req, res) => {
     [SALES_DIRECTOR_REP_NAME, ...monthParams, appK, appAmd, stopMonth, cashK, cashAmd, appShown, cashShown]
   );
   // live mode answers exactly as before (no collected_from_cashflow field)
-  res.json(stopMonth ? rows : rows.map(({ collected_from_cashflow: _c, ...r }) => r));
+  if (stopMonth) return res.json(rows.map((r) => ({ ...r, waiting_total_amd: waiting })));
+  res.json(rows.map(({ collected_from_cashflow: _c, ...r }) => r));
 });
+const nextMonth = (m) => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 1)).toISOString().slice(0, 10);

@@ -37,18 +37,18 @@ export async function priceRealization(db = pool, days = 90) {
      ${base} GROUP BY 1 ORDER BY revenue DESC`,
     [today, days]
   );
-  // Excel stopped (plan X5c): + the app's delivered pieces of the same days (reports/appSaleLines.js, the delivered basis): each piece's share
+  // Excel stopped (plan X5c): + the app's recorded pieces of the same days (reports/appSaleLines.js; a return's come off): each piece's share
   // of its order's amount against its product's Silver price and landing cost, by the customer's channel on the delivery day. Live: none.
   const shift = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
   const app = await appSaleLines({ from: shift(today, -days), to: today }, db);
-  const appLines = (app?.lines ?? []).filter((l) => l.qty > 0 && l.amount > 0);
-  const belowLanding = (l) => l.landing_cost > 0 && l.amount / l.qty < l.landing_cost - 0.5;
+  const appLines = (app?.lines ?? []).filter((l) => l.qty !== 0 && l.amount !== 0);
+  const belowLanding = (l) => l.qty > 0 && l.landing_cost > 0 && l.amount / l.qty < l.landing_cost - 0.5;
   if (appLines.length) {
     const byChannel = new Map(rows.map((r) => [r.channel, r]));
     for (const l of appLines) {
       const key = l.channel || "-";
       const r = byChannel.get(key) ?? byChannel.set(key, { channel: key, lines: 0, revenue: 0, liters: 0, silver_value: null, revenue_vs_silver: null, cost: null, revenue_vs_cost: null, below_landing_lines: 0 }).get(key);
-      r.lines += 1;
+      if (l.qty > 0) r.lines += 1;
       r.revenue += l.amount;
       r.liters = (r.liters ?? 0) + l.liters;
       if (l.silver_price > 0) {

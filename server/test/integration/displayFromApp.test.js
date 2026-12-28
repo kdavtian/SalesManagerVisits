@@ -11,7 +11,7 @@ import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer
 import { pool } from "../../src/db/pool.js";
 import { forgetExcelStopped } from "../../src/erp/excelStopped.js";
 import { forgetAppDemand } from "../../src/products/appDemandLines.js";
-import { forgetAppSaleLines } from "../../src/reports/appSaleLines.js";
+import { appSaleLines, forgetAppSaleLines } from "../../src/reports/appSaleLines.js";
 import { computeFunnel, recordFunnelMoves, repairFalseDownMoves, PRODUCT_GROUP_SQL } from "../../src/team/vaghinak/funnel.js";
 import { computeNextSteps } from "../../src/team/vaghinak/nextSteps.js";
 import { buildReorderProfile, recentOrdersFor } from "../../src/customers/customerReorder.js";
@@ -215,8 +215,27 @@ test("customer sales history and usual order size: live the Excel's; stopped + t
   assert.ok(repRes.status !== 200 || (repRes.data.usual_order_amd == null && repRes.data.erp_last_order_date == null), JSON.stringify([repRes.status, repRes.data?.usual_order_amd]));
 });
 
+// the sales figures count RECORDED orders only (owner, 2026-12-28): the accountant records the delivered ones for the time of `fn`
+async function recorded(fn) {
+  const { rows } = await pool.query("UPDATE orders SET status = 'recorded' WHERE status = 'delivered' AND order_code LIKE $1 RETURNING id", [`X5B-${stamp}-%`]);
+  forgetAppSaleLines();
+  try {
+    return await fn();
+  } finally {
+    await pool.query("UPDATE orders SET status = 'delivered' WHERE id = ANY($1)", [rows.map((o) => o.id)]);
+    forgetAppSaleLines();
+  }
+}
+test("the sales figures leave out a delivered order the accountant has not recorded", async () => {
+  await setStopped(true);
+  forgetAppSaleLines();
+  const day = shift(TODAY, -10);
+  assert.deepEqual((await appSaleLines({ from: day, to: TODAY })).orders.filter((o) => o.order_code.startsWith(`X5B-${stamp}-`)), []);
+  assert.ok((await appSaleLines({ from: day, to: TODAY }, pool, { basis: "delivered" })).orders.some((o) => o.id === O.u.id), "what a customer buys still counts it");
+});
+
 test("price realization margin: live the Excel's; stopped + the app's pieces (below-landing app line listed)", async () => {
-  const r = await both(() => priceRealization(pool, 90));
+  const r = await recorded(() => both(() => priceRealization(pool, 90)));
   const delivered = O.f1.total + O.f3.total + O.u.total;
   assert.equal(r.stopped.total.revenue_amd - r.live.total.revenue_amd, delivered);
   // cost: Excel lines 6000 per piece; app pieces 6000 per piece
@@ -240,28 +259,28 @@ test("product card monthly quantity: live the Excel's; stopped + the delivered a
 
 test("volume actuals: live the Excel's; stopped + the delivered app pieces of the window (also a customer without an ERP id)", async () => {
   const window = { from: shift(TODAY, -10), to: TODAY, months: 1 };
-  const a = await both(async () => {
+  const a = await recorded(() => both(async () => {
     const map = await customerActuals([C.u.id, C.f3.id], pool, { window, mappings: await skuMappings() });
     return { u: map.get(C.u.id) ?? null, f3: map.get(C.f3.id) ?? null };
-  });
+  }));
   assert.deepEqual([a.live.u, a.live.f3], [null, null], "live: no Excel line in these 10 days");
   const brakeLine = (await pool.query("SELECT id FROM volume_potential_lines WHERE code = 'brake'")).rows[0].id;
   assert.equal(a.stopped.u.by_line[brakeLine], 2, "2 x 1 L brake fluid, delivered; the cancelled / confirmed hydraulic orders not at all");
   assert.equal(a.stopped.f3.total, 4 + 1);
-  const skus = await both(async () => (await skuMappings()).find((s) => s.sku_key === P.anti.erp.toLowerCase()) ?? null);
+  const skus = await recorded(() => both(async () => (await skuMappings()).find((s) => s.sku_key === P.anti.erp.toLowerCase()) ?? null));
   assert.equal(skus.live, null, "live: antifreeze never sold in the Excel");
   assert.deepEqual([skus.stopped.qty_12m, skus.stopped.line_code], [2, "coolant"], "stopped: sold in the app, placed like any product");
 });
 
 test("pivot sales source: live the Excel's lines; stopped + the delivered app pieces, by origin", async () => {
   const spec = { source: "sales", mode: "pivot", rows: [{ field: "origin" }], values: [{ field: "revenue", agg: "sum" }, { field: "liters", agg: "sum" }] };
-  const p = await both(() => runSpec(pool, spec));
+  const p = await recorded(() => both(() => runSpec(pool, spec)));
   const cell = (r, origin) => r.cells.find((c) => c[0] === origin && c[3] === 0);
   assert.equal(cell(p.live, "app"), undefined);
   assert.equal(cell(p.live, "excel")[1], cell(p.stopped, "excel")[1], "the Excel's part unchanged");
   assert.equal(cell(p.stopped, "app")[1], O.f1.total + O.f3.total + O.u.total);
   assert.equal(cell(p.stopped, "app")[2], 3 + 2 + 4 + 1 + 2);
-  const byCustomer = await runSpec(pool, { source: "sales", mode: "list", fields: ["cust_name", "order", "revenue", "origin"], filters: [{ field: "origin", op: "in", value: ["app"] }] });
+  const byCustomer = await recorded(() => runSpec(pool, { source: "sales", mode: "list", fields: ["cust_name", "order", "revenue", "origin"], filters: [{ field: "origin", op: "in", value: ["app"] }] }));
   assert.ok(byCustomer.rows.some((r) => r[0] === C.f3.name && r[3] === "app"), "an app line keeps its customer without an ERP id");
 });
 
@@ -443,6 +462,6 @@ test("pivot: an app line of a product without an ERP id keeps its product's fami
     [`Spheerol ${stamp}`]
   )).rows[0]);
   await order(C.f3, shift(TODAY, -2), [[grease, 2, 9000]]);
-  const p = await runSpec(pool, { source: "sales", mode: "list", fields: ["product", "family", "origin"], filters: [{ field: "origin", op: "in", value: ["app"] }] });
+  const p = await recorded(() => runSpec(pool, { source: "sales", mode: "list", fields: ["product", "family", "origin"], filters: [{ field: "origin", op: "in", value: ["app"] }] }));
   assert.ok(p.rows.some((r) => r[0] === grease.name && r[1] === "Grease"));
 });

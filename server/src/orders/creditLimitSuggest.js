@@ -55,7 +55,7 @@ export async function creditLimitSuggestions(db) {
   );
   // Excel stopped: + the app's delivered sales of the same 180 days (the Excel holds none of them), per customer
   const today = yerevanToday();
-  const app = stopped ? await appSaleLines({ from: shiftDay(today, -WINDOW_DAYS), to: today }, db, { withLines: false }) : null;
+  const app = stopped ? await appSaleLines({ from: shiftDay(today, -WINDOW_DAYS), to: today }, db, { withLines: false, basis: "delivered" }) : null;
   const appSum = new Map();
   for (const o of app?.orders ?? []) appSum.set(o.customer_id, (appSum.get(o.customer_id) ?? 0) + o.amount);
   // ... less the returns decided in the window on orders the Excel holds (review of X5c-A, L4): the Excel line above keeps the whole sale,

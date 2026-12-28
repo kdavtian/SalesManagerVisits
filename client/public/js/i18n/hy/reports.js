@@ -159,7 +159,7 @@ export const hyReports = {
     perf_total_all_channels: "Ընդամենը (բոլոր ուղղությունները)",
     perf_pending_not_recorded: "դեռ գրանցված չէ Excel-ում",
     perf_pending_approval: "գործակալների վճարումներ, դեռ Cashflow-ում չեն",
-    perf_pending_sales: "առաքված, դեռ չգրանցված",
+    perf_pending_sales: "սպասում է գրանցման",
     perf_basis_mixed: "Excel՝ մինչև {last} + հավելված՝ {from}-ից",
     perf_closed_on_excel: "Փակված է Excel-ի թվերով",
     perf_outside_plan_app: "Այս ընդամենի մեջ չկա․ վաճառք կամ գումար ուղղության, որը այս պլանում չէ։",

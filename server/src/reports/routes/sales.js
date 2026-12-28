@@ -6,7 +6,9 @@ import { requireAuth } from "../../middleware/auth.js";
 import { seesFinancialExports } from "../../shared/roles.js";
 import { yerevanToday, yerevanMonthStart } from "../../utils/yerevanDate.js";
 import { erpSyncFreshness } from "../../erp/erpSyncFreshness.js";
-import { appSales } from "../appSales.js";
+import { appSales, INTERNAL_STOCK_ACCOUNT } from "../appSales.js";
+import { recordedSales } from "../recordedSales.js";
+import { excelStopped } from "../../erp/excelStopped.js";
 import { compareWithExcel, loadWorkbook, parseOrdersSheet, CompareError } from "../excelCompare.js";
 import { comparePayments, parsePaymentsSheet } from "../excelComparePayments.js";
 import { loadUnpaidOrders, dueDays } from "../../money/debtAge.js";
@@ -15,8 +17,8 @@ export const salesRouter = Router();
 
 salesRouter.use(requireAuth);
 
-// Read-only viewer over the sales: the ERP-synced order history (erp_order_lines) plus the app's delivered orders the Excel does not
-// hold (../appSales.js, owner 2026-12-24). No write-back. Company-wide, not per-customer like the existing
+// Read-only viewer over the sales: the ERP-synced order history (erp_order_lines) plus the app's recorded orders the Excel does not hold and
+// their returns (../recordedSales.js: the rows payroll and the team results count, owner 2026-12-28). No write-back. Company-wide, not per-customer like the existing
 // GET /customers/:id/erp-orders (which this deliberately mirrors the shape
 // of) -- same visibility line as the financial exports/Company Dashboard,
 // since this is the same class of raw commercial data.
@@ -90,11 +92,22 @@ salesRouter.get("/", async (req, res) => {
   const { from, to } = resolveDateRange(req.query);
   const params = [from, to];
   let where = "WHERE eol.order_date BETWEEN $1 AND $2";
+  // once the Excel stopped the same Excel lines as every other sales figure: up to its last order day, never the internal stock account
+  // (searched by its number it is still found), for the direction written on the line
+  const stop = await excelStopped(pool);
+  if (stop) {
+    if (exactErpId(q) !== INTERNAL_STOCK_ACCOUNT) where += ` AND eol.erp_customer_id <> '${INTERNAL_STOCK_ACCOUNT}'`;
+    if (stop.lastOrderDay) {
+      params.push(stop.lastOrderDay);
+      where += ` AND eol.order_date <= $${params.length}::date`;
+    }
+  }
+  const lineChannel = stop ? "COALESCE(NULLIF(btrim(eol.sales_rep), ''), ecd.assigned_sales_rep, c.sales_channel)" : "COALESCE(ecd.assigned_sales_rep, c.sales_channel)";
 
   const channel = (req.query.channel || "").trim();
   if (channel) {
     params.push(channel);
-    where += ` AND COALESCE(ecd.assigned_sales_rep, c.sales_channel) = $${params.length}`;
+    where += ` AND ${lineChannel} = $${params.length}`;
   }
 
   // Order-level conditions go in HAVING: the line text is aggregated per
@@ -134,7 +147,7 @@ salesRouter.get("/", async (req, res) => {
     `SELECT eol.order_id, eol.order_date, to_char(eol.order_date, 'YYYY-MM-DD') AS date_key, eol.erp_customer_id,
             c.id AS internal_customer_id, c.credit_term_days,
             COALESCE(c.name, eol.erp_customer_id) AS customer_name,
-            COALESCE(ecd.assigned_sales_rep, c.sales_channel) AS channel,
+            ${stop ? `max(${lineChannel})` : lineChannel} AS channel,
             sum(eol.revenue_amd) AS total_amd,
             sum(eol.qty) AS total_qty,
             -- where the order came from (owner, 2026-11-12: an "App" / "Excel" chip): an app order the sync matched to this Excel order
@@ -166,21 +179,23 @@ salesRouter.get("/", async (req, res) => {
     const u = unpaid.orders.get(`${r.erp_customer_id}|${r.order_id}|${date}`);
     return u ? { ...row, unpaid_amd: u.unpaid_amd, due_days: dueDays(date, today, term ?? 45) } : { ...row, unpaid_amd: 0, due_days: null };
   });
-  // the app's delivered orders the Excel does not hold, under the same search and channel
-  const app = await appSales({ from, to });
+  // the app's recorded orders the Excel does not hold and their returns, under the same search and channel (Excel live: the delivered ones)
+  const app = (await recordedSales({ from, to })) ?? { waiting: [], ...(await appSales({ from, to })) };
   const shown = (o) => (!channel || o.channel === channel) && matchesSearch(o, { erpId, textTerms, amountFilters });
   const appRows = app.counted.filter(shown).map((o) => ({
     order_id: o.order_code || `#${o.id}`, order_date: o.date, erp_customer_id: o.erp_customer_id || "", internal_customer_id: o.customer_id,
     customer_name: o.customer_name, channel: o.channel, total_amd: o.amount, total_qty: o.qty, total_liters: o.liters,
-    from_app: true, app_order_id: o.id, unpaid_amd: 0, due_days: null,
+    from_app: true, app_order_id: o.id, unpaid_amd: 0, due_days: null, ...(stop ? { recorded: true, ...(o.return_id ? { is_return: true } : {}) } : {}),
   }));
+  // delivered, not recorded by the accountant yet: no sale, shown beside the total
+  const waiting = app.waiting.filter(shown).map((o) => ({ app_order_id: o.id, order_code: o.order_code || `#${o.id}`, date: o.date, customer_name: o.customer_name, channel: o.channel, amount: o.amount }));
   const day = new Map([...annotated.map((r, i) => [r, rows[i].date_key]), ...appRows.map((r) => [r, r.order_date])]);
   const all = appRows.length ? [...day.keys()].sort((a, b) => day.get(b).localeCompare(day.get(a)) || String(b.order_id).localeCompare(String(a.order_id))) : annotated;
   // app orders that look like an Excel order with another amount: not in the total, for a person to link or correct
   const toCheck = app.to_check.filter(shown).map((o) => ({
     app_order_id: o.id, order_code: o.order_code || `#${o.id}`, date: o.date, customer_name: o.customer_name, channel: o.channel, amount: o.amount, excel: o.excel,
   }));
-  res.json({ from, to, searching, rows: all, to_check: toCheck, sync: await erpSyncFreshness("erp_customer_data") });
+  res.json({ from, to, searching, rows: all, to_check: toCheck, ...(stop ? { waiting } : {}), sync: await erpSyncFreshness("erp_customer_data") });
 });
 
 // "Compare with Excel": the workbook picked on the Sales screen next to the app's orders and customer payments of ?from&to. Read only

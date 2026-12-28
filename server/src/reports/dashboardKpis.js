@@ -7,8 +7,9 @@ import { liveDebtors } from "../money/liveDebt.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { IN_EXCEL_SQL, DAYS_OLD_SQL, EXCEL_GRACE_DAYS } from "../money/paymentExcelMatch.js";
 import { PAYMENT_AFTER_EXCEL_STOP_SQL, excelStopped } from "../erp/excelStopped.js";
-import { PAY_COLLECTED_SOURCE_SQL } from "../money/paySales.js";
+import { PAY_COLLECTED_SOURCE_SQL, excelTwins, paySalesSourceSql } from "../money/paySales.js";
 import { appSales } from "./appSales.js";
+import { recordedSales } from "./recordedSales.js";
 import { PENDING_COLLECTED_SQL } from "./teamActuals.js";
 import { rolesWhere, seesHomeKpis } from "../shared/roles.js";
 
@@ -34,11 +35,12 @@ async function salesFigures(today) {
   );
   // + the app's delivered orders the Excel does not hold (appSales.js); the same rule for last month, so the two stay comparable
   const prevMonthEnd = new Date(Date.UTC(y, m - 1, 0)).toISOString().slice(0, 10);
-  const [now, prevAll] = await Promise.all([appSales({ from: monthStart, to: today }), appSales({ from: prevStart, to: prevMonthEnd })]);
+  const stopped = !!(await excelStopped(pool));
+  const none = { counted: [], amount: 0 }; // (stopped: the recorded rows below)
+  const [now, prevAll] = stopped ? [none, none] : await Promise.all([appSales({ from: monthStart, to: today }), appSales({ from: prevStart, to: prevMonthEnd })]);
   const prevSameDays = prevAll.counted.reduce((n, o) => n + (o.date <= prevEnd ? o.amount : 0), 0);
   // collected this month (plan X5a): the Cashflow "Oil order" rows, the same rows pay counts (money/paySales.js)
   // while the Excel is stopped only; live mode answers as before
-  const stopped = !!(await excelStopped(pool));
   const cash = stopped ? (await pool.query(`SELECT COALESCE(SUM(s.amount), 0)::float8 AS amd FROM ${PAY_COLLECTED_SOURCE_SQL} s`, [monthStart, today])).rows : null;
   // the month's whole approved plan, every direction, those with no sale yet included, as on the Company dashboard (salesPerformance.js);
   // the same version rule as there: the newest approved or closed one
@@ -47,6 +49,16 @@ async function salesFigures(today) {
       WHERE pt.plan_id = (SELECT id FROM perf_plans WHERE month = $1::date AND status IN ('approved', 'closed') ORDER BY version DESC LIMIT 1)`,
     [monthStart]
   );
+  // once the Excel stopped: the rows payroll and the team results count (money/paySales.js), nothing else (owner, 2026-12-28)
+  let own = null;
+  let waiting = null;
+  if (stopped) {
+    const twins = await excelTwins();
+    const { rows: days } = await pool.query(`SELECT to_char(s.day, 'YYYY-MM-DD') AS d, SUM(s.amount)::float8 AS amd FROM ${paySalesSourceSql(twins.ids)} s GROUP BY 1`, [prevStart, today]);
+    const between = (from, to) => Math.round(days.reduce((n, r) => n + (r.d >= from && r.d <= to ? r.amd : 0), 0));
+    own = { mtd_amd: between(monthStart, today), prev_mtd_amd: between(prevStart, prevEnd), prev_month_amd: between(prevStart, prevMonthEnd) };
+    waiting = await recordedSales({ from: monthStart, to: today }, pool, { withItems: false, twins });
+  }
   return {
     plan_amd: Math.round(num(plan.rows[0].amd)),
     mtd_amd: Math.round(num(rows[0].mtd)) + now.amount,
@@ -54,6 +66,7 @@ async function salesFigures(today) {
     prev_month_amd: Math.round(num(rows[0].prev_month)) + prevAll.amount,
     app_only_amd: now.amount,
     app_only_count: now.counted.length,
+    ...(own ? { ...own, app_only_amd: waiting.amount, app_only_count: waiting.counted.filter((o) => !o.return_id).length, waiting_amd: waiting.waiting_amount, waiting_count: waiting.waiting.length } : {}),
     ...(cash ? { collected_mtd_amd: Math.round(num(cash[0].amd)) } : {}),
     day: d,
     days_in_month: new Date(Date.UTC(y, m, 0)).getUTCDate(),
