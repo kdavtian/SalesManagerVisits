@@ -20,7 +20,7 @@ import crypto from "node:crypto";
 import { stockCountDirPath } from "../shared/upload.js";
 import { buildStockCountPdf, readIfExists, PDF_LAYOUT } from "./stockCountPdf.js";
 import { APP_STOCK_SQL, appStockParts } from "./appStock.js";
-import { expectedAsOf } from "./stockBaseline.js";
+import { expectedAsOf, OPENING_WINDOW_DAYS, openingWindowLastDaySql } from "./stockBaseline.js";
 import { compareProducts } from "../../../client/public/js/productSort.js";
 
 export const AUTO_CLOSE_MIN = 20 * 60; // 20:00 Yerevan: an unclosed day is closed automatically
@@ -66,11 +66,21 @@ export async function ensurePlan(db, today = yerevanToday(), { force = false } =
   const last = planChecked.get(month);
   if (!force && last && Date.now() - last < PLAN_RECHECK_MS) return 0;
   planChecked.set(month, Date.now());
+  // the opening month's carry-over (owner 2026-12-28): a product left from it is not planned again in the next month while it may still be
+  // counted in the window (the next month's first 7 working days), nor once its opening count was made there (that count stands for it).
+  // After the window, a product never counted there, or still waiting for its recount, is planned in the month's remaining days like a new
+  // product (report-only), so it is counted somewhere
   const { rows: missing } = await db.query(
     `SELECT p.id, p.name, p.brand, p.family, p.unit FROM products p
      WHERE p.active AND NOT EXISTS (SELECT 1 FROM stock_counts s WHERE s.month = $1 AND s.product_id = p.id)
+       AND NOT EXISTS (SELECT 1 FROM stock_counts s JOIN app_settings c ON c.id = 1
+                        WHERE s.product_id = p.id AND s.month = c.opening_count_month AND c.excel_stopped_at IS NOT NULL
+                          AND (s.month + interval '1 month')::date = $1
+                          AND CASE WHEN ${FIRST_DAY_SQL} < $1 THEN false
+                                   WHEN $2::date <= ${openingWindowLastDaySql("c.opening_count_month")} THEN true
+                                   ELSE ${FIRST_DAY_SQL} IS NOT NULL AND s.recount_required_at IS NULL END)
      ORDER BY p.id`,
-    [month]
+    [month, today]
   );
   if (!missing.length) return 0;
   missing.sort((a, b) => compareProducts(a, b) || a.id - b.id); // the Products / pricelist order (Edge, Magnatec, GTX, ...): one walk along the shelves
@@ -119,12 +129,24 @@ async function closedDay(db, day) {
   return rows[0] ?? null;
 }
 
-// The opening month's recount may also be made in the first 7 days of the next month (orchestrator decision 2026-12-26: a product counted
+// The opening month's recount may also be made in the first 7 working days of the next month (any day up to the 7th working day) (orchestrator decision 2026-12-26: a product counted
 // on the month's last working day has no later day in it). It is saved on the OPENING month's row; on the day of such a recount that
 // product's counts go to that row (the new month's row is counted on another day). After the window it stays "recount needed": report-only,
 // never applied. `s` = stock_counts, `$4` = the day of the count, `$1` = its month.
+// The window's last day: stockBaseline.js openingWindowLastDaySql, the one rule for both (review 2026-12-28).
+// The carry-over (owner 2026-12-28): the same window also takes the opening month's products NOT counted by its last working day, only
+// while the Excel is stopped. They are listed as "Left from <month>", counted once (a recount above the limits in the same window), saved on
+// the opening month's row (an opening count: applied on its Month tab), and not planned in the new month meanwhile (ensurePlan). After the
+// window they stay "not counted", never applied. Live, or any other month: nothing carries over, as before.
 const OPENING_RECOUNT_WINDOW_SQL = `(s.month = (SELECT opening_count_month FROM app_settings WHERE id = 1) AND s.month < $1
-     AND $4::date < (s.month + interval '1 month')::date + 7)`;
+     AND $4::date <= ${openingWindowLastDaySql("(SELECT opening_count_month FROM app_settings WHERE id = 1)")})`;
+// the day an opening row was FIRST counted (a recount keeps the first one in first_counted_at); null = not counted
+const FIRST_DAY_SQL = "COALESCE((s.first_counted_at AT TIME ZONE 'Asia/Yerevan')::date, s.counted_day)";
+/** The opening month's rows (alias s, product p) on day `d` of the window: a recount due (`later` = the day is today or ahead), counted that
+ *  day (a recount or a carried product), or a carried product not counted yet (Excel stopped, product active). `$1` = the day's month. */
+const openingWindowSql = (d, later) => `(${OPENING_RECOUNT_WINDOW_SQL.replaceAll("$4", d)}
+     AND ((s.recount_required_at IS NOT NULL AND s.counted_day < ${d} AND ${later}) OR s.counted_day = ${d}
+          OR (s.counted_at IS NULL AND p.active AND (SELECT excel_stopped_at IS NOT NULL FROM app_settings WHERE id = 1))))`;
 
 /**
  * The numbers of `day`: due (its plan + carried over to it, minus what was counted earlier), counted that day, left, differences.
@@ -135,10 +157,9 @@ const OPENING_RECOUNT_WINDOW_SQL = `(s.month = (SELECT opening_count_month FROM 
 export async function dayNumbers(db, day) {
   const { rows: [n] } = await db.query(
     `WITH win AS (
-       SELECT s.product_id, s.planned_date, s.counted_day, s.counted_qty, s.expected_qty, s.counted_day < $2 AS waiting
-         FROM stock_counts s
-        WHERE ${OPENING_RECOUNT_WINDOW_SQL.replaceAll("$4", "$2")}
-          AND ((s.recount_required_at IS NOT NULL AND s.counted_day < $2 AND $3::boolean) OR (s.first_counted_at IS NOT NULL AND s.counted_day = $2))
+       SELECT s.product_id, s.planned_date, s.counted_day, s.counted_qty, s.expected_qty, s.counted_at IS NULL OR s.counted_day < $2 AS waiting
+         FROM stock_counts s JOIN products p ON p.id = s.product_id
+        WHERE ${openingWindowSql("$2", "$3::boolean")}
      ),
      day_rows AS (
        SELECT s.planned_date, s.counted_day, s.counted_qty, s.expected_qty,
@@ -222,11 +243,11 @@ export async function dayList(db, day, { showExpected }) {
     `SELECT s.product_id, p.name, p.brand, p.unit AS size, p.family, to_char(s.planned_date, 'YYYY-MM-DD') AS planned_date,
             s.counted_qty, s.expected_qty, s.counted_at, s.note, s.planned_date < $2 AS carried, ${recountSql} AS recount,
             s.applied_at IS NOT NULL AS applied, s.month <> $1 AS opening_window,
+            CASE WHEN s.month <> $1 AND (${FIRST_DAY_SQL} IS NULL OR ${FIRST_DAY_SQL} >= $1) THEN to_char(s.month, 'YYYY-MM-DD') END AS left_from,
             ${reveal ? `CASE WHEN s.counted_at IS NULL OR ${recountSql} THEN ${APP_STOCK_SQL}::int END` : "NULL::int"} AS app_stock
      FROM stock_counts s JOIN products p ON p.id = s.product_id
      WHERE (s.month = $1 AND s.planned_date <= $2 AND (s.counted_day = $2 OR (s.counted_at IS NULL AND p.active) OR ${recountSql}))
-        OR (${OPENING_RECOUNT_WINDOW_SQL.replaceAll("$4", "$2")}
-            AND ((s.recount_required_at IS NOT NULL AND s.counted_day < $2 AND $3::boolean) OR (s.first_counted_at IS NOT NULL AND s.counted_day = $2)))`,
+        OR ${openingWindowSql("$2", "$3::boolean")}`,
     [monthOf(day), day, day >= yerevanToday()]
   );
   // the opening month's recount in the next month's first days (saveCount): it stands for the product that day, its new-month row waits
@@ -239,6 +260,7 @@ export async function dayList(db, day, { showExpected }) {
     const item = { product_id: r.product_id, name: r.name, brand: r.brand, size: r.size, family: r.family, planned_date: r.planned_date, carried: r.carried || r.recount, counted, counted_qty: counted ? r.counted_qty : null, note: counted ? r.note : null };
     if (r.recount) item.recount = true; // counted on an earlier day, the difference was too big: count it again
     if (r.applied) item.applied = true; // the opening count: this number is the product's stock now
+    if (r.left_from) item.left_from = r.left_from; // left from the opening month (carry-over): "Left from <month>"
     if (reveal) {
       item.expected_qty = counted ? r.expected_qty : r.app_stock; // not counted yet: the app's stock of this moment
       // no stock figure for the product (unknown in Excel): there is nothing to compare with, so no difference
@@ -284,8 +306,7 @@ export async function saveCount(db, user, { productId, qty, note, countedAt = nu
          FROM stock_counts s JOIN products p ON p.id = s.product_id, (SELECT * FROM app_settings WHERE id = 1) cfg
         WHERE s.product_id = $2 AND s.applied_at IS NULL
           AND ((s.month = $1 AND (s.counted_at IS NULL OR s.counted_day = $4 OR (s.recount_required_at IS NOT NULL AND s.counted_day < $4)))
-               OR (${OPENING_RECOUNT_WINDOW_SQL} AND ((s.recount_required_at IS NOT NULL AND s.counted_day < $4)
-                                                     OR (s.first_counted_at IS NOT NULL AND s.counted_day = $4))))
+               OR ${openingWindowSql("$4", "true")})
         ORDER BY (s.month = $1), s.id LIMIT 1
         FOR UPDATE OF s`,
       [monthOf(today), productId, deviceAt, today]
@@ -312,6 +333,15 @@ export async function saveCount(db, user, { productId, qty, note, countedAt = nu
         WHERE s.id = $1
         RETURNING s.product_id, s.counted_qty, s.expected_qty, s.counted_at, s.recount_required_at IS NOT NULL AS recount_needed`,
       [row.id, qty, expected, row.at, today, user.id, String(note ?? ""), row.is_recount, flag]
+    );
+    // a carried product counted on the opening month's row (its first count made in the window, review 2026-12-28): that count stands for
+    // it, so the next month's own row, still uncounted, goes -- a count typed without signal on a window day can arrive after the window,
+    // when ensurePlan has already planned the product there. ensurePlan plans it again if it still needs a recount after the window.
+    await client.query(
+      `DELETE FROM stock_counts n USING stock_counts s
+        WHERE s.id = $1 AND s.month < $2::date AND ${FIRST_DAY_SQL} >= $2::date
+          AND n.month = $2::date AND n.product_id = s.product_id AND n.counted_at IS NULL`,
+      [row.id, monthOf(today)]
     );
     await client.query("COMMIT");
     return { item };
@@ -442,7 +472,15 @@ export async function closeDay(db, day, userId = null, evidence = {}) {
   // count stays incomplete for those products (review 2026-11-23: the message said "moved to the next day" here too)
   const monthDays = n.left_over ? await workingDaysOfMonth(db, monthOf(day)).catch(() => []) : [];
   const lastOfMonth = monthDays.length > 0 && monthDays[monthDays.length - 1] === day;
-  const leftText = !n.left_over ? "" : lastOfMonth ? ` · ${n.left_over}-ը այս ամիս ՉԻ հաշվվել (ամսվա վերջին աշխատանքային օրն էր)` : ` · ${n.left_over}-ը տեղափոխվեց հաջորդ օր (օրը չի ավարտվել)`;
+  // the opening month while the Excel is stopped: what is left is counted in the next month's first 7 working days (carry-over, owner 2026-12-28)
+  const carries = lastOfMonth
+    ? (await db.query("SELECT opening_count_month = $1::date AND excel_stopped_at IS NOT NULL AS yes FROM app_settings WHERE id = 1", [monthOf(day)])).rows[0]?.yes
+    : false;
+  const leftText = !n.left_over
+    ? ""
+    : carries
+      ? ` · ${n.left_over}-ը կհաշվվի հաջորդ ամսվա առաջին ${OPENING_WINDOW_DAYS} աշխատանքային օրում (բացման ամիս)`
+      : lastOfMonth ? ` · ${n.left_over}-ը այս ամիս ՉԻ հաշվվել (ամսվա վերջին աշխատանքային օրն էր)` : ` · ${n.left_over}-ը տեղափոխվեց հաջորդ օր (օրը չի ավարտվել)`;
   const body = [
     `Հաշվվել է ${n.counted}/${n.due}${leftText}`,
     diffs.length ? `Տարբերություններ՝ ${diffs.length}. ${lines.join(", ")}${diffs.length > 5 ? "…" : ""}` : "Տարբերություններ չկան",
@@ -461,14 +499,17 @@ export async function closeDay(db, day, userId = null, evidence = {}) {
   return { day: await closedDay(db, day), differences: diffs.length, task_id: taskId };
 }
 
-// The evening job: today (after AUTO_CLOSE_MIN) and any earlier working day of the last week that was left open is closed.
+// The evening job: today (after AUTO_CLOSE_MIN) and any earlier day of the last week that was left open (planned, or with a count) is closed.
 export async function closeOpenDays(now = new Date(), db = pool) {
   const today = yerevanToday(now);
   const minutes = yerevanMinutesOfDay(now);
+  // a planned day, or any day with a count (a Sunday or holiday of the opening window has no plan of its own, review 2026-12-28)
   const { rows } = await db.query(
-    `SELECT DISTINCT to_char(s.planned_date, 'YYYY-MM-DD') AS day FROM stock_counts s
-     WHERE s.planned_date >= $1::date - 7 AND s.planned_date <= $1 AND NOT EXISTS (SELECT 1 FROM stock_count_days d WHERE d.day = s.planned_date)
-     ORDER BY 1`,
+    `SELECT to_char(x.day, 'YYYY-MM-DD') AS day
+       FROM (SELECT s.planned_date AS day FROM stock_counts s WHERE s.planned_date >= $1::date - 7 AND s.planned_date <= $1
+             UNION SELECT s.counted_day FROM stock_counts s WHERE s.counted_day >= $1::date - 7 AND s.counted_day <= $1) x
+      WHERE NOT EXISTS (SELECT 1 FROM stock_count_days d WHERE d.day = x.day)
+      ORDER BY 1`,
     [today]
   );
   let closed = 0;
