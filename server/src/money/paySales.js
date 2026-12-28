@@ -38,13 +38,13 @@ const T1 = "(($2::date + 1)::timestamp AT TIME ZONE 'Asia/Yerevan')";
 const RETURN_DAY = YEREVAN_DAY("COALESCE(r.decided_at, r.requested_at)");
 // the newest answer of the one-off Excel-stopped review for an order (alias o): 'not_in_excel' = the Excel never got it (plan X1)
 const REVIEW_OF_ORDER = "(SELECT x.decision FROM excel_stop_reviews x WHERE x.order_id = o.id ORDER BY x.id DESC LIMIT 1)";
-// The app orders the Excel holds unlinked, as the Sales screen's matching finds them (its "to check" list); one a person answered "Not in
+// The app orders the Excel holds unlinked, as the Sales screen's matching finds them (its "to check" list, and the fully returned ones); one a person answered "Not in
 // Excel" is never one. Numbers of our own database, written into the SQL as integers. Calls made at the same time share one run.
 let running = null;
 async function readTwins(db) {
-  const [{ to_check }, stop] = await Promise.all([appSales({ from: APP_SALES_FROM, to: "9999-12-31" }, db), excelStopped(db)]);
+  const [{ excel_held }, stop] = await Promise.all([appSales({ from: APP_SALES_FROM, to: "9999-12-31" }, db), excelStopped(db)]);
   // an Excel line dated after the Excel's last order day is not counted here, so it cannot stand for the order
-  return to_check.filter((o) => !stop?.lastOrderDay || o.excel.date <= stop.lastOrderDay).map((o) => Number(o.id)).filter(Number.isInteger);
+  return excel_held.filter((o) => !stop?.lastOrderDay || o.date <= stop.lastOrderDay).map((o) => Number(o.id)).filter(Number.isInteger);
 }
 export function excelTwinIds(db = pool) {
   if (db !== pool) return readTwins(db);

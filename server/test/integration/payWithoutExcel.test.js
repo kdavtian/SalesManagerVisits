@@ -226,6 +226,11 @@ test("pay takes the Sales screen's own matching: an order typed in the Excel too
   // its return comes off: the Excel's negative line will never come
   const ret = await returnOf(twin, c, "2026-12-20", 100000);
   assert.equal(await base(staff.A, DEC), before + 400000);
+  // ... also returned in full (Codex on #865: such an order left the matching and was paid beside the Excel's line)
+  await pool.query("UPDATE order_returns SET credit_amd = 500000 WHERE id = $1", [ret]);
+  assert.equal(await base(staff.A, DEC), before);
+  await pool.query("UPDATE order_returns SET decided_at = '2027-01-10 12:00+04', requested_at = '2027-01-10 12:00+04' WHERE id = $1", [ret]);
+  assert.equal(await base(staff.A, DEC), before + 500000, "a January return leaves December as it was");
   await pool.query("DELETE FROM order_returns WHERE id = $1", [ret]);
   // a person says the Excel does not hold it: two sales
   await pool.query("INSERT INTO excel_stop_reviews (order_id, decision) VALUES ($1, 'not_in_excel')", [twin]);
