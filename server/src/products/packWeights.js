@@ -3,7 +3,7 @@
 import { pool } from "../db/pool.js";
 import { excelLockedChanges, excelLockedFields, getExcelSwitches } from "../erp/excelSwitches.js";
 import { packWeightProblem } from "../../../client/public/js/shared/packWeight.js";
-import { applyLandingCosts, calculatedLandingAmd, getLandingSettings } from "./landingCalc.js";
+import { applyLandingCosts, calculatedLandingAmd, getLandingSettings, PURCHASES_SOURCE } from "./landingCalc.js";
 import { lockProductsInOrder } from "./productLocks.js";
 import { readCostInputs } from "./productCostLog.js";
 
@@ -18,7 +18,8 @@ export async function listWrongWeights(db = pool) {
   return rows.flatMap((p) => {
     const problem = packWeightProblem(p);
     if (!problem) return [];
-    const next = problem.suggested && s.enabled ? calculatedLandingAmd({ ...p, pack_netto_kg: problem.suggested }, s.rate, s.rates) : null;
+    // a cost that comes from the purchases does not follow the weight (landingCalc.js applyLandingCosts)
+    const next = p.landing_source === PURCHASES_SOURCE ? num(p.landing_cost_amd) : problem.suggested && s.enabled ? calculatedLandingAmd({ ...p, pack_netto_kg: problem.suggested }, s.rate, s.rates) : null;
     return [{
       id: p.id, name: p.name, brand: p.brand, unit: p.unit, items_per_pack: num(p.items_per_pack), pack_netto_kg: num(p.pack_netto_kg),
       landing_cost_amd: num(p.landing_cost_amd), silver_price_amd: num(p.silver_price_amd), suggested_kg: problem.suggested, landing_new_amd: next,

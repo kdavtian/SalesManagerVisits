@@ -368,20 +368,25 @@
 .pu-fl-brand span { font-size: 0.8rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pu-fl-cols { display: grid; grid-template-columns: minmax(0, 1fr) 110px 130px 120px 44px; gap: 10px; padding: 2px 12px 4px; font-size: 0.72rem; }
 .pu-fl-cols span:nth-child(n + 2) { text-align: right; }
-.pu-fl { display: grid; grid-template-columns: minmax(0, 1fr) 110px 130px 120px 44px; align-items: center; gap: 6px 10px; padding: 8px 12px; border-top: 1px solid var(--border); }
+.pu-fl { display: grid; grid-template-columns: minmax(0, 1fr) 110px 130px 120px 44px; align-items: start; gap: 6px 10px; padding: 8px 12px; border-top: 1px solid var(--border); }
 .pu-fl[hidden] { display: none; }
-.pu-lines-filter { width: 100%; min-height: 44px; margin-bottom: 8px; }
+.pu-lines-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pu-lines-head .pu-link-btn { min-height: 44px; font-size: 0.85rem; }
+.pu-kg-off .pu-fl-kg { display: none; }
+.pu-result-on { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }
+.pu-result-on .pu-result { flex: 1; min-width: 0; border-bottom: 0; }
+.pu-result-on .icon-btn { flex: none; width: 44px; border: 0; background: none; }
 .pu-fl-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .pu-fl-name { font-weight: 600; overflow-wrap: anywhere; }
 .pu-fl-hist { font-size: 0.78rem; overflow-wrap: anywhere; }
-.pu-fl-num { display: flex; flex-direction: column; gap: 2px; font-size: 0.72rem; color: var(--text-dim); }
-.pu-fl-num input { width: 100%; min-height: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+.pu-fl-num { margin: 0; display: flex; flex-direction: column; gap: 2px; font-size: 0.72rem; color: var(--text-dim); }
+.pu-fl-num input { width: 100%; min-height: 44px; margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .pu-delta { align-self: flex-end; font-size: 0.75rem; font-style: normal; font-weight: 700; }
 .pu-delta-up { color: var(--danger); }
 .pu-delta-down { color: var(--success); }
-.pu-fl-sum { display: flex; flex-direction: column; align-items: flex-end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pu-fl-sum { display: flex; flex-direction: column; justify-content: center; align-items: flex-end; min-height: 44px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pu-fl-sum-label { font-size: 0.72rem; color: var(--text-dim); }
-.pu-fl > .icon-btn { align-self: center; }
+.pu-fl > .icon-btn { align-self: start; }
 .pu-fl-err { grid-column: 1 / -1; margin: 0; }
 /* the line weight (plan C1 follow-up, 1.682.0): its own row under the packs and the price, for those who type the purchase costs */
 .pu-fl-kg { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; font-size: 0.78rem; color: var(--text-dim); }
@@ -393,17 +398,16 @@
 .pu-echo:empty { display: none; }
 @media (max-width: 719px) {
   /* a phone: the name on its own row, then packs | price | sum | delete on ONE row (it used to take three) */
-  .pu-fl, .pu-fl-cols { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(64px, auto) 44px; gap: 4px 8px; }
+  .pu-fl, .pu-fl-cols { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) 84px 44px; gap: 4px 8px; }
   .pu-fl-main { grid-column: 1 / -1; }
   .pu-fl-cols span:first-child { display: none; }
-  .pu-fl-cols span:nth-child(2) { text-align: left; }
   .pu-fl-sum { font-size: 0.85rem; }
 }
 @media (max-width: 380px) {
   /* the smallest phones (320 px): packs and price share the row with delete, the line sum goes under them, so "12,000" pieces fits */
   .pu-fl, .pu-fl-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px; }
   .pu-fl > .icon-btn { grid-column: 3; grid-row: 2; }
-  .pu-fl-sum { grid-column: 1 / -1; grid-row: 3; }
+  .pu-fl-sum { grid-column: 1 / -1; grid-row: 3; min-height: 0; }
   .pu-fl-cols span:nth-child(4) { display: none; }
 }
 
