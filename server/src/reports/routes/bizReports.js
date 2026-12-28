@@ -3,6 +3,8 @@
 import { searchMatches } from "../../shared/searchQuery.js";
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
+import { ownCustomersSql } from "../../customers/customerAccess.js";
+import { repJoinSql } from "../../customers/owner.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { canAccessReport } from "../reports.js";
 import { buildScorecard } from "../scorecard.js";
@@ -26,6 +28,8 @@ bizReportsRouter.get("/scorecard", async (req, res) => {
 
 bizReportsRouter.get("/pipeline", async (req, res) => {
   if (!(await canAccessReport(req.user.role, "customer_pipeline"))) return res.status(403).json({ error: "Not allowed" });
+  const repParams = [];
+  const rep = await repJoinSql("c", repParams); // the rep shown: assigned rep, or the rep by channel once on (customers/owner.js)
   const { rows: waiting } = await pool.query(
     `SELECT c.id, c.name, c.region, c.created_at, ((now() AT TIME ZONE 'Asia/Yerevan')::date - (c.created_at AT TIME ZONE 'Asia/Yerevan')::date)::int AS age_days,
             cu.name AS created_by_name, am.name AS manager_name,
@@ -33,9 +37,10 @@ bizReportsRouter.get("/pipeline", async (req, res) => {
             COALESCE((SELECT SUM(o.total_amd) FROM orders o WHERE o.customer_id = c.id AND o.status = 'draft' AND o.cancelled_at IS NULL), 0)::float8 AS draft_amd
      FROM customers c
      LEFT JOIN users cu ON cu.id = c.created_by
-     LEFT JOIN users am ON am.id = c.assigned_manager_id
+     ${rep.join}
      WHERE c.erp_customer_id IS NULL AND c.customer_tier <> 'competitor'
-     ORDER BY c.created_at ASC LIMIT 300`
+     ORDER BY c.created_at ASC LIMIT 300`,
+    repParams
   );
   const { rows: funnel } = await pool.query(
     `SELECT count(*)::int AS created,
@@ -107,17 +112,16 @@ bizReportsRouter.get("/delivery-speed", async (req, res) => {
 bizReportsRouter.get("/unpaid-invoices", async (req, res) => {
   if (!(await canAccessReport(req.user.role, "unpaid_invoices"))) return res.status(403).json({ error: "Not allowed" });
   const params = [];
-  let scope = "";
-  if (req.user.role === "sales_manager") {
-    params.push(req.user.id);
-    scope = `AND c.assigned_manager_id = $${params.length}`;
-  }
+  // a sales manager: his own customers (customers/customerAccess.js: assigned rep, or the rep by channel once on)
+  const scope = req.user.role === "sales_manager" ? await ownCustomersSql(req.user, "c", params) : "";
+  // the rep shown: assigned rep, or the rep by channel once on (customers/owner.js)
+  const rep = await repJoinSql("c", params);
   // on the LIVE debt (release 5): app orders the Excel does not have yet are unpaid invoices too, app payments it lacks have paid the oldest
   const today = yerevanToday();
   const customers = await liveDebtors(pool, {
     select: "c.name AS customer_name, am.name AS manager_name, COALESCE(erp.assigned_sales_rep, c.sales_channel) AS channel",
-    join: "LEFT JOIN users am ON am.id = c.assigned_manager_id",
-    where: scope.replace(/^AND /, ""),
+    join: rep.join,
+    where: scope,
     params,
     today,
   });

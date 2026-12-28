@@ -11,6 +11,7 @@ import { pool } from "../db/pool.js";
 import { paidParts, paymentHistory } from "./customerPayments.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { exactErpId } from "../shared/searchQuery.js";
+import { mineScope, ownSql } from "../customers/owner.js";
 
 export const PAYMENT_KINDS = ["cashflow", "bank", "card", "rep", "excel"];
 
@@ -29,14 +30,13 @@ const CHANNEL_SQL = "COALESCE(erp.assigned_sales_rep, c.sales_channel)";
  * { rows (newest first, at most `limit`), truncated, totals: { payment_count, total_amd, by_kind: { kind: { count, amount } } }, facets }.
  */
 export async function paymentsFromApp(db = pool, { from = null, to = null, q = "", channels = [], regionKeys = [], managerId = null, limit = 2000 } = {}) {
+  // a sales manager's own customers: customers/owner.js (assigned rep, or the rep by channel once owner_live is on); worked out once
+  const ownScope = managerId != null ? await mineScope({ id: managerId }, db) : null;
   // the filters over customers c / erp_customer_data erp; `idCol` is the ERP id column searched (the customer's, or the Excel line's)
   const filtersOf = (idCol, base = [], amountCol = null) => {
     const conditions = [...base];
     const params = [];
-    if (managerId != null) {
-      params.push(managerId);
-      conditions.push(`c.assigned_manager_id = $${params.length}`);
-    }
+    if (ownScope) conditions.push(ownSql(ownScope, "c", params));
     const scopeLength = conditions.length;
     const text = String(q ?? "").trim();
     const exact = exactErpId(text);

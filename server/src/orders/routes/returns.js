@@ -6,6 +6,7 @@ import { requireAuth } from "../../middleware/auth.js";
 import { canApproveReturns, canReceiveReturns, canRecordReturns } from "../../shared/roles.js";
 import { ReturnError, requestReturn, decideReturn, receiveReturn, markRecorded, listReturns, returnCounts, returnedQuantities } from "../orderReturns.js";
 import { pool } from "../../db/pool.js";
+import { ownsCustomerRow } from "../../customers/customerAccess.js";
 
 export const returnsRouter = Router();
 returnsRouter.use(requireAuth);
@@ -26,9 +27,9 @@ returnsRouter.get("/", async (req, res) => {
 // What can still be returned from a delivered order (the sheet's steppers).
 returnsRouter.get("/order/:orderId/returnable", async (req, res) => {
   const orderId = Number(req.params.orderId);
-  const { rows: [order] } = Number.isInteger(orderId) ? await pool.query("SELECT o.user_id, o.status, o.cancelled_at, c.assigned_manager_id FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = $1", [orderId]) : { rows: [] };
+  const { rows: [order] } = Number.isInteger(orderId) ? await pool.query("SELECT o.user_id, o.status, o.cancelled_at, c.assigned_manager_id, c.sales_channel FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = $1", [orderId]) : { rows: [] };
   if (!order) return res.status(404).json({ error: "Order not found" });
-  if (req.user.role === "sales_manager" && order.user_id !== req.user.id && order.assigned_manager_id !== req.user.id) return res.status(403).json({ error: "Not allowed" });
+  if (req.user.role === "sales_manager" && order.user_id !== req.user.id && !(await ownsCustomerRow(req.user, order))) return res.status(403).json({ error: "Not allowed" });
   const { rows: items } = await pool.query("SELECT id, product_name, brand, quantity::float8 AS quantity, unit_price_amd::float8 AS unit_price_amd FROM order_items WHERE order_id = $1 ORDER BY id", [orderId]);
   const already = await returnedQuantities(orderId);
   // the same rule requestReturn uses for a rep cancelling alone: their own order, still submitted, never confirmed before

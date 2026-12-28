@@ -6,6 +6,7 @@ import { NOT_NO_VISIT_CHANNEL_SQL } from "../customers/routes/customers.js";
 import { batchExpandAreas } from "./routes/visitPlans.js";
 import { planRep, pathKm, hasLocation } from "../orders/routePlanner.js";
 import { MAIN_SCOPE, separateChannels, scopeOfChannel, loadChannelMap, mergeScopeIds } from "./planScopes.js";
+import { repExprSql } from "../customers/owner.js";
 
 // Week is shown Monday-first; day_of_week stays 0 = Sunday .. 6 = Saturday.
 export const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
@@ -31,11 +32,15 @@ export function parseFrequency(raw) {
 // never visited (KF/CAS/CVO/PCO/OEM) and the office check-in place.
 async function loadRepsWithCustomers(db) {
   const { rows: reps } = await db.query("SELECT id, name, position FROM users WHERE role = 'sales_manager' AND status = 'active' ORDER BY name");
+  // "their own" = the rep of the customer today (customers/owner.js: assigned_manager_id, or by channel once owner_live is on)
+  const params = [];
+  const rep = await repExprSql("c", params, db);
   const { rows: customers } = await db.query(
-    `SELECT c.id, c.name, c.lat, c.lng, c.region, c.subregion, c.assigned_manager_id, c.visit_frequency_days, c.sales_channel
-       FROM customers c
-      WHERE c.assigned_manager_id IS NOT NULL AND ${NOT_NO_VISIT_CHANNEL_SQL}
-      ORDER BY c.id`
+    `SELECT c.id, c.name, c.lat, c.lng, c.region, c.subregion, ${rep.idExpr} AS assigned_manager_id, c.visit_frequency_days, c.sales_channel
+       FROM customers c ${rep.join}
+      WHERE ${rep.idExpr} IS NOT NULL AND ${NOT_NO_VISIT_CHANNEL_SQL}
+      ORDER BY c.id`,
+    params
   );
   const byRep = new Map(reps.map((r) => [r.id, []]));
   for (const c of customers) byRep.get(c.assigned_manager_id)?.push(c);
@@ -97,7 +102,12 @@ export async function createAutoSet({ name, frequencyDays, days, createdBy }) {
 async function liveRulesByRep(db) {
   const { rows: rules } = await db.query("SELECT * FROM visit_plan_rules WHERE active ORDER BY user_id, day_of_week");
   const areaIds = await batchExpandAreas(rules);
-  const { rows: assigned } = await db.query("SELECT id, assigned_manager_id FROM customers WHERE assigned_manager_id IS NOT NULL");
+  const params = [];
+  const rep = await repExprSql("c", params, db); // the rep of each customer today (customers/owner.js)
+  const { rows: assigned } = await db.query(
+    `SELECT c.id, ${rep.idExpr} AS assigned_manager_id FROM customers c ${rep.join} WHERE ${rep.idExpr} IS NOT NULL`,
+    params
+  );
   const owner = new Map(assigned.map((r) => [r.id, r.assigned_manager_id]));
   const result = new Map();
   for (const rule of rules) {
@@ -236,7 +246,7 @@ export async function getSet(id) {
   const freqOf = new Map(freqRows.map((r) => [r.customer_id, r.days]));
   const ruleIds = [...new Set(rules.flatMap((r) => r.customer_ids))];
   const { rows: custRows } = ruleIds.length
-    ? await pool.query("SELECT id, name, lat, lng, region, subregion, assigned_manager_id, sales_channel FROM customers WHERE id = ANY($1)", [ruleIds])
+    ? await pool.query("SELECT id, name, lat, lng, region, subregion, sales_channel FROM customers WHERE id = ANY($1)", [ruleIds])
     : { rows: [] };
   const customerById = new Map(custRows.map((c) => [c.id, c]));
   const rulesByRep = new Map();

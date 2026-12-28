@@ -2,6 +2,7 @@ import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
 import { seesAllActivity } from "../../shared/roles.js";
+import { ownCustomersSql } from "../../customers/customerAccess.js";
 import { NOT_NO_VISIT_CHANNEL_SQL } from "../../customers/routes/customers.js";
 import { plannedForUsers } from "../../field/plannedCustomers.js";
 import { repVisitSql, FIELD_REP_ROLE } from "../../field/visitCount.js";
@@ -130,14 +131,15 @@ dashboardRouter.get("/today", async (req, res) => {
 dashboardRouter.get("/summary", async (req, res) => {
   const seesAll = seesAllActivity(req.user.role);
   const userFilter = seesAll ? "" : "AND ch.user_id = $1";
-  // Same $1 (the viewer's own id) as userFilter above, just against the
-  // customer's owning manager instead of the checkin's actor -- keeps a
+  // The viewer's own customers (userFilter is his own check-ins) -- keeps a
   // sales_manager's "total customers" and "overdue" counts scoped to their
   // own book, matching every other number on this same progress card
   // (previously these two ran unscoped for every role, always counting the
   // whole company's customers regardless of who was viewing).
-  const customerFilter = seesAll ? "" : "AND c.assigned_manager_id = $1";
+  // "his own book" = customers/customerAccess.js ownCustomersSql: assigned rep, or the rep by channel once on (plan D1c)
   const params = seesAll ? [] : [req.user.id];
+  const totalsParams = [...params];
+  const customerFilter = seesAll ? "" : `AND ${await ownCustomersSql(req.user, "c", totalsParams)}`;
 
   const totalsQuery = pool.query(
     `SELECT
@@ -183,7 +185,7 @@ dashboardRouter.get("/summary", async (req, res) => {
           WHERE ${NOT_NO_VISIT_CHANNEL_SQL}
           ${customerFilter}
           AND NOT EXISTS (SELECT 1 FROM v WHERE v.customer_id = c.id)) AS never_visited`,
-    params
+    totalsParams
   );
 
   const recentActivityQuery = pool.query(

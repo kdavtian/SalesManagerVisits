@@ -13,6 +13,7 @@
 import { exactErpId } from "../shared/searchQuery.js";
 import { appSaleLines } from "./appSaleLines.js";
 import { pool } from "../db/pool.js";
+import { repFilterSql } from "../customers/owner.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
 import { nameKey } from "../shared/nameKey.js";
 import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../products/nameKeySql.js";
@@ -227,12 +228,16 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
   const appLines = volumeAppLines(app?.lines ?? [], [w, w.prev].filter(Boolean));
   const pendingStatuses = app ? "('confirmed', 'packed_stock_out', 'delivered')" : "('confirmed', 'packed_stock_out', 'delivered', 'recorded')";
 
+  // a sales manager: only his own customers (assigned rep, or the rep by channel once on; customers/owner.js)
+  const vfParams = [winStart, winEnd];
+  const scope = scopeUserId ? `AND ${await repFilterSql(scopeUserId, "c", vfParams)}` : "";
+  vfParams.push(JSON.stringify(appLines));
+  const appParam = `$${vfParams.length}`;
+
   const client = await pool.connect();
   let releaseErr;
   try {
     await client.query("BEGIN");
-    const scope = scopeUserId ? "AND c.assigned_manager_id = $3" : "";
-    const appParam = `$${scopeUserId ? 4 : 3}`;
     // Every line in the window, enriched once: product line/viscosity/size, selling channel, place, liters.
     await client.query(
       `CREATE TEMP TABLE vf ON COMMIT DROP AS
@@ -290,7 +295,7 @@ export async function buildVolumeReport({ query, scopeUserId = null }) {
          FROM j
          LEFT JOIN bc ON bc.k = ${NAME_KEY_SQL("j.brand")}
          LEFT JOIN fc ON fc.k = ${NAME_KEY_SQL("j.family")}`,
-      [winStart, winEnd, ...(scopeUserId ? [scopeUserId] : []), JSON.stringify(appLines)]
+      vfParams
     );
     await client.query(`CREATE TEMP TABLE vl ON COMMIT DROP AS SELECT * FROM vf ${where}`, filterParams);
 

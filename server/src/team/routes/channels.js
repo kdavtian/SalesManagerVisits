@@ -9,11 +9,16 @@
 //   POST   /api/channels/:id/move-customers    { customer_ids | all: true, to_id, from, reason? }
 //   PATCH  /api/channels/:id                   { active, confirm? }    close / reopen
 //   DELETE /api/channels/:id                   only a channel nothing ever used
+//   GET    /api/channels/owner-preview         admin, CEO (plan D1c): whose customers change rep when "owner by channel" goes on, and if it is on
+//   POST   /api/channels/owner-live            admin, CEO: { on: true | false } switch it on / off (logged in sales_channel_changes);
+//                                               on = 409 owner_live_not_ready until ownerRules.js OWNER_LIVE_READY (D1c4)
 // A new channel is POST /api/sales-channels (the same route and checks as before); its rules stay in Settings > Admin > Sales directions.
 import { Router } from "express";
 import { requireAuth } from "../../middleware/auth.js";
-import { pool } from "../../db/pool.js";
-import { canArrangeChannels } from "../../shared/roles.js";
+import { pool, inTransaction } from "../../db/pool.js";
+import { canArrangeChannels, canSwitchChannelOwner } from "../../shared/roles.js";
+import { ownerLive, ownerPreview, setOwnerLive, forgetOwnerLive } from "../../customers/owner.js";
+import { OWNER_LIVE_READY } from "../../customers/ownerRules.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { customerMoveProblem, pastReasonProblem } from "../channelArrangeRules.js";
 import { channelCards, channelCustomers, renameChannel, mergeChannel, giveChannel, moveCustomers, removeChannel, setChannelActive } from "../channelArrange.js";
@@ -69,6 +74,25 @@ const fromOf = (body) => (body?.from === undefined || body?.from === null || bod
 
 channelsRouter.get("/", async (req, res) => {
   res.json(await channelCards(pool));
+});
+
+// ---- owner by channel (plan D1c, owner 2026-12-24): preview first, then switch on; admin and CEO only ----------------------------
+channelsRouter.get("/owner-preview", async (req, res) => {
+  if (!canSwitchChannelOwner(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const [live, preview] = await Promise.all([ownerLive(pool), ownerPreview(pool)]);
+  res.json({ live, ready: OWNER_LIVE_READY, ...preview });
+});
+
+channelsRouter.post("/owner-live", async (req, res) => {
+  if (!canSwitchChannelOwner(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  if (typeof req.body?.on !== "boolean") return res.status(400).json({ error: "on must be true or false", code: "bad_request" });
+  // not before D1c2-D1c4 ship (ownerRules.js OWNER_LIVE_READY); switching OFF always works
+  if (req.body.on && !OWNER_LIVE_READY) {
+    return res.status(409).json({ error: "Owner by channel can be switched on after tasks, notifications and payments follow the channel rule", code: "owner_live_not_ready" });
+  }
+  const out = await inTransaction((client) => setOwnerLive(client, req.body.on, req.user));
+  forgetOwnerLive(); // again after the commit: a request in between may have read the old value
+  res.json(out);
 });
 
 channelsRouter.get("/:id/customers", async (req, res) => {

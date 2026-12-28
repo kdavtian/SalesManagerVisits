@@ -107,6 +107,11 @@ export function canSortOutChannels(role) {
 export function canArrangeChannels(role) {
   return role === "admin" || role === "ceo" || role === "sales_director" || role === "accountant";
 }
+// "Owner by channel" (plan D1c, owner 2026-12-24): see the preview of whose customers change and switch the rule on or off (Channels &
+// reps screen). Admin and CEO only.
+export function canSwitchChannelOwner(role) {
+  return role === "admin" || role === "ceo";
+}
 // Moving a customer's channel back in time (a "from" day before today, with a reason that is logged): admin, CEO and sales director only
 // (owner decision 4 of plan D1a, 2026-12-22). Everybody else who may move customers moves them from today.
 export function canBackdateChannelMove(role) {
@@ -686,13 +691,14 @@ export function seesGeneratedReports(role) {
 }
 
 // A plain sales_manager only sees ERP-sourced commercial data (debt
-// balance, order/payment history) for customers assigned to them --
-// everyone else's customer book stays visible for territory/browsing
-// purposes (name, address, category, etc.), just with that ERP data
-// withheld. Every other role already sees everyone's ERP data.
-export function seesCustomerErpData(role, assignedManagerId, userId) {
+// balance, order/payment history) for his OWN customers -- the offices
+// every rep checks in at stay visible, just with that ERP data withheld.
+// Every other role already sees everyone's ERP data. ownsCustomer: the
+// server's owner rule (customers/customerAccess.js ownsCustomerRow: the
+// assigned rep, or the rep by channel once owner_live is on; plan D1c).
+export function seesCustomerErpData(role, ownsCustomer) {
   if (role !== "sales_manager") return true;
-  return assignedManagerId === userId;
+  return ownsCustomer === true;
 }
 
 // --- Tasks ---------------------------------------------------------------
@@ -974,9 +980,9 @@ export function homeShowsCompanyDashboard(role) {
 }
 
 // The customer volume potential (customers/routes/volumePotential.js), like the prospect level on the same card: management any customer,
-// a sales manager only the customers assigned to them.
-export function canEditCustomerPotential(user, assignedManagerId) {
-  return canManagePotentialAll(user?.role) || (user?.role === "sales_manager" && assignedManagerId != null && assignedManagerId === user.id);
+// a sales manager only his own customers (ownsCustomer: customers/customerAccess.js ownsCustomerRow, plan D1c).
+export function canEditCustomerPotential(user, ownsCustomer) {
+  return canManagePotentialAll(user?.role) || (user?.role === "sales_manager" && ownsCustomer === true);
 }
 // A new oil type (product line) added on the volume potential sheet (owner, 2026-12-13): the people who fill the sheet; usable at once by
 // the rep who added it, everyone's after management approve it in Settings (canManagePotentialAll; added by management = approved at once).

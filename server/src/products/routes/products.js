@@ -28,6 +28,7 @@ import { NAME_EQ_SQL } from "../nameKeySql.js";
 import { nameKey } from "../../shared/nameKey.js";
 import { excelLockedBody, excelLockedChanges, excelLockedFields, getExcelSwitches } from "../../erp/excelSwitches.js";
 import { EDIT_PRICE_FIELDS, PRICE_HISTORY_FIELD, guardPriceEdit, logPriceChanges } from "../productPriceWriter.js";
+import { mineCustomersSql } from "../../customers/customerAccess.js";
 
 const samePrice = (a, b) => (a === null || a === undefined ? null : Number(a)) === (b === null || b === undefined ? null : Number(b));
 
@@ -248,18 +249,20 @@ productsRouter.get("/:id/image", async (req, res) => {
 
 // Which orders hold a product's stock right now (owner, 2026-11-11: "I can't find the 17 pcs in other orders"): the very orders behind
 // reserved_qty, with their status, so the number can be explained. A rep sees the customer only on their own orders (made by them, or for a
-// customer assigned to them); the roles that handle every order (confirm / deliver / record them) see every customer.
+// customer of their own, customers/customerAccess.js); the roles that handle every order (confirm / deliver / record them) see every customer.
 productsRouter.get("/:id/holding-orders", async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0 || id > 2147483647) return res.status(404).json({ error: "Not found" });
+  const params = [id, req.user.id];
+  const mine = await mineCustomersSql(req.user, "c", params); // a customer of his own (customers/customerAccess.js)
   const { rows } = await pool.query(
-    `SELECT o.id, o.order_code, o.status, (o.user_id = $2 OR c.assigned_manager_id = $2) AS mine, c.name AS customer_name, SUM(oi.quantity)::int AS quantity,
+    `SELECT o.id, o.order_code, o.status, (o.user_id = $2 OR COALESCE(${mine}, false)) AS mine, c.name AS customer_name, SUM(oi.quantity)::int AS quantity,
             to_char(COALESCE((SELECT max(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = CASE WHEN o.status = 'recorded' THEN 'delivered' ELSE o.status END AND h.old_status IS DISTINCT FROM 'recorded'), o.updated_at) AT TIME ZONE 'Asia/Yerevan', 'YYYY-MM-DD') AS since
      FROM order_items oi JOIN orders o ON o.id = oi.order_id LEFT JOIN customers c ON c.id = o.customer_id
      WHERE oi.product_id = $1 AND (${HOLDS_STOCK_SQL} OR ${SUBMITTED_SQL})
-     GROUP BY o.id, c.name, c.assigned_manager_id
+     GROUP BY o.id, c.name, c.assigned_manager_id, c.sales_channel
      ORDER BY array_position(ARRAY['submitted', 'confirmed', 'packed_stock_out', 'delivered', 'recorded'], o.status), o.id DESC LIMIT 200`,
-    [id, req.user.id]
+    params
   );
   const all = canConfirmOrders(req.user.role) || canDeliverOrders(req.user.role) || canRecordOrders(req.user.role);
   res.json(rows.map(({ mine, ...r }) => (all || mine ? r : { ...r, order_code: null, customer_name: null })));

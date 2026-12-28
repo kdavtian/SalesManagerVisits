@@ -150,9 +150,9 @@ export async function loadShelfPage(user, customerId, checkinId = null, db = poo
 /**
  * May the user open this check-in photo (GET /api/checkins/photos/:id)? The people who see all activity and the rep who took it; and a
  * SHELF photo, anyone who reaches the shop now (a rep given the shop sees its shelf history, owner 2026-12-13). Other photos stay private.
- * row: { user_id, photo_type, assigned_manager_id, checkin_for_all } (the photo's check-in and customer).
+ * row: { user_id, photo_type, assigned_manager_id, sales_channel, checkin_for_all } (the photo's check-in and customer).
  */
-export function mayOpenCheckinPhoto(user, row) {
+export async function mayOpenCheckinPhoto(user, row) {
   if (seesAllActivity(user.role) || row.user_id === user.id) return true;
   return row.photo_type === "shelf" && mayReachCustomerRow(user, row);
 }

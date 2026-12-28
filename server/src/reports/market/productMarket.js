@@ -5,6 +5,7 @@
 //   - potential: the litres a month our customers could use on its line (volume potential)
 //   - lost sales: when out of stock, the monthly sales it usually makes (Excel, last 3 whole months) and since when it is out
 import { pool } from "../../db/pool.js";
+import { repFilterSql } from "../../customers/owner.js";
 import { SHELF_FRESH_DAYS } from "../../field/shelfData.js";
 import { loadPriceEntries } from "./marketPrices.js";
 import { buildIndex, ourProducts, marketLines } from "./priceIndex.js";
@@ -54,6 +55,13 @@ export async function productMarket(productId, { role = "admin", scopeUserId = n
   const rawOut = outNow && Number(p.stock_qty) <= 0 && p.stock_changed_at;
   const salesEnd = rawOut ? new Date(p.stock_changed_at) : now;
   const none = { rows: [null] };
+  // a sales manager's own customers: assigned rep, or the rep by channel once on (customers/owner.js)
+  const salesParams = [p.erp_product_id, salesEnd];
+  const salesScope = scopeUserId
+    ? `AND erp_customer_id IN (SELECT own_c.erp_customer_id FROM customers own_c WHERE ${await repFilterSql(scopeUserId, "own_c", salesParams, db)} AND own_c.erp_customer_id IS NOT NULL)`
+    : "";
+  const potParams = [null]; // $1 = the line id, known later
+  const potScope = scopeUserId ? `AND ${await repFilterSql(scopeUserId, "c", potParams, db)}` : "";
   const [shelf, wishes, sales, potential, competitors] = await Promise.all([
     // per shop the latest visit that ticked its usual products in stock; does that list name this product
     !seeShelf ? none : db.query(
@@ -75,10 +83,10 @@ export async function productMarket(productId, { role = "admin", scopeUserId = n
           `SELECT COALESCE(sum(qty), 0)::float8 AS qty, count(DISTINCT erp_customer_id)::int AS customers
            FROM erp_order_lines
            WHERE lower(trim(product_id)) = lower(trim($1)) AND erp_customer_id <> '10000'
-             AND ($3::int IS NULL OR erp_customer_id IN (SELECT erp_customer_id FROM customers WHERE assigned_manager_id = $3 AND erp_customer_id IS NOT NULL))
+             ${salesScope}
              AND order_date >= (date_trunc('month', ($2::timestamptz AT TIME ZONE 'Asia/Yerevan')) - interval '${SALES_MONTHS} months')::date
              AND order_date < date_trunc('month', ($2::timestamptz AT TIME ZONE 'Asia/Yerevan'))::date`,
-          [p.erp_product_id, salesEnd, scopeUserId]
+          salesParams
         )
       : { rows: [{ qty: 0, customers: 0 }] },
     // the potential sits on the line the product's line was merged into (litres moved on a merge); prices stay on the product's own line
@@ -90,8 +98,8 @@ export async function productMarket(productId, { role = "admin", scopeUserId = n
                 `SELECT COALESCE(sum(a.amount_month), 0)::float8 AS litres, count(DISTINCT a.customer_id)::int AS customers
                  FROM volume_potential_amounts a
                  JOIN customers c ON c.id = a.customer_id AND c.closed_at IS NULL
-                 WHERE a.line_id = $1 AND a.amount_month > 0 AND ($2::int IS NULL OR c.assigned_manager_id = $2)`,
-                [lineId, scopeUserId]
+                 WHERE a.line_id = $1 AND a.amount_month > 0 ${potScope}`,
+                [lineId, ...potParams.slice(1)]
               )
         )
       : { rows: [null] },
@@ -122,7 +130,9 @@ export async function productMarket(productId, { role = "admin", scopeUserId = n
     const start = startD.toISOString().slice(0, 10);
     let appMine = app.lines.filter((l) => String(l.product_id).trim().toLowerCase() === String(p.erp_product_id).trim().toLowerCase() && l.order_date >= start && l.order_date < end);
     if (appMine.length && scopeUserId != null) {
-      const { rows: own } = await db.query("SELECT id FROM customers WHERE id = ANY($1::int[]) AND assigned_manager_id = $2", [[...new Set(appMine.map((l) => l.customer_id))], scopeUserId]);
+      // his own customers by the same owner rule as the Excel half above (customers/owner.js: assigned rep, or by channel once on)
+      const ownParams = [[...new Set(appMine.map((l) => l.customer_id))]];
+      const { rows: own } = await db.query(`SELECT c.id FROM customers c WHERE c.id = ANY($1::int[]) AND ${await repFilterSql(scopeUserId, "c", ownParams, db)}`, ownParams);
       const ownIds = new Set(own.map((r) => r.id));
       appMine = appMine.filter((l) => ownIds.has(l.customer_id));
     }

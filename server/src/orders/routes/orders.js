@@ -1,5 +1,5 @@
 import { nextStatusFromDocuments, ACCOUNTING_STATUSES, WITHDRAW_WAITING_REQUEST_SQL, hasAccountingDocuments } from "../accountingStatus.js";
-import { mayOpenOrderDocument } from "../../customers/customerAccess.js";
+import { mayOpenOrderDocument, ownCustomersSql, ownsCustomerRow } from "../../customers/customerAccess.js";
 import { addOrderSearch, productMatchesSql } from "../orderSearch.js";
 import { listExcelOnlyOrders } from "../excelOnlyOrders.js";
 import { accountingQueueChanged } from "../accountingEvents.js";
@@ -536,10 +536,12 @@ ordersRouter.get("/", async (req, res) => {
   const conditions = [];
   const params = [];
   // A sales manager sees their own orders AND the app orders (KAD OS) that their own customers placed: the customer ordering through the
-  // app must not make the order invisible to the person who looks after that customer.
+  // app must not make the order invisible to the person who looks after that customer ("own": customerAccess.js, by channel once
+  // owner_live is on).
   if (ownOnly) {
     params.push(req.user.id);
-    conditions.push(`(o.user_id = $${params.length} OR (o.placed_via_app AND c.assigned_manager_id = $${params.length}))`);
+    const mine = `o.user_id = $${params.length}`;
+    conditions.push(`(${mine} OR (o.placed_via_app AND ${await ownCustomersSql(req.user, "c", params)}))`);
   }
   if (customer_id) {
     params.push(customer_id);
@@ -654,11 +656,11 @@ ordersRouter.get("/accounting-agent", async (req, res) => {
 // documents, everyone with all-activity access sees all (same as the order).
 async function canSeeOrderDocs(user, orderId) {
   const { rows } = await pool.query(
-    "SELECT o.user_id, o.placed_via_app, c.assigned_manager_id FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = $1",
+    "SELECT o.user_id, o.placed_via_app, c.assigned_manager_id, c.sales_channel FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = $1",
     [orderId]
   );
   if (!rows[0]) return null;
-  return seesAllActivity(user.role) || rows[0].user_id === user.id || (rows[0].placed_via_app && rows[0].assigned_manager_id === user.id);
+  return seesAllActivity(user.role) || rows[0].user_id === user.id || (rows[0].placed_via_app && (await ownsCustomerRow(user, rows[0])));
 }
 
 // The warehouse and drivers: only documents of orders from the last two weeks (roles.js seesOnlyRecentAccountingDocs).
@@ -791,7 +793,7 @@ ordersRouter.get("/unrecorded-count", async (req, res) => {
 ordersRouter.get("/:id", async (req, res) => {
   const { rows } = await pool.query(
     `SELECT o.*, u.name AS user_name, c.name AS customer_name, c.erp_customer_id, c.customer_tier, c.assigned_manager_id AS customer_manager_id, c.created_by AS customer_created_by,
-            ${VAGHINAK_CHECKED_SQL} AS vaghinak_checked
+            c.sales_channel AS customer_sales_channel, ${VAGHINAK_CHECKED_SQL} AS vaghinak_checked
      FROM orders o
      JOIN users u ON u.id = o.user_id
      JOIN customers c ON c.id = o.customer_id
@@ -800,7 +802,8 @@ ordersRouter.get("/:id", async (req, res) => {
   );
   const order = rows[0];
   if (!order) return res.status(404).json({ error: "Order not found" });
-  if (!seesAllActivity(req.user.role) && order.user_id !== req.user.id && !(order.placed_via_app && order.customer_manager_id === req.user.id)) {
+  const ownCustomer = () => ownsCustomerRow(req.user, { assigned_manager_id: order.customer_manager_id, sales_channel: order.customer_sales_channel });
+  if (!seesAllActivity(req.user.role) && order.user_id !== req.user.id && !(order.placed_via_app && (await ownCustomer()))) {
     return res.status(403).json({ error: "Not allowed" });
   }
 

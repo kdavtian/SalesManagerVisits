@@ -24,6 +24,8 @@
   weekly-picks test of `salesFunnel.test.js` counts as "already picked this week".
 - `speedBudget.test.js` (step 12): fills its database with 4,000 customers and 60,000 order lines to time the busiest endpoints; the
   data would change other files' counts and slow them down.
+- `ownerByChannel.test.js` (plan step D1c1): switches `app_settings.channel_owner_live`, the one setting that decides whose customers every
+  sales manager sees; another file's rep would see a different list while it is on.
 
 They never share a database with other files: `scripts/run-isolated.sh` gives EACH listed file a fresh database of its own (migrated, dropped
 again after a pass, kept after a failure) and runs five at a time, so they neither disturb nor wait for anybody; the time is that of the slowest
