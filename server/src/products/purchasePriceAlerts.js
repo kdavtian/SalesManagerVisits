@@ -116,7 +116,7 @@ async function findChanges(db, lines, { date, excludeId, excludeKey, seen }) {
   }
   if (!candidates.length) return [];
   const { rows: products } = await db.query(
-    `SELECT id, name, brand, unit, size_l::float8 AS size_l, items_per_pack::float8 AS items_per_pack, pack_netto_kg::float8 AS pack_netto_kg,
+    `SELECT id, name, family, brand, unit, size_l::float8 AS size_l, items_per_pack::float8 AS items_per_pack, pack_netto_kg::float8 AS pack_netto_kg,
             landing_cost_amd::float8 AS landing_cost_amd, silver_price_amd::float8 AS silver_price_amd, cost_inputs_checked_at
        FROM products WHERE id = ANY($1)`,
     [candidates.map((c) => c.pid)]
@@ -304,7 +304,7 @@ const ALERT_COLUMNS = `a.id, a.invoice_id, a.invoice_key, a.source, a.invoice_no
   a.old_supplier, a.landing_old_amd::float8 AS landing_old_amd, a.landing_new_amd::float8 AS landing_new_amd, a.silver_amd::float8 AS silver_amd,
   a.suggested_silver_amd::float8 AS suggested_silver_amd, a.created_at, a.resolved, a.resolved_at, a.applied_price_amd::float8 AS applied_price_amd,
   u.name AS resolved_by_name, round(p.silver_price_amd, 2)::float8 AS silver_now_amd, p.bronze_price_amd::float8 AS bronze_now_amd,
-  json_build_object('brand', p.brand, 'size_l', p.size_l, 'items_per_pack', p.items_per_pack, 'pack_netto_kg', p.pack_netto_kg, 'landing_cost_amd', p.landing_cost_amd,
+  json_build_object('name', p.name, 'family', p.family, 'brand', p.brand, 'size_l', p.size_l, 'items_per_pack', p.items_per_pack, 'pack_netto_kg', p.pack_netto_kg, 'landing_cost_amd', p.landing_cost_amd,
                     'cost_inputs_checked_at', p.cost_inputs_checked_at) AS product`;
 
 // An open alert shows today's cost (a weight or a rate corrected since counts at once); a handled one what it was then. The margin to keep

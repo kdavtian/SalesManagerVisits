@@ -284,7 +284,7 @@ productsRouter.get("/card-suppliers", requireCostAdder, async (_req, res) => {
 productsRouter.post("/card-preview", requireCostAdder, async (req, res) => {
   const b = req.body ?? {};
   const num = (v) => (v === undefined || v === null || v === "" || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Number(v));
-  res.json(await landingPreview({ brand: b.brand ? String(b.brand).slice(0, 60) : null, size_l: num(b.size_l), items_per_pack: num(b.items_per_pack), pack_netto_kg: num(b.pack_netto_kg), pack_cost_usd: num(b.pack_cost_usd) }, undefined, { excel: b.excel === true, hasWorkbook: b.has_workbook === undefined ? b.excel === true : b.has_workbook === true }));
+  res.json(await landingPreview({ name: b.name ? String(b.name).slice(0, 200) : null, family: b.family ? String(b.family).slice(0, 60) : null, brand: b.brand ? String(b.brand).slice(0, 60) : null, size_l: num(b.size_l), items_per_pack: num(b.items_per_pack), pack_netto_kg: num(b.pack_netto_kg), pack_cost_usd: num(b.pack_cost_usd) }, undefined, { excel: b.excel === true, hasWorkbook: b.has_workbook === undefined ? b.excel === true : b.has_workbook === true }));
 });
 
 productsRouter.post("/", requireProductAdder, async (req, res) => {
@@ -534,7 +534,7 @@ function limitError(key, value) {
   if (!checkNumberInput(Number.isFinite(n) ? n : "x", lim).error) return null;
   return `${key} must be ${lim.int ? "a whole number" : "a number"} ${lim.minOpen ? "above" : "from"} ${lim.min} to ${lim.max}, or empty`;
 }
-const LANDING_INPUTS = new Set(["brand", "size_l", "pack_cost_usd", "items_per_pack", "pack_netto_kg"]);
+const LANDING_INPUTS = new Set(["brand", "name", "family", /* antifreeze has no excise */ "size_l", "pack_cost_usd", "items_per_pack", "pack_netto_kg"]);
 // Which editable fields count as a "price" for history-logging purposes: ../productPriceWriter.js (shared with the price proposals).
 
 productsRouter.patch("/:id", async (req, res) => {

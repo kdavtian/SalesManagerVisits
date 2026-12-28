@@ -298,6 +298,8 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
       const seq = ++previewSeq;
       const body = {
         brand: field("brand").value.trim(),
+        name: field("name").value,
+        family: categoryEl.value, // antifreeze: no excise
         size_l: sizeValue(),
         items_per_pack: decimal(field("items_per_pack").value),
         pack_netto_kg: decimal(field("pack_netto_kg").value),
@@ -326,7 +328,7 @@ async function openProductCardSheet({ product, onSaved, prefill = {} }) {
     }, 300);
   }
   if (costs) {
-    for (const name of ["brand", "size", "items_per_pack", "pack_netto_kg", "pack_cost_usd"]) field(name).addEventListener("input", askPreview);
+    for (const name of ["brand", "name", "size", "items_per_pack", "pack_netto_kg", "pack_cost_usd"]) field(name).addEventListener("input", askPreview);
     for (const name of ["bronze", "silver"]) field(name).addEventListener("input", paintNet);
     categoryEl.addEventListener("change", askPreview); // merch has no litres field: the figures follow the category
     paintNet();

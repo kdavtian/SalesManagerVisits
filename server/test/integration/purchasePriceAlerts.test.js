@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer, stopTestServer, cleanupAll, createUser, createProduct, apiRequest, loginAs } from "./helpers.js";
 import { pool } from "../../src/db/pool.js";
+import { recalcExciseFree } from "../../src/products/landingCalc.js";
 import { priceChangeFigures } from "../../src/products/purchasePriceAlerts.js";
 
 const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
@@ -312,6 +313,24 @@ test("without full pack data an open alert keeps the cost of its moment: the sam
     assert.deepEqual([a.landing_old_amd, a.landing_new_amd, a.suggested_silver_amd, a.below_cost], [5000, 6000, 8400, false]);
   } finally {
     await pool.query("DELETE FROM purchase_price_alerts WHERE product_id = $1", [p.id]);
+    await pool.query("UPDATE products SET active = false WHERE id = $1", [p.id]);
+  }
+});
+
+test("at start the stored cost of antifreeze loses its excise, once, in its cost history", async () => {
+  const { rows: [p] } = await pool.query(
+    `INSERT INTO products (name, brand, family, unit, size_l, items_per_pack, pack_netto_kg, pack_cost_usd, unit_price_amd, landing_cost_amd, landing_source)
+     VALUES ('ITest Coolant Red', 'Royal', 'Antifreeze', '5L', 5, 4, 16.45, 13.6, 7000, 8290, 'calculated') RETURNING id`
+  );
+  const log = async () => (await pool.query("SELECT old_value::int AS o, new_value::int AS n FROM product_cost_log WHERE product_id = $1", [p.id])).rows;
+  try {
+    await recalcExciseFree();
+    await recalcExciseFree();
+    const rows = await log();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].o, 8290);
+    assert.ok(rows[0].n < 5500, String(rows[0].n));
+  } finally {
     await pool.query("UPDATE products SET active = false WHERE id = $1", [p.id]);
   }
 });

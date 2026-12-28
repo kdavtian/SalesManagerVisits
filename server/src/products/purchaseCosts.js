@@ -4,6 +4,7 @@
 // step C2), so a cost added, changed or removed later replays its products' averages in the same transaction.
 // Every add / edit / delete is written in the purchase's history (purchase_log cost_add / cost_edit / cost_delete) with who and when.
 // The only SQL of these tables; the route (routes/purchaseCosts.js) reads the request and calls these.
+import { isExciseFree } from "../../../client/public/js/costModel.js";
 import { pool } from "../db/pool.js";
 import { allocatePurchaseCosts, cleanPurchaseCost, lineWeight } from "./purchaseCostAllocation.js";
 import { productLiters } from "../../../client/public/js/shared/liters.js";
@@ -210,7 +211,7 @@ export async function landedPreview(invoiceId, db = pool) {
   const { rows: lines } = await db.query(
     `SELECT l.id, l.product_id, l.product_name, l.brand, l.size_l::float8 AS size_l, l.qty::float8 AS qty, l.cost_usd::float8 AS cost_usd,
             l.weight_kg::float8 AS weight_kg, p.pack_netto_kg::float8 AS pack_netto_kg, p.items_per_pack::float8 AS items_per_pack,
-            p.size_l::float8 AS product_size_l, p.unit
+            p.size_l::float8 AS product_size_l, p.unit, p.name AS catalogue_name, p.family
        FROM purchase_lines l LEFT JOIN products p ON p.id = l.product_id WHERE l.invoice_id = $1 ORDER BY l.id`,
     [invoiceId]
   );
@@ -221,7 +222,7 @@ export async function landedPreview(invoiceId, db = pool) {
     const weight = lineWeight(l, product);
     // the line keeps the litres of a piece it was bought with (purchases.js savePurchase); the product's when the line has none
     const perPiece = Number(l.size_l) > 0 ? Number(l.size_l) : product ? productLiters(product) : 0;
-    return { id: l.id, qty: l.qty, cost_usd: l.cost_usd, weight_kg: weight.kg, weight_source: weight.source, liters: perPiece * l.qty };
+    return { id: l.id, qty: l.qty, cost_usd: l.cost_usd, weight_kg: weight.kg, weight_source: weight.source, liters: perPiece * l.qty, no_excise: isExciseFree({ name: l.catalogue_name ?? l.product_name, family: l.family }) };
   });
   const allocation = allocatePurchaseCosts({ lines: input, usdRate: inv.usd_rate, costs, includeImportVat });
   const names = new Map(lines.map((l) => [l.id, { product_id: l.product_id, product_name: l.product_name, brand: l.brand, size_l: l.size_l, cost_usd: l.cost_usd }]));

@@ -142,6 +142,7 @@ export const enProducts = {
     cc_row_treal: "Freight paid",
     cc_row_eco: "Ecology",
     cc_row_customs: "Customs",
+    cc_no_excise: "Antifreeze or coolant (no excise)",
     cc_row_excise: "Excise",
     cc_row_vat: "Import VAT",
     cc_row_handling: "Clearance costs",

@@ -101,7 +101,17 @@ export function commissionPct(channel, rates = COST_RATES_DEFAULT) {
   return num(r.commDirector) + (/^SM(\s|$)/.test(c) ? num(r.commRep) : 0);
 }
 
-// pack: { brand, size (L per item), items (per pack), packKg, packCostUsd }
+/**
+ * No excise is paid on antifreeze and coolants (owner, 2026-12-28); on oils and fluids it is, by weight. Known by the product's group, or by
+ * its name when the group says something else. EV fluids (Castrol ON) are not antifreeze.
+ */
+export const isExciseFree = (p) => {
+  if (String(p?.family ?? "").trim().toLowerCase() === "antifreeze") return true;
+  const name = ` ${p?.name ?? p?.product_name ?? ""} `;
+  return /antifreeze|coolant|radicool|antifriz|антифриз|անտիֆրիզ/i.test(name) && !/ (ON|EV) /.test(name) && String(p?.family ?? "").trim().toUpperCase() !== "ON";
+};
+
+// pack: { brand, size (L per item), items (per pack), packKg, packCostUsd, noExcise (isExciseFree) }
 export function landingCost(pack, rates = COST_RATES_DEFAULT) {
   const r = { ...COST_RATES_DEFAULT, ...rates };
   const key = brandKey(pack.brand);
@@ -112,7 +122,7 @@ export function landingCost(pack, rates = COST_RATES_DEFAULT) {
   const tReal = netto * num(r[`tReal${key}`]);
   const eco = ((cost + tLegal) * r.eco) / 100;
   const customs = ((cost + tLegal) * r.customs) / 100;
-  const excise = r.rate ? (netto * r.excise) / r.rate : 0;
+  const excise = r.rate && !pack.noExcise ? (netto * r.excise) / r.rate : 0;
   const vat = ((cost + tLegal + customs + excise) * r.vat) / 100;
   const handling = num(pack.size) * r.handling;
   const other = r.otherUsd;

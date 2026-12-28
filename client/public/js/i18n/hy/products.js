@@ -142,6 +142,7 @@ export const hyProducts = {
     cc_row_treal: "Վճարված փոխադրում",
     cc_row_eco: "Էկոլոգիա",
     cc_row_customs: "Մաքսատուրք",
+    cc_no_excise: "Անտիֆրիզ (առանց ակցիզի)",
     cc_row_excise: "Ակցիզ",
     cc_row_vat: "Ներմուծման ԱԱՀ",
     cc_row_handling: "Մաքսազերծման ծախսեր",
