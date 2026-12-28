@@ -9,6 +9,7 @@ import { syncOrderPostSoon } from "./orderGroupPost.js";
 import { isDone } from "./orderRecord.js";
 import { WITHDRAW_WAITING_REQUEST_SQL } from "./accountingStatus.js";
 import { canApproveReturns } from "../shared/roles.js";
+import { ownsCustomerRow, ownCustomersSql } from "../customers/customerAccess.js";
 import { createOpsTask, usersWithRole } from "../team/opsTasks.js";
 import { ORDER_NOTIFY_ROLES } from "../shared/notificationPreferences.js";
 import { pool } from "../db/pool.js";
@@ -84,9 +85,10 @@ export async function returnedByProduct(orderId, db = pool) {
   return rows;
 }
 
-// A sales manager may act on their own orders and their own customers' orders; everyone with an approval role on any.
-export function mayRequest(user, order, customerManagerId) {
-  if (user.role === "sales_manager") return order.user_id === user.id || customerManagerId === user.id;
+// A sales manager may act on their own orders and their own customers' orders (ownsCustomer: customers/customerAccess.js ownsCustomerRow,
+// by channel once owner_live is on); everyone with an approval role on any.
+export function mayRequest(user, order, ownsCustomer) {
+  if (user.role === "sales_manager") return order.user_id === user.id || ownsCustomer === true;
   return ["admin", "ceo", "operations_director", "sales_director", "accountant"].includes(user.role);
 }
 
@@ -140,10 +142,11 @@ async function saveReturnRequest(user, body) {
   try {
     await client.query("BEGIN");
     const { rows: [order] } = Number.isInteger(orderId)
-      ? await client.query("SELECT o.*, c.assigned_manager_id AS customer_manager_id, c.name AS customer_name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = $1 FOR UPDATE OF o", [orderId])
+      ? await client.query("SELECT o.*, c.assigned_manager_id AS customer_manager_id, c.sales_channel AS customer_sales_channel, c.name AS customer_name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = $1 FOR UPDATE OF o", [orderId])
       : { rows: [] };
     if (!order) throw new ReturnError("Order not found", 404);
-    if (!mayRequest(user, order, order.customer_manager_id)) throw new ReturnError("Not allowed", 403);
+    const ownsCustomer = await ownsCustomerRow(user, { assigned_manager_id: order.customer_manager_id, sales_channel: order.customer_sales_channel }, client);
+    if (!mayRequest(user, order, ownsCustomer)) throw new ReturnError("Not allowed", 403);
     if (order.cancelled_at) throw new ReturnError("This order is already cancelled", 409);
     const { rows: items } = await client.query("SELECT * FROM order_items WHERE order_id = $1 ORDER BY id", [orderId]);
     const factor = creditFactor(order, items);
@@ -443,7 +446,7 @@ export async function listReturns(user, { status, orderId, customerId, limit = 1
   if (status) where.push(`r.status = $${params.push(status)}`);
   if (orderId) where.push(`r.order_id = $${params.push(Number(orderId))}`);
   if (customerId) where.push(`r.customer_id = $${params.push(Number(customerId))}`);
-  if (user.role === "sales_manager") where.push(`(r.requested_by = $${params.push(user.id)} OR c.assigned_manager_id = $${params.length})`);
+  if (user.role === "sales_manager") where.push(`(r.requested_by = $${params.push(user.id)} OR ${await ownCustomersSql(user, "c", params)})`);
   const { rows } = await pool.query(
     `SELECT r.id, r.order_id, r.customer_id, r.kind, r.status, r.reason, r.note, r.order_status_at_request, r.credit_amd::float8 AS credit_amd,
             r.requested_at, r.decided_at, r.decision_note, r.received_at, r.recorded_at, r.recorded_via,

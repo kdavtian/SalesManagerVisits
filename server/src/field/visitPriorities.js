@@ -18,9 +18,13 @@ import { DEBT_AGE_LATERAL, overdueDebtSql, debtAgeDaysSql } from "../money/debtA
 import { inLiveOrderWindowSql, liveDebtMap, oldestDue } from "../money/liveDebt.js";
 import { excelStopped } from "../erp/excelStopped.js";
 import { repVisitSql } from "./visitCount.js";
+import { repFilterSql } from "../customers/owner.js";
 
 export async function visitPriorities(userId, limit = 8, now = new Date()) {
   const today = yerevanToday(now);
+  // the rep's own customers (customers/owner.js: assigned_manager_id, or the channels he holds once owner_live is on): one parameter, $1
+  const own = [];
+  const mine = await repFilterSql(userId, "c", own);
   const { rows } = await pool.query(
     `SELECT c.id, c.name, c.erp_customer_id, c.customer_tier, c.potential_level, c.next_followup_date::text AS next_followup_date, c.visit_frequency_days, COALESCE(c.credit_term_days, 45) AS credit_term_days,
             (SELECT max(ch.timestamp) FROM checkins ch WHERE ch.customer_id = c.id AND ${repVisitSql("ch")}) AS last_visit,
@@ -29,8 +33,8 @@ export async function visitPriorities(userId, limit = 8, now = new Date()) {
             erp.debt_amd, ${overdueDebtSql("$2::date")} AS debt_overdue,
             COALESCE(${debtAgeDaysSql("$2::date")}, erp.days_since_payment) AS debt_days
      FROM customers c LEFT JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id ${DEBT_AGE_LATERAL}
-     WHERE c.assigned_manager_id = $1 AND ${NOT_NO_VISIT_CHANNEL_SQL}`,
-    [userId, today]
+     WHERE ${mine} AND ${NOT_NO_VISIT_CHANNEL_SQL}`,
+    [own[0], today]
   );
   const erpIds = rows.map((r) => r.erp_customer_id).filter(Boolean);
   const rhythm = new Map();

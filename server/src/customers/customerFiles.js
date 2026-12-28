@@ -1,5 +1,6 @@
 // Customer documents: the one place that knows who may see / add / change a file and how a row is stored.
 import { seesAllCustomerFiles, canManageSignedDocuments, seesAmountPapers } from "../shared/roles.js";
+import { ownCustomersSql } from "./customerAccess.js";
 
 export const FILE_KINDS = ["order_blank", "signed_act", "payment_slip", "signed_document", "other"];
 
@@ -8,13 +9,14 @@ export const FILE_COLUMNS = `f.id, f.customer_id, f.kind, f.mime, f.size_bytes, 
   COALESCE((SELECT array_agg(COALESCE(o.order_code, '#' || o.id) ORDER BY o.id) FROM orders o WHERE o.id = ANY(f.order_ids)), '{}') AS order_codes`;
 
 // SQL that limits a query on customer_files f (joined with customers c) to what this user may see. Appends to params.
-export function visibleFilesCondition(user, params) {
+export async function visibleFilesCondition(user, params) {
   if (!seesAmountPapers(user.role)) return "FALSE"; // signed acts, blanks and payment slips carry amounts: not for the warehouse manager
   if (seesAllCustomerFiles(user.role)) return "TRUE";
   params.push(user.id);
   const me = `$${params.length}`;
-  // A sales rep also sees the documents of the customers assigned to him; a driver only what he added himself.
-  return user.role === "sales_manager" ? `(f.created_by = ${me} OR c.assigned_manager_id = ${me})` : `f.created_by = ${me}`;
+  // A sales rep also sees the documents of his own customers (customerAccess.js: by channel once owner_live is on); a driver only what he
+  // added himself.
+  return user.role === "sales_manager" ? `(f.created_by = ${me} OR ${await ownCustomersSql(user, "c", params)})` : `f.created_by = ${me}`;
 }
 
 export const canDeleteFile = (user) => canManageSignedDocuments(user.role);

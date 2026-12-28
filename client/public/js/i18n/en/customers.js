@@ -172,6 +172,8 @@ export const enCustomers = {
     all_subregions: "All subregions",
     notes: "Notes",
     save_customer: "Save customer",
+    channel_required: "Choose one of your own sales channels: a customer in another channel would not be yours.",
+    no_channel_held: "You hold no sales channel. Ask your director to give you one.",
     tap_map_hint: "Tap the map to place a pin for the new customer",
     tap_to_show_full_name: "Tap to show the full name",
     details: "Details",

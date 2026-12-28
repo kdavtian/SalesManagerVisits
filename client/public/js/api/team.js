@@ -89,6 +89,9 @@ export const teamApi = {
   moveChannelCustomers: (id, data) => json(`/channels/${id}/move-customers`, "POST", data),
   setChannelActive: (id, active, confirm = false) => json(`/channels/${id}`, "PATCH", { active, confirm }),
   removeChannel: (id) => request(`/channels/${id}`, { method: "DELETE" }),
+  // owner by channel (plan D1c): the preview and the switch, admin and CEO
+  getOwnerPreview: () => request("/channels/owner-preview", { fresh: true }),
+  setOwnerLive: (on) => json("/channels/owner-live", "POST", { on }),
   // the "To sort out" list of plan D1a (server customers/routes/channelSortOut.js)
   getChannelSortOut: () => request("/channel-sort-out", { fresh: true }),
   takeExcelChannel: (customerId) => json(`/channel-sort-out/customers/${customerId}/take-excel`, "POST", {}),

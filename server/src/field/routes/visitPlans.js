@@ -13,6 +13,7 @@ import { getStaffSettings, visitsOf, holidaysOf, marksOf } from "../../money/pay
 import { ABSENCE_MARKS } from "../../shared/staffDays.js";
 import { batchExpandAreas, plannedForUsers, fallbackForChange, addDays } from "../plannedCustomers.js";
 import { MAIN_SCOPE, parseScope, loadChannelMap, inScope, mergeScopeIds, scopesFor } from "../planScopes.js";
+import { repExprSql, repFilterSql } from "../../customers/owner.js";
 
 export const visitPlansRouter = Router();
 
@@ -413,9 +414,12 @@ async function buildRepPlans(repIds) {
   // rep: a rule can still list a customer who was reassigned to someone else
   // (or an area covering other reps' customers), and counting those left a
   // rep with a "1" on a weekday although no customer of his is on it.
+  // "assigned" = the rep of the customer today (customers/owner.js: assigned_manager_id, or by channel once owner_live is on)
+  const repParams = [repIds];
+  const rep = await repExprSql("c", repParams);
   const { rows: assignedRows } = await pool.query(
-    `SELECT c.id, c.assigned_manager_id, c.sales_channel, (${NOT_NO_VISIT_CHANNEL_SQL} AND COALESCE(c.customer_tier, '') <> 'competitor') AS needs_plan FROM customers c WHERE c.assigned_manager_id = ANY($1)`,
-    [repIds]
+    `SELECT c.id, ${rep.idExpr} AS assigned_manager_id, c.sales_channel, (${NOT_NO_VISIT_CHANNEL_SQL} AND COALESCE(c.customer_tier, '') <> 'competitor') AS needs_plan FROM customers c ${rep.join} WHERE ${rep.idExpr} = ANY($1)`,
+    repParams
   );
   const needsPlan = new Set(assignedRows.filter((r) => r.needs_plan).map((r) => r.id));
   const managerByCustomer = new Map(assignedRows.map((r) => [r.id, r.assigned_manager_id]));
@@ -495,6 +499,8 @@ visitPlansRouter.get("/rules/customers", async (req, res) => {
   // ?scope= (empty = main plan, "SM B2B" = that channel's separate plan) limits the list to one plan's customers.
   const scope = req.query.scope === undefined ? undefined : parseScope(req.query.scope);
   if (scope === null) return res.status(400).json({ error: "scope is not a separately planned channel" });
+  const ownParams = [];
+  const own = await repFilterSql(targetId, "c", ownParams); // the person's customers (customers/owner.js), one parameter: $1
   const { rows: allCustomers } = await pool.query(
     `SELECT q.*,
             -- overdue = visited before, but longer ago than its visit rhythm (a never-visited customer is "never visited", not overdue, here)
@@ -503,9 +509,9 @@ visitPlansRouter.get("/rules/customers", async (req, res) => {
        SELECT c.id, c.name, c.region, c.subregion, c.sales_channel, c.customer_tier, c.visit_frequency_days,
               (SELECT max(ch.timestamp) FROM checkins ch WHERE ch.customer_id = c.id AND ${repVisitSql("ch")}) AS last_visit_at,
               ${NOT_NO_VISIT_CHANNEL_SQL} AS requires_visit
-       FROM customers c WHERE c.assigned_manager_id = $1
+       FROM customers c WHERE ${own}
      ) q ORDER BY q.name`,
-    [targetId]
+    ownParams
   );
   const channelOf = new Map(allCustomers.map((c) => [c.id, c.sales_channel]));
   const customers = (scope === undefined ? allCustomers : allCustomers.filter((c) => inScope(c.id, scope, channelOf))).map(({ sales_channel, ...rest }) => rest);

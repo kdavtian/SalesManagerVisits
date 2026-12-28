@@ -8,9 +8,11 @@ export const OPENING_DAY = "2000-01-01";
 
 // The channel's text compared the way a person reads it: case, outer spaces and double spaces ignored ("sm  yvn " = "SM YVN").
 // Excel's "Assigned sales rep" and the app's channel are compared like this; the stored value is never rewritten. The database has the
-// same rule as channel_key(text) (migration 263): the triggers, the To sort out list and repOn use it.
+// same rule as channel_key(text) (migrations 263, 279): the triggers, the To sort out list and repOn use it. Both name the whitespace
+// they collapse (space, tab, CR, LF) and trim only spaces: \s means different things in JavaScript and in a Postgres locale, so a no-break
+// space stays a character in both.
 export function sameChannelKey(v) {
-  return String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  return String(v ?? "").replace(/[ \t\r\n]+/g, " ").replace(/^ | $/g, "").toLowerCase();
 }
 
 /**

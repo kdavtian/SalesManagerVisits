@@ -2,7 +2,8 @@ import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { seesAllActivity } from "../../shared/roles.js";
-import { mayReachCustomerRow } from "../customerAccess.js";
+import { mayReachCustomerRow, accessScope } from "../customerAccess.js";
+import { ownsRow } from "../ownerRules.js";
 
 export const customerSocialRouter = Router();
 customerSocialRouter.use(requireAuth);
@@ -82,37 +83,40 @@ function cleanWebsite(value) {
 
 async function loadCustomer(id) {
   const { rows } = await pool.query(
-    "SELECT id, created_by, assigned_manager_id, checkin_for_all, instagram_username, facebook_url, email, website FROM customers WHERE id = $1",
+    "SELECT id, created_by, assigned_manager_id, sales_channel, checkin_for_all, instagram_username, facebook_url, email, website FROM customers WHERE id = $1",
     [id]
   );
   return rows[0];
 }
 
-function canEditSocial(user, customer) {
-  return (
-    seesAllActivity(user.role) ||
-    customer.created_by === user.id ||
-    customer.assigned_manager_id === user.id
-  );
+// management and the customer's own rep (customerAccess.js); while owner_live is off also whoever made the card, as before D1c. Once it is
+// on the channel alone decides: a rep who made a card that is now in someone else's channel no longer edits it (review 2026-12-24).
+async function canEditSocial(user, customer) {
+  if (seesAllActivity(user.role)) return true;
+  const scope = await accessScope(user);
+  if (scope.live) return ownsRow(scope, customer);
+  return customer.created_by === user.id || ownsRow(scope, customer);
 }
 
 customerSocialRouter.get("/:id", async (req, res) => {
   const customer = await loadCustomer(req.params.id);
   // a rep reads only a customer he reaches (customerAccess.js); someone else's answers 404, like the card
-  if (!customer || !mayReachCustomerRow(req.user, customer)) return res.status(404).json({ error: "Customer not found" });
+  if (!customer || !(await mayReachCustomerRow(req.user, customer))) return res.status(404).json({ error: "Customer not found" });
   res.json({
     instagram_username: customer.instagram_username,
     facebook_url: customer.facebook_url,
     email: customer.email,
     website: customer.website,
-    can_edit: canEditSocial(req.user, customer),
+    can_edit: await canEditSocial(req.user, customer),
   });
 });
 
 customerSocialRouter.patch("/:id", async (req, res) => {
   const customer = await loadCustomer(req.params.id);
   if (!customer) return res.status(404).json({ error: "Customer not found" });
-  if (!canEditSocial(req.user, customer)) {
+  // owner_live on: a customer the rep does not reach does not exist for him (404, like the GET and the card)
+  if ((await accessScope(req.user)).live && !(await mayReachCustomerRow(req.user, customer))) return res.status(404).json({ error: "Customer not found" });
+  if (!(await canEditSocial(req.user, customer))) {
     return res.status(403).json({ error: "Not allowed to edit this customer's social profiles" });
   }
 

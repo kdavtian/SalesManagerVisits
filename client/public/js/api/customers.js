@@ -36,6 +36,8 @@ export const customersApi = {
   approvePotentialLine: (id) => json(`/volume-potential/lines/${id}/approve`, "POST", {}),
   retirePotentialLine: (id, body) => json(`/volume-potential/lines/${id}/retire`, "POST", body),
   resolveCounterfeit: (id, data) => json(`/customers/${id}/counterfeit-resolve`, "POST", data),
+  // the new-customer form (plan D1c): is owner-by-channel on, and the channels the signed-in person holds today
+  getMyChannels: () => request("/customers/my-channels", { fresh: true }),
   createCustomer: async (data) => {
     const created = await json("/customers", "POST", data);
     await dropCachedCustomerLists();
