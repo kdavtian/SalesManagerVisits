@@ -136,7 +136,8 @@ export function decideLanding(row, settings) {
   const calc = settings.enabled && !keepsWorkbook ? calculatedLandingAmd(row, settings.rate, settings.rates) : null;
   // The workbook computes at its own rate (377.5), so the comparison is made at that rate: only a data error shows as a big gap.
   const likeWorkbook = calc && workbook ? calculatedLandingAmd(row, 377.5) : null;
-  const outlier = likeWorkbook && workbook && Math.abs(likeWorkbook / workbook - 1) > OUTLIER_SHARE;
+  // pack figures a person corrected or confirmed (cost_inputs_checked_at) are not judged by the Excel's old cost: it had the same mistakes
+  const outlier = !row.cost_inputs_checked_at && likeWorkbook && workbook && Math.abs(likeWorkbook / workbook - 1) > OUTLIER_SHARE;
   if (calc && !outlier) return { amount: calc, source: "calculated" };
   if (!workbook && appMade && settings.enabled) {
     // only a product added in the app: an Excel product without its pack figures keeps the workbook's answer (the estimate's
@@ -169,7 +170,7 @@ export async function applyLandingCosts(
 ) {
   const settings = await getLandingSettings(db);
   const { rows } = await db.query(
-    `SELECT id, brand, pack_cost_usd, items_per_pack, pack_netto_kg, size_l, landing_workbook_amd, erp_product_id, landing_cost_amd, landing_source
+    `SELECT id, brand, pack_cost_usd, items_per_pack, pack_netto_kg, size_l, landing_workbook_amd, erp_product_id, landing_cost_amd, landing_source, cost_inputs_checked_at
        FROM products WHERE ($1::text[] IS NULL OR erp_product_id = ANY($1)) AND ($2::int[] IS NULL OR id = ANY($2))`,
     [erpIds, productIds]
   );

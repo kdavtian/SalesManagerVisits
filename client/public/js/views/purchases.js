@@ -9,12 +9,13 @@ import { compareProducts, sortedBrands, FAMILY_PRIORITY } from "../productSort.j
 import { icons } from "../icons.js";
 import { activateDialog, escapeHtml, formatAmd, formatDateDMY, groupDigits, openInfoPopup, showToast, downloadFromUrl } from "../util.js";
 import { state } from "../state.js";
-import { canDeletePurchases, canReceivePurchases } from "../shared/roles.js";
+import { canDeletePurchases, canManageProducts, canReceivePurchases } from "../shared/roles.js";
 import { groupByName } from "../shared/nameKey.js";
 import { openReceiveSheet } from "../purchaseReceive.js";
 import { sinceText } from "../purchaseNumbers.js";
 import { openPurchaseForm } from "./purchases/form.js";
 import { openImportSheet } from "./purchases/importSheet.js";
+import { openPackWeightsSheet } from "./purchases/packWeights.js";
 import { openPriceAlertsSheet, priceAlertsHint, priceAlertsHtml, wirePriceAlerts } from "./purchases/priceAlerts.js";
 import { openScorecardSheet, scoreLineText, adviceHtml } from "./purchases/scorecardSheet.js";
 import { openDraftsSheet, draftHash } from "./purchases/draftsSheet.js";
@@ -100,6 +101,7 @@ export function renderPurchases(root, navigate) {
       </div>
       <div id="pu-coming"></div>
       <div id="pu-prices"></div>
+      <div id="pu-weights"></div>
       <div id="pu-excel"></div>
       <div class="pu-chips" id="pu-periods" role="group">${PERIODS.map((p) => `<button type="button" class="map-filter-chip ${p === period ? "chip-active" : ""}" data-period="${p}" aria-pressed="${p === period}">${t(`pu_period_${p}`)}</button>`).join("")}</div>
       <div class="pu-kpis" id="pu-kpis"></div>
@@ -404,7 +406,17 @@ export function renderPurchases(root, navigate) {
     el.querySelector("#pu-prices-open")?.addEventListener("click", () => openPriceAlertsSheet({ onChanged: () => load() }));
   }
 
+  // products whose box weight cannot be right: their cost is wrong until it is corrected (views/purchases/packWeights.js)
+  async function paintWeights() {
+    const el = root.querySelector("#pu-weights");
+    if (!canManageProducts(state.user.role) || !el) return;
+    const n = await api.listPackWeights().then((r) => r.products.length).catch(() => 0);
+    el.innerHTML = n ? `<div class="pu-prices-row"><button type="button" class="btn btn-block pu-prices-btn" id="pu-weights-open"><span class="pu-prices-arrow" aria-hidden="true">⚠</span><span>${escapeHtml(t("pw_title"))}</span><span class="pu-count">${n}</span></button></div>` : "";
+    el.querySelector("#pu-weights-open")?.addEventListener("click", () => openPackWeightsSheet({ onChanged: () => load() }));
+  }
+
   async function load() {
+    paintWeights();
     listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
     try {
       const [list, st, open, dr] = await Promise.all([
@@ -638,7 +650,7 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
         ${canDelete ? `<button type="button" class="btn btn-danger" id="pu-del">${t("pu_delete")}</button>` : ""}
         <button type="button" class="btn" id="pu-repeat">${t("pu_repeat")}</button>
         ${app && app.status !== "arrived" && canReceivePurchases(state.user.role) ? `<button type="button" class="btn" id="pu-receive">${t("pu_receive")}</button>` : ""}
-        ${app ? `<button type="button" class="btn btn-primary" id="pu-edit">${t("pu_edit")}</button>` : `<button type="button" class="btn btn-primary" id="pu-copy">${t("pu_copy_from_excel")}</button>`}
+        ${app ? `<button type="button" class="btn" id="pu-edit">${t("pu_edit")}</button>` : `<button type="button" class="btn btn-primary" id="pu-copy">${t("pu_copy_from_excel")}</button>`}
       </div>`;
     sheet.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", close));
     if (app) wireFiles(sheet, app, onSaved);
@@ -662,7 +674,12 @@ async function openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows =
     }
     const alertsEl = sheet.querySelector("#pu-price-alerts");
     if (alertsEl) {
-      wirePriceAlerts(alertsEl, priceAlerts, () => onSaved?.());
+      // a corrected weight changes the figures: the sheet is drawn again
+      wirePriceAlerts(alertsEl, priceAlerts, () => onSaved?.(), () => {
+        onSaved?.();
+        close();
+        openPurchaseSheet({ id, invoiceNo, date, row }, { onSaved, rows, openInvoice });
+      });
       alertsEl.querySelector("[data-ppc-hint]").addEventListener("click", priceAlertsHint);
     }
     sheet.querySelector("#pu-receive")?.addEventListener("click", () => {

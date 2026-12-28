@@ -12,6 +12,7 @@ import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
 import { getsPurchasePriceAlerts, rolesWhere } from "../shared/roles.js";
 import { calculatedLandingAmd, getLandingSettings } from "./landingCalc.js";
+import { packWeightProblem } from "../../../client/public/js/shared/packWeight.js";
 import { excelLockedBody, excelLockedChanges, excelLockedFields, getExcelSwitches } from "../erp/excelSwitches.js";
 
 // how far back an invoice may be dated and still alert: an older one is history (an old paper typed in late, a wider Excel sync window, an
@@ -56,8 +57,10 @@ export async function lastPricesBefore(productIds, { date, excludeId = null, exc
  * The numbers of one change (pure; tested alone). product: { brand, size_l, items_per_pack, pack_netto_kg, landing_cost_amd,
  * silver_price_amd }. Landing cost: the app's cost model at the configured rate with the pack cost = USD per piece x pieces per pack, at the
  * old and at the new price; without full pack data the product's current landing cost scaled by new / old. Margin = (Silver - landing) /
- * Silver. The suggested Silver price keeps the old margin %, whole AMD.
+ * Silver. The suggested Silver price keeps the old margin %, rounded to 100 AMD (50 below 2,000; owner, 2026-12-28). None when the product
+ * was sold at or below its cost already, or when the rounded price would not cover the new one: a person types the price then (below_cost).
  */
+export const roundPrice = (n) => { const step = n < 2000 ? 50 : 100; return Math.round(n / step) * step; };
 export function priceChangeFigures(product, oldCost, newCost, landing = { rate: null, rates: null }) {
   const items = positive(product.items_per_pack);
   const calc = (cost) => (items && landing.enabled !== false ? calculatedLandingAmd({ ...product, pack_cost_usd: cost * items }, landing.rate, landing.rates) : null);
@@ -71,7 +74,8 @@ export function priceChangeFigures(product, oldCost, newCost, landing = { rate: 
   const silver = positive(product.silver_price_amd);
   const marginOld = silver && landingOld ? (silver - landingOld) / silver : null;
   const marginNew = silver && landingNew ? (silver - landingNew) / silver : null;
-  const suggested = marginOld !== null && marginOld < 1 && marginOld > -1 && landingNew ? Math.round(landingNew / (1 - marginOld)) : null;
+  const keeping = marginOld !== null && marginOld > 0 && marginOld < 1 && landingNew ? roundPrice(landingNew / (1 - marginOld)) : null;
+  const suggested = keeping && keeping > landingNew ? keeping : null;
   return {
     landing_old_amd: landingOld ? round2(landingOld) : null,
     landing_new_amd: landingNew ? round2(landingNew) : null,
@@ -79,8 +83,12 @@ export function priceChangeFigures(product, oldCost, newCost, landing = { rate: 
     margin_old: marginOld,
     margin_new: marginNew,
     suggested_silver_amd: suggested && suggested > 0 && suggested !== silver ? suggested : null,
+    below_cost: Boolean(silver && landingNew && (silver <= landingNew || marginOld <= 0)),
   };
 }
+
+// a box weight that cannot be right makes the cost wrong, so no price is suggested from it until it is corrected or confirmed (packWeights.js)
+const weightWrong = (p) => !p.cost_inputs_checked_at && Boolean(packWeightProblem(p));
 
 // lines: [{ product_id, cost_usd }] of one invoice -> the rows to alert (not yet alerted for this invoice)
 async function findChanges(db, lines, { date, excludeId, excludeKey, seen }) {
@@ -107,7 +115,7 @@ async function findChanges(db, lines, { date, excludeId, excludeKey, seen }) {
   if (!candidates.length) return [];
   const { rows: products } = await db.query(
     `SELECT id, name, brand, unit, size_l::float8 AS size_l, items_per_pack::float8 AS items_per_pack, pack_netto_kg::float8 AS pack_netto_kg,
-            landing_cost_amd::float8 AS landing_cost_amd, silver_price_amd::float8 AS silver_price_amd
+            landing_cost_amd::float8 AS landing_cost_amd, silver_price_amd::float8 AS silver_price_amd, cost_inputs_checked_at
        FROM products WHERE id = ANY($1)`,
     [candidates.map((c) => c.pid)]
   );
@@ -119,7 +127,7 @@ async function findChanges(db, lines, { date, excludeId, excludeKey, seen }) {
     .filter((c) => productOf.has(c.pid))
     .map((c) => {
       const p = productOf.get(c.pid);
-      return { product: p, old_cost_usd: c.prev.cost_usd, new_cost_usd: c.cost, old_day: c.prev.day, old_supplier: c.prev.supplier, ...priceChangeFigures(p, c.prev.cost_usd, c.cost, landing) };
+      return { product: p, old_cost_usd: c.prev.cost_usd, new_cost_usd: c.cost, old_day: c.prev.day, old_supplier: c.prev.supplier, weight_wrong: weightWrong(p), ...priceChangeFigures(p, c.prev.cost_usd, c.cost, landing) };
     });
 }
 
@@ -155,7 +163,8 @@ export function alertBody(changes) {
     const out = [`• ${c.name}: ${usdText(c.old_cost_usd)} → ${usdText(c.new_cost_usd)} (${change > 0 ? "+" : ""}${Math.round(change * 10) / 10} %)`];
     if (c.landing_new_amd) out.push(`  Ինքնարժեք: ${amd(c.landing_new_amd)}`);
     if (c.margin_old !== null && c.margin_new !== null) out.push(`  Silver մարժա: ${pct(c.margin_old)} → ${pct(c.margin_new)}`);
-    if (c.suggested_silver_amd) out.push(`  Առաջարկվող Silver: ${amd(c.suggested_silver_amd)}`);
+    if (c.weight_wrong) out.push("  Նախ ուղղեք տուփի քաշը");
+    else if (c.suggested_silver_amd) out.push(`  Առաջարկվող Silver: ${amd(c.suggested_silver_amd)}`);
     return out.join("\n");
   });
   if (changes.length > shown.length) lines.push(`• +${changes.length - shown.length} ապրանք`);
@@ -292,7 +301,18 @@ const ALERT_COLUMNS = `a.id, a.invoice_id, a.invoice_key, a.source, a.invoice_no
   a.product_id, a.product_name, a.old_cost_usd::float8 AS old_cost_usd, a.new_cost_usd::float8 AS new_cost_usd, to_char(a.old_day, 'YYYY-MM-DD') AS old_day,
   a.old_supplier, a.landing_old_amd::float8 AS landing_old_amd, a.landing_new_amd::float8 AS landing_new_amd, a.silver_amd::float8 AS silver_amd,
   a.suggested_silver_amd::float8 AS suggested_silver_amd, a.created_at, a.resolved, a.resolved_at, a.applied_price_amd::float8 AS applied_price_amd,
-  u.name AS resolved_by_name, round(p.silver_price_amd, 2)::float8 AS silver_now_amd`;
+  u.name AS resolved_by_name, round(p.silver_price_amd, 2)::float8 AS silver_now_amd, p.bronze_price_amd::float8 AS bronze_now_amd,
+  json_build_object('brand', p.brand, 'size_l', p.size_l, 'items_per_pack', p.items_per_pack, 'pack_netto_kg', p.pack_netto_kg, 'landing_cost_amd', p.landing_cost_amd,
+                    'cost_inputs_checked_at', p.cost_inputs_checked_at) AS product`;
+
+// An open alert shows today's cost (a weight or a rate corrected since counts at once); a handled one what it was then. The margin to keep
+// is always the one at the Silver price of the alert's moment: from a price raised since, it would ask for a second raise.
+const figuresNow = (a, product, s) => priceChangeFigures({ ...product, silver_price_amd: a.silver_amd }, Number(a.old_cost_usd), Number(a.new_cost_usd), { rate: s.rate, rates: s.rates, enabled: s.enabled });
+async function withFigures(rows, db) {
+  if (!rows.length) return rows;
+  const s = await getLandingSettings(db);
+  return rows.map(({ product, ...a }) => (a.resolved ? a : { ...a, weight_wrong: weightWrong(product), ...figuresNow(a, product, s) }));
+}
 
 /** The alerts still open (newest first, at most 200), or every alert of one app invoice / one Excel invoice key. */
 // (an app invoice also shows the alerts its Excel copy made before it was typed in the app)
@@ -304,7 +324,7 @@ export async function listPriceAlerts({ invoiceId = null, invoiceKey: key = null
       ORDER BY a.created_at DESC, a.id LIMIT 200`,
     one ? [invoiceId ?? 0, key] : []
   );
-  return rows;
+  return withFigures(rows, db);
 }
 
 /** Open alerts per app invoice id and per Excel invoice key: the badge of a row in the list. */
@@ -332,7 +352,7 @@ export class PriceAlertError extends Error {
  * hand edit (product_price_history 'silver', the user). Refused (409) when the
  * Silver price changed since the alert (the suggestion was made from the old one). A second tap of the same thing answers the same.
  */
-export async function resolvePriceAlert(id, action, user, db = pool) {
+export async function resolvePriceAlert(id, action, user, db = pool, { expected = null, price: typed = null } = {}) {
   if (action !== "applied" && action !== "kept") throw new PriceAlertError("action must be applied or kept");
   const client = await db.connect();
   try {
@@ -345,10 +365,22 @@ export async function resolvePriceAlert(id, action, user, db = pool) {
       throw new PriceAlertError("This price change is already handled", 409, { code: "resolved" });
     }
     if (action === "applied") {
-      const price = Number(a.suggested_silver_amd);
-      if (!(price > 0)) throw new PriceAlertError("No suggested price for this product");
       const { rows: [p] } = await client.query("SELECT * FROM products WHERE id = $1 FOR UPDATE", [a.product_id]);
       if (!p) throw new PriceAlertError("Product not found", 404);
+      if (weightWrong(p)) throw new PriceAlertError("Correct the box weight first", 409, { code: "weight_wrong" });
+      const s = await getLandingSettings(client);
+      const f = figuresNow(a, p, s);
+      // compared at the alert's precision (numeric(14, 2)): a Silver price of 6363.6364 is stored as 6363.64 in the alert
+      const cents = (v) => (v === null ? null : Math.round(Number(v) * 100) / 100);
+      const now = cents(p.silver_price_amd);
+      const price = typed === null ? f.suggested_silver_amd : Math.round(Number(typed));
+      if (typed === null) {
+        if (now !== cents(a.silver_amd)) throw new PriceAlertError("The Silver price changed after this alert", 409, { code: "silver_changed", silver_now_amd: now });
+        if (!(price > 0)) throw new PriceAlertError("No suggested price for this product");
+        // applied only as it was shown: the cost or the weight may have changed while the sheet was open
+        if (price !== (expected === null ? Math.round(Number(a.suggested_silver_amd)) : Number(expected))) throw new PriceAlertError("The figures changed: open it again", 409, { code: "figures_changed" });
+      } else if (!(price > 0) || price > 1e8) throw new PriceAlertError("Enter the price");
+      else if (f.landing_new_amd && price <= f.landing_new_amd) throw new PriceAlertError("This price is below the cost", 400, { code: "below_cost" });
       // The "from Excel" lock (erp/excelSwitches.js): while the Excel sync is in charge of this product's Silver price the next sync
       // would bring Excel's price back, so the suggestion cannot be applied (the alert stays open; "Keep" still works).
       const switches = await getExcelSwitches(client);
@@ -360,10 +392,6 @@ export async function resolvePriceAlert(id, action, user, db = pool) {
       // locked but no locked change (the suggestion is Excel's price rounded): the alert is handled, the price is left exactly as Excel
       // has it and no price-history row is written
       const keepExcelPrice = excelLockedFields("product", p, switches).includes("silver_price_amd");
-      // compared at the alert's precision (numeric(14, 2)): a Silver price of 6363.6364 is stored as 6363.64 in the alert
-      const now = p.silver_price_amd === null ? null : Math.round(Number(p.silver_price_amd) * 100) / 100;
-      const then = a.silver_amd === null ? null : Math.round(Number(a.silver_amd) * 100) / 100;
-      if (now !== then) throw new PriceAlertError("The Silver price changed after this alert", 409, { code: "silver_changed", silver_now_amd: now });
       // no manually_edited_at: it would freeze the name / brand / unit against the Excel sync and protects no tier price (the sync writes
       // Silver every time); the price history row records the hand change (review 2026-12-10)
       if (!keepExcelPrice) {
@@ -373,7 +401,7 @@ export async function resolvePriceAlert(id, action, user, db = pool) {
           [p.id, now, price, user.id, `Purchase price change${a.invoice_no ? ` № ${a.invoice_no}` : ""}`.slice(0, 200)]
         );
       }
-      await client.query("UPDATE purchase_price_alerts SET resolved = 'applied', resolved_at = now(), resolved_by = $2, applied_price_amd = $3 WHERE id = $1", [id, user.id, price]);
+      await client.query("UPDATE purchase_price_alerts SET resolved = 'applied', resolved_at = now(), resolved_by = $2, applied_price_amd = $3, landing_old_amd = $4, landing_new_amd = $5, silver_amd = $6, suggested_silver_amd = $7 WHERE id = $1", [id, user.id, price, f.landing_old_amd, f.landing_new_amd, now, f.suggested_silver_amd]);
     } else {
       await client.query("UPDATE purchase_price_alerts SET resolved = 'kept', resolved_at = now(), resolved_by = $2 WHERE id = $1", [id, user.id]);
     }
@@ -392,5 +420,5 @@ async function listPriceAlertById(id, db) {
     `SELECT ${ALERT_COLUMNS} FROM purchase_price_alerts a JOIN products p ON p.id = a.product_id LEFT JOIN users u ON u.id = a.resolved_by WHERE a.id = $1`,
     [id]
   );
-  return rows[0] ?? null;
+  return (await withFigures(rows, db))[0] ?? null;
 }

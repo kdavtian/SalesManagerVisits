@@ -1,3 +1,4 @@
+import { PackWeightError, correctWeights, listWrongWeights } from "../packWeights.js";
 import { sendProductImage } from "../productImageSend.js";
 import fs from "node:fs";
 import { lockProductsInOrder } from "../productLocks.js";
@@ -383,6 +384,19 @@ productsRouter.get("/all", async (req, res) => {
 // Until plan step C5 (1.686.0) this also listed Excel net costs that could not be right (net_cost_suspect). The net cost is computed now
 // (discountPolicy.js), never read from Excel: an older app still reads net_cost_suspect_count, so it is sent as 0 (no banner), and
 // missing_net_cost counts the active products whose net cost is unknown (no landing cost).
+// Box weights that cannot be right, and their correction (../packWeights.js)
+productsRouter.get("/pack-weights", async (req, res) => {
+  res.json({ products: await listWrongWeights() });
+});
+productsRouter.post("/pack-weights", async (req, res) => {
+  try {
+    res.json(await correctWeights(req.body?.items, req.user.id));
+  } catch (err) {
+    if (!(err instanceof PackWeightError)) throw err;
+    res.status(err.status).json({ error: err.message, ...err.body });
+  }
+});
+
 productsRouter.get("/sync-diagnostics", async (req, res) => {
   const { rows } = await pool.query(
     `SELECT
@@ -550,6 +564,8 @@ productsRouter.patch("/:id", async (req, res) => {
   const setClauses = updates.map(([key], i) => `${key} = $${i + 1}`);
   const visc = updates.find(([key]) => key === "viscosity");
   if (visc) setClauses.push(`viscosity_manual = ${visc[1] && String(visc[1]).trim() ? "true" : "false"}`);
+  // a pack figure changed by hand: its cost counts over the Excel's old one (landingCalc.js decideLanding)
+  if (updates.some(([key, value]) => ["size_l", "items_per_pack", "pack_netto_kg"].includes(key) && Number(value ?? 0) !== Number(before[key] ?? 0))) setClauses.push("cost_inputs_checked_at = now()");
   // approvals: short list of strings; specs: [{label, value}] -- both capped
   // and trimmed so a malformed client cannot store junk.
   for (const [key, value] of updates) {
