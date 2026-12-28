@@ -1771,34 +1771,19 @@ button.bk-line { display: block; width: 100%; text-align: left; font: inherit; c
 .bd-view .cf-tabs-even::-webkit-scrollbar { display: none; }
 .bd-view .cf-tabs-even .cf-period { flex: 1 0 auto; min-width: max-content; padding: 0 8px; }
 /* Today: the daily money board (release 4) */
-.bd-day { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.bd-day-btn { min-width: 44px; min-height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
-.bd-day-btn svg { width: 20px; height: 20px; }
-.bd-day-label { font-weight: 700; text-align: center; flex: 1 1 auto; min-width: 0; }
-.bd-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.bd-tile { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); min-width: 0; }
-.bd-tile-label { font-size: 0.8rem; color: var(--text-dim); overflow-wrap: anywhere; }
-.bd-tile-amt { font-size: 1.25rem; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
-.bd-tile-sub { font-size: 0.75rem; overflow-wrap: anywhere; text-align: right; }
-.bd-tile-warn { border-color: var(--warning, #b26a00); }
 .bd-panel { display: flex; flex-direction: column; gap: 4px; }
 .bd-panel-title { margin: 0 0 4px; font-size: 0.95rem; display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .bd-panel-sum { flex: none; }
 .bd-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; min-height: 32px; border-top: 1px solid var(--border); padding-top: 4px; }
 .bd-row-name { min-width: 0; overflow-wrap: anywhere; }
 .bd-warn-text { margin: 4px 0 0; color: var(--warning-text, var(--warning, #b26a00)); font-weight: 700; font-size: 0.85rem; }
-.bd-alerts { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
-.bd-alert { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-subtle, rgba(0, 0, 0, 0.04)); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.bd-alert > span:first-child { min-width: 0; overflow-wrap: anywhere; }
-.bd-alert-warn { border-color: var(--warning, #b26a00); }
 .bd-methods { border: 1px solid var(--border); }
 .bd-methods .chip { min-height: 40px; }
 /* Wide screens: the lists in two columns (desktop is a main device for the accountants) */
 @media (min-width: 900px) {
   .bd-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   .bd-body > .empty-state, .bd-body > .loading-state, .bd-body > .bd-search, .bd-body > .bd-total, .bd-body > #bd-new-desk,
-  .bd-body > .bd-day, .bd-body > .bd-tiles, .bd-body > .bd-methods { grid-column: 1 / -1; }
-  .bd-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .bd-body > .bd-methods { grid-column: 1 / -1; }
   .bd-body > .bk-list { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 /* ===== Counting shortfalls (payments redesign, release 3, owner's answer 6) ===== */
@@ -2001,7 +1986,6 @@ button.cash-row:active { background: var(--bg-card-pressed); }
 .cash-row-act .cash-row-action { grid-area: act; justify-self: end; min-height: 40px; padding: 0 16px; }
 @media (min-width: 900px) {
   #cash-overview { max-width: 760px; }
-  .money-view .money-actions { max-width: 960px; }
 }
 /* Plan step C6: a Goods & import row linked to the purchase cost it paid, and "For purchase" on the Add / Edit sheet */
 .cf-row-purchase { display: block; margin-top: 2px; font-size: 0.78rem; color: var(--accent); overflow-wrap: anywhere; }
@@ -2156,3 +2140,21 @@ button.cash-row:active { background: var(--bg-card-pressed); }
   .expenses-filters:has(#expenses-unrecorded) { flex-wrap: wrap; }
   .expenses-filters:has(#expenses-unrecorded) > :first-child { flex: 1 1 100%; }
 }
+
+/* The tabs of a money page (moneyPages.js) */
+.money-tabs { display: flex; gap: 4px; margin: 10px 0 12px; padding: 4px; background: rgba(120, 120, 128, 0.14); border-radius: 12px; overflow-x: auto; scrollbar-width: none; }
+.money-tabs::-webkit-scrollbar { display: none; }
+.money-tab { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 9px; background: none; color: var(--text-dim); font: inherit; font-size: 0.92rem; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.money-tab.is-active { background: var(--bg-card); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+@media (max-width: 480px) { .money-tabs { gap: 2px; padding: 3px; } .money-tab { gap: 4px; padding: 0 8px; font-size: 0.86rem; } }
+@media (min-width: 1024px) { .money-tabs { display: flex; width: fit-content; max-width: 100%; } .money-tab { flex: 0 0 auto; padding: 0 22px; } }
+/* Recording > Payments / Expenses (views/recordQueue.js) */
+.rq-day { display: flex; justify-content: space-between; margin: 14px 4px 6px; font-size: 0.9rem; }
+.rq-card { padding: 0 14px; }
+.rq-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
+.rq-row + .rq-row { border-top: 1px solid var(--border); }
+.rq-main { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 44px; padding: 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.rq-main .muted { font-size: 0.85rem; }
+.rq-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.rq-side .btn { width: auto; min-height: 44px; }
+@media (min-width: 1024px) { .rq-side { flex-direction: row; align-items: center; gap: 16px; } }

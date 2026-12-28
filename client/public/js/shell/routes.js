@@ -6,7 +6,7 @@ import { dropTabTrails, noteScreen, settleTabSwap } from "./tabs.js";
 import { state } from "../state.js";
 import { markShellShown } from "../launchTiming.js";
 import { shellAllows } from "../opsShell.js";
-import { canSeeCashflow, canRecordBankPayments, canManagePurchases } from "../shared/roles.js";
+import { canSeeCashflow, canRecordBankPayments, canManagePurchases, canRecordPayments } from "../shared/roles.js";
 import { mountInstallPrompt } from "../install.js";
 import { preloadArmeniaTiles, preloadCoreViews } from "./preload.js";
 import { applyUpdate, controllerChanged, isUpdatePending } from "../updateBanner.js";
@@ -155,6 +155,8 @@ export async function renderRoute(ctx) {
   // pressed within 0.8 s of a tap used to count as a tap. A typed address keeps counting as before (not the app's own navigation).
   const isHistory = wasTraverse() === true || !ctx.programmaticNav;
   ctx.programmaticNav = false;
+  const sideways = ctx.sidewaysNav;
+  ctx.sidewaysNav = false;
   // A new version is waiting and the person chose "Later": the screens already loaded are the old ones, and a screen opened for the first
   // time now would come from the new files and clash with them ("This screen could not load", e.g. the customer card). Moving to another
   // screen is the safe moment to switch: reload straight onto it.
@@ -217,7 +219,7 @@ export async function renderRoute(ctx) {
       break;
     }
   }
-  if (matchIdx >= 0 && (matchIdx === ctx.backStack.length - 1 || isHistory)) {
+  if (!sideways && matchIdx >= 0 && (matchIdx === ctx.backStack.length - 1 || isHistory)) {
     if (ctx.currentCleanup) {
       ctx.currentCleanup();
       ctx.currentCleanup = null;
@@ -281,7 +283,7 @@ export async function renderRoute(ctx) {
       ctx.currentCleanup();
       ctx.currentCleanup = null;
     }
-  } else if (ctx.lastRenderedHash && ctx.lastRenderedHash !== hash && ctx.app.firstChild && !ctx.isModalMapFlow(ctx.lastRenderedHash)) {
+  } else if (!sideways && ctx.lastRenderedHash && ctx.lastRenderedHash !== hash && ctx.app.firstChild && !ctx.isModalMapFlow(ctx.lastRenderedHash)) {
     // Captured BEFORE emptying #app below -- a scroll container with no
     // children always reports scrollTop 0, so reading it after the move
     // loop would silently throw away the real position every time.
@@ -421,7 +423,8 @@ export async function renderRoute(ctx) {
   } else if (path === "#/cash-handoffs") {
     (await fresh(import("../views/cashHandoffs.js"))).renderCashHandoffs(ctx.app, ctx.navigate, null, { handover: query.get("handover") === "1", old: query.get("old") === "1", change: Number(query.get("change")) || 0 });
   } else if (path === "#/money") {
-    ctx.currentCleanup = (await fresh(import("../views/money.js"))).renderMoney(ctx.app, ctx.navigate);
+    // the menu page of before 2026-12-28 (old links, pins): Payments has everything now
+    return ctx.navigate.replace("#/payments");
   } else if (path === "#/expenses") {
     (await fresh(import("../views/cashExpenses.js"))).renderCashExpenses(ctx.app, ctx.navigate);
   } else if (path === "#/reports") {
@@ -470,7 +473,9 @@ export async function renderRoute(ctx) {
   } else if (path === "#/sign-documents") {
     (await fresh(import("../views/signDocuments.js"))).renderSignDocuments(ctx.app, ctx.navigate, query);
   } else if (path === "#/recorded") {
-    (await fresh(import("../views/recorded.js"))).renderRecorded(ctx.app, ctx.navigate);
+    const tab = query.get("tab");
+    if ((tab === "payments" || tab === "expenses") && canRecordPayments(state.user.role)) ctx.currentCleanup = (await fresh(import("../views/recordQueue.js"))).renderRecordQueue(ctx.app, ctx.navigate, tab);
+    else (await fresh(import("../views/recorded.js"))).renderRecorded(ctx.app, ctx.navigate);
   } else if (path === "#/debt-balances") {
     ctx.currentCleanup = (await fresh(import("../views/debtBalances.js"))).renderDebtBalances(ctx.app, ctx.navigate);
   } else if (path === "#/sales") {

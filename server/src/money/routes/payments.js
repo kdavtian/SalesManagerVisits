@@ -26,6 +26,7 @@ import { createPaymentSlip, saveOwnSignature } from "../../orders/signedActs.js"
 import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
 import { ensurePaymentCashRow, dropPaymentCashRow, PaymentCheckError, takeBackInCashflow, waitingForCashflowSql } from "../paymentCashRow.js";
 import { moveRecordedCash } from "../deskMoves.js";
+import { EXPENSE_RECORDED_SQL } from "../expenseRecording.js";
 import { RECORDED_SELECT, RECORDED_SQL, recordPayment, recordingOf, unrecordPayment, unrecordPreview } from "../paymentRecording.js";
 import { afterLedgerChange } from "../ledgerIncome.js";
 import { CorrectionError, correctOwnAmount, ownAmountBlock, OWN_AMOUNT_SELECT } from "../handoffCorrections.js";
@@ -547,6 +548,14 @@ paymentsRouter.get("/", async (req, res) => {
     addCashPlace(row); // where the cash is now: the one mark every screen draws
   }
   res.json({ rows: rows.slice(0, PAGE_SIZE), has_more: rows.length > PAGE_SIZE, ...(totals ? { totals: totals.rows } : {}) });
+});
+
+// How many wait on each tab of the Recording page: delivered orders, payments and expenses not in the books yet.
+paymentsRouter.get("/unrecorded-counts", async (req, res) => {
+  if (!canRecordPayments(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const n = async (sql) => (await pool.query(`SELECT count(*)::int AS n FROM ${sql}`)).rows[0].n;
+  const [orders, payments, expenses] = await Promise.all([n("orders WHERE status = 'delivered'"), n(`payments p WHERE p.status <> 'rejected' AND NOT ${RECORDED_SQL}`), n(`cash_expenses ce WHERE NOT ${EXPENSE_RECORDED_SQL}`)]);
+  res.json({ orders, payments, expenses });
 });
 
 paymentsRouter.get("/:id", async (req, res) => {

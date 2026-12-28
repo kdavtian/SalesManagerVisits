@@ -49,7 +49,7 @@ export const ROUTE_TEXT_AREAS = {
   "#/accounting": ["customers", "money", "orders"],
   "#/documents": ["money", "orders"],
   "#/sign-documents": ["money", "orders"],
-  "#/recorded": ["orders"],
+  "#/recorded": ["orders", "money"],
   "#/debt-balances": ["money"],
   "#/sales": ["money", "products"],
   "#/settings": ["customers", "products", "settings"],

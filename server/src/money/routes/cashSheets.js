@@ -4,6 +4,7 @@
 // A rep sees only his own sheets; management, the accountant and the sales director see all.
 import { Router } from "express";
 import { pool } from "../../db/pool.js";
+import { excelStopped } from "../../erp/excelStopped.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { cashSheetFilename, cashSheetXlsx, loadCashSheet, NOT_RECORDED_DAYS } from "../cashSheets.js";
 
@@ -26,7 +27,7 @@ cashSheetsRouter.get("/", async (req, res) => {
      ORDER BY (s.recorded_at IS NULL) DESC, s.id DESC LIMIT 200`,
     mine ? [req.user.id] : []
   );
-  res.json({ sheets: rows.map((r) => ({ ...r, total_amd: Number(r.total_amd), counted_amd: Number(r.counted_amd) })), can_record: RECORDS.has(req.user.role) });
+  res.json({ sheets: rows.map((r) => ({ ...r, total_amd: Number(r.total_amd), counted_amd: Number(r.counted_amd) })), can_record: RECORDS.has(req.user.role), excel_stopped: Boolean(await excelStopped()) });
 });
 
 cashSheetsRouter.get("/:id/xlsx", async (req, res) => {

@@ -17,6 +17,7 @@ import { cashPlace } from "../../shared/cashPlace.js";
 import { officeDeskSql } from "../cashPlaceSql.js";
 import { Router } from "express";
 import { pool, runLongWork } from "../../db/pool.js";
+import { excelStopped } from "../../erp/excelStopped.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { canManageCashDesks, canRecordBankPayments, canVoidCountedPayment, seesPaymentBooks } from "../../shared/roles.js";
 import { OLD_RULE_IN_EXCEL_SQL } from "../paymentExcelMatch.js";
@@ -95,6 +96,7 @@ payments2Router.get("/setup", bankOnly, async (req, res) => {
     unspecified: u.n + noDesk.length,
     can_manage_desks: canManageCashDesks(req.user.role),
     can_void: canVoidCountedPayment(req.user.role),
+    excel_stopped: Boolean(await excelStopped()),
   });
 });
 

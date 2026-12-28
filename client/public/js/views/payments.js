@@ -17,6 +17,8 @@ import { CASH_PLACES } from "../shared/cashPlace.js";
 import { cashPlaceChipHtml, cashPlaceText, withName } from "../cashPlaceChip.js";
 import { canRecordPayments, canReviewPayments, correctsCashHandoffs, canSubmitPaymentsForOthers, seesAllPayments, canDeletePayments, validHandoffRecipientRoles } from "../shared/roles.js";
 import { cashRowHtml } from "../cashRow.js";
+import { moneyTabsHtml, setMoneyCount, wireMoneyTabs } from "../moneyPages.js";
+import { paintCashTurn } from "../cashTurn.js";
 import { openRecordMany, openUnrecord, recordBadgeHtml, recordErrorText, recordOne } from "../paymentRecordSheet.js";
 import { loadWithCache } from "../listCache.js";
 import { pickDate } from "../activityDatePicker.js";
@@ -142,8 +144,9 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg><span class="pay-btn-text">${t("pay_new_short")}</span>
         </button>
         <p class="muted" id="payments-pending-summary" hidden></p>
-        <button type="button" class="btn btn-block desk-inline" id="payments-handoffs-btn">${t("cash_handoffs_open")}<span id="payments-handoffs-count"></span></button>
       </div>
+      ${moneyTabsHtml("payments", "list")}
+      <section class="card cash-card" id="cash-turn" hidden></section>
       <div class="pay-wallets" id="payments-wallets" role="group" aria-label="${t("wallets_label")}" hidden></div>
       <section class="card pay-desk" id="payments-desk" aria-label="${t("desk_label")}" hidden></section>
       <div class="pay-tools">
@@ -167,8 +170,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     </div>
   `;
 
-  // Payments is a sub-page of "Payments & expenses" now: one step back, like every other page.
-  root.querySelector("#payments-back-btn").addEventListener("click", () => navigate.goBack("#/money"));
+  root.querySelector("#payments-back-btn").addEventListener("click", () => navigate.goBack("#/dashboard"));
+  wireMoneyTabs(root, navigate);
   const summaryEl = root.querySelector("#payments-pending-summary");
   const filterRow = root.querySelector("#payment-quick-filters");
   const activeFiltersRow = root.querySelector("#payment-active-filters");
@@ -516,6 +519,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
 
   function refreshIfStale(maxAgeMs) {
     if (!listEl.isConnected || document.visibilityState === "hidden" || Date.now() - lastLoadedAt < maxAgeMs) return;
+    loadTurn(); // a hand-over approved on the screen before leaves "Your turn"
     loadWallets(); // the cards also when the list itself is left alone (more pages loaded, payments being ticked)
     if (pagesLoaded > 1 || selectMode) return;
     load({ silent: true });
@@ -984,22 +988,14 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     paint();
   });
 
-  // Entry point into the cash custody chain (views/cashHandoffs.js). The
-  // count is how many handovers are sitting waiting for THIS user to count
-  // and confirm -- the one thing on that screen that is time-sensitive.
-  const handoffsBtn = root.querySelector("#payments-handoffs-btn");
-  handoffsBtn.addEventListener("click", () => navigate("#/cash-handoffs"));
-  (async () => {
-    try {
-      const { incoming } = await api.listCashHandoffs(0);
-      if (incoming.length) {
-        root.querySelector("#payments-handoffs-count").textContent = ` · ${incoming.length}`;
-        handoffsBtn.classList.add("btn-primary");
-      }
-    } catch {
-      /* the button still works without a count */
-    }
-  })();
+  // the hand-overs that wait for this person, on top; their number on the tab too (an older server: neither)
+  const turnEl = root.querySelector("#cash-turn");
+  const loadTurn = () =>
+    paintCashTurn(turnEl, navigate).then(
+      (n) => setMoneyCount(root, "handovers", n),
+      () => {}
+    );
+  loadTurn();
 
   let reopenPaymentId = null;
   async function openPaymentDetail(paymentId) {

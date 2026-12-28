@@ -123,7 +123,13 @@ test("taken out: the warning, a reason, the row and its moves gone, the payment 
   assert.equal((await card(p.id)).recorded, false, "the backfill leaves it out");
   const list = (await api("accountant", "GET", `/api/payments?recorded=no&customer_id=${p.customer.id}`)).data.rows;
   assert.deepEqual(list.map((r) => r.id), [p.id]);
+  // the numbers on the tabs of the Recording page
+  const waiting = async () => (await api("accountant", "GET", "/api/payments/unrecorded-counts")).data;
+  const before = await waiting();
+  assert.ok(before.payments >= 1 && Number.isInteger(before.orders) && Number.isInteger(before.expenses));
+  assert.equal((await api("rep", "GET", "/api/payments/unrecorded-counts")).status, 403);
   assert.equal((await record(p.id, "ceo")).status, 200);
+  assert.equal((await waiting()).payments, before.payments - 1);
   c = await card(p.id);
   assert.equal(c.recorded, true);
   assert.deepEqual((await balances("rep", "director", "accountant")).map((b, i) => b - start[i]), [0, 0, 25000]);
