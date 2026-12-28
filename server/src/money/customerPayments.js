@@ -23,6 +23,47 @@ import { cashflowByCustomer, lastPayment } from "./cashflowCopy.js";
 const newestFirst = (a, b) => b.date.localeCompare(a.date) || new Date(b.at ?? 0).getTime() - new Date(a.at ?? 0).getTime();
 const earliest = (a, b) => (a == null ? b : b == null ? a : new Date(a) < new Date(b) ? a : b);
 
+/** A history entry's money by the day it was PAID (review of X5c-A L1; Codex on #851): [{ day, amount, count }] oldest first, one per day.
+ *  Each piece counts on its own day -- a rep payment on its payment date, her row's unmatched remainder on the row's day -- so a 19 Dec row
+ *  holding 20,000 paid on 16 Dec and 30,000 paid on 19 Dec is 20,000 on 16 Dec and 30,000 on 19 Dec. An entry without pieces (an Excel line)
+ *  is its own day. The pieces add up to the entry (anything they miss stays on the entry's day). The debt as of a day (debtAsOf.js) and the
+ *  Payments report (paymentsReport.js) both read this, so they agree. */
+export function paidParts(e) {
+  const byDay = new Map();
+  const add = (day, amount, count) => {
+    const cur = byDay.get(day) ?? { day, amount: 0, count: 0 };
+    cur.amount += amount;
+    cur.count += count;
+    byDay.set(day, cur);
+  };
+  let rest = e.amount;
+  for (const x of e.parts ?? []) {
+    add(x.day ?? e.date, x.amount, 1);
+    rest -= x.amount;
+  }
+  if (rest !== 0 || !byDay.size) add(e.date, rest, byDay.size ? 0 : 1);
+  return [...byDay.values()].filter((p) => p.amount !== 0 || p.count > 0).sort((a, b) => a.day.localeCompare(b.day));
+}
+
+/** The Excel's own last payment day per ERP id (erp_customer_data.last_payment_date), up to the stop day: Map(erpId -> 'YYYY-MM-DD'). The
+ *  workbook's column can be newer than its Cashflow lines (review of X5c-A, M2): the last payment is never older than it. */
+export async function excelLastPaymentDays(db, erpIds, stopDay) {
+  const ids = [...new Set((erpIds ?? []).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const { rows } = await db.query(
+    `SELECT erp_customer_id, to_char(last_payment_date, 'YYYY-MM-DD') AS d FROM erp_customer_data
+      WHERE erp_customer_id = ANY($1) AND last_payment_date IS NOT NULL AND last_payment_date <= $2::date`,
+    [ids, stopDay]
+  );
+  return new Map(rows.map((r) => [r.erp_customer_id, r.d]));
+}
+
+/** The later of a last payment ({ date, amount } or null) and the Excel's own last payment day (amount unknown then: null). */
+export function laterOfExcelDay(last, excelDay) {
+  if (!excelDay || (last && last.date >= excelDay)) return last ?? null;
+  return { date: excelDay, amount: null };
+}
+
 /** The live debt's payments of ONE customer (one liveAdjustments entry) as history entries, a pair merged into her row. */
 export function liveEntries(adj) {
   if (!adj) return [];
@@ -119,6 +160,7 @@ export async function lastPayments(db, customerIds, { adj = null } = {}) {
   if (!stop) return out;
   const [live, erpOf, copy] = await Promise.all([adj ?? liveAdjustments(db, ids), erpIdsOf(db, ids), cashflowByCustomer(db)]);
   const erpIds = [...new Set([...erpOf.values()].filter(Boolean))];
+  const excelDays = await excelLastPaymentDays(db, erpIds, stop.day);
   let excelLast = new Map();
   if (copy) {
     for (const e of erpIds) {
@@ -137,7 +179,7 @@ export async function lastPayments(db, customerIds, { adj = null } = {}) {
   for (const id of ids) {
     const app = liveEntries(live.get(id)).find((e) => e.confirmed);
     const excel = excelLast.get(erpOf.get(id));
-    const last = app && (!excel || app.date >= excel.date) ? { date: app.date, amount: app.amount } : excel;
+    const last = laterOfExcelDay(app && (!excel || app.date >= excel.date) ? { date: app.date, amount: app.amount } : excel, excelDays.get(erpOf.get(id)));
     if (last) out.set(id, last);
   }
   return out;

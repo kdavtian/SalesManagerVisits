@@ -4,10 +4,9 @@ import { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { canSetCreditTerms, seesOpsControl, decidesOpsControl, setsFxRate, decidesDeadStock, rolesWhere } from "../../shared/roles.js";
-import { creditLimitSuggestions } from "../../orders/creditLimitSuggest.js";
-import { DEBT_AGE_LATERAL, debtAgeDaysSql } from "../../money/debtAge.js";
+import { creditLimitCounts, creditLimitSuggestions } from "../../orders/creditLimitSuggest.js";
+import { legacyBalances } from "../../money/legacyBalances.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
-import { liveDebtMap } from "../../money/liveDebt.js";
 import { priceRealization, fxStatus, setFxRate, fxReviewDone, deadStock, setStockAction, STOCK_ACTIONS, winback, orderFlow, dataScorecard } from "../opsReports.js";
 
 export const opsControlRouter = Router();
@@ -23,51 +22,7 @@ export const DEBT_DECISIONS = ["collect", "restructure", "dispute", "legal", "wr
 // ---- Legacy balances: old / hard debt, with management's decision per account ----
 // A candidate = open debt that is mostly the opening balance, never paid, or whose oldest unpaid invoice is over
 // 180 days old. Sorted by debt.
-opsControlRouter.get("/legacy-balances", async (_req, res) => {
-  const today = yerevanToday();
-  const { rows } = await pool.query(
-    `SELECT c.id AS customer_id, c.erp_customer_id, COALESCE(c.credit_term_days, 45) AS credit_term_days, COALESCE(c.name, erp.customer_name) AS name, c.sales_channel, u.name AS rep_name,
-            erp.debt_amd::float8 AS debt_amd, COALESCE(erp.balance0_amd, 0)::float8 AS balance0_amd,
-            to_char(erp.last_payment_date, 'YYYY-MM-DD') AS last_payment_date, erp.days_since_payment,
-            ${debtAgeDaysSql("$1::date")} AS oldest_unpaid_days,
-            EXISTS (SELECT 1 FROM erp_order_lines l WHERE l.erp_customer_id = c.erp_customer_id) AS ever_ordered,
-            COALESCE((SELECT SUM(l.revenue_amd) FROM erp_order_lines l WHERE l.erp_customer_id = c.erp_customer_id AND l.order_date >= $1::date - 90), 0)::float8 AS sales_90d_amd,
-            d.decision, d.note, to_char(d.decided_at, 'YYYY-MM-DD') AS decided_on, du.name AS decided_by_name
-     FROM customers c
-     JOIN erp_customer_data erp ON erp.erp_customer_id = c.erp_customer_id
-     ${DEBT_AGE_LATERAL}
-     LEFT JOIN users u ON u.id = c.assigned_manager_id
-     LEFT JOIN debt_decisions d ON d.customer_id = c.id
-     LEFT JOIN users du ON du.id = d.decided_by
-     WHERE erp.debt_amd > 0
-       AND (erp.last_payment_date IS NULL OR COALESCE(erp.balance0_amd, 0) >= erp.debt_amd * 0.5 OR ${debtAgeDaysSql("$1::date")} > 180)
-     ORDER BY erp.debt_amd DESC
-     LIMIT 300`,
-    [today]
-  );
-  // the amount owed is the LIVE debt (release 5): an app / bank payment the Excel does not have yet already lowered it; a customer it
-  // paid off leaves the list (which accounts are "legacy" is still judged on the Excel history above)
-  const live = await liveDebtMap(pool, rows.map((r) => ({ id: r.customer_id, erp_customer_id: r.erp_customer_id, debt_amd: r.debt_amd, credit_term_days: r.credit_term_days })), today);
-  const items = rows
-    .map((r) => ({
-      ...r,
-      excel_debt_amd: Math.round(r.debt_amd),
-      debt_amd: Math.round(live.get(r.customer_id)?.debt_amd ?? r.debt_amd),
-      balance0_amd: Math.round(r.balance0_amd),
-      sales_90d_amd: Math.round(r.sales_90d_amd),
-      never_paid: r.last_payment_date === null,
-      still_buying: r.sales_90d_amd > 0,
-    }))
-    .filter((r) => r.debt_amd > 0);
-  const total = items.reduce((s, r) => s + r.debt_amd, 0);
-  const undecided = items.filter((r) => !r.decision);
-  res.json({
-    total_amd: total,
-    undecided_count: undecided.length,
-    undecided_amd: undecided.reduce((s, r) => s + r.debt_amd, 0),
-    items,
-  });
-});
+opsControlRouter.get("/legacy-balances", async (_req, res) => res.json(await legacyBalances(pool, yerevanToday())));
 
 opsControlRouter.put("/legacy-balances/:customerId", requireDecide, async (req, res) => {
   const customerId = Number(req.params.customerId);
@@ -91,13 +46,9 @@ opsControlRouter.put("/legacy-balances/:customerId", requireDecide, async (req, 
 
 // ---- Credit limits: customers without a limit (unlimited credit) ----
 opsControlRouter.get("/credit-limits", async (req, res) => {
-  const { rows } = await pool.query(
-    `SELECT count(*) FILTER (WHERE credit_limit_amd IS NULL AND erp_customer_id IS NOT NULL AND erp_customer_id <> '10000' AND NOT COALESCE(checkin_for_all, false) AND closed_at IS NULL)::int AS without_limit,
-            count(*) FILTER (WHERE credit_limit_amd IS NOT NULL)::int AS with_limit
-     FROM customers`
-  );
-  const suggestions = await creditLimitSuggestions(pool);
-  res.json({ ...rows[0], suggestions, can_apply: canSetCreditTerms(req.user.role) });
+  // the count and the list share one rule (orders/creditLimitSuggest.js): Excel stopped, customers without an ERP code are in both
+  const [counts, suggestions] = await Promise.all([creditLimitCounts(pool), creditLimitSuggestions(pool)]);
+  res.json({ ...counts, suggestions, can_apply: canSetCreditTerms(req.user.role) });
 });
 
 // Applies chosen limits, only to customers that still have NONE (never overwrites a limit someone set).
