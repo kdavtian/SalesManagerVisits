@@ -395,7 +395,10 @@ export async function contactFor(customerId, db = pool) {
   const params = [customerId];
   const rep = await repOfCustomerSql("c", params, { db });
   const { rows } = await db.query(
-    `SELECT u.name, u.phone FROM customers c ${rep.join} JOIN users u ON u.id = ${rep.idExpr} WHERE c.id = $1 AND u.status = 'active'`,
+    // switch on: a channel can be held by someone who is not a sales person (office, accountant, warehouse...); the customer then gets
+    // the office number, never that person's own phone (review of D1c2). Switch off: as before.
+    `SELECT u.name, u.phone FROM customers c ${rep.join} JOIN users u ON u.id = ${rep.idExpr} WHERE c.id = $1 AND u.status = 'active'
+       ${rep.join ? "AND u.role IN ('sales_manager', 'sales_director')" : ""}`,
     params
   );
   return { name: rows[0]?.name ?? null, phone: normalizePhoneForStorage(rows[0]?.phone) || normalizePhoneForStorage(OFFICE_PHONE) };

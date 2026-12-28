@@ -265,6 +265,16 @@ test("KAD OS contact: the customer sees rep A (off), the channel holder B (on); 
     const n = await contactFor(cust.none.id);
     assert.deepEqual(n, live ? { name: null, phone: office } : { name: users.repA.name, phone: "+37491000001" });
   });
+  // a channel held by someone who is not a sales person (review of D1c2): on, the customer gets the office, never that person's phone
+  await pool.query("UPDATE users SET role = 'accountant' WHERE id = $1", [users.repB.id]);
+  try {
+    await bothWays(async (live) => {
+      const x = await contactFor(cust.x.id);
+      assert.deepEqual(x, live ? { name: null, phone: office } : { name: users.repA.name, phone: "+37491000001" });
+    });
+  } finally {
+    await pool.query("UPDATE users SET role = 'sales_manager' WHERE id = $1", [users.repB.id]);
+  }
 });
 
 // ---- a new customer's route plan (field/autoRoutePlan.js) ---------------------------------------------------------------------------

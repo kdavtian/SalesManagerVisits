@@ -357,6 +357,12 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       - [ ] (e) The rep name shown on lists follows the rule before the switch: `money/legacyBalances.js`, `debtBalances`
             `assigned_manager_name`, `orders/creditLimitSuggest.js`, `customers/pinReview.js`, `reports/market/shelfShare.js`, the ERP-id
             duplicate message in `customers/routes/customers.js` (D1c4).
+      - [ ] (f) Open automatic tasks (debt collection, reorder, unsigned documents, gap tasks; one open per customer and kind, index
+            `tasks_auto_open_customer_idx`) stay with the old rep when the switch goes on or a channel is given / moved, and the new rep
+            never gets one: when the switch turns on and on every give / move, hand the open automatic tasks of those customers to the
+            new rep (review of D1c2).
+      - [ ] (g) Tell the owner before switching on: a PAUSED rep owns nothing, so all customers of his channel show as "no owner" and
+            the sales director gets one "assign an owner" task for them (by design of the rule).
   - [ ] **D1d** Reports, the pivot and the payments snapshot take the channel that owned the customer on the document's date.
         Reports join customer_channel_history by range (LATERAL / from_date <= day AND (to_date IS NULL OR to_date >= day)), not
         customer_channel_on per row.
