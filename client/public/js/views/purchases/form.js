@@ -197,7 +197,7 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
           ${canKg ? `<button type="button" class="pu-link-btn" id="pu-kg-toggle" aria-expanded="false"></button>` : ""}</div>
         <div class="pu-add">
           <input type="search" id="pu-search" placeholder="${t("pu_search_hint")}" aria-label="${t("pu_search_product")}" autocomplete="off" />
-          <div id="pu-results" class="pu-results" role="listbox"></div>
+          <div id="pu-results" class="pu-results" role="group" aria-label="${t("pu_search_product")}"></div>
         </div>
         <button type="button" class="btn btn-block pu-from-suggest" id="pu-from-suggest" hidden>${icons.cart}<span>${t("pu_from_suggestions")}</span></button>
         <p class="muted pu-from-suggest-msg" id="pu-from-suggest-msg" role="status" hidden></p>
@@ -742,6 +742,7 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
       });
       row.querySelector("[data-remove]").addEventListener("click", () => {
         lines.splice(i, 1);
+        clearSearch(); // open results may name the removed line
         paintLines();
         scheduleDraft();
       });
@@ -762,14 +763,19 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
 
   // ---- product search ----------------------------------------------------------------------------------------------------------------
   // one search (owner, 2026-12-28: two alike boxes): the lines of this purchase that match first -- a tap goes to the line, its + puts the
-  // product on a second line -- then the catalogue. found = [{ line } | { id }]
+  // product on a second line -- then the catalogue. found = [{ line: the line itself } | { id }].
+  // Enter adds the first catalogue product; it goes to a line only by an arrow key or when nothing else matches (review 2026-12-28: digits
+  // typed after Enter would replace that line's quantity)
   let found = [];
   let active = 0;
-  const goToLine = (i) => {
+  const clearSearch = () => {
     searchEl.value = "";
     found = [];
     resultsEl.innerHTML = "";
-    const row = linesEl.querySelector(`[data-i="${i}"]`);
+  };
+  const goToLine = (line) => {
+    clearSearch();
+    const row = linesEl.querySelector(`[data-i="${lines.indexOf(line)}"]`);
     row?.scrollIntoView?.({ block: "center" });
     row?.querySelector('[data-f="qty"]')?.focus({ preventScroll: true });
   };
@@ -781,14 +787,14 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
     resultsEl.innerHTML =
       found
         .map((f, k) => {
-          const option = (label, extra) => `<button type="button" class="pu-result ${k === active ? "pu-result-active" : ""}" role="option" aria-selected="${k === active}" ${extra}>${label}</button>`;
+          const option = (label, extra) => `<button type="button" class="pu-result ${k === active ? "pu-result-active" : ""}" ${k === active ? 'aria-current="true"' : ""} ${extra}>${label}</button>`;
           if (f.line === undefined) return option(escapeHtml(productLabel(byId.get(f.id))), `data-pid="${f.id}"`);
-          const l = lines[f.line];
-          return `<div class="pu-result-on">${option(`<strong>${escapeHtml(lineName(l))}</strong> <span class="muted">${escapeHtml(t("pu_in_purchase"))}${l.qty ? ` · ${groupDigits(l.qty)} ${t("pu_total_packs").toLowerCase()}` : ""}</span>`, `data-goto="${f.line}"`)}${l.product_id ? `<button type="button" class="icon-btn" data-pid="${l.product_id}" aria-label="${escapeHtml(`${t("pu_add_again")}: ${lineName(l)}`)}">${icons.plus}</button>` : ""}</div>`;
+          const l = f.line;
+          return `<div class="pu-result-on">${option(`<strong>${escapeHtml(lineName(l))}</strong> <span class="muted">${escapeHtml(t("pu_in_purchase"))}${l.qty ? ` · ${groupDigits(l.qty)} ${t("pu_total_packs").toLowerCase()}` : ""}</span>`, `data-goto="${k}"`)}${byId.has(l.product_id) ? `<button type="button" class="icon-btn" data-pid="${l.product_id}" aria-label="${escapeHtml(`${t("pu_add_again")}: ${lineName(l)}`)}">${icons.plus}</button>` : ""}</div>`;
         })
         .join("") +
       (canNew ? `<button type="button" class="pu-result pu-result-new" data-new-product>${icons.plus}<span>${escapeHtml(t("pn_new_product_named").replace("{name}", () => q))}</span></button>` : "");
-    resultsEl.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => goToLine(Number(b.dataset.goto))));
+    resultsEl.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => goToLine(found[Number(b.dataset.goto)].line)));
     resultsEl.querySelectorAll("[data-pid]").forEach((b) => b.addEventListener("click", () => add(Number(b.dataset.pid))));
     resultsEl.querySelector("[data-new-product]")?.addEventListener("click", async (e) => {
       // one sheet per tap (it opens after its lists load)
@@ -814,9 +820,7 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
   }
   function add(id) {
     lines.push({ product_id: id, qty: null, cost_usd: null });
-    searchEl.value = "";
-    found = [];
-    resultsEl.innerHTML = "";
+    clearSearch();
     fieldErr("lines", "");
     paintLines();
     scheduleDraft();
@@ -827,10 +831,10 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
     const q = searchEl.value.trim();
     const hits = q ? searchProducts(products, q) : [];
     const ids = new Set(hits.map((p) => p.id));
-    const on = q ? viewOrder.filter((i) => ids.has(lines[i].product_id) || lineName(lines[i]).toLowerCase().includes(q.toLowerCase())).slice(0, 6) : [];
-    const have = new Set(on.map((i) => lines[i].product_id));
+    const on = q ? viewOrder.filter((i) => ids.has(lines[i].product_id) || lineName(lines[i]).toLowerCase().includes(q.toLowerCase())).map((i) => lines[i]) : [];
+    const have = new Set(on.map((l) => l.product_id));
     found = [...on.map((line) => ({ line })), ...hits.filter((p) => !have.has(p.id)).slice(0, 12).map((p) => ({ id: p.id }))];
-    active = 0;
+    active = on.length < found.length ? on.length : 0;
     paintResults();
   });
   searchEl.addEventListener("keydown", (e) => {

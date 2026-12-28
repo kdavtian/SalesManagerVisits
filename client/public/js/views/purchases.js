@@ -118,6 +118,7 @@ export function renderPurchases(root, navigate) {
       <div class="card-list" id="pu-list"><p class="loading-state" role="status">${t("loading")}</p></div>
     </div>`;
   const listEl = root.querySelector("#pu-list");
+  root.querySelector("#pu-import").hidden = excelStopped; // as last known; the status says it again (paintExcel)
   // smart purchase suggestions per supplier (owner, 2026-11-25): views/purchaseSuggestions.js
   root.querySelector("#pu-suggest").addEventListener("click", () => (navigate ? navigate("#/purchases/suggestions") : (location.hash = "#/purchases/suggestions")));
   // every line of the period's invoices, app and Excel-only, as an Excel file (owner plan P3, 2026-11-20)
@@ -191,14 +192,11 @@ export function renderPurchases(root, navigate) {
   function paintExcel() {
     const el = root.querySelector("#pu-excel");
     excelText = ""; // a failed status or an emptied copy must not leave the last line under the "!" (review 2026-11-27)
+    const importBtn = root.querySelector("#pu-import");
+    if (importBtn) importBtn.hidden = excelStopped; // Excel stopped (plan X1): no Excel file is taken any more (the server answers 423)
     if (!excel) {
       el.innerHTML = "";
       return;
-    }
-    // Excel stopped (plan X1): no Excel file is taken any more -- no import button (the server answers 423)
-    const importBtn = root.querySelector("#pu-import");
-    if (importBtn) {
-      importBtn.hidden = excelStopped;
     }
     if (!excel.excel_lines && excel.excel_stopped) {
       el.innerHTML = "";

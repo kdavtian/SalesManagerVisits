@@ -301,6 +301,21 @@ test("@smoke Purchases P2: lines grouped by brand and sorted, brand totals, filt
     await expect(form.locator(".pu-fl", { hasText: "Royal" }).first().locator('[data-f="qty"]')).toBeFocused();
     await expect(form.locator(".pu-fl")).toHaveCount(8);
     await expect(form.locator("[data-goto]")).toHaveCount(0);
+    // a line removed while the results are open: they close (they named lines by their place)
+    await find.fill("royal");
+    await expect(form.locator("[data-goto]")).toHaveCount(2);
+    // the arrow keys reach every result and the first catalogue product, when there is one, is the one Enter adds
+    const current = form.locator('#pu-results [aria-current="true"]');
+    const others = await form.locator("#pu-results > [data-pid]").count();
+    await expect(current).toHaveCount(1);
+    expect(await current.getAttribute(others ? "data-pid" : "data-goto")).toBeTruthy();
+    // + : one more line of the same product; removing it leaves the eight, and closes the results
+    await form.locator(".pu-result-on .icon-btn").first().click();
+    await expect(form.locator(".pu-fl")).toHaveCount(9);
+    await find.fill("royal");
+    await form.locator(".pu-fl", { has: page.locator('[data-f="qty"][value=""]') }).locator("[data-remove]").click();
+    await expect(form.locator(".pu-fl")).toHaveCount(8);
+    await expect(form.locator("#pu-results button")).toHaveCount(0);
     await page.waitForTimeout(400);
     await form.locator(".pu-fl-group").first().scrollIntoViewIfNeeded();
     await page.screenshot({ path: "test-results/purchases-p2-form.png" });
