@@ -325,6 +325,30 @@ test("one number everywhere: the Sales screen, Home, the company dashboard, the 
   assert.deepEqual(after.totals, [after.team, after.team, after.team]);
 });
 
+test("collected money everywhere: the weekly results, the payments report, Ask KAD, the team results and pay read the Cashflow only (owner, 2026-12-28)", async () => {
+  await setStopped(true);
+  const team = await monthActuals(pool, DEC);
+  const ofA = team.get(CH_A.toLowerCase()).collected;
+  const company = [...team.values()].reduce((n, v) => n + v.collected, 0);
+  assert.equal(ofA, 6000, "his approved payment's row (2,000) and the accountant's own row (4,000)");
+  assert.equal(await payBase(staff.AC, DEC), ofA, "pay");
+  // the week that holds both rows: his own result, and the company's total for management only
+  const week = (await get("/api/biz-reports/scorecard?week=2026-12-16")).data;
+  assert.deepEqual([week.from, week.to], ["2026-12-14", "2026-12-20"]);
+  assert.equal(week.reps.find((r) => r.id === users.rep.id).collected_amd, ofA);
+  assert.equal(week.collected_total_amd, company);
+  const own = (await get("/api/biz-reports/scorecard?week=2026-12-16", "rep")).data;
+  assert.deepEqual([own.reps.length, own.reps[0].collected_amd, own.collected_total_amd], [1, ofA, undefined]);
+  assert.equal("position" in own.reps[0], false);
+  const ask = JSON.parse((await runTool("visits", { from: DEC, to: "2026-12-31" }, { db: pool, today: "2026-12-31" })).content);
+  assert.equal(ask.reps.find((r) => r.rep.endsWith(`-${users.rep.id}`)).collected_amd, ofA);
+  // the payments report: the Cashflow's figure beside the approvals; none when a filter it cannot follow is on
+  const report = (await get("/api/reports/payments?period=all")).data;
+  const { rows: [cash] } = await pool.query("SELECT sum(e.amount_amd)::float8 AS amount, count(*)::int AS n FROM cash_entries e WHERE e.category_id = $1", [oilCat]);
+  assert.deepEqual([report.collected.amount_amd, report.collected.count], [cash.amount, cash.n]);
+  assert.equal((await get("/api/reports/payments?period=all&status=pending")).data.collected, null);
+});
+
 test("pending collected: a payment held on Check with Cashflow counts; one her free row of its amount holds does not (counted once)", async () => {
   await setStopped(true);
   const before = await monthActuals(pool, DEC);

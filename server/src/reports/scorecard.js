@@ -1,11 +1,13 @@
 // Weekly scorecard per sales rep (Monday-Sunday, Yerevan dates): visits (in range only),
-// customers visited, orders, how many visited customers also ordered, money collected,
+// customers visited, orders taken (not sales: those count once recorded), how many visited customers also ordered, money collected by his
+// directions (the Cashflow's rows: collectedMoney.js),
 // average visit length (from "End visit"), and how the debt-collection tasks went.
 // Shown as a report and sent every Monday at 09:00 for the previous week.
 import { bullets } from "../utils/bullets.js";
 import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
 import { yerevanToday } from "../utils/yerevanDate.js";
+import { collectedMoney, collectedOfUsers } from "./collectedMoney.js";
 
 const DAY_MS = 86400000;
 const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -23,7 +25,7 @@ const D = (col) => `(${col} AT TIME ZONE 'Asia/Yerevan')::date`;
 export async function buildScorecard(weekDate, { userId = null } = {}) {
   const { from, to } = weekRange(weekDate);
   const { rows } = await pool.query(
-    `SELECT u.id, u.name,
+    `SELECT u.id, u.name, u.role, u.position,
        (SELECT count(*)::int FROM checkins ch WHERE ch.user_id = u.id AND NOT EXISTS (SELECT 1 FROM customers oc WHERE oc.id = ch.customer_id AND oc.checkin_for_all) AND ${D("ch.timestamp")} >= $1::date AND ${D("ch.timestamp")} < $2::date) AS visits,
        (SELECT count(DISTINCT ch.customer_id)::int FROM checkins ch WHERE ch.user_id = u.id AND NOT EXISTS (SELECT 1 FROM customers oc WHERE oc.id = ch.customer_id AND oc.checkin_for_all) AND ${D("ch.timestamp")} >= $1::date AND ${D("ch.timestamp")} < $2::date) AS customers_visited,
        (SELECT count(*)::int FROM orders o WHERE o.user_id = u.id AND o.status <> 'draft' AND ${D("o.created_at")} >= $1::date AND ${D("o.created_at")} < $2::date) AS orders,
@@ -32,8 +34,6 @@ export async function buildScorecard(weekDate, { userId = null } = {}) {
           WHERE ch.user_id = u.id AND NOT EXISTS (SELECT 1 FROM customers oc WHERE oc.id = ch.customer_id AND oc.checkin_for_all) AND ${D("ch.timestamp")} >= $1::date AND ${D("ch.timestamp")} < $2::date
             AND EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id AND o.customer_id = ch.customer_id AND o.status <> 'draft'
                         AND ${D("o.created_at")} >= $1::date AND ${D("o.created_at")} < $2::date)) AS visited_and_ordered,
-       COALESCE((SELECT SUM(p.amount_amd) FROM payments p WHERE p.sales_manager_id = u.id AND p.status = 'approved'
-                 AND ${D("p.approved_at")} >= $1::date AND ${D("p.approved_at")} < $2::date), 0)::float8 AS collected_amd,
        (SELECT round(avg(EXTRACT(EPOCH FROM ch.ended_at - ch.timestamp) / 60))::int FROM checkins ch
           WHERE ch.user_id = u.id AND ch.ended_at IS NOT NULL AND ch.ended_at - ch.timestamp < interval '8 hours'
             AND ${D("ch.timestamp")} >= $1::date AND ${D("ch.timestamp")} < $2::date) AS avg_visit_minutes,
@@ -48,11 +48,16 @@ export async function buildScorecard(weekDate, { userId = null } = {}) {
      ORDER BY u.name`,
     [from, to, userId]
   );
-  const reps = rows.map((r) => ({
+  const last = iso(new Date(`${to}T00:00:00Z`).getTime() - DAY_MS);
+  const money = await collectedMoney({ from, to: last });
+  const collected = await collectedOfUsers(rows, money);
+  const reps = rows.map(({ role: _role, position: _position, ...r }) => ({
     ...r,
+    collected_amd: collected.get(r.id),
     conversion_pct: r.customers_visited ? Math.round((r.visited_and_ordered / r.customers_visited) * 100) : null,
   }));
-  return { from, to: iso(new Date(`${to}T00:00:00Z`).getTime() - DAY_MS), reps };
+  // the company's total only where every rep is listed (a rep sees his own numbers)
+  return { from, to: last, reps, ...(userId == null ? { collected_total_amd: money.total } : {}) };
 }
 
 const amd = (n) => `${Math.round(n).toLocaleString("en-US")} դր`;
@@ -80,18 +85,18 @@ export async function sendWeeklyScorecards(now = new Date()) {
     const conv = r.conversion_pct === null ? "" : ` (${r.conversion_pct}%)`;
     await notifyUser(r.id, "weekly_scorecard", {
       title: "Անցած շաբաթվա արդյունքները",
-      body: bullets([`Այցեր՝ ${r.visits}${conv}`, `Պատվերներ՝ ${r.orders} (${amd(r.orders_amd)})`, `Հավաքագրված՝ ${amd(r.collected_amd)}`]),
+      body: bullets([`Այցեր՝ ${r.visits}${conv}`, `Ընդունված պատվերներ՝ ${r.orders} (${amd(r.orders_amd)})`, `Հավաքագրված՝ ${amd(r.collected_amd)}`]),
       url: "/#/reports?r=weekly_scorecard",
     });
     sent++;
   }
   if (card.reps.length) {
-    const total = card.reps.reduce((a, r) => ({ visits: a.visits + r.visits, orders: a.orders + r.orders, amd: a.amd + r.orders_amd, col: a.col + r.collected_amd }), { visits: 0, orders: 0, amd: 0, col: 0 });
+    const total = card.reps.reduce((a, r) => ({ visits: a.visits + r.visits, orders: a.orders + r.orders, amd: a.amd + r.orders_amd }), { visits: 0, orders: 0, amd: 0 });
     const { rows: mgmt } = await pool.query("SELECT id FROM users WHERE role IN ('ceo', 'admin', 'sales_director', 'operations_director')");
     for (const m of mgmt) {
       await notifyUser(m.id, "weekly_scorecard", {
         title: "Թիմի շաբաթական արդյունքները",
-        body: bullets([`Մենեջերներ՝ ${card.reps.length}`, `Այցեր՝ ${total.visits}`, `Պատվերներ՝ ${total.orders} (${amd(total.amd)})`, `Հավաքագրված՝ ${amd(total.col)}`]),
+        body: bullets([`Մենեջերներ՝ ${card.reps.length}`, `Այցեր՝ ${total.visits}`, `Ընդունված պատվերներ՝ ${total.orders} (${amd(total.amd)})`, `Հավաքագրված՝ ${amd(card.collected_total_amd)}`]),
         url: "/#/reports?r=weekly_scorecard",
       });
       sent++;

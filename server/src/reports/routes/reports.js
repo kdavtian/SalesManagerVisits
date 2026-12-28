@@ -12,6 +12,7 @@ import { erpSyncFreshness } from "../../erp/erpSyncFreshness.js";
 import { AGING_BUCKETS, allocateFifo, loadOrdersNewestFirst } from "../../money/debtAging.js";
 import { NO_ROW_DEBT_CANDIDATE_SQL, liveAdjustments, liveDebtMap } from "../../money/liveDebt.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
+import { collectedMoney } from "../collectedMoney.js";
 import { periodTimestampCondition, periodDateCondition, periodWindow, PERIOD_KEYS } from "../../utils/periodWindows.js";
 import { CASH_IN_HAND_SQL } from "../../money/cashCustody.js";
 import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
@@ -323,9 +324,9 @@ reportsRouter.get("/brand-availability", requireReportAccess("brand_availability
 
 // Payments report -- reuses the canonical `payments` table directly (no
 // separate reporting engine, per task spec), scoped to a period plus
-// optional channel/manager/status. APPROVED is the only status that
-// represents confirmed, reconciled collection; "submitted" (all statuses
-// combined) is reported separately so the two are never conflated.
+// optional channel/manager/status: how the reps' payments go through approval.
+// What was COLLECTED is the Cashflow's own figure beside them (collectedMoney.js;
+// owner, 2026-12-28: one meaning everywhere), absent when a filter it cannot follow is on.
 reportsRouter.get("/payments", requireReportAccess("payments"), async (req, res) => {
   const { period, sales_channel, sales_manager_id, status } = req.query;
   const conditions = [];
@@ -383,9 +384,7 @@ reportsRouter.get("/payments", requireReportAccess("payments"), async (req, res)
     params
   );
 
-  // Daily approved-collections trend within the period -- keyed by the
-  // day it was approved (not submitted), since that's the day the money
-  // is actually confirmed as collected.
+  // Daily approved payments within the period, by the day of approval.
   const { rows: dailyTrend } = await pool.query(
     `SELECT date_trunc('day', approved_at)::date AS day, COALESCE(sum(amount_amd), 0) AS approved_amd
      FROM payments p
@@ -407,7 +406,15 @@ reportsRouter.get("/payments", requireReportAccess("payments"), async (req, res)
     params
   );
 
+  let collected = null;
+  if (!sales_channel && !sales_manager_id && !status) {
+    const w = period === "all" ? { from: "2000-01-01", to: "2999-12-31" } : periodWindow(PERIOD_KEYS.includes(period) ? period : "month");
+    const { total, count } = await collectedMoney(w);
+    collected = { amount_amd: total, count };
+  }
+
   res.json({
+    collected,
     kpis: kpiRows[0],
     by_channel: byChannel,
     by_manager: byManager,
