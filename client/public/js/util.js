@@ -927,6 +927,12 @@ export function monthShort(d) {
   return getLang() === "hy" ? HY_MONTHS_SHORT[d.getMonth()] : d.toLocaleDateString("en", { month: "short" });
 }
 
+// "Հունվար" / "January": the month written out (no hy-AM in Intl on many phones). Armenian endings join it directly ("Հունվարից").
+const HY_MONTHS_LONG = ["Հունվար", "Փետրվար", "Մարտ", "Ապրիլ", "Մայիս", "Հունիս", "Հուլիս", "Օգոստոս", "Սեպտեմբեր", "Հոկտեմբեր", "Նոյեմբեր", "Դեկտեմբեր"];
+export function monthLong(d) {
+  return getLang() === "hy" ? HY_MONTHS_LONG[d.getMonth()] : d.toLocaleDateString("en", { month: "long" });
+}
+
 // "13 Հկտ" / "13 Oct", optionally with the weekday ("Երկ, 13 Հկտ") and/or the year.
 export function formatDayMonth(d, { weekday = false, year = false } = {}) {
   if (!(d instanceof Date) || Number.isNaN(d.getTime())) return "";

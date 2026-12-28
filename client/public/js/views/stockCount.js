@@ -5,7 +5,7 @@
 // "Month": every working day with its result and every difference found (management, and the counter for his own history).
 import { api, isNoSignal } from "../api.js";
 import { t } from "../i18n.js";
-import { escapeHtml, activateDialog, openInfoPopup } from "../util.js";
+import { escapeHtml, activateDialog, openInfoPopup, monthLong } from "../util.js";
 import { openFileReadySheet } from "../fileReadySheet.js";
 import { prepareSearchText, matchKind } from "../shared/searchKey.js";
 import { installInlineClearButton } from "../searchBar.js";
@@ -97,9 +97,12 @@ function dayHtml(data, query) {
     it._key ??= prepareSearchText(`${it.name} ${it.brand ?? ""} ${it.size ?? ""} ${it.family ?? ""}`);
     return words.every((w) => matchKind(it._key, w) > 0);
   });
+  // the opening month's products left uncounted (carry-over, owner 2026-12-28): their own group, first
+  const leftFrom = data.items.find((i) => i.left_from)?.left_from;
   const groups = [
-    { key: "carried", title: t("stock_count_group_carried"), items: visible.filter((i) => !i.counted && i.carried) },
-    { key: "todo", title: t("stock_count_group_today"), items: visible.filter((i) => !i.counted && !i.carried) },
+    { key: "left", title: leftFrom ? fill("stock_count_group_left", { m: monthLong(new Date(Number(leftFrom.slice(0, 4)), Number(leftFrom.slice(5, 7)) - 1, 1)) }) : "", items: visible.filter((i) => !i.counted && i.left_from) },
+    { key: "carried", title: t("stock_count_group_carried"), items: visible.filter((i) => !i.counted && !i.left_from && i.carried) },
+    { key: "todo", title: t("stock_count_group_today"), items: visible.filter((i) => !i.counted && !i.left_from && !i.carried) },
     { key: "done", title: t("stock_count_group_counted"), items: visible.filter((i) => i.counted) },
   ].filter((g) => g.items.length);
   if (!data.items.length) return `<p class="empty-state">${t("stock_count_nothing")}</p>`;
