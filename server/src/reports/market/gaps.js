@@ -10,6 +10,7 @@ import { FIELD_REP_ROLE } from "../../field/visitCount.js";
 import { SHELF_FRESH_DAYS } from "../../field/shelfData.js";
 import { loadShelfRecords, shelfStateAt, brandsOn, CASTROL } from "./shelfShare.js";
 import { assigneeAllowed } from "../../team/taskAssignees.js";
+import { repOfCustomerSql } from "../../customers/owner.js";
 
 export const GAP_TASK_TITLE = "Առաջարկիր Castrol";
 export const GAP_TASK_DAYS = 7;
@@ -111,11 +112,14 @@ export async function createGapTasks({ customerIds, lineCode = null, user, isReq
   const due = new Date(`${yerevanToday()}T00:00:00Z`);
   due.setUTCDate(due.getUTCDate() + GAP_TASK_DAYS);
   const dueDate = due.toISOString().slice(0, 10);
+  // the shop's rep today: the assigned one, or the holder of its channel once the switch is on (plan D1c2, customers/owner.js)
+  const params = [ids, FIELD_REP_ROLE];
+  const rep = await repOfCustomerSql("c", params, { db });
   const { rows: shops } = await db.query(
     `SELECT c.id, c.name, u.id AS rep_id
-     FROM customers c LEFT JOIN users u ON u.id = c.assigned_manager_id AND u.role = $2 AND u.status = 'active'
+     FROM customers c ${rep.join} LEFT JOIN users u ON u.id = ${rep.idExpr} AND u.role = $2 AND u.status = 'active'
      WHERE c.id = ANY($1::int[]) AND c.closed_at IS NULL ORDER BY c.id`,
-    [ids, FIELD_REP_ROLE]
+    params
   );
   // who may be tasked is settled BEFORE a connection is held for the transaction: those checks use the pool, and requests holding a
   // connection while waiting for another could starve the pool (Codex review)

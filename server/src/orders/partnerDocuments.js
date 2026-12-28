@@ -17,6 +17,8 @@ import { rolesWhere, answersPartnerDocuments } from "../shared/roles.js";
 import { getDocumentTexts } from "../shared/documentTexts.js";
 import { warmPdfPreview } from "../shared/pdfPreview.js";
 import { createOpsTask, systemCreatorId } from "../team/opsTasks.js";
+import { repOfCustomerSql } from "../customers/owner.js";
+import { yerevanToday } from "../utils/yerevanDate.js";
 import { documentFingerprint } from "./documentFingerprint.js";
 import { buildPartnerDocumentPdf } from "./partnerDocumentPdf.js";
 import { signaturePng } from "./signedActs.js";
@@ -641,18 +643,22 @@ async function closeRepTaskIfDone(customerId) {
 
 /** The job (jobs/index.js): open documents past their deadline -> the customer's sales manager gets a task (once) and a reminder every 2 days (the customer's KAD OS reminds before the deadline). */
 export async function remindOverdueDocuments(now = new Date()) {
+  // the customer's rep on the run's day: the assigned one, or the holder of its channel once the switch is on (plan D1c2,
+  // customers/owner.js); none -> the people who answer partner documents are told, as for a customer without a rep
+  const params = [now];
+  const rep = await repOfCustomerSql("c", params, { day: yerevanToday(now) });
   const { rows } = await pool.query(
-    `SELECT d.id, d.number, d.version, d.title, d.customer_id, c.name AS customer_name, c.assigned_manager_id
-       FROM partner_documents d JOIN customers c ON c.id = d.customer_id
+    `SELECT d.id, d.number, d.version, d.title, d.customer_id, c.name AS customer_name, ${rep.idExpr} AS rep_id
+       FROM partner_documents d JOIN customers c ON c.id = d.customer_id ${rep.join}
       WHERE d.state IN ('sent', 'viewed') AND d.due_at < $1 AND (d.last_reminded_at IS NULL OR d.last_reminded_at <= $1::timestamptz - interval '2 days')
       ORDER BY d.customer_id, d.due_at`,
-    [now]
+    params
   );
   const byCustomer = new Map();
   for (const r of rows) byCustomer.set(r.customer_id, [...(byCustomer.get(r.customer_id) ?? []), r]);
   let reminded = 0;
   for (const docs of byCustomer.values()) {
-    const { customer_id: customerId, customer_name: name, assigned_manager_id: repId } = docs[0];
+    const { customer_id: customerId, customer_name: name, rep_id: repId } = docs[0];
     const items = docs.map((d) => `${d.title} ${d.number}${d.version > 1 ? ` v${d.version}` : ""}`);
     const message = { title: `Չստորագրված փաստաթուղթ՝ ${cleanCustomerName(name)}`.slice(0, 120), body: items.join("; ").slice(0, 140), url: `/#/customers/${customerId}` };
     const taskId = repId ? await createOpsTask({ kind: TASK_KIND, title: `Ստորագրել տալ փաստաթուղթը KAD OS-ում՝ ${cleanCustomerName(name)}`.slice(0, 200), assigneeId: repId, customerId, items }) : null;

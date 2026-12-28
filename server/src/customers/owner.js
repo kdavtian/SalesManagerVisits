@@ -174,12 +174,40 @@ export async function repJoinSql(alias, params, db = pool) {
  * badges): { join (FROM-clause text, "" when off), idExpr }. Off = assigned_manager_id; on = the rep by channel. Pushes onto `params`.
  */
 export async function repExprSql(alias, params, db = pool) {
+  return repOfCustomerSql(alias, params, { as: "own_h", db });
+}
+
+// ---- the rep who ACTS for a customer (plan D1c2) -----------------------------------------------------------------------------------
+// The readers that give a customer's rep something to do or tell him something (debt and reorder tasks, Vaghinak's chasers, the order /
+// wish / cancel notifications, the KAD OS contact, a new customer's route plan, market-gap tasks, the "no owner" checks) all ask
+// these two. Switch off: customers.assigned_manager_id, exactly as before D1c. Switch on: the person holding the customer's channel on the
+// day (migration 281's rule); a customer with no channel, an unknown / closed channel or a channel without an active rep -> NULL (nobody),
+// and each reader then does what it always did for a customer without a rep.
+
+/**
+ * "The rep of customer alias `alias` on `day`" as SQL: { join (FROM-clause text, "" when off), idExpr (NULL = nobody) }. The switch is read
+ * once per call (ownerLive, kept 30 s). When on, the holders of the day are joined ONCE per query (channel_holders_on), never one
+ * customer_rep_on call per row (~0.2 ms each: 20,000 customers 3.8 s against 30 ms). `day` "YYYY-MM-DD" (default today in Yerevan):
+ * today reads customers.sales_channel (what visibility reads; migration 263's trigger keeps it equal to the history), another day the
+ * customer's channel on that day (customer_channel_on). `as` names the join (unique within the query). Pushes the day onto `params` when on.
+ */
+export async function repOfCustomerSql(alias, params, { day = null, as = "rep_h", db = pool } = {}) {
   if (!(await ownerLive(db))) return { join: "", idExpr: `${alias}.assigned_manager_id` };
-  params.push(yerevanToday());
-  return {
-    join: `LEFT JOIN channel_holders_on($${params.length}::date) own_h ON own_h.channel_key = channel_key(${alias}.sales_channel)`,
-    idExpr: "own_h.owner_user_id",
-  };
+  const today = yerevanToday();
+  params.push(day ?? today);
+  const n = params.length;
+  const channel = day && day !== today ? `customer_channel_on(${alias}.id, $${n}::date)` : `${alias}.sales_channel`;
+  return { join: `LEFT JOIN channel_holders_on($${n}::date) ${as} ON ${as}.channel_key = channel_key(${channel})`, idExpr: `${as}.owner_user_id` };
+}
+
+/** The rep (users.id) of ONE customer on `day` (default today), or null: off = assigned_manager_id, on = customer_rep_on (the rule). */
+export async function repOfCustomer(db, customerId, day = null) {
+  const q = db ?? pool;
+  if (!(await ownerLive(q))) {
+    const { rows } = await q.query("SELECT assigned_manager_id FROM customers WHERE id = $1", [customerId]);
+    return rows[0]?.assigned_manager_id ?? null;
+  }
+  return ownerOn(q, customerId, day ?? yerevanToday());
 }
 
 // ---- the preview ------------------------------------------------------------------------------------------------------------------

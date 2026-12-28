@@ -1,6 +1,7 @@
 // A new customer joins its rep's recurring route plan by itself (owner, 2026-11-03): "if Artak has to visit most of the Abovyan
 // customers on Tuesday and a new customer from Abovyan is added, it should be added to the Abovyan route plan accordingly".
-//   - the rep = the customer's assigned manager; only the live plan (visit_plan_rules, what Map / Home / Vaghinak read) and, when a
+//   - the rep = the customer's assigned manager (the holder of its channel today once app_settings.channel_owner_live is on, plan D1c2,
+//     customers/owner.js repOfCustomerSql; none = skipped "no_rep"); only the live plan (visit_plan_rules, what Map / Home / Vaghinak read) and, when a
 //     plan set is active, the same day of that set (so the Route plans screen shows it too);
 //   - the day = the weekday that already holds most of this rep's customers of the same subregion (none: of the same region), counted
 //     within the same plan (the main plan, or a separately planned channel such as SM B2B -- planScopes.js); a tie goes to the lighter day;
@@ -13,6 +14,7 @@ import { isNoVisitChannel } from "../shared/salesChannelRules.js";
 import { scopeOfChannel } from "./planScopes.js";
 import { distM, hasLocation } from "../orders/routePlanner.js";
 import { notifyUser } from "../shared/notifications.js";
+import { repOfCustomerSql } from "../customers/owner.js";
 
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
 const DAY_HY = ["Կիրակի", "Երկուշաբթի", "Երեքշաբթի", "Չորեքշաբթի", "Հինգշաբթի", "Ուրբաթ", "Շաբաթ"];
@@ -81,11 +83,13 @@ const placed = (ids, id, index) => [...ids.slice(0, index), id, ...ids.slice(ind
 export async function placeNewCustomer(customerId, actorId) {
   try {
     if (!(await getAutoRoutePlanEnabled())) return { status: "skipped", reason: "off" };
+    const params = [customerId];
+    const rep = await repOfCustomerSql("c", params);
     const { rows: [c] } = await pool.query(
       `SELECT c.id, c.name, c.region, c.subregion, c.sales_channel, c.checkin_for_all, c.lat::float8 AS lat, c.lng::float8 AS lng, c.visit_frequency_days, c.closed_at,
-              c.assigned_manager_id AS rep_id, u.name AS rep_name
-       FROM customers c LEFT JOIN users u ON u.id = c.assigned_manager_id WHERE c.id = $1`,
-      [customerId]
+              ${rep.idExpr} AS rep_id, u.name AS rep_name
+       FROM customers c ${rep.join} LEFT JOIN users u ON u.id = ${rep.idExpr} WHERE c.id = $1`,
+      params
     );
     if (!c?.rep_id) return { status: "skipped", reason: "no_rep" };
     if (!c.region) return { status: "skipped", reason: "no_area" };

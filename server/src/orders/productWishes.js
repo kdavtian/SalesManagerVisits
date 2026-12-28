@@ -6,6 +6,7 @@
 import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
 import { HOLDS_STOCK_SQL } from "./appStock.js";
+import { repOfCustomerSql } from "../customers/owner.js";
 
 export const WISH_NOTIFY_ROLES = ["admin", "ceo", "operations_director", "sales_director"];
 const MAX_NAME = 120;
@@ -80,17 +81,20 @@ export async function markWishesBackInStock(db = pool) {
      RETURNING w.id, w.customer_id, w.product_id, w.created_by, w.source, a.name AS product_name, a.unit`
   );
   if (!rows.length) return [];
-  const { rows: customers } = await db.query("SELECT id, name, assigned_manager_id FROM customers WHERE id = ANY($1)", [[...new Set(rows.map((r) => r.customer_id))]]);
+  // the customer's rep today: the assigned one, or the holder of its channel once the switch is on (plan D1c2, customers/owner.js)
+  const params = [[...new Set(rows.map((r) => r.customer_id))]];
+  const rep = await repOfCustomerSql("c", params, { db });
+  const { rows: customers } = await db.query(`SELECT c.id, c.name, ${rep.idExpr} AS rep_id FROM customers c ${rep.join} WHERE c.id = ANY($1)`, params);
   const customerById = new Map(customers.map((c) => [c.id, c]));
   const { rows: staff } = await db.query("SELECT id FROM users WHERE id = ANY($1) AND role <> 'customer' AND status = 'active'", [
-    [...new Set(rows.flatMap((r) => [r.created_by, customerById.get(r.customer_id)?.assigned_manager_id]).filter(Boolean))],
+    [...new Set(rows.flatMap((r) => [r.created_by, customerById.get(r.customer_id)?.rep_id]).filter(Boolean))],
   ]);
   const staffIds = new Set(staff.map((s) => s.id));
   const linesByUser = new Map();
   for (const r of rows) {
     const c = customerById.get(r.customer_id);
     const line = `• ${r.product_name}${r.unit ? ` ${r.unit}` : ""} — ${c?.name ?? ""}`;
-    for (const uid of new Set([c?.assigned_manager_id, r.source === "app" ? r.created_by : null])) {
+    for (const uid of new Set([c?.rep_id, r.source === "app" ? r.created_by : null])) {
       if (!uid || !staffIds.has(uid)) continue;
       if (!linesByUser.has(uid)) linesByUser.set(uid, new Set());
       linesByUser.get(uid).add(line);

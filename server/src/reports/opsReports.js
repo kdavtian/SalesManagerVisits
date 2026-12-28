@@ -12,6 +12,7 @@ import { excelStopped, presentExcelStopped } from "../erp/excelStopped.js";
 import { appDemandLines, demandArrays } from "../products/appDemandLines.js";
 import { appOrderDaysSql } from "../orders/orderRhythm.js";
 import { appSaleLines } from "./appSaleLines.js";
+import { repOfCustomerSql } from "../customers/owner.js";
 
 // "Merch", "MERCH" or "merch " are all the Merch line (owner, 2026-12-11: names are not case sensitive)
 const NOT_MERCH_SQL = `${NAME_KEY_SQL("COALESCE(family, '')")} <> 'merch'`;
@@ -383,16 +384,20 @@ export async function orderEffort(db = pool, days = 30) {
 
 // ---------- data scorecard ----------
 export async function dataScorecard(db = pool) {
-  const check = async (key, severity, countSql, sampleSql) => {
-    const { rows } = await db.query(countSql);
+  const check = async (key, severity, countSql, sampleSql, params = []) => {
+    const { rows } = await db.query(countSql, params);
     const count = Number(rows[0]?.n ?? 0);
     let samples = [];
-    if (count > 0 && sampleSql) samples = (await db.query(sampleSql)).rows.map((r) => r.label);
+    if (count > 0 && sampleSql) samples = (await db.query(sampleSql, params)).rows.map((r) => r.label);
     return { key, severity, count, samples };
   };
+  // "no owner" = no rep: no assigned rep, or (switch on, plan D1c2) nobody holding the customer's channel today (customers/owner.js)
+  const ownerParams = [];
+  const owner = await repOfCustomerSql("c", ownerParams, { db });
+  const noOwner = `FROM customers c ${owner.join} WHERE c.closed_at IS NULL AND ${owner.idExpr} IS NULL AND NOT COALESCE(c.checkin_for_all, false)`;
   const checks = await Promise.all([
     check("customers_no_channel", "fix", "SELECT count(*)::int AS n FROM customers WHERE closed_at IS NULL AND COALESCE(sales_channel, '') = '' AND erp_customer_id <> '10000'", "SELECT name AS label FROM customers WHERE closed_at IS NULL AND COALESCE(sales_channel, '') = '' AND erp_customer_id <> '10000' ORDER BY id DESC LIMIT 5"),
-    check("customers_no_owner", "fix", "SELECT count(*)::int AS n FROM customers WHERE closed_at IS NULL AND assigned_manager_id IS NULL AND NOT COALESCE(checkin_for_all, false)", "SELECT name AS label FROM customers WHERE closed_at IS NULL AND assigned_manager_id IS NULL AND NOT COALESCE(checkin_for_all, false) ORDER BY id DESC LIMIT 5"),
+    check("customers_no_owner", "fix", `SELECT count(*)::int AS n ${noOwner}`, `SELECT c.name AS label ${noOwner} ORDER BY c.id DESC LIMIT 5`, ownerParams),
     check("customers_no_erp_id", "fix", "SELECT count(*)::int AS n FROM customers WHERE closed_at IS NULL AND erp_customer_id IS NULL", "SELECT name AS label FROM customers WHERE closed_at IS NULL AND erp_customer_id IS NULL ORDER BY id DESC LIMIT 5"),
     check("customers_duplicate_erp_id", "fix", "SELECT count(*)::int AS n FROM (SELECT erp_customer_id FROM customers WHERE erp_customer_id IS NOT NULL GROUP BY 1 HAVING count(*) > 1) d", "SELECT erp_customer_id AS label FROM customers WHERE erp_customer_id IS NOT NULL GROUP BY 1 HAVING count(*) > 1 LIMIT 5"),
     check("customers_no_phone", "info", "SELECT count(*)::int AS n FROM customers WHERE closed_at IS NULL AND COALESCE(phone, '') = '' AND erp_customer_id <> '10000'", null),

@@ -13,6 +13,7 @@ import { listPurchases } from "../../products/purchases.js";
 import { EXCEL_STOPPED_AT_SQL, excelStopped } from "../../erp/excelStopped.js";
 import { moneySince, paymentHistory } from "../../money/customerPayments.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
+import { repOfCustomerSql } from "../../customers/owner.js";
 
 const MAX_NEW_PER_REP_PER_DAY = 3;
 const MAX_OPEN_PER_REP = 8;
@@ -33,16 +34,20 @@ export async function dataChase({ db, day, settings, pick }) {
   );
   let created = 0;
 
+  // the customer's rep (plan D1c2): the assigned one, or the holder of its channel on the day once the switch is on
+  const params = [day, COOLDOWN_DAYS];
+  const repSql = await repOfCustomerSql("c", params, { day, db });
   const { rows: candidates } = await db.query(
-    `SELECT c.id, c.name, c.assigned_manager_id AS rep_id, (COALESCE(c.phone, '') = '') AS no_phone, (COALESCE(c.region, '') = '') AS no_region,
+    `SELECT c.id, c.name, u.id AS rep_id, (COALESCE(c.phone, '') = '') AS no_phone, (COALESCE(c.region, '') = '') AS no_region,
             u.name AS rep_name, u.name_hy, u.role, u.vaghinak_address,
             COALESCE((SELECT MAX(l.order_date) FROM erp_order_lines l WHERE l.erp_customer_id = c.erp_customer_id), DATE '2000-01-01') AS last_order
      FROM customers c
-     JOIN users u ON u.id = c.assigned_manager_id AND u.role = 'sales_manager' AND u.status = 'active' AND u.vaghinak_muted_day IS DISTINCT FROM $1::date
+     ${repSql.join}
+     JOIN users u ON u.id = ${repSql.idExpr} AND u.role = 'sales_manager' AND u.status = 'active' AND u.vaghinak_muted_day IS DISTINCT FROM $1::date
      WHERE ${REAL_CUSTOMER_SQL("c")} AND NOT COALESCE(c.checkin_for_all, false) AND c.closed_at IS NULL
        AND (COALESCE(c.phone, '') = '' OR COALESCE(c.region, '') = '')
        AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.customer_id = c.id AND t.auto_kind = 'data_missing' AND (t.status = 'open' OR t.created_at > now() - ($2 || ' days')::interval))`,
-    [day, COOLDOWN_DAYS]
+    params
   );
   const byRep = new Map();
   for (const c of candidates) (byRep.get(c.rep_id) ?? byRep.set(c.rep_id, []).get(c.rep_id)).push(c);
@@ -65,11 +70,15 @@ export async function dataChase({ db, day, settings, pick }) {
     await createMessage(db, rep, { kind: "data_chase", level: 1, day, ctx: { n: picked.length, names: bulletNames(picked.map((c) => c.name)) }, audience: "rep", settings, pick });
   }
 
-  // customers nobody owns -> the sales director
+  // customers nobody owns -> the sales director (no rep, or no channel; once the switch is on no channel already means no rep)
+  const ownerParams = [];
+  const owner = await repOfCustomerSql("c", ownerParams, { day, db });
   const { rows: unowned } = await db.query(
-    `SELECT id, name FROM customers c
-     WHERE ${REAL_CUSTOMER_SQL("c")} AND NOT COALESCE(checkin_for_all, false) AND closed_at IS NULL
-       AND (assigned_manager_id IS NULL OR COALESCE(sales_channel, '') = '') ORDER BY id DESC`
+    `SELECT c.id, c.name FROM customers c
+     ${owner.join}
+     WHERE ${REAL_CUSTOMER_SQL("c")} AND NOT COALESCE(c.checkin_for_all, false) AND c.closed_at IS NULL
+       AND (${owner.idExpr} IS NULL OR COALESCE(c.sales_channel, '') = '') ORDER BY c.id DESC`,
+    ownerParams
   );
   if (unowned.length) {
     const directors = await usersWithRole("sales_director", db);

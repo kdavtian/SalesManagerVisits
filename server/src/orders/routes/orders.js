@@ -1,5 +1,6 @@
 import { nextStatusFromDocuments, ACCOUNTING_STATUSES, WITHDRAW_WAITING_REQUEST_SQL, hasAccountingDocuments } from "../accountingStatus.js";
 import { mayOpenOrderDocument, ownCustomersSql, ownsCustomerRow } from "../../customers/customerAccess.js";
+import { repOfCustomer } from "../../customers/owner.js";
 import { addOrderSearch, productMatchesSql } from "../orderSearch.js";
 import { listExcelOnlyOrders } from "../excelOnlyOrders.js";
 import { accountingQueueChanged } from "../accountingEvents.js";
@@ -255,7 +256,7 @@ export async function createOrderHandler(req, res) {
   // priority if a caller somehow sent both.
   if (discountAmd > 0) discountPct = 0;
 
-  const { rows: customerRows } = await pool.query("SELECT id, name, erp_customer_id, customer_tier, assigned_manager_id, closed_at, created_by FROM customers WHERE id = $1", [customerId]);
+  const { rows: customerRows } = await pool.query("SELECT id, name, erp_customer_id, customer_tier, closed_at, created_by FROM customers WHERE id = $1", [customerId]);
   const customer = customerRows[0];
   if (!customer) return res.status(404).json({ error: "Customer not found" });
   // A closed customer takes no new orders (customerLifecycle.js); reopening it is one tap for the admin. After the client_ref check above,
@@ -470,8 +471,10 @@ export async function createOrderHandler(req, res) {
       }
       // The sales manager who looks after this customer hears that the customer ordered through the app (and when it is promised):
       // a chance to call, thank, offer the campaign or the next product, instead of learning about it from the Excel a day later.
-      if (partner && customer.assigned_manager_id && !notifyRecipients.some((r) => r.id === customer.assigned_manager_id)) {
-        notifyUser(customer.assigned_manager_id, "order_placed", {
+      // His rep = the assigned one, or the holder of the customer's channel today once the switch is on (plan D1c2, customers/owner.js).
+      const repId = partner ? await repOfCustomer(pool, customer.id) : null;
+      if (repId && !notifyRecipients.some((r) => r.id === repId)) {
+        notifyUser(repId, "order_placed", {
           title: "Հաճախորդը պատվիրեց KAD OS-ով",
           body: `${customer.name}\n${bullets([
             `${lines.length} ապրանք`,

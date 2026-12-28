@@ -13,6 +13,7 @@ import { getVaghinakSettings, DEFAULTS as VAGHINAK_DEFAULTS } from "./settings.j
 import { LITRE_RULE_VERSION } from "../../../../client/public/js/shared/liters.js";
 import { funnelAppLines, appLinesSql, NO_APP_LINES } from "./funnelAppLines.js";
 import { appSaleLines } from "../../reports/appSaleLines.js";
+import { repOfCustomerSql } from "../../customers/owner.js";
 
 // Product group of a catalog product, from its workbook family -- the same rule as the app's catalog (client productBrowse.js productCategory):
 // the named non-engine families are their own group, Castrol ON is EV fluids, "Transmission oils" is Transmission, every other family is engine oil.
@@ -69,6 +70,8 @@ export function stageOf(c, cfg) {
 export async function computeFunnel({ db = pool, settings } = {}) {
   const cfg = funnelSettingsOf(settings ?? (await getVaghinakSettings(db)));
   const app = await funnelAppLines(db, cfg.windowDays);
+  const params = [cfg.windowDays, ...(app ?? NO_APP_LINES)];
+  const rep = await repOfCustomerSql("c", params, { db }); // each customer's rep today (plan D1c2: by channel once the switch is on)
   const { rows } = await db.query(
     `WITH lines AS (
        SELECT lc.id AS customer_id,
@@ -86,14 +89,15 @@ export async function computeFunnel({ db = pool, settings } = {}) {
        SELECT customer_id, COUNT(DISTINCT grp) AS groups, COALESCE(SUM(litres), 0) AS litres FROM lines GROUP BY customer_id
      )
      SELECT c.id, c.name, c.erp_customer_id, c.customer_tier AS tier, c.potential_level, c.expected_volume_l, c.region, c.subregion,
-            c.assigned_manager_id AS rep_id, u.name AS rep_name,
+            ${rep.idExpr} AS rep_id, u.name AS rep_name,
             COALESCE(s.groups, 0)::int AS groups, COALESCE(s.litres, 0)::float8 AS litres
      FROM customers c
-     LEFT JOIN users u ON u.id = c.assigned_manager_id
+     ${rep.join}
+     LEFT JOIN users u ON u.id = ${rep.idExpr}
      LEFT JOIN sales s ON s.customer_id = c.id
      WHERE c.closed_at IS NULL AND c.customer_tier IS DISTINCT FROM 'competitor'
      ORDER BY c.name`,
-    [cfg.windowDays, ...(app ?? NO_APP_LINES)]
+    params
   );
   const months = cfg.windowDays / 30;
   return {
