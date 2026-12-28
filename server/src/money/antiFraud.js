@@ -224,14 +224,16 @@ async function detectCustody(db, s, created) {
 }
 
 // The cash-term deliveries of the window, each with its rep. Switch off: the customer's assigned rep (as before D1c). Switch on (plan D1c3,
-// owner 2026-12-28 "Rep on that day"): the rep holding the customer's channel ON THE DELIVERY DAY (customer_rep_on), so a channel that
-// moved later leaves the delivery with the rep who had it; a customer nobody held that day counts for nobody (as a customer without a rep).
+// owner 2026-12-28 "Rep on that day"): the rep who held the customer's channel ON THE DELIVERY DAY (customer_rep_was_on, migration 282: the
+// dated periods only, so a rep paused or a channel closed since keeps his past deliveries), else the assigned rep; a channel that moved
+// later leaves the delivery with the rep who had it.
 const CASH_DELIVERED_AT_SQL = `(SELECT max(h.changed_at) FROM order_status_history h WHERE h.order_id = o.id AND h.new_status = 'delivered' AND h.old_status IS DISTINCT FROM 'recorded')`;
 export const cashWindowSql = (live) =>
   live
     ? `SELECT customer_id, rep_id, total_amd FROM (
-         SELECT o.customer_id, customer_rep_on(o.customer_id, (d.at AT TIME ZONE 'Asia/Yerevan')::date) AS rep_id, o.total_amd
-           FROM orders o CROSS JOIN LATERAL (SELECT ${CASH_DELIVERED_AT_SQL} AS at) d
+         SELECT o.customer_id, COALESCE(customer_rep_was_on(o.customer_id, (d.at AT TIME ZONE 'Asia/Yerevan')::date), c.assigned_manager_id) AS rep_id,
+                o.total_amd
+           FROM orders o JOIN customers c ON c.id = o.customer_id CROSS JOIN LATERAL (SELECT ${CASH_DELIVERED_AT_SQL} AS at) d
           WHERE o.status IN ('delivered', 'recorded') AND o.payment_term_days = 0
             AND d.at BETWEEN now() - interval '30 days' AND now() - interval '3 days'
        ) w WHERE rep_id IS NOT NULL`
@@ -241,23 +243,32 @@ export const cashWindowSql = (live) =>
           AND ${CASH_DELIVERED_AT_SQL}
               BETWEEN now() - interval '30 days' AND now() - interval '3 days'`;
 
-// 4) cash-term deliveries vs the payments recorded for the same customers, next to the other reps
-async function detectCashGap(db, s, created) {
+// Per rep: the cash-term deliveries of the window (expected) and the payments recorded for the same customers (recorded). Switch off: a
+// customer's payments count for its rep, as before. Switch on (D1c3): a customer can have had two reps in the window (its channel moved),
+// so a payment counts only for the rep it is credited to (payments.sales_manager_id, the rep on the payment day), never for both.
+export async function cashGapRows(db, minExpectedAmd) {
+  const live = await ownerLive(db);
   const { rows } = await db.query(
     `WITH win AS (
-       ${cashWindowSql(await ownerLive(db))}
+       ${cashWindowSql(live)}
      ), expected AS (SELECT rep_id, sum(total_amd) AS expected FROM win GROUP BY rep_id),
      recorded AS (
        SELECT rc.rep_id, COALESCE(sum(p.amount_amd), 0) AS recorded
          FROM (SELECT DISTINCT rep_id, customer_id FROM win) rc
-         LEFT JOIN payments p ON p.customer_id = rc.customer_id AND p.status IN ('pending', 'approved') AND p.payment_date > now() - interval '33 days'
+         LEFT JOIN payments p ON p.customer_id = rc.customer_id AND p.status IN ('pending', 'approved') AND p.payment_date > now() - interval '33 days'${live ? "\n          AND p.sales_manager_id = rc.rep_id" : ""}
         GROUP BY rc.rep_id
      )
      SELECT e.rep_id, e.expected, r.recorded, COALESCE(u.name_hy, u.name) AS rep_name
        FROM expected e JOIN recorded r USING (rep_id) JOIN users u ON u.id = e.rep_id
       WHERE e.expected >= $1`,
-    [s.gapMinExpectedAmd]
+    [minExpectedAmd]
   );
+  return rows;
+}
+
+// 4) cash-term deliveries vs the payments recorded for the same customers, next to the other reps
+async function detectCashGap(db, s, created) {
+  const rows = await cashGapRows(db, s.gapMinExpectedAmd);
   const keys = [];
   if (rows.length >= 2) {
     const ratios = rows.map((r) => Number(r.recorded) / Number(r.expected)).sort((a, b) => a - b);

@@ -18,7 +18,7 @@ import { supersedePending } from "../customers/pendingEdits.js";
 import { giveAssignment, liveChannelRows, endRowsFrom, channelBlockers, isDay } from "./staffAssignments.js";
 import { syncChannelOwners, afterSync } from "./channelOwners.js";
 import { refreshChannelRules } from "../shared/salesChannelRules.js";
-import { normalizeCode, codeProblem, cleanName, isUnused, excelWarnings, laterDay, dayBefore, USAGE_KEYS } from "./channelArrangeRules.js";
+import { normalizeCode, codeProblem, cleanName, isUnused, excelWarnings, laterDay, dayBefore, dayAfter, USAGE_KEYS } from "./channelArrangeRules.js";
 
 // A refusal inside a transaction: thrown to roll everything back, answered as { error, ...extra }.
 class Refused extends Error {
@@ -368,6 +368,21 @@ export async function mergeChannel({ id, intoId, from, reason, actor }) {
 }
 
 // ---- give a channel to a rep -----------------------------------------------------------------------------------------------------
+
+/**
+ * The day a give starts when the arranger picks none (owner 2026-12-28, plan D1c3 (a)): TOMORROW when somebody holds the channel today
+ * (he keeps today's visits, plan and pay), TODAY when nobody does (else today would belong to nobody). An unknown channel: today (the
+ * give then answers not_found).
+ */
+export async function defaultGiveDay(db, id, today = yerevanToday()) {
+  const { rows } = await db.query(
+    `SELECT EXISTS (SELECT 1 FROM staff_assignments a WHERE a.channel_code IS NOT NULL AND channel_key(a.channel_code) = channel_key(c.code)
+                      AND a.from_date <= $2::date AND (a.to_date IS NULL OR a.to_date >= $2::date)) AS held
+       FROM sales_channels c WHERE c.id = $1`,
+    [id, today]
+  );
+  return rows[0]?.held ? dayAfter(today) : today;
+}
 
 /**
  * Gives the channel to a Staff person from a day: the person holding it on that day ends the day before (the Staff "move"). Anybody

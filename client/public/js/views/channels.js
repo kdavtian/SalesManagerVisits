@@ -195,8 +195,8 @@ export async function renderChannels(root, navigate) {
           <h3>${escapeHtml(t("chr_act_give"))}</h3>
           <label class="st-field">${escapeHtml(t("chr_person"))}<select name="staff"><option value="">${escapeHtml(t("chr_pick_person"))}</option>
             ${data.people.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}${p.position ? ` · ${escapeHtml(p.position)}` : ""}</option>`).join("")}</select></label>
-          <label class="st-field">${escapeHtml(t("chr_from"))}<input type="date" name="from" value="${dayAfter(data.today)}" /></label>
-          <p class="muted st-small">${escapeHtml(t("chr_give_tomorrow"))}</p>
+          <label class="st-field">${escapeHtml(t("chr_from"))}<input type="date" name="from" value="${c.rep_now ? dayAfter(data.today) : data.today}" /></label>
+          ${c.rep_now ? `<p class="muted st-small chr-give-tomorrow">${escapeHtml(t("chr_give_tomorrow"))}</p>` : ""}
           ${reasonField()}
           <p class="st-small chr-preview" aria-live="polite"></p>
           <button type="button" class="btn btn-primary btn-block" data-go>${escapeHtml(t("chr_give_btn"))}</button>

@@ -338,26 +338,33 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
           reader does what it always did for a customer without one. Tests: `ownerReaders.test.js` (isolated).
     - [x] **D1c3** Payment / delivery snapshots take the rep on the payment / delivery day (`customer_rep_on(customer, day)`); anti-fraud.
           Owner decisions 2026-12-28 ("Rep on that day", "Starts tomorrow"): `customers/ownerSnapshot.js` `repOnDay` (switch off = the
-          assigned rep, as before) writes the rep of the delivery's cash (`deliveryCollection.js`, the accountant's "Create payment record"),
+          assigned rep, as before; on = the holder by the dated periods, migration 282 `customer_rep_was_on`, else the assigned rep) writes the rep of the delivery's cash (`deliveryCollection.js`, the accountant's "Create payment record"),
           the bank payment from a statement line, typed by hand, or moved to another customer (`payments2/bankPayments.js`, its payment day),
           the owner of a KAD OS order's replacement (`returnReplacement.js`, the day it is made), and anti-fraud's cash-gap window (the rep on
-          each delivery's day) and a customer's complaint (today); a stored snapshot never moves when the channel moves later. A channel
-          given on Channels & reps without a day starts TOMORROW (the give sheet and the Staff "Channels & clients" date start on tomorrow
-          too; today or a reasoned earlier day stays possible). `ownerSnapshots.test.js`.
+          each delivery's day; a payment counts only for the rep it is credited to) and a customer's complaint (today); a stored snapshot
+          never moves when the channel moves later. A channel somebody holds today, given without a day, starts TOMORROW (the give sheet
+          and the Staff "Channels & clients" say so); one nobody holds starts today; today or a reasoned earlier day stays possible.
+          `ownerSnapshots.test.js`.
     - [ ] **D1c4** Writers (create / edit / bulk assign / offboarding / edit requests / autofill) stop writing `assigned_manager_id`, the
           client screens stop reading it (the card's rep, the edit sheet); flips `OWNER_LIVE_READY` so the switch can go on.
     - Before the switch goes on (review of D1c1, 2026-12-28; each item lands in D1c2-D1c4, none may be left when `OWNER_LIVE_READY` flips):
-      - [x] (a) (done in D1c3: a give defaults to tomorrow) A channel given or moved in the middle of a day moves that whole day's planned customers and pay to the new holder and
-            refuses the old rep's check-ins of the day: a give / move takes effect from TOMORROW by default, or pay credits the person
-            who held the channel at check-in time.
+      - [x] (a) A channel given or moved in the middle of a day moved that whole day's planned customers and pay to the new holder and
+            refused the old rep's check-ins of the day. Done (D1c3): a give without a day defaults to TOMORROW when the channel has a
+            holder today (today when it has none, else today would belong to nobody), on Channels & reps and in Staff "Channels & clients".
+      - [ ] (a) follow-up, D1c4: a give explicitly dated today still moves the whole day to the new holder, and so does a customer move or
+            merge (they cannot be dated in the future: `customers.sales_channel` is today's channel). Either refuse / warn for "today" on
+            a held channel, or let pay and check-ins credit the person who held the channel at check-in time.
       - [ ] (b) The remaining readers of `assigned_manager_id` as "the rep" move to the rule. Done in D1c2: `field/autoRoutePlan.js`,
             `reports/market/gaps.js`, `orders/appOrders.js` (the KAD OS rep contact), `team/vaghinak/chasers.js` + `funnel.js`,
             `money/debtCollectionTasks.js`, `orders/productWishes.js`, `orders/routes/partner.js`, the order notification in
             `orders/routes/orders.js`, `orders/partnerDocuments.js` (overdue document task), `system/routes/dataQuality.js`,
-            `reports/opsReports.js`. Left: `orders/deliveryCollection.js`, `orders/returnReplacement.js`, `money/antiFraud.js` (D1c3);
-            the region hand-over in `team/routes/users.js` (D1c4).
+            `reports/opsReports.js`. Done in D1c3: `orders/deliveryCollection.js`, `orders/returnReplacement.js`, `money/antiFraud.js`.
+            Left: the region hand-over in `team/routes/users.js` (D1c4).
       - [ ] (c) Any change to `channel_key()` needs a REINDEX of its two expression indexes (`staff_assignments_channel_key_idx`,
             `customers_channel_key_idx`) in the same migration.
+      - [x] (h) Historical rule for snapshots (D1c3): a past payment / delivery is credited by the dated periods only (migration 282
+            `customer_rep_was_on`: the channel row and the staff member's employment on that day, no current active / status flags), so
+            a rep paused or a channel closed since keeps his past days; nobody then -> the assigned rep.
       - [ ] (d) Owner 2026-12-28, "later, with D1c4": `POST /api/orders`, `POST /api/payments`, `/api/wishes` and `POST /api/edit-requests`
             take any customer id with no reach check (a rep could act on another rep's customer by changing the id; no screen offers
             it). Add the `customerAccess(req.user, id) === "ok"` check that check-ins use.
@@ -580,6 +587,6 @@ Owner decisions (2026-12-24):
 - 2026-12-27 X5c-B screens from app data while the Excel is stopped (Vaghinak funnel + one-time repair of false moves, usual order delivered only, customer sales history, margin, product card, volume potential, pivot; customer-scoped app sales), PR #850, 1.713.0
 - 2026-12-27 X5c-A money from app data while the Excel is stopped (credit-limit suggestion, debt as of a date, Payments report by kind, legacy balances, last payment / last order), PR #851, 1.720.0
 - 2026-12-28 D1c1 owner by channel: rule (migration 281, one definition for the rep of a customer on a day), preview card and Switch on / off for admin and CEO on Channels & reps, visibility through customerAccess.js for every reader of a rep's own customers (and the rep-scoped reports), channel_required for a rep's new customer when on, Switch on held back until D1c4 (409 owner_live_not_ready), PR #863, 1.726.0
-- 2026-12-28 D1c3 rep on that day: payment and delivery snapshots (delivery cash, bank payments by line / by hand / customer changed, replacement order owner) and anti-fraud (cash gap, customer complaint) take the rep holding the customer's channel on the payment / delivery day when owner by channel is on (off unchanged), and a channel given without a day starts tomorrow (plan item (a)), PR #NEW
+- 2026-12-28 D1c3 rep on that day: payment and delivery snapshots (delivery cash, bank payments by line / by hand / customer changed, replacement order owner) and anti-fraud (cash gap, customer complaint) take the rep who held the customer's channel on the payment / delivery day by the dated periods (migration 282, item (h)) when owner by channel is on (off unchanged), a payment counts in the cash gap only for its own rep, and a held channel given without a day starts tomorrow (plan item (a)), PR #NEW
 - 2026-12-28 X4 follow-up (owner): products not counted by the opening month's last working day are counted in the next month's first 7 working days ("Left from January") and applied as opening counts; the last-day recount uses the same window; late offline and Sunday counts close and apply; February plans none of them twice (Excel stopped only), PR #867, 1.727.0
 - 2026-12-28 D1c2 readers that act for a customer's rep read the owner rule (one helper `repOfCustomerSql`, joined once per query: 3.8 s -> 30 ms on 20k customers): debt and reorder tasks, data chaser, funnel, KAD OS order / cancel / wish / overdue-document notices and tasks, the KAD OS contact, a new customer's route plan, market-gap tasks, the "no owner" checks; off = as before, PR #868, no client change

@@ -14,7 +14,7 @@ import { repOnDay, snapshotDay } from "../../src/customers/ownerSnapshot.js";
 import { mayReachCustomerRow } from "../../src/customers/customerAccess.js";
 import { plannedForUsers } from "../../src/field/plannedCustomers.js";
 import { recordByHand, changeCustomer } from "../../src/money/payments2/bankPayments.js";
-import { recordCustomerDispute, cashWindowSql } from "../../src/money/antiFraud.js";
+import { recordCustomerDispute, cashWindowSql, cashGapRows } from "../../src/money/antiFraud.js";
 import { dayAfter } from "../../src/team/channelArrangeRules.js";
 
 const stamp = `${Date.now()}${process.pid}`.slice(-8);
@@ -22,6 +22,9 @@ const today = yerevanToday();
 const day = (n) => new Date(Date.parse(`${today}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 const CH = `ITSNAP H${stamp}`; // held by rep A, given to rep B during the tests
 const CM = `ITSNAP M${stamp}`; // moved earlier: rep A until 3 days ago, rep B since
+const CP = `ITSNAP P${stamp}`; // rep P's, who is paused later (and the channel closed)
+const CG = `ITSNAP G${stamp}`; // rep C until 10 days ago, rep D since (the anti-fraud window)
+const CU = `ITSNAP U${stamp}`; // nobody holds it: a give without a day starts today
 const users = {};
 const cookies = {};
 const cust = {};
@@ -86,7 +89,7 @@ test.before(async () => {
   }
   users.driver = await createUser("delivery_manager", { name: `ITSNAP driver ${stamp}` });
   cookies.driver = await loginAs(users.driver.email);
-  for (const k of ["repA", "repB", "repOld"]) {
+  for (const k of ["repA", "repB", "repOld", "repP", "repC", "repD", "repE"]) {
     users[k] = await createUser("sales_manager", { name: `ITSNAP ${k} ${stamp}` });
     cookies[k] = await loginAs(users[k].email);
   }
@@ -97,6 +100,14 @@ test.before(async () => {
   cust.h = await createCustomer({ name: `ITSNAP h ${stamp}`, sales_channel: CH, created_by: users.admin.id, assigned_manager_id: users.repOld.id });
   cust.m = await createCustomer({ name: `ITSNAP m ${stamp}`, sales_channel: CM, created_by: users.admin.id, assigned_manager_id: users.repOld.id });
   cust.none = await createCustomer({ name: `ITSNAP none ${stamp}`, sales_channel: "", created_by: users.admin.id, assigned_manager_id: users.repOld.id });
+  cust.orphan = await createCustomer({ name: `ITSNAP orphan ${stamp}`, sales_channel: "", created_by: users.admin.id });
+  await pool.query("UPDATE customers SET assigned_manager_id = NULL WHERE id = $1", [cust.orphan.id]);
+  cust.orphan.assigned_manager_id = null;
+  ({ staffId: staff.repP } = await giveChannel(users.repP.id, CP, day(-20)));
+  cust.p = await createCustomer({ name: `ITSNAP p ${stamp}`, sales_channel: CP, created_by: users.admin.id, assigned_manager_id: users.repOld.id });
+  ({ staffId: staff.repC } = await giveChannel(users.repC.id, CG, "2000-01-01", day(-10)));
+  ({ staffId: staff.repD } = await giveChannel(users.repD.id, CG, day(-9)));
+  cust.g = await createCustomer({ name: `ITSNAP g ${stamp}`, sales_channel: CG, created_by: users.admin.id, assigned_manager_id: users.repE.id });
   product = await createProduct();
   bankId = (await pool.query("INSERT INTO cash_accounts (name, kind) VALUES ($1, 'bank') RETURNING id", [`ITSNAP Bank ${stamp}`])).rows[0].id;
   await setLive(false);
@@ -121,7 +132,8 @@ test.after(async () => {
     await pool.query("DELETE FROM visit_plans WHERE user_id = ANY($1)", [[users.repA.id, users.repB.id]]);
     await pool.query("DELETE FROM sales_channel_changes WHERE created_by = $1", [users.admin.id]);
     await pool.query("DELETE FROM staff_change_log WHERE staff_id = ANY($1)", [Object.values(staff)]).catch(() => {});
-    await pool.query("DELETE FROM staff_assignments WHERE channel_code = ANY($1)", [[CH, CM]]);
+    await pool.query("DELETE FROM staff_assignments WHERE channel_code = ANY($1)", [[CH, CM, CP, CG, CU]]);
+    await pool.query("DELETE FROM sales_channels WHERE code = $1", [CU]);
     await cleanupAll();
   } finally {
     await stopTestServer();
@@ -174,15 +186,59 @@ test("switch on: a payment or a delivery on day D credits the holder on D", asyn
   assert.equal(moved.payment?.sales_manager_id, users.repA.id, JSON.stringify(moved));
 });
 
-test("switch on: a customer with no channel has no rep, as a customer without a rep today", async () => {
+test("switch on: a customer with no channel keeps its assigned rep, and with none either, nobody (as today)", async () => {
   await setLive(true);
-  assert.equal(await repOnDay(pool, cust.none, today), null);
-  assert.equal((await byHand("none", today, 3331)).sales_manager_id, null, "the payment names no rep");
-  const orderId = await packedOrder(cust.none.id, 3000);
+  assert.equal(await repOnDay(pool, cust.none, today), users.repOld.id, "no channel: the assigned rep, as today");
+  assert.equal((await byHand("none", today, 3331)).sales_manager_id, users.repOld.id);
+  assert.equal(await disputeRep("none"), users.repOld.id);
+  // no channel and no assigned rep: nobody
+  assert.equal(await repOnDay(pool, cust.orphan, today), null);
+  assert.equal((await byHand("orphan", today, 3332)).sales_manager_id, null, "the payment names no rep");
+  const orderId = await packedOrder(cust.orphan.id, 3000);
   const res = await deliver(orderId, 3000);
   assert.equal(res.status, 200, JSON.stringify(res.data));
   assert.equal(await repOfPayment(res.data.payment_id), users.driver.id, "no rep: the driver who collected it, as before");
-  assert.equal(await disputeRep("none"), null);
+  assert.equal(await disputeRep("orphan"), null);
+});
+
+test("switch on: a past day keeps its rep after he was paused and the channel closed (dated periods only)", async () => {
+  await setLive(true);
+  // rep P held channel CP on day -5 and since; now his login is paused, his Staff record inactive and the channel closed
+  await pool.query("UPDATE users SET status = 'paused' WHERE id = $1", [users.repP.id]);
+  await pool.query("UPDATE staff_members SET active = false WHERE id = $1", [staff.repP]);
+  await pool.query("UPDATE sales_channels SET active = false WHERE code = $1", [CP]);
+  assert.equal(await ownerOn(pool, cust.p.id, day(-5)), null, "visibility's rule: nobody now");
+  assert.equal((await byHand("p", day(-5), 7771)).sales_manager_id, users.repP.id, "the payment of day -5 credits rep P");
+  // not employed that day (left before it): the assigned rep instead
+  await pool.query("UPDATE staff_members SET end_date = $2 WHERE id = $1", [staff.repP, day(-6)]);
+  assert.equal((await byHand("p", day(-5), 7772)).sales_manager_id, users.repOld.id, "his employment ended before: the assigned rep");
+});
+
+test("switch on: anti-fraud cash gap, channel moved mid-window from rep C to rep D: each counts his own deliveries and payments", async () => {
+  // G: rep C until 10 days ago, rep D since; a 100,000 cash delivery each, rep D recorded 100,000 (rep C nothing)
+  for (const [n, k] of [[-15, "g1"], [-5, "g2"]]) {
+    const orderId = await packedOrder(cust.g.id, 100000);
+    await pool.query("UPDATE orders SET status = 'delivered', payment_term_days = 0 WHERE id = $1", [orderId]);
+    await pool.query(
+      `INSERT INTO order_status_history (order_id, old_status, new_status, reason, changed_by, changed_at)
+       VALUES ($1, 'packed_stock_out', 'delivered', $4, $2, ($3::date + time '12:00') AT TIME ZONE 'Asia/Yerevan')`,
+      [orderId, users.driver.id, day(n), `ITSNAP ${k}`]
+    );
+  }
+  await pool.query(
+    `INSERT INTO payments (customer_id, customer_name_snapshot, amount_amd, payment_date, sales_manager_id, sales_manager_name_snapshot, status, created_by, current_holder_id)
+     VALUES ($1, 'ITSNAP g', 100000, ($2::date + time '12:00') AT TIME ZONE 'Asia/Yerevan', $3, 'ITSNAP repD', 'approved', $3, $3)`,
+    [cust.g.id, day(-5), users.repD.id]
+  );
+  const of = (rows, id) => rows.filter((r) => r.rep_id === id).map((r) => [Number(r.expected), Number(r.recorded)]);
+  await setLive(true);
+  const on = await cashGapRows(pool, 0);
+  assert.deepEqual(of(on, users.repC.id), [[100000, 0]], "rep C: his delivery, nothing recorded");
+  assert.deepEqual(of(on, users.repD.id), [[100000, 100000]], "rep D: his delivery and his payment");
+  await setLive(false);
+  const off = await cashGapRows(pool, 0);
+  assert.deepEqual(of(off, users.repE.id), [[200000, 100000]], "off: the assigned rep has both, as today");
+  assert.deepEqual(of(off, users.repC.id), []);
 });
 
 test("switch on: anti-fraud reads the rep of the day", async () => {
@@ -197,7 +253,7 @@ test("switch on: anti-fraud reads the rep of the day", async () => {
   );
   assert.deepEqual(await cashWindowReps(true, cust.m.id), [users.repA.id], "the delivery counts for the rep who held M on its day");
   assert.deepEqual(await cashWindowReps(false, cust.m.id), [users.repOld.id], "off: the assigned rep");
-  assert.deepEqual(await cashWindowReps(true, cust.none.id), [], "nobody's customer counts for nobody");
+  assert.deepEqual(await cashWindowReps(true, cust.orphan.id), [], "nobody's customer counts for nobody");
   assert.equal(await disputeRep("m"), users.repB.id, "a complaint today: today's holder");
 });
 
@@ -234,6 +290,21 @@ test("a give at 14:00 today: the old rep keeps today, the new rep starts tomorro
   const back = await call("admin", `/api/channels/${chRow.id}/give`, "POST", { staff_id: staff.repA, from: day(-1) });
   assert.equal(back.status, 400);
   assert.equal(back.data.code, "reason_required");
+});
+
+test("a channel nobody holds today, given without a day: from TODAY (else today would belong to nobody)", async () => {
+  const { rows: [u] } = await pool.query("INSERT INTO sales_channels (code, name, active, display_order) VALUES ($1, $1, true, 9503) RETURNING id", [CU]);
+  // held until yesterday by rep A: nobody today
+  await pool.query("INSERT INTO staff_assignments (staff_id, channel_code, from_date, to_date) VALUES ($1, $2, '2000-01-01', $3)", [staff.repA, CU, day(-1)]);
+  const give = await call("admin", `/api/channels/${u.id}/give`, "POST", { staff_id: staff.repB });
+  assert.equal(give.status, 201, JSON.stringify(give.data));
+  const { rows } = await pool.query("SELECT from_date::text AS d FROM staff_assignments WHERE channel_code = $1 AND staff_id = $2", [CU, staff.repB]);
+  assert.deepEqual(rows.map((r) => r.d), [today]);
+  // the Staff screen's list says which channels are held today (its "from tomorrow" default and hint)
+  const list = (await call("admin", "/api/sales-channels?held=1")).data;
+  assert.equal(list.find((c) => c.code === CU)?.held_today, true, "now held by rep B");
+  assert.equal(list.find((c) => c.code === CP)?.held_today, true);
+  assert.equal("held_today" in ((await call("admin", "/api/sales-channels")).data[0] ?? {}), false, "only when asked");
 });
 
 test("switch off again: visibility and new payments follow the assigned rep, whoever holds the channel", async () => {
