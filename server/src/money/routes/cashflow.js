@@ -301,7 +301,7 @@ cashflowRouter.get("/entries/:id", async (req, res) => {
   const { rows: [row] } = await pool.query(
     `SELECT e.id, e.entry_date::text AS date, e.amount::float8 AS amount, e.currency, e.fx_rate::float8 AS fx_rate, e.amount_amd::float8 AS amount_amd,
             e.account_id, e.category_id, c.name AS category, c.kind AS category_kind, a.name AS account, e.erp_customer_id, COALESCE(cu.id, cx.id) AS customer_id, COALESCE(cu.name, cx.name) AS customer_name,
-            e.ref, e.info, e.sales_rep, e.origin, e.transaction_id, (SELECT min(pl.payment_id) FROM payment_cash_links pl WHERE pl.cash_entry_id = e.id) AS payment_id, e.created_at, e.updated_at, u.name AS created_by_name
+            e.ref, e.info, e.sales_rep, e.origin, e.transaction_id, (SELECT m.id FROM cash_desk_moves m WHERE m.out_entry_id = e.id OR m.in_entry_id = e.id LIMIT 1) AS desk_move_id, (SELECT min(pl.payment_id) FROM payment_cash_links pl WHERE pl.cash_entry_id = e.id) AS payment_id, e.created_at, e.updated_at, u.name AS created_by_name
      ${FROM} LEFT JOIN users u ON u.id = e.created_by WHERE e.id = $1`,
     [id]
   );
@@ -531,7 +531,11 @@ const SECTIONS = ["operating", "investing", "financing", "owner", "internal"];
 // names the app itself reads (payroll: "Salary"; customer payments, commission, last payment: "Oil order"): they can be moved and noted,
 // not renamed or removed
 // "Goods & import": the purchase costs are found under it by name (money/purchaseCashLink.js)
-const SYSTEM_CATEGORIES = new Set(["oil order", "salary", "goods & import", "tender deposits", "bank guarantee fee", "lost tender deposit"]);
+const SYSTEM_CATEGORIES = new Set(["oil order", "salary", "goods & import", "tender deposits", "bank guarantee fee", "lost tender deposit", "transfer"]);
+// "Transfer" holds the moves of cash between desks (money/deskMoves.js): it, or its group, never becomes income or expense
+const holdsTransfer = async (cat) =>
+  cat.name.toLowerCase() === "transfer" || (cat.is_group && (await pool.query("SELECT 1 FROM cash_categories WHERE parent_id = $1 AND lower(name) = 'transfer'", [cat.id])).rows.length > 0);
+const TRANSFER_STAYS = { error: "Cash moved between desks is in \"Transfer\": it stays an internal category", code: "system_category" };
 const hyName = (v) => String(v ?? "").trim().slice(0, 60) || null;
 const kindFor = (direction, section) => (section === "internal" || direction === "transfer" ? "internal" : section === "owner" ? "owner" : direction === "in" ? "income" : "expense");
 
@@ -600,6 +604,7 @@ cashflowRouter.patch("/categories/:id", async (req, res) => {
     next.section = b.section ?? next.section;
     next.kind = kindFor(next.direction, next.section);
   }
+  if (next.kind !== "internal" && cat.kind === "internal" && (await holdsTransfer(cat))) return res.status(409).json(TRANSFER_STAYS);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -638,6 +643,7 @@ cashflowRouter.delete("/categories/:id", async (req, res) => {
     if (moveTo === id) return res.status(400).json({ error: "Choose another category" });
     target = (await pool.query("SELECT * FROM cash_categories WHERE id = $1", [moveTo])).rows[0];
     if (!target) return res.status(400).json({ error: "Choose where its rows go" });
+    if (target.kind !== "internal" && (await holdsTransfer(cat))) return res.status(409).json(TRANSFER_STAYS);
     if (target.name.toLowerCase() === "tender deposits") return res.status(400).json({ error: "Tender deposits need their tender: choose another category" });
     if (children.length && !target.is_group) return res.status(400).json({ error: "The subcategories need a category to move to", code: "group_required" });
     if (!cat.is_group && target.parent_id === id) return res.status(400).json({ error: "Choose another category" });

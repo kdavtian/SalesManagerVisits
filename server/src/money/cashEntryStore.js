@@ -15,7 +15,8 @@ export async function logEntry(db, entryId, action, userId, { before = null, aft
 
 const ROW_COLS = `id, entry_date::text AS date, amount::float8 AS amount, currency, fx_rate::float8 AS fx_rate, amount_amd::float8 AS amount_amd, category_id,
   account_id, erp_customer_id, ref, info, sales_rep, origin, created_by, created_at, customer_id, tender_id, tender_kept,
-  (SELECT min(l.payment_id) FROM payment_cash_links l WHERE l.cash_entry_id = cash_entries.id) AS payment_id`;
+  (SELECT min(l.payment_id) FROM payment_cash_links l WHERE l.cash_entry_id = cash_entries.id) AS payment_id,
+  (SELECT m.id FROM cash_desk_moves m WHERE m.out_entry_id = cash_entries.id OR m.in_entry_id = cash_entries.id LIMIT 1) AS desk_move_id`;
 export async function rowOf(db, id, { lock = false } = {}) {
   const { rows: [row] } = await db.query(`SELECT ${ROW_COLS} FROM cash_entries WHERE id = $1${lock ? " FOR UPDATE" : ""}`, [id]);
   return row ?? null;
@@ -56,6 +57,7 @@ export async function changeIn(client, id, action, value, userId, logAction = ac
   if (!paymentRowOk) {
     const { rows: linked } = await client.query("SELECT 1 FROM payment_cash_links WHERE cash_entry_id = $1 LIMIT 1", [id]);
     if (linked.length) throw new CashRowRefused(FROM_PAYMENT_REFUSAL, "from_payment");
+    if (before.desk_move_id) throw new CashRowRefused("This row moves cash between desks after a hand-over: correct the hand-over", "from_handover");
   }
   if (guardTwin && action === "update") {
     const paymentId = await paymentTwinOf(value, id, client);
@@ -81,7 +83,7 @@ export const isPaymentRow = (row) => row?.payment_id != null;
 // What this user may do with a row right now: "now" = change it directly, "request" = ask management, "none" = read only.
 export function changeRight(user, row) {
   // the two rows of a tender deposit that is not coming back go together, from the tender (tenders.js kept_undo)
-  if (!row || row.tender_kept || row.origin === "excel" || isPaymentRow(row) || !canEditCashflow(user.role)) return "none";
+  if (!row || row.tender_kept || row.origin === "excel" || isPaymentRow(row) || row.desk_move_id || !canEditCashflow(user.role)) return "none";
   if (isCashflowManagement(user.role)) return "now";
   const ageDays = (Date.now() - new Date(row.created_at).getTime()) / 86400000;
   return ageDays <= CASH_EDIT_WINDOW_DAYS ? "now" : "request";

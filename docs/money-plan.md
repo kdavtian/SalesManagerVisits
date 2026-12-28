@@ -11,7 +11,7 @@ still holds the cash. **4b** desks are right from 1 December 2026: December is r
 
 One step per PR; tick the box and add a line when it merges.
 
-- [ ] **M1** Audit library: `audit_log` (migration 277; the database refuses changes), sign-ins, people, settings, deletions, downloads, cash
+- [x] **M1** Audit library: `audit_log` (migration 277; the database refuses changes), sign-ins, people, settings, deletions, downloads, cash
       expenses; read together with the existing histories (`system/auditLibrary.js`), Settings > Administration > Audit.
 - [ ] **M2** Record / unrecord: a recorded payment stands in Cashflow on its HOLDER's desk; an approved hand-over of recorded money moves it from
       desk to desk; unrecording warns with what changes, asks for a reason; "Recorded / Not recorded" instead of the Excel mark.
@@ -22,3 +22,5 @@ One step per PR; tick the box and add a line when it merges.
 - [ ] **M6** Signatures of both sides and the PDF of a hand-over in Documents, by receiver and period (after the owner's real test).
 
 ## Done
+
+- 2026-12-28 M1 audit library (1.717.0, migration 277, #855)

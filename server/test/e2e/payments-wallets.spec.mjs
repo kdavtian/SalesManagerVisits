@@ -60,7 +60,7 @@ test("Payments: the cards filter the list, the groups are people and the office,
 
   await page.setViewportSize({ width: 1470, height: 860 });
   await expect(page.locator(".desk-thead")).toContainText("Գանձող");
-  await expect(page.locator(".desk-thead")).toContainText("Excel-ում");
+  await expect(page.locator(".desk-thead")).toContainText("Հաշվառում");
   await expect(page.locator(`.pay-desk-row[data-payment-id="${mine}"] .cash-place-chip`)).toHaveText("Artakի մոտ");
   // the bell stays visible beside a wide badge
   await page.evaluate(() => { const b = document.querySelector("#topbar-bell-badge"); b.hidden = false; b.textContent = "99+"; });

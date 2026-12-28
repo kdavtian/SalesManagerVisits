@@ -22,12 +22,12 @@ test("Excel badge and filter on the Payments page; admin deletes a payment with 
     await page.goto("/#/payments?status=all");
     await page.locator("#payment-search").fill("E2E Pay Customer");
     await expect(page.locator(`[data-payment-id="${matched}"]`).first()).toBeVisible({ timeout: 15000 });
-    await expect(page.locator(`.list-row[data-payment-id="${matched}"] .badge-success`, { hasText: "In Excel" })).toBeVisible();
-    await expect(page.locator(`.list-row[data-payment-id="${missing}"] .badge-warning`, { hasText: "Not in Excel" })).toBeVisible();
+    await expect(page.locator(`.list-row[data-payment-id="${matched}"] .badge-success`, { hasText: "Recorded" })).toBeVisible();
+    await expect(page.locator(`.list-row[data-payment-id="${missing}"] .badge-neutral`, { hasText: "Not recorded" })).toBeVisible();
     await page.screenshot({ path: `${process.env.GB_SHOTS ?? "/tmp"}/payments-excel.png` });
 
     // the filter keeps only the one the Excel misses
-    await page.locator('[data-filter="excel_missing"]').click();
+    await page.locator('[data-filter="unrecorded"]').click();
     await expect(page.locator(`.list-row[data-payment-id="${missing}"]`)).toBeVisible();
     await expect(page.locator(`.list-row[data-payment-id="${matched}"]`)).toHaveCount(0);
 
@@ -48,11 +48,11 @@ test("Excel badge and filter on the Payments page; admin deletes a payment with 
   }
 });
 
-test("a rep has no Delete button and no Not-in-Excel filter", async ({ page, fixtures }) => {
+test("a rep has no Delete button and no Not-recorded filter", async ({ page, fixtures }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const rep = await fixtures.createUser("sales_manager");
   await loginViaUi(page, rep.email);
   await page.goto("/#/payments");
   await expect(page.locator("#payment-quick-filters")).toBeVisible({ timeout: 15000 });
-  await expect(page.locator('[data-filter="excel_missing"]')).toHaveCount(0);
+  await expect(page.locator('[data-filter="unrecorded"]')).toHaveCount(0);
 });

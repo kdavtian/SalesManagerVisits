@@ -8,9 +8,9 @@
 import { exactIdOrAmountSql } from "../../shared/searchQuery.js";
 import { Router } from "express";
 import { autoCompleteCollectionTasks } from "../../team/taskAutoComplete.js";
-import { pool } from "../../db/pool.js";
+import { inTransaction, pool } from "../../db/pool.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { canReviewPayments, canSubmitPaymentsForOthers, seesAllPayments, canDeletePayments, PAYMENT_NOTIFY_ROLES } from "../../shared/roles.js";
+import { canRecordPayments, canReviewPayments, canSubmitPaymentsForOthers, seesAllPayments, canDeletePayments, PAYMENT_NOTIFY_ROLES } from "../../shared/roles.js";
 import { approvalBlock, approverTakesCash, getAccountantDirectApproval, cashDecisionBlock, mayRejectPayment, mayReopenPayment } from "../cashRoute.js";
 import { CASH_PLACE_SELECT, CASH_PLACE_JOINS, CASH_PLACE_SQL, RECEIVED_TODAY_SQL, addCashPlace } from "../cashPlaceSql.js";
 import { CASH_PLACES } from "../../shared/cashPlace.js";
@@ -24,7 +24,9 @@ import { matchesDeclaredImageType } from "../../utils/imageSniff.js";
 import { warmUploadCopies } from "../../utils/imageThumbs.js";
 import { createPaymentSlip, saveOwnSignature } from "../../orders/signedActs.js";
 import { takeBackSourcePoints } from "../../bonus/bonusSourceIngest.js";
-import { ensurePaymentCashRow, dropPaymentCashRow, HELD_FOR_CASHFLOW_CHECK_SQL } from "../paymentCashRow.js";
+import { ensurePaymentCashRow, dropPaymentCashRow, PaymentCheckError, takeBackInCashflow, waitingForCashflowSql } from "../paymentCashRow.js";
+import { moveRecordedCash } from "../deskMoves.js";
+import { RECORDED_SELECT, RECORDED_SQL, recordPayment, recordingOf, unrecordPayment, unrecordPreview } from "../paymentRecording.js";
 import { afterLedgerChange } from "../ledgerIncome.js";
 import { CorrectionError, correctOwnAmount, ownAmountBlock, OWN_AMOUNT_SELECT } from "../handoffCorrections.js";
 import { cashDesk, HISTORY_MAX, HISTORY_PAGE, maySeeDesk } from "../cashDesk.js";
@@ -57,7 +59,7 @@ async function loadPaymentRow(id) {
     `SELECT p.*, sm.name AS current_sales_manager_name, cb.name AS created_by_name,
             ab.name AS approved_by_name, rb.name AS rejected_by_name,
             ch.name AS current_holder_name,
-            pending_to.name AS pending_handoff_to_name, ${CASH_PLACE_SELECT}, ${OWN_AMOUNT_SELECT},
+            pending_to.name AS pending_handoff_to_name, ${CASH_PLACE_SELECT}, ${OWN_AMOUNT_SELECT}, ${RECORDED_SQL} AS recorded,
             COALESCE(c.name, p.customer_name_snapshot) AS customer_name_snapshot,
             ${IN_EXCEL_SQL} AS in_excel, ${DAYS_OLD_SQL}::int AS days_old, ${CASH_COUNTED_SQL} AS cash_counted,
             GREATEST(0, (p.created_at AT TIME ZONE 'Asia/Yerevan')::date - (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date)::int AS days_back
@@ -409,7 +411,7 @@ paymentsRouter.get("/wallets/:holder", async (req, res) => {
 });
 
 paymentsRouter.get("/", async (req, res) => {
-  const { status, sales_channel, sales_manager_id, customer_id, month, from, to, q, sort, order, offset, excel, confirmation, place, received, waiting, holder, rejected } = req.query;
+  const { status, sales_channel, sales_manager_id, customer_id, month, from, to, q, sort, order, offset, excel, confirmation, place, received, waiting, recorded, holder, rejected } = req.query;
 
   const conditions = [];
   const params = [];
@@ -451,7 +453,10 @@ paymentsRouter.get("/", async (req, res) => {
     conditions.push(EXCEL_MISSING_SQL);
   }
   // "Not in Cashflow" (plan X5a, Home's tile while the Excel is stopped): waiting for approval, or approved and held on "Check with Cashflow"
-  if (waiting === "1") conditions.push(`(p.status = 'pending' OR ${HELD_FOR_CASHFLOW_CHECK_SQL})`);
+  if (waiting === "1") conditions.push(waitingForCashflowSql("p"));
+  // in Cashflow (or in the old Excel), or not yet: the "Not recorded" filter
+  if (recorded === "no") conditions.push(`p.status <> 'rejected' AND NOT ${RECORDED_SQL}`);
+  if (recorded === "yes") conditions.push(RECORDED_SQL);
   // How the customer confirmed money collected at a visit (migration 163): signed / photo / none (saved after the warning, unconfirmed).
   if (["signed", "photo", "none"].includes(confirmation)) {
     params.push(confirmation);
@@ -467,7 +472,7 @@ paymentsRouter.get("/", async (req, res) => {
   }
   if (from) {
     params.push(from);
-    conditions.push(`p.payment_date >= $${params.length}`);
+    conditions.push(`p.payment_date >= ($${params.length}::date::timestamp AT TIME ZONE 'Asia/Yerevan')`); // the day as people here count it, not UTC's
   }
   if (to) {
     params.push(to);
@@ -477,7 +482,7 @@ paymentsRouter.get("/", async (req, res) => {
     // quick filter (from=to=today) matched nothing made after 00:00. Same
     // exclusive-upper-bound pattern already used for date ranges in
     // checkins.js/exports.js.
-    conditions.push(`p.payment_date < ($${params.length}::date + interval '1 day')`);
+    conditions.push(`p.payment_date < (($${params.length}::date + 1)::timestamp AT TIME ZONE 'Asia/Yerevan')`);
   }
   // a 5-digit search is the customer's ERP ID or the amount, exactly (shared/searchQuery.js, owner 2026-12-13): never a payment number,
   // a bigger amount or a note that merely contains the digits
@@ -523,7 +528,7 @@ paymentsRouter.get("/", async (req, res) => {
   params.push(PAGE_SIZE + 1, offsetNum);
   const rowsQuery = pool.query(
     `SELECT p.*, ch.name AS current_holder_name, ${CASH_PLACE_SELECT}, COALESCE(c.name, p.customer_name_snapshot) AS customer_name_snapshot,
-            ${IN_EXCEL_SQL} AS in_excel, ${DAYS_OLD_SQL}::int AS days_old,
+            ${IN_EXCEL_SQL} AS in_excel, ${RECORDED_SELECT}, ${DAYS_OLD_SQL}::int AS days_old,
             GREATEST(0, (p.created_at AT TIME ZONE 'Asia/Yerevan')::date - (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date)::int AS days_back
      FROM payments p
      LEFT JOIN customers c ON c.id = p.customer_id
@@ -565,7 +570,8 @@ paymentsRouter.get("/:id", async (req, res) => {
     can_open_handoff = Boolean(handoff) && canSeeHandoff(req.user, handoff);
   }
   // Reject / Reopen are offered only where the server accepts them (cashRoute.js cashDecisionBlock: counted cash -> admin / CEO)
-  res.json({ ...payment, history, can_open_handoff, can_approve, can_reject: mayRejectPayment(payment, req.user), can_reopen: mayReopenPayment(payment, req.user), can_correct_amount: !ownAmountBlock(payment, req.user) });
+  const recording = await recordingOf(pool, payment, canRecordPayments(req.user.role));
+  res.json({ ...payment, ...recording, history, can_open_handoff, can_approve, can_reject: mayRejectPayment(payment, req.user), can_reopen: mayReopenPayment(payment, req.user), can_correct_amount: !ownAmountBlock(payment, req.user) });
 });
 
 // --- The Approve button and the cash route ---
@@ -617,6 +623,7 @@ async function approveOnePayment(id, user, { loadRow = true, shown = null } = {}
        WHERE id = $2`,
       [user.id, id, approverTakesCash(payment, user)]
     );
+    if (approverTakesCash(payment, user)) await moveRecordedCash(client, { paymentIds: [payment.id], toUserId: user.id, actorId: user.id }); // recorded already: its money changes desk with it
     await client.query(
       `INSERT INTO payment_status_history (payment_id, old_status, new_status, reason, changed_by)
        VALUES ($1, 'pending', 'approved', 'Approved', $2)`,
@@ -696,6 +703,57 @@ async function notifyCountedDecision(payment, user, { reopened, reason }) {
     console.error("Counted-cash notification failed:", err.message);
   }
 }
+
+// ---- Record in Cashflow / take out of Cashflow (paymentRecording.js; owner, 2026-12-28) ----
+const mayRecord = (req, res, next) => (canRecordPayments(req.user.role) ? next() : res.status(403).json({ error: "Not allowed" }));
+const paymentIdOf = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 && Number(v) <= 2147483647 ? Number(v) : 0);
+const refusal = (err) => {
+  if (!(err instanceof PaymentCheckError)) throw err;
+  return { status: err.status, error: err.message, code: err.code, ...(err.rows ? { rows: err.rows, excel: err.excel ?? [] } : {}) };
+};
+
+// Body { ids: [...] }: each on its own, one that cannot be recorded never stops the others. For ONE payment also { answer: 'add_row' |
+// 'in_cashflow', row_ids } -- what the other rows of the customer around that day are (the answer to code "held").
+paymentsRouter.post("/record", mayRecord, async (req, res) => {
+  const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(paymentIdOf))].filter(Boolean).sort((a, b) => a - b);
+  if (!ids.length || ids.length > APPROVE_MANY_MAX) return res.status(400).json({ error: `Choose 1 to ${APPROVE_MANY_MAX} payments` });
+  const answer = ids.length === 1 && ["add_row", "in_cashflow"].includes(req.body?.answer) ? req.body.answer : null;
+  const recorded = [];
+  const failed = [];
+  for (const id of ids) {
+    try {
+      const done = await inTransaction((db) => recordPayment(db, { paymentId: id, userId: req.user.id, answer, rowIds: req.body?.row_ids }));
+      recorded.push({ id, ...done });
+    } catch (err) {
+      if (!(err instanceof PaymentCheckError)) console.error(`Recording payment ${id} failed:`, err.message);
+      failed.push({ id, ...(err instanceof PaymentCheckError ? refusal(err) : { status: 500, error: "Could not be recorded, try again" }) });
+    }
+  }
+  if (recorded.length) afterLedgerChange();
+  if (ids.length === 1 && failed.length) return res.status(failed[0].status).json(failed[0]);
+  res.json({ recorded, failed });
+});
+
+paymentsRouter.get("/:id/unrecord", mayRecord, async (req, res) => {
+  try {
+    res.json(await unrecordPreview(pool, paymentIdOf(req.params.id)));
+  } catch (err) {
+    const { status, ...body } = refusal(err);
+    res.status(status).json(body);
+  }
+});
+
+// Body { reason, amount: the amount the warning showed }
+paymentsRouter.post("/:id/unrecord", mayRecord, async (req, res) => {
+  try {
+    const done = await inTransaction((db) => unrecordPayment(db, { paymentId: paymentIdOf(req.params.id), userId: req.user.id, reason: req.body?.reason, amount: req.body?.amount ?? null }));
+    afterLedgerChange();
+    res.json({ ok: true, ...done });
+  } catch (err) {
+    const { status, ...body } = refusal(err);
+    res.status(status).json(body);
+  }
+});
 
 // Body: { amount, reason } -- the real amount, while the cash is still with the person who collected it (handoffCorrections.js ownAmountBlock)
 paymentsRouter.post("/:id/amount", async (req, res) => {
@@ -843,8 +901,9 @@ paymentsRouter.post("/:id/return-to-pending", async (req, res) => {
        VALUES ($1, $2, 'pending', $3, $4)`,
       [req.params.id, oldStatus, String(reason).trim(), req.user.id]
     );
-    // plan X2: the Cashflow row the approval made goes (a row the accountant typed herself is only unlinked); re-approving makes it again
-    await dropPaymentCashRow(client, payment.id, req.user.id, String(reason).trim());
+    // plan X2: the Cashflow row the approval made goes (a row the accountant typed herself is only unlinked); re-approving makes it again.
+    // One recorded by hand stays: the money was collected, only its approval is open again
+    if (oldStatus === "approved") await takeBackInCashflow(client, payment.id, req.user.id, String(reason).trim(), { wasApproved: true, keepInExcel: false });
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");

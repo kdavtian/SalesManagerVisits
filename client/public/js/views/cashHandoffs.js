@@ -853,10 +853,11 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
         const btn = form.querySelector('[type="submit"]');
         btn.disabled = true;
         try {
-          if ((await send(form, reason.value.trim(), say)) === false) return void (btn.disabled = false);
+          const sent = await send(form, reason.value.trim(), say);
+          if (sent === false) return void (btn.disabled = false);
           overlay.remove();
           window.dispatchEvent(new Event("payments-changed"));
-          showToast(t("hc_saved"));
+          showToast(t(sent?.record_again ? "rec_again" : "hc_saved"), { ms: sent?.record_again ? 7000 : 3000 });
           await Promise.all([loadInbox(), loadAvailable(), loadSheets(), loadShortfalls(), loadOld()]);
           openHandoffSheet(handoff.id);
         } catch (ex) {
@@ -884,7 +885,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
             if (!action) return say(t("hc_choose")), false;
             const amount = Number(f.querySelector(".hc-amount").value.replace(/\D/g, ""));
             if (action === "amount" && (!amount || amount === Number(p.amount_amd))) return say(t("hc_amount_needed"), f.querySelector(".hc-amount")), false;
-            await api.correctHandoffPayment(handoff.id, p.id, { action, reason, ...(action === "amount" ? { amount } : {}) });
+            return await api.correctHandoffPayment(handoff.id, p.id, { action, reason, ...(action === "amount" ? { amount } : {}) });
           },
           opener
         );
