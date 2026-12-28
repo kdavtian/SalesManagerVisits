@@ -8,12 +8,15 @@ import { ROLES } from "../../shared/roles.js";
 import { REPORTS, findReport, canAccessReport } from "../reports.js";
 import { erpSyncFreshness } from "../../erp/erpSyncFreshness.js";
 import { AGING_BUCKETS, allocateFifo, loadOrdersNewestFirst } from "../../money/debtAging.js";
-import { NO_ROW_DEBT_CANDIDATE_SQL, liveDebtMap } from "../../money/liveDebt.js";
+import { NO_ROW_DEBT_CANDIDATE_SQL, liveAdjustments, liveDebtMap } from "../../money/liveDebt.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
-import { periodTimestampCondition, periodDateCondition, PERIOD_KEYS } from "../../utils/periodWindows.js";
+import { periodTimestampCondition, periodDateCondition, periodWindow, PERIOD_KEYS } from "../../utils/periodWindows.js";
 import { CASH_IN_HAND_SQL } from "../../money/cashCustody.js";
 import { NAME_DISPLAY_SQL, NAME_KEY_SQL } from "../../products/nameKeySql.js";
 import { excelStopped } from "../../erp/excelStopped.js";
+import { debtAsOfMap, stopForAsOf } from "../../money/debtAsOf.js";
+import { lastPayments } from "../../money/customerPayments.js";
+import { paymentsFromApp } from "../../money/paymentsReport.js";
 import { appDayWeek, monthOf, stoppedSalesBudget, withAppBrandVolume } from "../appMonthReports.js";
 
 export const reportsRouter = Router();
@@ -428,6 +431,16 @@ const ERP_PAYMENTS_FROM = `
 reportsRouter.get("/erp-payments", requireReportAccess("erp_payments"), async (req, res) => {
   const { period, from, to, q, sales_channel, region_sub } = req.query;
   const isDate = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+  // Excel stopped (plan X5c-A, owner 2026-12-27): everything the live debt counts, by kind (money/paymentsReport.js), the same filters
+  if (await excelStopped(pool)) {
+    const w = isDate(from) || isDate(to) ? { from: isDate(from) ? from : null, to: isDate(to) ? to : null } : period && period !== "all" ? periodWindow(PERIOD_KEYS.includes(period) ? period : "month") : null;
+    const split = (v) => String(v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+    const report = await paymentsFromApp(pool, {
+      from: w?.from ?? null, to: w?.to ?? null, q, channels: split(sales_channel), regionKeys: split(region_sub),
+      managerId: req.user.role === "sales_manager" ? req.user.id : null, limit: ERP_PAYMENTS_LIMIT,
+    });
+    return res.json({ ...report, from_app: true, sync: await erpSyncFreshness("erp_customer_data") });
+  }
   const scope = [];
   const scopeParams = [];
   // A sales manager only sees payments of customers assigned to them.
@@ -659,6 +672,11 @@ const asOfDebtExpr = "(COALESCE(erp.balance0_amd, 0) + COALESCE(orders_asof.amou
 reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async (req, res) => {
   const { sales_channel, debt_only, date, aging } = req.query;
   const asOfDate = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null;
+  // Excel stopped (plan X5c-A): a day from the stop's day on is the live debt with what came after it undone (money/debtAsOf.js), over
+  // the live list's customers (also those with no Excel row); an earlier day keeps the Excel's history (excelAsOf)
+  const stopAsOf = asOfDate ? await stopForAsOf(pool, asOfDate) : null;
+  const excelAsOf = asOfDate && !stopAsOf ? asOfDate : null;
+  const stopped = asOfDate ? stopAsOf : await excelStopped(pool);
 
   const conditions = [];
   const params = [];
@@ -681,7 +699,7 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
   // (money/liveDebt.js), computed after the query; the SQL only narrows the list to the customers who may owe something.
   let debtExpr = "erp.debt_amd";
   let debtJoin = "";
-  if (asOfDate) {
+  if (excelAsOf) {
     params.push(asOfDate);
     debtJoin = asOfDebtJoin.replaceAll("$__AS_OF_DATE__", `$${params.length}`);
     debtExpr = asOfDebtExpr;
@@ -689,7 +707,7 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
 
   if (debt_only === "1") {
     conditions.push(
-      asOfDate
+      excelAsOf
         ? `${debtExpr} > 0`
         : `(erp.debt_amd > 0 OR EXISTS (SELECT 1 FROM orders lo JOIN customers lc ON lc.id = lo.customer_id
              WHERE lc.erp_customer_id = erp.erp_customer_id AND lo.status IN ('delivered', 'recorded') AND lo.erp_matched_order_id IS NULL))`
@@ -704,7 +722,7 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
   // last_payment_date, the full ERP cashflow history, and approved in-app
   // payments -- the same three sources Debt Balances uses, so both screens
   // show the same date. In as-of mode only payments up to that date count.
-  const asOfParam = asOfDate ? `$${params.length}::date` : null;
+  const asOfParam = excelAsOf ? `$${params.length}::date` : null;
   const cashflowBound = asOfParam ? ` AND cf.cashflow_date <= ${asOfParam}` : "";
   const appPaymentBound = asOfParam ? ` AND (p.payment_date AT TIME ZONE 'Asia/Yerevan')::date <= ${asOfParam}` : "";
   // the Excel side from the server's copy of the cashflow lines (money/cashflowCopy.js) when it is there: joined as two lists
@@ -715,7 +733,7 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
     const ids = [];
     const dates = [];
     for (const [erpId, lines] of cashflow) {
-      const last = lastPayment(lines, asOfDate);
+      const last = lastPayment(lines, excelAsOf);
       if (last) {
         ids.push(erpId);
         dates.push(last.date);
@@ -747,7 +765,7 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
   );
   // Excel stopped (plan X1): customers with no Excel row owe on the live debt too (Excel debt 0): the ones with an app delivery the Excel
   // never had, under the same rep / channel scope; kept below only when they owe or are in advance
-  if (!asOfDate && (await excelStopped(pool))) {
+  if (stopped) {
     const extraParams = [];
     // an app delivery or an app payment (one paid in advance, no order yet: Codex on #826), the same candidates as Debt balances
     const extraWhere = ["erp.erp_customer_id IS NULL", NO_ROW_DEBT_CANDIDATE_SQL];
@@ -776,21 +794,29 @@ reportsRouter.get("/customer-debt", requireReportAccess("customer_debt"), async 
   const today = asOfDate ?? yerevanToday();
   const bucketTotals = Object.fromEntries(AGING_BUCKETS.map((b) => [b, { total: 0, customers: 0 }]));
   let aged;
-  if (asOfDate) {
+  if (excelAsOf) {
     const ordersByCustomer = await loadOrdersNewestFirst(pool, baseRows.filter((r) => Number(r.estimated_debt_amd) > 0).map((r) => r.erp_customer_id), { asOf: asOfDate });
     aged = baseRows.map((r) => ({ r, a: allocateFifo({ orders: ordersByCustomer.get(r.erp_customer_id) ?? [], debt: Number(r.estimated_debt_amd), today, termDays: r.credit_term_days ?? 45 }) }));
   } else {
-    const live = await liveDebtMap(
-      pool,
-      baseRows.filter((r) => r.internal_customer_id).map((r) => ({ id: r.internal_customer_id, erp_customer_id: r.erp_customer_id, debt_amd: r.debt_amd ?? 0, credit_term_days: r.credit_term_days })),
-      today
-    );
+    const debtRows = baseRows.filter((r) => r.internal_customer_id).map((r) => ({ id: r.internal_customer_id, erp_customer_id: r.erp_customer_id, debt_amd: r.debt_amd ?? 0, credit_term_days: r.credit_term_days }));
+    // as of a day after the stop: { live, last_payment } per customer; live: the live debt, and (Excel stopped) the one payment history's
+    // newest confirmed payment instead of the Excel's / approved app payments alone
+    const asOf = stopAsOf ? await debtAsOfMap(pool, debtRows, asOfDate) : null;
+    // (Excel stopped: one liveAdjustments for the debt and the last payment)
+    const adj = !asOf && stopped ? await liveAdjustments(pool, debtRows.map((r) => r.id)) : null;
+    const live = asOf ? new Map([...asOf].map(([id, v]) => [id, v.live])) : await liveDebtMap(pool, debtRows, today, adj ? { adj } : {});
+    const lastOf = asOf
+      ? new Map([...asOf].filter(([, v]) => v.last_payment).map(([id, v]) => [id, v.last_payment]))
+      : adj ? await lastPayments(pool, debtRows.map((r) => r.id), { adj }) : null;
+    const daysSince = (d) => Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${d}T00:00:00Z`)) / 86400000);
     aged = baseRows
       .map((r) => {
         const l = r.internal_customer_id ? live.get(r.internal_customer_id) : null;
         if (!l) return { r, a: allocateFifo({ orders: [], debt: 0, today, termDays: 45 }) };
+        const last = lastOf ? (lastOf.get(r.internal_customer_id) ?? null) : undefined;
+        const paid = last === undefined ? {} : { last_payment_date: last?.date ?? null, days_since_payment: last ? daysSince(last.date) : null };
         return {
-          r: { ...r, estimated_debt_amd: l.debt_amd, collected_since_sync_amd: l.payments_not_in_excel_amd, not_in_excel_orders_amd: l.orders_not_in_excel_amd, advance_amd: l.advance_amd },
+          r: { ...r, ...paid, estimated_debt_amd: l.debt_amd, collected_since_sync_amd: l.payments_not_in_excel_amd, not_in_excel_orders_amd: l.orders_not_in_excel_amd, advance_amd: l.advance_amd },
           a: l.aging,
         };
       })

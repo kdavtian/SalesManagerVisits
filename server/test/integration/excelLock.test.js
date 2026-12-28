@@ -343,7 +343,7 @@ test("purchase price alert: the suggested Silver price cannot be applied while E
        VALUES ($1, 'excel', $2, '2031-04-01', $3, $4, 10, 11, $5, 10450) RETURNING id`,
       [`${RUN}-${n}`, `${RUN}-INV${n}`, p.id, p.name, p.silver_price_amd]
     )).rows[0].id;
-  // the price as the sheet shows it (since 1.720.0 an open alert is recalculated and rounded, and only the shown price is applied)
+  // the price as the sheet shows it (since 1.721.0 an open alert is recalculated and rounded, and only the shown price is applied)
   const shown = async (id) => (await apiRequest("/api/purchases/price-alerts", { cookie: cookies.accountant })).data.find((a) => a.id === id).suggested_silver_amd;
   const locked = await makeProduct();
   const a1 = await alertFor(locked, 1);
