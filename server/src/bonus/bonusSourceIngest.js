@@ -253,7 +253,10 @@ export async function ingestCollectionContribution(paymentId) {
   }
 }
 
-// Apple: a delivered order. One credited delivery per employee/customer/
+// Apple: a delivered order, earned once the accountant marked it RECORDED
+// (owner, 2026-12-28: the same rule as every sales figure) and dated on its
+// delivery day. A point given before that rule, or before a record taken back,
+// stays while the order is delivered. One credited delivery per employee/customer/
 // Yerevan-day, keyed off order_status_history's first transition to
 // 'delivered' (never orders.updated_at, which changes on any later edit).
 // Not GPS-gated -- "delivered" is an objective warehouse/ERP event with no
@@ -278,6 +281,10 @@ export async function ingestOrderDelivery(orderId) {
       return { contribution: null, ledger: null, reason: "order_not_delivered" };
     }
     const deliveredAt = historyRows[0].changed_at;
+    if (order.status === "delivered") {
+      await client.query("ROLLBACK");
+      return { contribution: null, ledger: null, reason: "order_not_recorded" };
+    }
     // cancelled since (back to draft) or returned in full: no delivery point (plan 1.7) -- also stops a sweep from re-earning it
     if (!(await orderStillEarnsDelivery(orderId, client))) {
       await client.query("ROLLBACK");

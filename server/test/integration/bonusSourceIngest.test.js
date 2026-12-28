@@ -14,6 +14,9 @@
 import "dotenv/config";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { recordOrder, unrecordOrder } from "../../src/orders/orderRecord.js";
+import { runReconciliationSweep } from "../../src/bonus/bonusReconciliation.js";
+import { getBonusesEnabled, setBonusesEnabled } from "../../src/bonus/bonusSettings.js";
 import { pool } from "../../src/db/pool.js";
 import {
   ingestVisitContribution,
@@ -83,7 +86,8 @@ async function seedApprovedPayment({ customerId, salesManagerId, paymentDate = n
   return rows[0];
 }
 
-async function seedDeliveredOrder({ customerId, userId, deliveredAt = new Date() }) {
+// delivered, and recorded by the accountant unless `recorded` is false (a point needs both; owner, 2026-12-28)
+async function seedDeliveredOrder({ customerId, userId, deliveredAt = new Date(), recorded = true }) {
   const { rows } = await pool.query(
     `INSERT INTO orders (customer_id, user_id, status, total_amd, discount_pct, discount_amd, approval_status, order_code, payment_method)
      VALUES ($1, $2, 'delivered', 1000, 0, 0, 'not_required', $3, 'cash') RETURNING *`,
@@ -94,7 +98,7 @@ async function seedDeliveredOrder({ customerId, userId, deliveredAt = new Date()
     `INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) VALUES ($1, 'confirmed', 'delivered', $2)`,
     [rows[0].id, deliveredAt]
   );
-  return rows[0];
+  return recorded ? await recordOrder(pool, rows[0].id, { reason: "test" }) : rows[0];
 }
 
 // --- Strawberry: visits -----------------------------------------------------------
@@ -250,6 +254,41 @@ test("ingestOrderDelivery: an order with a recorded 'delivered' transition earns
   assert.ok(ledger);
   assert.equal(ledger.activity, "apple");
   assert.equal(ledger.points_delta_scaled, 10); // 1 apple * 5 points/unit (seeded default) * scale 2
+});
+
+test("ingestOrderDelivery: a delivered order earns once the accountant records it, on its delivery day; the sweep finds it however late", async () => {
+  const manager = await createUser("sales_manager");
+  userIds.push(manager.id);
+  const customer = await createCustomer({ created_by: manager.id });
+  const deliveredAt = new Date("2026-12-10T08:00:00Z");
+  const order = await seedDeliveredOrder({ customerId: customer.id, userId: manager.id, deliveredAt, recorded: false });
+  const waiting = await ingestOrderDelivery(order.id);
+  assert.deepEqual([waiting.reason, waiting.ledger], ["order_not_recorded", null]);
+  // an old order the app never counted, recorded today: no point
+  const other = await createCustomer({ created_by: manager.id });
+  const old = await seedDeliveredOrder({ customerId: other.id, userId: manager.id, deliveredAt: new Date("2026-10-10T08:00:00Z") });
+  await unrecordOrder(pool, old.id, { userId: manager.id }); // nor when its record is taken back and given again
+  await recordOrder(pool, old.id, { reason: "test" });
+
+  const ledger = async () => (await pool.query("SELECT activity_at, collectible_delta_scaled FROM bonus_point_ledger WHERE user_id = $1 AND activity = 'apple'", [manager.id])).rows;
+  const before = await getBonusesEnabled();
+  await setBonusesEnabled(true);
+  try {
+    await runReconciliationSweep();
+    assert.equal((await ledger()).length, 0);
+    await recordOrder(pool, order.id, { reason: "test" });
+    await runReconciliationSweep();
+    const rows = await ledger();
+    assert.deepEqual(rows.map((r) => [new Date(r.activity_at).toISOString(), Number(r.collectible_delta_scaled)]), [[deliveredAt.toISOString(), 2]]);
+    // the record taken back and given again: the point stays, once
+    await unrecordOrder(pool, order.id, { userId: manager.id });
+    await runReconciliationSweep();
+    await recordOrder(pool, order.id, { reason: "test" });
+    await runReconciliationSweep();
+    assert.equal((await ledger()).length, 1);
+  } finally {
+    await setBonusesEnabled(before);
+  }
 });
 
 test("ingestOrderDelivery: an order never marked delivered earns nothing", async () => {

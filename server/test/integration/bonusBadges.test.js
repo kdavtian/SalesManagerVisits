@@ -71,7 +71,7 @@ test("ingestOrderDelivery: delivering an order awards the first_delivered_order 
   const customer = await createCustomer({ created_by: manager.id });
   const { rows: orderRows } = await pool.query(
     `INSERT INTO orders (customer_id, user_id, status, total_amd, discount_pct, discount_amd, approval_status, order_code, payment_method)
-     VALUES ($1, $2, 'delivered', 1000, 0, 0, 'not_required', $3, 'cash') RETURNING id`,
+     VALUES ($1, $2, 'recorded', 1000, 0, 0, 'not_required', $3, 'cash') RETURNING id`,
     [customer.id, manager.id, `ITEST-BADGE-${Date.now()}`]
   );
   await pool.query(

@@ -148,7 +148,7 @@ async function seedOrder({ customerId, repId, status, quantity = 2, productId = 
     "INSERT INTO order_items (order_id, product_id, product_name, unit_price_amd, quantity, line_total_amd) VALUES ($1, $2, $3, 500, $4, $5) RETURNING *",
     [rows[0].id, productId, productName, quantity, 500 * quantity]
   );
-  if (status === "delivered") {
+  if (status === "delivered" || status === "recorded") {
     await pool.query("INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) VALUES ($1, 'packed_stock_out', 'delivered', now())", [
       rows[0].id,
     ]);
@@ -288,7 +288,7 @@ test("an order returned in full loses its delivery point; a partial return keeps
   const appleTotal = async () =>
     Number((await pool.query("SELECT COALESCE(SUM(collectible_delta_scaled), 0) AS n FROM bonus_point_ledger WHERE user_id = $1 AND activity = 'apple'", [rep.id])).rows[0].n);
 
-  const { order, item } = await seedOrder({ customerId: customer.id, repId: rep.id, status: "delivered", quantity: 2 });
+  const { order, item } = await seedOrder({ customerId: customer.id, repId: rep.id, status: "recorded", quantity: 2 });
   await ingestOrderDelivery(order.id);
   assert.equal(await appleTotal(), 2);
 
@@ -304,7 +304,7 @@ test("an order returned in full loses its delivery point; a partial return keeps
 
   // a second order on another day goes back to draft (cancelled) outside the return flow: the sweep takes its point back
   const other = await createCustomer({ created_by: rep.id });
-  const { order: order2 } = await seedOrder({ customerId: other.id, repId: rep.id, status: "delivered", quantity: 1 });
+  const { order: order2 } = await seedOrder({ customerId: other.id, repId: rep.id, status: "recorded", quantity: 1 });
   await ingestOrderDelivery(order2.id);
   assert.equal(await appleTotal(), 2);
   await pool.query("UPDATE orders SET status = 'draft' WHERE id = $1", [order2.id]);
@@ -312,7 +312,7 @@ test("an order returned in full loses its delivery point; a partial return keeps
   assert.equal(await appleTotal(), 0);
 });
 
-test("product challenge: only delivered pieces count, minus returns; an order cancelled after counting drops out", async () => {
+test("product challenge: only recorded pieces count, minus returns; an order cancelled after counting drops out", async () => {
   const { rep, customer } = await newRep();
   const product = await createProduct();
   const template = await publishTemplate(
@@ -347,6 +347,8 @@ test("product challenge: only delivered pieces count, minus returns; an order ca
   assert.equal(await pieces(), 0, "confirmed / submitted orders are not counted yet");
 
   await pool.query("UPDATE orders SET status = 'delivered' WHERE id = $1", [confirmed.order.id]);
+  assert.equal(await pieces(), 0, "delivered, not recorded by the accountant yet");
+  await pool.query("UPDATE orders SET status = 'recorded' WHERE id = $1", [confirmed.order.id]);
   assert.equal(await pieces(), 4);
 
   await returnPieces({ order: confirmed.order, item: confirmed.item, quantity: 1, requestedBy: rep.id });
@@ -356,14 +358,13 @@ test("product challenge: only delivered pieces count, minus returns; an order ca
   assert.equal(await pieces(), 12);
   assert.equal((await getProgress(round.id, rep.id)).overall_status, "target_reached");
 
-  // delivered only after the round's grace deadline: never counts for it
-  const late = await seedOrder({ customerId: customer.id, repId: rep.id, status: "delivered", quantity: 7, productId: product.id, productName: product.name });
-  await pool.query("DELETE FROM order_status_history WHERE order_id = $1", [late.order.id]);
-  await pool.query("INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) VALUES ($1, 'packed_stock_out', 'delivered', $2)", [
-    late.order.id,
+  // delivered in time, recorded only after the deadline: not counted either, whenever the hourly job runs
+  const slow = await seedOrder({ customerId: customer.id, repId: rep.id, status: "recorded", quantity: 7, productId: product.id, productName: product.name });
+  await pool.query("INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) VALUES ($1, 'delivered', 'recorded', $2)", [
+    slow.order.id,
     new Date(new Date(round.validation_deadline_at).getTime() + 3600000),
   ]);
-  assert.equal(await pieces(), 12, "a delivery after the deadline is not counted");
+  assert.equal(await pieces(), 12, "recorded after the deadline: not counted");
 
   // cancelled after it was counted (cancelling sends the order back to draft)
   await pool.query("UPDATE orders SET status = 'draft' WHERE id = $1", [submitted.order.id]);

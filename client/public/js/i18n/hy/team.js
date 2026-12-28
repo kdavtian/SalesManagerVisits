@@ -277,7 +277,7 @@ export const hyTeam = {
     bonuses_viewer_note: "Դուք տեսնում եք առաջատարների ցանկը։ Միավորները, պտուղներն ու մարտահրավերները վաստակում են վաճառքի մենեջերները։",
     bonuses_hint_strawberry: "Այցեր",
     bonuses_hint_carrot: "Ստացված վճարումներ",
-    bonuses_hint_apple: "Առաքված պատվերներ",
+    bonuses_hint_apple: "Առաքված և գրանցված պատվերներ",
     bonuses_hint_cherry: "Ներկայություն",
     bonuses_hint_watermelon: "Մարտահրավերի պարգևներ",
     st_title: "Անձնակազմ",

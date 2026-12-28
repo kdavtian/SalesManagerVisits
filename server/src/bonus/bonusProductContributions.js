@@ -17,18 +17,18 @@ function matchTarget(item, productTargets) {
 }
 
 // Plan 1.7 (owner, 2026-11-29): a piece counts only once the goods reached
-// the customer -- the order is delivered (or recorded, the step after) --
-// minus the pieces of approved/received returns. An order still on its way
-// (submitted, confirmed, packed) is kept as 'excluded' with its pieces for
+// the customer and the accountant marked the order recorded (owner, 2026-12-28)
+// minus the pieces of approved/received returns. An order not there yet
+// (submitted, confirmed, packed, delivered) is kept as 'excluded' with its pieces for
 // information; an order cancelled after it was counted (cancelling sends it
 // back to draft) becomes 'cancelled' with 0 pieces, so it drops out of the
 // round instead of staying counted. Rows are kept, not deleted, for history.
-// A delivery after the round's grace deadline does not count for it, whenever the hourly tick happens to run.
+// An order recorded after the round's grace deadline does not count for it, whenever the hourly tick happens to run.
 function contributionFor(item, round) {
   const net = Math.max(0, Math.trunc(Number(item.quantity) - Number(item.returned)));
   if (item.status === "draft") return { status: "cancelled", netPieces: 0 };
-  const deliveredInTime = item.delivered_at && new Date(item.delivered_at) < new Date(round.validation_deadline_at);
-  if ((item.status === "delivered" || item.status === "recorded") && deliveredInTime) return { status: "qualifying", netPieces: net };
+  const recordedInTime = item.recorded_on && new Date(item.recorded_on) < new Date(round.validation_deadline_at);
+  if (item.status === "recorded" && recordedInTime) return { status: "qualifying", netPieces: net };
   return { status: "excluded", netPieces: net };
 }
 
@@ -45,9 +45,9 @@ export async function syncProductSalesContributions(round) {
     `SELECT oi.id AS order_item_id, oi.order_id, oi.product_id, oi.product_name, oi.quantity, o.user_id, o.created_at, o.status,
             COALESCE((SELECT SUM(ri.quantity) FROM order_return_items ri JOIN order_returns r ON r.id = ri.return_id
                        WHERE ri.order_item_id = oi.id AND r.kind = 'return' AND r.status IN ('approved', 'done')), 0) AS returned,
-            -- when the goods reached the customer: the first delivered (or recorded, for an order the Excel recorded directly) step
+            -- when it started to count: the first time the accountant recorded it
             COALESCE((SELECT MIN(h.changed_at) FROM order_status_history h
-                       WHERE h.order_id = o.id AND h.new_status IN ('delivered', 'recorded')), o.updated_at) AS delivered_at
+                       WHERE h.order_id = o.id AND h.new_status = 'recorded'), o.recorded_at, o.updated_at) AS recorded_on
      FROM order_items oi
      JOIN orders o ON o.id = oi.order_id
      WHERE o.user_id = ANY($1) AND o.created_at >= $2 AND o.created_at < $3
