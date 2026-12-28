@@ -100,7 +100,7 @@ export const enReports = {
     pv_dir_out: "Out",
     rp_no_reps: "No sales reps yet.",
     rp_sec_visits: "Visits",
-    rp_sec_payments: "Payments collected",
+    rp_sec_payments: "Payments entered",
     rp_sec_orders: "Orders placed",
     rp_sec_time: "Hours worked",
     rp_shelf: "Shelf filled, %",

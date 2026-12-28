@@ -57,7 +57,7 @@ export async function renderPaymentsReport(root, navigate) {
     const maxDaily = Math.max(1, ...daily_trend.map((d) => Number(d.approved_amd)));
 
     body.innerHTML = `
-      ${collected ? `<div class="card report-row report-collected"><span>${t("report_payments_collected")}</span><strong>${formatAmd(Math.round(collected.amount_amd))}</strong></div>` : ""}
+      ${collected ? `<div class="card report-row report-collected"><span>${t("report_payments_collected")}</span><strong class="report-row-amount">${formatAmd(Math.round(collected.amount_amd))}</strong></div>` : ""}
       <div class="stat-grid">
         <button type="button" class="stat-card report-drill-card" data-href="${drillLink({})}">
           <span class="stat-value">${kpis.submitted_count}</span>

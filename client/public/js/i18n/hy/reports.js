@@ -100,7 +100,7 @@ export const hyReports = {
     pv_dir_out: "Ելք",
     rp_no_reps: "Վաճառողներ դեռ չկան։",
     rp_sec_visits: "Այցեր",
-    rp_sec_payments: "Հավաքված վճարումներ",
+    rp_sec_payments: "Մուտքագրված վճարումներ",
     rp_sec_orders: "Ստեղծված պատվերներ",
     rp_sec_time: "Աշխատած ժամեր",
     rp_shelf: "Դարակը լրացված, %",
