@@ -101,3 +101,5 @@ test/integration/reportsFromApp.test.js
 test/integration/displayFromApp.test.js
 # tender deposits: stops the Excel (one company-wide setting) and gives late-tender tasks to every accountant and admin
 test/integration/tenders.test.js
+# record / unrecord in Cashflow: sets the company-wide "Excel stopped" setting
+test/integration/paymentRecording.test.js

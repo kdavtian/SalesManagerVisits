@@ -6,6 +6,7 @@ import { isTerminalHandoffRole } from "../shared/roles.js";
 import { addHandoffEvent, closeWaitingTask } from "./handoffRevise.js";
 import { createCashSheet } from "./cashSheets.js";
 import { ensurePaymentCashRow } from "./paymentCashRow.js";
+import { moveRecordedCash } from "./deskMoves.js";
 
 const getUser = async (id, db) => (await db.query("SELECT id, name, role, position FROM users WHERE id = $1", [id])).rows[0] ?? null;
 
@@ -35,6 +36,10 @@ export async function confirmHandoffInTx(client, handoff, { confirmerId, counted
      WHERE id IN (SELECT payment_id FROM cash_handoff_items WHERE handoff_id = $2)`,
     [handoff.to_user_id, handoff.id]
   );
+
+  // the part of it recorded in Cashflow already moves from the giver's desk to the receiver's (deskMoves.js)
+  const { rows: carried } = await client.query("SELECT payment_id FROM cash_handoff_items WHERE handoff_id = $1 ORDER BY payment_id", [handoff.id]);
+  await moveRecordedCash(client, { paymentIds: carried.map((r) => r.payment_id), toUserId: handoff.to_user_id, handoffId: handoff.id, actorId: confirmerId });
 
   if (isTerminalHandoffRole(recipient.role)) {
     // The accountant is always the last stage, so their confirmation is

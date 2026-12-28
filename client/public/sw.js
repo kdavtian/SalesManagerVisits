@@ -195,6 +195,7 @@ const APP_SHELL = [
   "/js/views/customers.js",
   "/js/views/cashHandoffs.js",
   "/js/handoverSheet.js",
+  "/js/paymentRecordSheet.js",
   "/js/views/dashboard.js",
   "/js/homeDay.js",
   "/js/birthdayLine.js",

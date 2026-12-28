@@ -5,7 +5,7 @@
 //   pending sales     = app orders DELIVERED but not yet recorded, on their delivery day, by the customer's channel that day; the same
 //                       "the Excel does not hold it" rules as pay and the live debt (appSales.js NOT_IN_EXCEL_SQL, liveDebt.js
 //                       inLiveOrderWindowSql), never the internal stock account; less their decided returns;
-//   pending collected = rep payments no Cashflow row holds yet (still 'pending', or approved and held on "Check with Cashflow"), less
+//   pending collected = rep payments no Cashflow row holds yet (still 'pending' and not recorded, approved and held on "Check with Cashflow", or taken out of Cashflow), less
 //                       what the customer's free candidate Cashflow rows already hold (per customer, oldest payment first), by the
 //                       customer's channel on the payment day.
 // Only for months from the Excel stop month on (the month of the day after the Excel's last order day) while the Excel is stopped
@@ -15,7 +15,7 @@ import { pool } from "../db/pool.js";
 import { PAY_SALES_SOURCE_SQL, PAY_COLLECTED_SOURCE_SQL, LIVE_SALES_SOURCE_SQL } from "../money/paySales.js";
 import { DELIVERED_ON, INTERNAL_STOCK_ACCOUNT, NOT_IN_EXCEL_SQL } from "./appSales.js";
 import { inLiveOrderWindowSql } from "../money/liveDebt.js";
-import { CANDIDATE_ROWS_SQL, HELD_FOR_CASHFLOW_CHECK_SQL, heldForCashflowCheckSql } from "../money/paymentCashRow.js";
+import { CANDIDATE_ROWS_SQL, waitingForCashflowSql } from "../money/paymentCashRow.js";
 import { EXCEL_LAST_ORDER_DAY_SQL, afterExcelLastOrderDaySql, excelStopped } from "../erp/excelStopped.js";
 
 const YEREVAN_DAY = (col) => `((${col}) AT TIME ZONE 'Asia/Yerevan')::date`;
@@ -67,11 +67,11 @@ export const PENDING_COLLECTED_SQL = `(
            ${YEREVAN_DAY("p.payment_date")} AS day, p.payment_date AS at, p.status,
            customer_channel_on(p.customer_id, ${YEREVAN_DAY("p.payment_date")}) AS rep, p.amount_amd::float8 AS full_amount
       FROM payments p JOIN customers c ON c.id = p.customer_id
-     WHERE (p.status = 'pending' OR ${HELD_FOR_CASHFLOW_CHECK_SQL})
+     WHERE ${waitingForCashflowSql("p")}
        -- the customers with a waiting payment in the days asked for (each with all its waiting payments)
        AND p.customer_id IN (SELECT q.customer_id FROM payments q
                               WHERE ${IN_DAYS("q.payment_date")}
-                                AND (q.status = 'pending' OR ${heldForCashflowCheckSql("q")}))),
+                                AND ${waitingForCashflowSql("q")})),
   cover AS (
     SELECT r.customer_id, SUM(r.free) AS free
       FROM (SELECT DISTINCT ON (x.id) w.customer_id, x.id, x.free
