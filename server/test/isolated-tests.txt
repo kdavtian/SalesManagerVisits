@@ -105,3 +105,5 @@ test/integration/moneyFromApp.test.js
 test/integration/tenders.test.js
 # record / unrecord in Cashflow: sets the company-wide "Excel stopped" setting
 test/integration/paymentRecording.test.js
+# December's desks: counts every old payment row of the database
+test/integration/deskRepair.test.js
