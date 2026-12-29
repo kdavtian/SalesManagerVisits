@@ -335,6 +335,8 @@ export const enCustomers = {
     channel_move_none: "no channel",
     channel_move_cancel: "Cancel",
     channel_move_cancel_confirm: "Cancel it? Tap again.",
+    channel_move_gone: "This change is no longer waiting: it already happened, or was cancelled or replaced.",
+    channel_move_not_yours: "Only the person who planned it or management can cancel it.",
     channel_move_cancelled: "The change is cancelled",
     channel_move_planned: "The sales channel changes on {a}",
     payment_settings: "Payment settings",

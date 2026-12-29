@@ -20,6 +20,6 @@ export async function handOverTasks(client, userId) {
   if (!heir) return null;
   const created = await client.query("UPDATE tasks SET creator_id = $2 WHERE creator_id = $1", [userId, heir]);
   // the tasks the person was given, open and closed: open ones stay to be done, closed ones keep the history (completed_by is SET NULL)
-  const assigned = await client.query("UPDATE tasks SET assignee_id = $2, updated_at = now() WHERE assignee_id = $1", [userId, heir]);
+  const assigned = await client.query("UPDATE tasks SET assignee_id = $2, deadline_reminder_sent_on = NULL, updated_at = now() WHERE assignee_id = $1", [userId, heir]);
   return { heir, created: created.rowCount, assigned: assigned.rowCount };
 }

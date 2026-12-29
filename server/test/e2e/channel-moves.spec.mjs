@@ -11,7 +11,8 @@ const shot = async (page, name) => {
 };
 const fits = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 const yerevan = (n) => new Date(Date.now() + 4 * 3600000 + n * 86400000).toISOString().slice(0, 10);
-const tall = async (locator) => expect((await locator.boundingBox()).height).toBeGreaterThanOrEqual(44);
+// to a hundredth of a pixel: a box measured under a sheet's transform reads 43.99997
+const tall = async (locator) => expect(Math.round((await locator.boundingBox()).height * 100) / 100).toBeGreaterThanOrEqual(44);
 
 for (const [lang, width] of [["hy", 320], ["hy", 390], ["en", 320], ["en", 390]]) {
   test(`${lang} ${width} px: move from tomorrow, see it, cancel it; the card's choice; merge; the task's line`, async ({ page, fixtures }) => {
@@ -49,7 +50,7 @@ for (const [lang, width] of [["hy", 320], ["hy", 390], ["en", 320], ["en", 390]]
       await shot(page, `move-${id}`);
       await go.click();
       await expect(page.locator(".chr-sheet")).toHaveCount(0);
-      const planned = page.locator(".chr-plan", { hasText: B });
+      const planned = page.locator(".chr-plan", { hasText: tag });
       await expect(planned).toBeVisible();
       await tall(planned.locator("button"));
       expect(await fits(page)).toBe(true);
@@ -98,12 +99,12 @@ for (const [lang, width] of [["hy", 320], ["hy", 390], ["en", 320], ["en", 390]]
 
       // cancel the rest on the screen
       await page.goto("/#/channels");
-      const first = page.locator(".chr-plan").first();
-      await expect(first).toBeVisible({ timeout: 15000 });
-      const before = await page.locator(".chr-plan").count();
-      await first.locator("button").click();
-      await first.locator("button").click();
-      await expect(page.locator(".chr-plan")).toHaveCount(before - 1);
+      // only this test's own plans are counted: another spec can have some waiting in the same database
+      const mine = page.locator(".chr-plan", { hasText: tag });
+      await expect(mine).toHaveCount(2, { timeout: 15000 }); // Gor's from the screen, Ani's from her card
+      await mine.first().locator("button").click();
+      await mine.first().locator("button").click();
+      await expect(mine).toHaveCount(1);
     } finally {
       await pool.query("DELETE FROM channel_moves WHERE from_code LIKE $1", [`${tag}%`]);
       await pool.query("DELETE FROM tasks WHERE customer_id = ANY($1)", [made.map((c) => c.id)]);
@@ -113,3 +114,35 @@ for (const [lang, width] of [["hy", 320], ["hy", 390], ["en", 320], ["en", 390]]
     }
   });
 }
+
+test("a rep who made the customer sees the director's plan without a Cancel button, his own with one", async ({ page, fixtures }) => {
+  const tag = `E2EMR${Date.now().toString(36).toUpperCase()}`;
+  const [director, rep] = [await fixtures.createUser("sales_director"), await fixtures.createUser("sales_manager")];
+  const c = await fixtures.createCustomer({ created_by: rep.id, name: `${tag} Shop`, sales_channel: `${tag} A` });
+  await pool.query("UPDATE customers SET assigned_manager_id = $2 WHERE id = $1", [c.id, rep.id]);
+  const { rows } = await pool.query(
+    "INSERT INTO channel_moves (kind, source, from_code, to_code, from_date, created_by) VALUES ('move', 'customer_card', $1, $2, $3, $4) RETURNING id",
+    [`${tag} A`, `${tag} B`, yerevan(1), director.id]
+  );
+  await pool.query("INSERT INTO channel_move_customers (move_id, customer_id) VALUES ($1, $2)", [rows[0].id, c.id]);
+  try {
+    await page.addInitScript(() => localStorage.setItem("fieldvisits_lang", "hy"));
+    await page.setViewportSize({ width: 320, height: 800 });
+    await loginViaUi(page, rep.email);
+    await page.goto(`/#/customers/${c.id}`);
+    const line = page.locator("#cd-channel-move");
+    await expect(line).toBeVisible({ timeout: 15000 });
+    await expect(line.locator("button")).toHaveCount(0);
+    await shot(page, "card-rep-hy-320");
+    await pool.query("UPDATE channel_moves SET created_by = $2 WHERE id = $1", [rows[0].id, rep.id]);
+    await page.reload();
+    await expect(line.locator("button")).toBeVisible({ timeout: 15000 });
+    // applied meanwhile: the refusal is said in Armenian
+    await pool.query("UPDATE channel_moves SET state = 'done' WHERE id = $1", [rows[0].id]);
+    await line.locator("button").click();
+    await line.locator("button").click();
+    await expect(page.getByText("այլևս չի սպասում")).toBeVisible();
+  } finally {
+    await pool.query("DELETE FROM channel_moves WHERE id = $1", [rows[0].id]);
+  }
+});

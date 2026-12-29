@@ -72,6 +72,8 @@ export const NOTIFICATION_GROUPS = [
       { type: "task_assigned", mandatory: true, roles: ALL },
       { type: "task_deadline", roles: ALL },
       { type: "task_completed", roles: ALL },
+      // a planned move of customers, or the rep chosen with it, could not be applied (team/channelMovesDue.js): told to who decided it
+      { type: "channel_move_problem", roles: ["admin", "ceo", "operations_director", "sales_director", "sales_manager", "accountant"] },
       // Vaghinak, the AI operations deputy: reminders, questions and day wrap-ups (vaghinak/engine.js)
       { type: "vaghinak", roles: ALL },
       { type: "visit_reminder", roles: ["admin", "sales_manager"] },

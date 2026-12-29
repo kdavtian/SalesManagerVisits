@@ -360,6 +360,8 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
             channel changes). Seen and cancelled on Channels & reps and on the card. A newer change of the customer drops its plan; a
             renamed or merged target is followed; a closed one = not moved, said on the screen. A give or move explicitly dated today
             still moves the whole day: it is the arranger's choice, and the form says so.
+            Phones older than the version that ships it (`SHOWS_CHANNEL_MOVES_SINCE`, `customers/channelChangeRequest.js`) change the
+            card's channel at once, as before. A plan that fails, or whose chosen rep could not be applied, tells who decided it.
       - [ ] (b) The remaining readers of `assigned_manager_id` as "the rep" move to the rule. Done in D1c2: `field/autoRoutePlan.js`,
             `reports/market/gaps.js`, `orders/appOrders.js` (the KAD OS rep contact), `team/vaghinak/chasers.js` + `funnel.js`,
             `money/debtCollectionTasks.js`, `orders/productWishes.js`, `orders/routes/partner.js`, the order notification in
@@ -382,7 +384,10 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
             customer's rep within a minute of any give, move, merge or Staff change; turning the switch on or off does it at once. One
             message per person; the task's sheet says from whom to whom (`task_handovers`). No rep = the sales director, until a rep
             comes. Switch off = nothing moves, as before. Not touched: people's own tasks, and an automatic one a manager gave to
-            somebody by hand (`tasks.follows_rep = false`).
+            somebody by hand, one by one or when a rep is paused (`tasks.follows_rep = false`).
+      - [ ] (i) Automatic tasks given by hand BEFORE migration 283: the ones given one by one are recognised by the message the giver sent
+            (backfilled); those handed over when a rep was paused or switched off left no trace and follow the rep like the rest. Before
+            the switch goes on, look at the open automatic tasks whose person is not the customer's rep and hand again those that must stay.
       - [ ] (g) Tell the owner before switching on: a PAUSED rep owns nothing, so all customers of his channel show as "no owner" and
             the sales director gets one "assign an owner" task for them (by design of the rule).
   - [ ] **D1d** Reports, the pivot and the payments snapshot take the channel that owned the customer on the document's date.

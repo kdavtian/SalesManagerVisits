@@ -10,6 +10,9 @@ import { pool } from "../../src/db/pool.js";
 import { yerevanToday } from "../../src/utils/yerevanDate.js";
 import { setOwnerLiveForTests, ownerLive } from "../../src/customers/owner.js";
 import { channelPeriods } from "../../src/customers/channelHistory.js";
+import fs from "node:fs";
+import { planCustomerChange } from "../../src/team/channelMovePlans.js";
+import { SHOWS_CHANNEL_MOVES_SINCE } from "../../src/customers/channelChangeRequest.js";
 import { applyDueMoves, runCustomerMoves } from "../../src/team/channelMovesDue.js";
 import { switchOwnerLive } from "../../src/team/autoTaskHandover.js";
 import { cardChangeDay, customerMoveProblem } from "../../src/team/channelArrangeRules.js";
@@ -328,6 +331,207 @@ test("edit requests: an approved channel change waits too; the request stays app
   assert.equal((await call("admin", `/api/customers/${x.id}`)).data.channel_move, null);
 });
 
+// ---- the review of 2026-12-30 -----------------------------------------------------------------------------------------------------------
+
+const planCard = (who, id, to, rep) => call(who, `/api/customers/${id}`, "PATCH", { sales_channel: to, assigned_manager_id: rep, sales_channel_when: "tomorrow" });
+const problems = async (k) => (await pool.query("SELECT title, body, url FROM notifications WHERE user_id = $1 AND type = 'channel_move_problem' ORDER BY id", [users[k].id])).rows;
+// waits until some connection of this database waits for a lock (the other side has come as far as it can)
+async function someoneWaits() {
+  for (let i = 0; i < 200; i += 1) {
+    const { rows } = await pool.query("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+    if (rows.length) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.fail("nobody waits for a lock");
+}
+
+test("the rep chosen on the card with the channel survives: a bulk plan to the same channel, a bulk move today, a merge today, a card change today", async () => {
+  const [a, b, c] = [await channel("R1", "repA"), await channel("R2", "repB"), await channel("R3", "repC")];
+  const make = async (code = a.code) => {
+    const x = await customer(code);
+    assert.equal((await planCard("director", x.id, b.code, users.repC.id)).data.channel_move.with_manager, true);
+    return x.id;
+  };
+  // a new plan to the same channel takes it over; one to another channel does not (it was chosen for B)
+  const [again, other] = [await make(), await make()];
+  await move(a, b, { customer_ids: [again] });
+  await move(a, c, { customer_ids: [other] });
+  assert.equal((await call("admin", `/api/customers/${again}`)).data.channel_move.to_manager_name, users.repC.name);
+  await dayComes();
+  await applyDueMoves();
+  assert.deepEqual([(await row(again)).assigned_manager_id, (await row(other)).assigned_manager_id], [users.repC.id, users.repA.id]);
+  // moved today by hand
+  const bulk = await make();
+  assert.equal((await move(a, b, { customer_ids: [bulk], from: today })).data.moved, 1);
+  assert.equal((await row(bulk)).assigned_manager_id, users.repC.id);
+  // the card, today, only the channel said / with another rep said: that one is the choice
+  const [card, said] = [await make(), await make()];
+  await call("admin", `/api/customers/${card}`, "PATCH", { sales_channel: b.code, sales_channel_when: "today" });
+  await call("admin", `/api/customers/${said}`, "PATCH", { sales_channel: b.code, assigned_manager_id: users.repA.id, sales_channel_when: "today" });
+  assert.deepEqual([(await row(card)).assigned_manager_id, (await row(said)).assigned_manager_id], [users.repC.id, users.repA.id]);
+  // the whole channel merged today
+  const merged = await make();
+  await call("admin", `/api/channels/${a.id}/merge`, "POST", { into_id: b.id, from: today });
+  assert.deepEqual([(await row(merged)).sales_channel, (await row(merged)).assigned_manager_id], [b.code, users.repC.id]);
+});
+
+test("cancel on the card: a rep who made the customer cannot call off the director's plan, only his own", async () => {
+  const [a, b] = [await channel("Q1", "repA"), await channel("Q2", "repB")];
+  const x = await customer(a.code, { created_by: users.repA.id });
+  await planCard("director", x.id, b.code, users.repB.id);
+  const no = await call("repA", `/api/customers/${x.id}/channel-move`, "DELETE");
+  assert.deepEqual([no.status, no.data.code], [403, "not_yours"]);
+  assert.equal((await call("admin", `/api/customers/${x.id}`)).data.channel_move.created_by, users.director.id);
+  assert.equal((await call("director", `/api/customers/${x.id}/channel-move`, "DELETE")).status, 200);
+  const own = await call("repA", `/api/customers/${x.id}`, "PATCH", { sales_channel: b.code });
+  assert.equal(own.data.channel_move.from_date, day(1), JSON.stringify(own.data));
+  assert.equal((await call("repA", `/api/customers/${x.id}/channel-move`, "DELETE")).status, 200);
+});
+
+test("a phone older than the version that shows waiting changes keeps today's behaviour; a newer one and a caller without a version get tomorrow", async () => {
+  const [a, b] = [await channel("V1", "repA"), await channel("V2", "repB")];
+  const since = SHOWS_CHANNEL_MOVES_SINCE.join(".");
+  const patch = async (version, body = {}) => {
+    const x = await customer(a.code);
+    const r = await apiRequest(`/api/customers/${x.id}`, { method: "PATCH", cookie: cookies.director, headers: version ? { "X-App-Version": version } : {}, body: { sales_channel: b.code, ...body } });
+    return [r.data.sales_channel, Boolean(r.data.channel_move)];
+  };
+  assert.deepEqual(await patch("1.700.0"), [b.code, false]);
+  assert.deepEqual(await patch("junk"), [b.code, false]);
+  assert.deepEqual(await patch("1.700.0", { sales_channel_when: "tomorrow" }), [a.code, true], "said is said");
+  assert.deepEqual(await patch(since), [a.code, true]);
+  assert.deepEqual(await patch(null), [a.code, true]);
+  // the approval of an edit request, the same
+  const x = await customer(a.code);
+  const req = (await call("repA", "/api/edit-requests", "POST", { customer_id: x.id, changes: { sales_channel: b.code } })).data;
+  await apiRequest(`/api/edit-requests/${req.id}`, { method: "PATCH", cookie: cookies.director, headers: { "X-App-Version": "1.700.0" }, body: { action: "approve" } });
+  assert.equal((await row(x.id)).sales_channel, b.code);
+});
+
+test("the assigned rep of a change is an active user or nobody: anything else is 400 and nothing is saved", async () => {
+  const [a, b] = [await channel("W1", "repA"), await channel("W2", "repB")];
+  const x = await customer(a.code);
+  const gone = await createUser("sales_manager", { name: `${P} gone ${stamp}` });
+  await pool.query("UPDATE users SET status = 'paused' WHERE id = $1", [gone.id]);
+  for (const bad of ["abc", "", 0, -1, 1.5, 2147480000, gone.id, true, [users.repB.id, 2]]) {
+    const r = await planCard("director", x.id, b.code, bad);
+    assert.equal(r.status, 400, JSON.stringify(bad));
+    assert.equal((await call("director", "/api/edit-requests", "POST", { customer_id: x.id, changes: { sales_channel: b.code, assigned_manager_id: bad } })).status, 400, JSON.stringify(bad));
+  }
+  assert.deepEqual([(await row(x.id)).assigned_manager_id, (await call("admin", `/api/customers/${x.id}`)).data.channel_move], [users.repA.id, null]);
+  assert.equal((await planCard("director", x.id, b.code, null)).status, 200);
+  await dayComes();
+  await applyDueMoves();
+  assert.equal((await row(x.id)).assigned_manager_id, null, "null = nobody");
+  // the card of a customer whose rep is paused is still saved: the value it already has is no choice
+  const y = await customer(a.code, { assigned_manager_id: gone.id });
+  assert.equal((await call("director", `/api/customers/${y.id}`, "PATCH", { region: "Kotayk", assigned_manager_id: gone.id })).status, 200);
+  // proposed while he worked here, approved after he left: refused, the request waits
+  await pool.query("UPDATE users SET status = 'active' WHERE id = $1", [gone.id]);
+  const req = (await call("repA", "/api/edit-requests", "POST", { customer_id: x.id, changes: { assigned_manager_id: gone.id } })).data;
+  await pool.query("UPDATE users SET status = 'paused' WHERE id = $1", [gone.id]);
+  assert.equal((await call("director", `/api/edit-requests/${req.id}`, "PATCH", { action: "approve" })).status, 400);
+  assert.equal((await pool.query("SELECT status FROM customer_edit_requests WHERE id = $1", [req.id])).rows[0].status, "pending");
+});
+
+test("a plan that fails, or whose rep could not be applied, tells the person who decided it, once, with the reason kept", async () => {
+  const [a, b, closed] = [await channel("N1", "repA"), await channel("N2", "repB"), await channel("N3")];
+  await clearNotices();
+  const [f, left, changed] = [await customer(a.code), await customer(a.code), await customer(a.code)];
+  const failed = (await move(a, closed, { customer_ids: [f.id] })).data.planned.id;
+  const away = await createUser("sales_manager", { name: `${P} away ${stamp}` });
+  await planCard("director", left.id, b.code, away.id);
+  await planCard("director", changed.id, b.code, users.repB.id);
+  await move(a, b, { customer_ids: [left.id] }); // the accountant's plan now, the director's rep: he is the one to tell
+  await pool.query("UPDATE users SET status = 'paused' WHERE id = $1", [away.id]);
+  await call("admin", `/api/customers/${changed.id}`, "PATCH", { assigned_manager_id: users.repC.id });
+  await call("admin", `/api/channels/${closed.id}`, "PATCH", { active: false, confirm: true });
+  const [ma, mb] = [await channel("N4", "repA"), await channel("N5")];
+  const merge = (await call("director", `/api/channels/${ma.id}/merge`, "POST", { into_id: mb.id })).data.planned.id;
+  await call("admin", `/api/channels/${mb.id}`, "PATCH", { active: false, confirm: true });
+  await dayComes();
+  await runCustomerMoves();
+  await runCustomerMoves();
+  assert.deepEqual([(await plan(failed)).problem, (await plan(merge)).problem], ["target_inactive", "target_inactive"]);
+  assert.deepEqual([(await row(left.id)).sales_channel, (await row(left.id)).assigned_manager_id, (await row(changed.id)).assigned_manager_id], [b.code, users.repA.id, users.repC.id]);
+  const { rows: why } = await pool.query("SELECT customer_id, rep_problem FROM channel_move_customers WHERE rep_problem IS NOT NULL AND customer_id = ANY($1) ORDER BY customer_id", [[left.id, changed.id]]);
+  assert.deepEqual(why, [{ customer_id: left.id, rep_problem: "rep_left" }, { customer_id: changed.id, rep_problem: "rep_changed" }]);
+  const acc = await problems("accountant");
+  assert.equal(acc.length, 1, JSON.stringify(acc));
+  assert.ok(acc[0].body.includes(f.name) && acc[0].body.includes("փակված"));
+  assert.equal(acc[0].url, `/#/customers/${f.id}`);
+  const dir = await problems("director");
+  assert.equal(dir.length, 3, JSON.stringify(dir)); // the merge, the rep who left, the rep changed meanwhile
+  assert.ok(dir.some((d) => d.body.includes(left.name)) && dir.some((d) => d.body.includes(changed.name)));
+});
+
+test("locks: the job waits for a channel without holding the plan (a merge by hand can take it: no deadlock)", async () => {
+  const [a, b] = [await channel("L1", "repA"), await channel("L2", "repB")];
+  const x = await customer(a.code);
+  const id = (await move(a, b, { all: true })).data.planned.id;
+  await dayComes();
+  const byHand = await pool.connect();
+  try {
+    await byHand.query("BEGIN");
+    await byHand.query("SELECT 1 FROM sales_channels WHERE id = $1 FOR UPDATE", [b.id]); // what a merge of B locks first
+    const job = applyDueMoves();
+    await someoneWaits();
+    await byHand.query("SELECT 1 FROM channel_moves WHERE id = $1 FOR UPDATE NOWAIT", [id]); // and then the plans that go into it
+    await byHand.query("COMMIT");
+    await job;
+  } finally {
+    await byHand.query("ROLLBACK").catch(() => {});
+    byHand.release();
+  }
+  assert.equal((await row(x.id)).sales_channel, b.code);
+});
+
+test("a big move holds its customers without stopping new records about them (move, merge, the job, the card's plan)", async () => {
+  const [a, b] = [await channel("L3", "repA"), await channel("L4", "repB")];
+  const [x, y] = [await customer(a.code), await customer(a.code)]; // x is locked first, then the move waits for y
+  const insert = async (what) => {
+    const c = await pool.connect();
+    try {
+      await c.query("SET lock_timeout = '2s'");
+      await c.query("INSERT INTO customer_edit_requests (customer_id, requested_by, changes) VALUES ($1, $2, '{}')", [x.id, users.admin.id]).catch((err) => assert.fail(`${what}: ${err.message}`));
+    } finally {
+      await c.query("RESET lock_timeout");
+      c.release();
+    }
+  };
+  const whileItWaits = async (what, start) => {
+    const other = await pool.connect();
+    try {
+      await other.query("BEGIN");
+      await other.query("SELECT 1 FROM customers WHERE id = $1 FOR NO KEY UPDATE", [y.id]);
+      const run = start();
+      await someoneWaits();
+      await insert(what);
+      await other.query("COMMIT");
+      await run;
+    } finally {
+      await other.query("ROLLBACK").catch(() => {});
+      other.release();
+    }
+  };
+  await whileItWaits("move", () => move(a, b, { customer_ids: [x.id, y.id], from: today }));
+  await move(b, a, { customer_ids: [x.id, y.id] });
+  await dayComes();
+  await whileItWaits("job", () => applyDueMoves());
+  assert.equal((await row(x.id)).sales_channel, a.code);
+  await whileItWaits("merge", () => call("admin", `/api/channels/${a.id}/merge`, "POST", { into_id: b.id, from: today }));
+  assert.equal((await row(y.id)).sales_channel, b.code);
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    await planCustomerChange(c, { customerId: x.id, code: null, when: "tomorrow", source: "customer_card", actor: users.admin });
+    await insert("card");
+  } finally {
+    await c.query("ROLLBACK");
+    c.release();
+  }
+});
+
 // ---- 2. open automatic tasks ---------------------------------------------------------------------------------------------------------
 
 test("switch off: a channel give, a move and an assigned rep changed by hand leave the open tasks where they are, as before", async () => {
@@ -408,6 +612,79 @@ test("no rep: the task goes to the sales director and on to the next rep; one gi
   await move(b, a, { all: true, from: today });
   await runCustomerMoves();
   assert.equal(await holder(ty), "repA");
+});
+
+test("switch on: tasks handed to a named person when a rep is paused stay with that person; the reminder of the day starts again for him", async () => {
+  await setOwnerLiveForTests(true);
+  const rep = await createUser("sales_manager", { name: `${P} leaver ${stamp}` });
+  users.leaver = rep;
+  const [a, b] = [`${P} O1${stamp}`, await channel("O2", "repB")];
+  await giveChannel(rep.id, a);
+  // rep B is the old field's rep: not whom the admin names, and not the rep by channel
+  const x = await customer(a, { assigned_manager_id: users.repB.id });
+  const y = await customer(b.code, { assigned_manager_id: users.repB.id });
+  const [tx, ty] = [await task(x.id, "leaver"), await task(y.id, "leaver")];
+  await pool.query("UPDATE tasks SET deadline_reminder_sent_on = $2 WHERE id = ANY($1)", [[tx, ty], today]);
+  const res = await call("admin", `/api/users/${rep.id}/status`, "POST", { status: "paused", tasks_to_user_id: users.repC.id });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal(res.data.moved_tasks, 2);
+  await runCustomerMoves();
+  assert.deepEqual([await holder(tx), await holder(ty)], ["repC", "repC"]);
+  const { rows } = await pool.query("SELECT follows_rep, deadline_reminder_sent_on AS d FROM tasks WHERE id = ANY($1)", [[tx, ty]]);
+  assert.deepEqual(rows, [{ follows_rep: false, d: null }, { follows_rep: false, d: null }]);
+  // handed to the customer's own rep: that is following, so it goes on following
+  const rep2 = await createUser("sales_manager", { name: `${P} leaver2 ${stamp}` });
+  users.leaver2 = rep2;
+  const tz = await task(y.id, "leaver2", "reorder_followup");
+  await call("admin", `/api/users/${rep2.id}/status`, "POST", { status: "paused", tasks_to_user_id: users.repB.id });
+  await move(b, await channel("O3", "repA"), { customer_ids: [y.id], from: today });
+  await runCustomerMoves();
+  assert.deepEqual([await holder(tz), await holder(ty)], ["repA", "repC"]);
+});
+
+test("a task handed on by the job is reminded of anew; the gap tasks' message is there when the action answers", async () => {
+  await setOwnerLiveForTests(true);
+  const [a, b] = [await channel("O4", "repA"), await channel("O5", "repB")];
+  const x = await customer(a.code);
+  const t = await task(x.id, "repA");
+  await pool.query("UPDATE tasks SET deadline_reminder_sent_on = $2 WHERE id = $1", [t, today]);
+  await clearNotices();
+  // the inbox is held back: the action may not answer before the message is in it (else it lands after the task was handed on)
+  const hold = await pool.connect();
+  let answered = false;
+  try {
+    await hold.query("BEGIN");
+    await hold.query("LOCK TABLE notifications IN EXCLUSIVE MODE");
+    const made = createGapTasks({ customerIds: [x.id], user: { id: users.admin.id, role: "admin" } }).then(() => (answered = true));
+    await someoneWaits();
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(answered, false);
+    await hold.query("COMMIT");
+    await made;
+  } finally {
+    await hold.query("ROLLBACK").catch(() => {});
+    hold.release();
+  }
+  assert.equal((await notices("repA")).length, 1);
+  await move(a, b, { all: true, from: today });
+  await runCustomerMoves();
+  const { rows } = await pool.query("SELECT assignee_id, deadline_reminder_sent_on AS d FROM tasks WHERE id = $1", [t]);
+  assert.deepEqual(rows[0], { assignee_id: users.repB.id, d: null });
+});
+
+test("migration 283: a task given by hand before it is told apart by the message the giver sent; the others follow as by kind", async () => {
+  const a = await channel("O6", "repA");
+  const [x, y, z] = [await customer(a.code), await customer(a.code), await customer(a.code)];
+  const [byHand, auto, own] = [await task(x.id, "repC"), await task(y.id, "repC"), await task(z.id, "repA")];
+  const told = (id, k, body) => pool.query("INSERT INTO notifications (user_id, type, title, body, url) VALUES ($1, 'task_assigned', 'x', $2, $3)", [users[k].id, body, `/#/tasks?open=${id}`]);
+  await told(byHand, "repC", `${users.director.name} · ժամկետ՝ ${today}`);
+  await told(auto, "repC", "• Shop");
+  await told(own, "repA", `${users.director.name} · ժամկետ՝ ${today}`); // given to the customer's own rep: he has it as the rep
+  const sql = fs.readFileSync(new URL("../../migrations/283_channel_moves_tomorrow.sql", import.meta.url), "utf8");
+  const backfill = sql.match(/UPDATE tasks t SET follows_rep = false[\s\S]*?;/)[0];
+  await pool.query(backfill);
+  const { rows } = await pool.query("SELECT id, follows_rep FROM tasks WHERE id = ANY($1) ORDER BY id", [[byHand, auto, own]]);
+  assert.deepEqual(rows.map((r) => r.follows_rep), [false, null, null]);
 });
 
 test("turning the switch on and off hands the tasks to the rep of the new rule at once, one message each; the job then agrees", async () => {

@@ -350,7 +350,7 @@ export async function mergeInto(db, { a, b, from, reason, actor, today }) {
   );
   let moved = 0;
   for (const c of customers) {
-    const { rows: locked } = await db.query("SELECT id FROM customers WHERE id = $1 FOR UPDATE", [c.id]);
+    const { rows: locked } = await db.query("SELECT id FROM customers WHERE id = $1 FOR NO KEY UPDATE", [c.id]);
     if (!locked[0]) continue;
     if (await rewritePeriods(db, c.id, a.code, b.code, from, why, actor, today)) {
       moved += 1;
@@ -454,7 +454,7 @@ export async function moveCustomers({ id, customerIds = [], all = false, toId, f
       const { rows } = await db.query(
         `SELECT c.id, c.sales_channel, h.from_date::text AS since FROM customers c
            LEFT JOIN customer_channel_history h ON h.customer_id = c.id AND h.to_date IS NULL
-          WHERE c.id = $1 FOR UPDATE OF c`,
+          WHERE c.id = $1 FOR NO KEY UPDATE OF c`,
         [customerId]
       );
       if (!rows[0]) refuse("customer_not_found", { customer_id: customerId });

@@ -1415,6 +1415,7 @@ export const enCommon = {
     collect_outcome_refused: "Refused to pay",
     notification_type_task_assigned: "A task was given to me",
     notification_type_task_deadline: "Task deadline today (09:30)",
+    notification_type_channel_move_problem: "A planned channel change did not happen",
     notification_type_task_completed: "A task I gave was completed",
     visit_first_title: "Visit first",
     visit_first_debt: "Overdue debt",

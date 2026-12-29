@@ -15,11 +15,12 @@ import { checkErpCode, logErpCodeChange } from "../erpCode.js";
 import { submitWaitingDrafts } from "../../orders/draftSubmit.js";
 import { accessScope } from "../customerAccess.js";
 import { ownsRow } from "../ownerRules.js";
+import { channelStartAsked, assignedRepProblem } from "../channelChangeRequest.js";
 import { planCustomerChange } from "../../team/channelMovePlans.js";
 
 // A proposed ERP code that fails the check every code the app saves goes through (customers/erpCode.js: 5 digits or known to the Excel,
 // never 10000): the approval is refused with that answer and nothing is saved (plan X3b, review X3b-final 2).
-class ErpCodeRefused extends Error {
+class ChangeRefused extends Error {
   constructor(result) {
     super(result.body.error);
     this.result = result;
@@ -50,7 +51,7 @@ async function canAutoApprovePin(user, customer, filtered) {
 // rules as before, in the caller's transaction.
 // Another sales channel starts tomorrow when somebody holds the present one today, as on the card (channelWhen "today" = at once): it is
 // planned (channelMove), with the assigned rep proposed next to it, and the rest is written now.
-// -> { newErpLink, channelMove } (newErpLink: the customer had no ERP code and now has one: its waiting drafts are submitted after the commit). Throws ErpCodeRefused.
+// -> { newErpLink, channelMove } (newErpLink: the customer had no ERP code and now has one: its waiting drafts are submitted after the commit). Throws ChangeRefused.
 async function applyRequestChanges(client, request, reviewerId, channelWhen) {
   const updates = [];
   const params = [];
@@ -64,13 +65,19 @@ async function applyRequestChanges(client, request, reviewerId, channelWhen) {
     erpAfter = String(request.changes.erp_customer_id ?? "").trim() || null;
     if (erpAfter && erpAfter !== String(erpBefore ?? "").trim()) {
       const checked = await checkErpCode(client, erpAfter);
-      if (!checked.ok) throw new ErpCodeRefused(checked);
+      if (!checked.ok) throw new ChangeRefused(checked);
     }
     request = { ...request, changes: { ...request.changes, erp_customer_id: erpAfter } };
   }
   // a proposed region / subregion is matched against the Armenian places like a direct edit (places.js)
   const { rows: currentPlaces } = await client.query("SELECT region, subregion FROM customers WHERE id = $1", [request.customer_id]);
   const placeOutcome = normalizeIncomingPlaces({ region: request.changes.region, subregion: request.changes.subregion }, currentPlaces[0] ?? {});
+  if (request.changes.assigned_manager_id !== undefined) {
+    // proposed days ago: the person may have left since
+    const { rows: [cur] } = await client.query("SELECT assigned_manager_id FROM customers WHERE id = $1", [request.customer_id]);
+    const problem = await assignedRepProblem(client, request.changes.assigned_manager_id, cur?.assigned_manager_id);
+    if (problem) throw new ChangeRefused({ status: 400, body: { error: problem } });
+  }
   let channelMove = null;
   if (request.changes.sales_channel !== undefined) {
     ({ planned: channelMove } = await planCustomerChange(client, {
@@ -111,9 +118,6 @@ async function lockedByExcel(db, customerId, changes) {
   return row ? excelLockedChanges("customer", row, changes, await getExcelSwitches(db)) : [];
 }
 
-// sales_channel_when: "today" = a proposed channel changes at once, else the default (tomorrow while somebody holds the present one)
-const whenOf = (body) => (["today", "tomorrow"].includes(body?.sales_channel_when) ? body.sales_channel_when : undefined);
-
 // The card's current values of the proposed fields (field names come from EDITABLE_FIELDS only).
 async function cardNow(customerId, changes) {
   const cols = Object.keys(changes).map((f) => `"${f}"`).join(", ");
@@ -123,7 +127,8 @@ async function cardNow(customerId, changes) {
 
 editRequestsRouter.post("/", async (req, res) => {
   const { customer_id, changes, note } = req.body ?? {};
-  const channelWhen = whenOf(req.body);
+  const { when: channelWhen, error: whenProblem } = channelStartAsked(req);
+  if (whenProblem) return res.status(400).json({ error: whenProblem });
   const customerId = Number(customer_id);
 
   if (!customerId || !changes || typeof changes !== "object" || Array.isArray(changes)) {
@@ -144,6 +149,8 @@ editRequestsRouter.post("/", async (req, res) => {
     [customerId]
   );
   if (!customerRows[0]) return res.status(404).json({ error: "Customer not found" });
+  const repProblem = await assignedRepProblem(pool, filtered.assigned_manager_id, customerRows[0].assigned_manager_id);
+  if (repProblem) return res.status(400).json({ error: repProblem });
 
   const lockedChanges = await lockedByExcel(pool, customerId, filtered);
   if (lockedChanges.length) return res.status(409).json(excelLockedBody(lockedChanges));
@@ -206,7 +213,7 @@ editRequestsRouter.post("/", async (req, res) => {
       return res.status(201).json({ ...rows[0], self_approved: true, ...(channelMove ? { channel_move: channelMove } : {}), ...(submitted_drafts ? { submitted_drafts } : {}) });
     } catch (err) {
       await client.query("ROLLBACK");
-      if (err instanceof ErpCodeRefused) return res.status(err.result.status).json(err.result.body);
+      if (err instanceof ChangeRefused) return res.status(err.result.status).json(err.result.body);
       releaseErr = err;
       throw err;
     } finally {
@@ -289,7 +296,8 @@ editRequestsRouter.get("/", async (req, res) => {
 editRequestsRouter.patch("/:id", async (req, res) => {
   if (!canReviewCustomerEdits(req.user.role)) return res.status(403).json({ error: "Only the sales director, the CEO or an admin can review customer edits" });
   const { action, note } = req.body ?? {};
-  const channelWhen = whenOf(req.body);
+  const { when: channelWhen, error: whenProblem } = channelStartAsked(req);
+  if (whenProblem) return res.status(400).json({ error: whenProblem });
   if (!["approve", "reject"].includes(action)) {
     return res.status(400).json({ error: "action must be 'approve' or 'reject'" });
   }
@@ -355,7 +363,7 @@ editRequestsRouter.patch("/:id", async (req, res) => {
     notifyDecisionOf("customer_edit", updated[0].id, { deciderId: req.user.id, approved: action === "approve", reason });
   } catch (err) {
     await client.query("ROLLBACK");
-    if (err instanceof ErpCodeRefused) return res.status(err.result.status).json(err.result.body);
+    if (err instanceof ChangeRefused) return res.status(err.result.status).json(err.result.body);
     releaseErr = err;
     throw err;
   } finally {

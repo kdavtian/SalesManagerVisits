@@ -1416,6 +1416,7 @@ export const hyCommon = {
     collect_outcome_refused: "Հրաժարվեց վճարել",
     notification_type_task_assigned: "Ինձ առաջադրանք է տրվել",
     notification_type_task_deadline: "Առաջադրանքի ժամկետն այսօր է (09:30)",
+    notification_type_channel_move_problem: "Պլանավորված ուղղության փոփոխությունը չկատարվեց",
     notification_type_task_completed: "Իմ տված առաջադրանքը կատարվել է",
     visit_first_title: "Այցելեք առաջինը",
     visit_first_debt: "Ժամկետանց պարտք",

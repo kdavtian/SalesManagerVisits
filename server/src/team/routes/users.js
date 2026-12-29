@@ -11,6 +11,8 @@ import { ensureRepDesk } from "../../money/payments2/desks.js";
 import { CASH_IN_HAND_SQL } from "../../money/cashCustody.js";
 import { staffForLogin, loginStatusToStaff, loginNameToStaff, dropEmptyStaffOf } from "../staffLink.js";
 import { inTransaction } from "../staffAudit.js";
+import { keepHandedTasks } from "../autoTaskHandover.js";
+import { ownerLive } from "../../customers/owner.js";
 import { staffLeads, syncChannelOwners, afterSync } from "../channelOwners.js";
 
 // Every sales rep has a cash desk of his own (owner, 2026-11-02): made when he is created or becomes a rep. A failure here must not undo
@@ -257,27 +259,36 @@ usersRouter.post("/:id/status", async (req, res) => {
     await client.query("BEGIN");
     let movedCustomers = 0;
     let movedTasks = 0;
+    const handedCustomers = [];
     if (status !== "active") {
       for (const m of moves) {
-        const { rowCount } = await client.query(
-          "UPDATE customers SET assigned_manager_id = $1 WHERE assigned_manager_id = $2 AND COALESCE(region, '') = $3",
+        const { rowCount, rows: handed } = await client.query(
+          "UPDATE customers SET assigned_manager_id = $1 WHERE assigned_manager_id = $2 AND COALESCE(region, '') = $3 RETURNING id",
           [Number(m.to_user_id), userId, String(m.region ?? "")]
         );
         movedCustomers += rowCount;
+        handedCustomers.push(...handed.map((c) => c.id));
       }
       // An open task about a customer follows the customer; the rest goes to the person chosen for tasks (if any).
       const followed = await client.query(
-        `UPDATE tasks t SET assignee_id = c.assigned_manager_id, updated_at = now()
+        `UPDATE tasks t SET assignee_id = c.assigned_manager_id, deadline_reminder_sent_on = NULL, updated_at = now()
          FROM customers c, users nu
          WHERE t.assignee_id = $1 AND t.status = 'open' AND c.id = t.customer_id
-           AND c.assigned_manager_id <> $1 AND nu.id = c.assigned_manager_id AND nu.status = 'active'`,
-        [userId]
+           AND c.assigned_manager_id <> $1 AND nu.id = c.assigned_manager_id AND nu.status = 'active'
+           AND ($2::int[] IS NULL OR c.id = ANY($2))
+         RETURNING t.id`,
+        // owner by channel on: assigned_manager_id is not the customer's rep any more, so only the customers handed over right here
+        [userId, (await ownerLive(client)) ? handedCustomers : null]
       );
+      const handedTasks = followed.rows.map((r) => r.id);
       movedTasks += followed.rowCount;
       if (tasksTo) {
-        const rest = await client.query("UPDATE tasks SET assignee_id = $2, updated_at = now() WHERE assignee_id = $1 AND status = 'open'", [userId, Number(tasksTo)]);
+        const rest = await client.query("UPDATE tasks SET assignee_id = $2, deadline_reminder_sent_on = NULL, updated_at = now() WHERE assignee_id = $1 AND status = 'open' RETURNING id", [userId, Number(tasksTo)]);
         movedTasks += rest.rowCount;
+        handedTasks.push(...rest.rows.map((r) => r.id));
       }
+      // handed to a person on purpose: they do not follow the customer's rep away from him (autoTaskHandover.js)
+      await keepHandedTasks(client, handedTasks);
     }
     const { rows } = await client.query(
       `UPDATE users SET status = $2, status_note = $3, status_changed_at = now(), status_changed_by = $4,

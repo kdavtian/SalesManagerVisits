@@ -161,7 +161,9 @@ export async function createGapTasks({ customerIds, lineCode = null, user, isReq
   }
   for (const [repId, shopNames] of made) {
     if (repId === user.id) continue;
-    notifyUser(repId, "task_assigned", { title: `Նոր առաջադրանքներ՝ ${title} (${shopNames.length})`, body: bulletNames(shopNames), url: "/#/tasks" }).catch((err) =>
+    // awaited, as every other task maker does: "done" means the reps' inboxes have it (a message still on its way could land after the rep's
+    // tasks had already been handed on)
+    await notifyUser(repId, "task_assigned", { title: `Նոր առաջադրանքներ՝ ${title} (${shopNames.length})`, body: bulletNames(shopNames), url: "/#/tasks" }).catch((err) =>
       console.error("Gap task notification failed:", err.message)
     );
   }

@@ -117,6 +117,11 @@ export function canSwitchChannelOwner(role) {
 export function canBackdateChannelMove(role) {
   return role === "admin" || role === "ceo" || role === "sales_director";
 }
+// Calling off a planned change of a customer's channel on its card (plan D1c4): whoever moves customers between reps or arranges channels;
+// anybody else (the rep who made the card) only a plan he made himself, never the director's.
+export function cancelsChannelMove(role, madeBy, userId) {
+  return canReassignCustomers(role) || canArrangeChannels(role) || (madeBy != null && madeBy === userId);
+}
 // One rep per channel: when another person's period is in the way, the Staff screen offers to end it the day before (one tap) or remove
 // it. Whoever manages Staff (admin, CEO, accountant; owner 2026-12-22: "Accountant also can do changes"), the same right the server
 // checks; the end itself goes through the usual Staff row change, logged in History.

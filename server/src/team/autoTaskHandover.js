@@ -9,7 +9,7 @@
 // no customer's rep then; an assigned rep changed by hand leaves the open tasks where they are).
 //
 // Not touched: a person's own tasks, the automatic ones that are not about a customer's rep (the warehouse, the accountant), and an
-// automatic one a manager gave to somebody by hand (tasks.follows_rep = false, routes/tasks.js). A customer with no rep: his task goes to
+// automatic one a person gave to somebody by hand, one by one or when a rep is paused (tasks.follows_rep = false: routes/tasks.js, users.js). A customer with no rep: his task goes to
 // the sales director, who has to give the customer to somebody; one that management has already stays there. It moves on when a rep comes.
 import { pool, inTransaction } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
@@ -42,7 +42,7 @@ export async function handOverAutoTasks(db, { live, why = "rep_changed" }) {
           AND t.assignee_id IS DISTINCT FROM u.id
         ORDER BY t.id FOR UPDATE OF t),
      moved AS (
-       UPDATE tasks t SET assignee_id = w.to_id, updated_at = now() FROM want w
+       UPDATE tasks t SET assignee_id = w.to_id, deadline_reminder_sent_on = NULL, updated_at = now() FROM want w
         WHERE t.id = w.id AND w.to_id IS NOT NULL AND w.to_id <> w.from_id
         RETURNING t.id, w.from_id, w.from_name, w.to_id, w.customer_name, CASE WHEN w.no_rep THEN 'no_rep' ELSE $3 END AS why),
      logged AS (
@@ -104,6 +104,23 @@ export async function switchOwnerLive(on, actor) {
 export async function followsAfterHandPick(task, assigneeId) {
   if (!task.customer_id || (task.follows_rep === null && !REP_TASK_KINDS.includes(task.auto_kind))) return undefined;
   return (await repOfCustomer(pool, task.customer_id)) === assigneeId;
+}
+
+/**
+ * The same for tasks handed over in one go when somebody is paused or switched off (routes/users.js), in its transaction: an automatic task
+ * now with somebody who is not its customer's rep was given to that person on purpose and stays there.
+ */
+export async function keepHandedTasks(db, taskIds) {
+  if (!taskIds.length) return;
+  const params = [taskIds, REP_TASK_KINDS];
+  const rep = await repOfCustomerSql("c", params, { db });
+  await db.query(
+    `UPDATE tasks t SET follows_rep = x.is_rep
+       FROM (SELECT t2.id, t2.assignee_id IS NOT DISTINCT FROM ${rep.idExpr} AS is_rep FROM tasks t2 JOIN customers c ON c.id = t2.customer_id ${rep.join}
+              WHERE t2.id = ANY($1::int[]) AND (t2.follows_rep IS NOT NULL OR t2.auto_kind = ANY($2))) x
+      WHERE t.id = x.id`,
+    params
+  );
 }
 
 /** The last hand-over of a task, for its sheet: { from_name, to_name, why, day } | null */

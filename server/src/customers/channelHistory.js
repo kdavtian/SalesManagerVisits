@@ -34,7 +34,9 @@ export async function setCustomerChannel(client, { customerId, channelCode, from
   const from = fromDate ?? today;
   const problem = fromDateProblem(from, today);
   if (problem) return { error: problem };
-  const { rows } = await client.query("SELECT id, sales_channel FROM customers WHERE id = $1 FOR UPDATE", [customerId]);
+  // NO KEY: other changes of the customer wait, but an order or a visit for it (a foreign key to its id) does not -- a move of thousands
+  // holds these locks until its end
+  const { rows } = await client.query("SELECT id, sales_channel FROM customers WHERE id = $1 FOR NO KEY UPDATE", [customerId]);
   if (!rows[0]) return { error: "not_found" };
   const { rows: set } = await client.query("SELECT customer_channel_set($1, $2, $3::date, $4, $5) AS changed", [
     customerId,

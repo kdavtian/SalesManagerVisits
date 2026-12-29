@@ -9,6 +9,7 @@ import { ownsRow } from "../ownerRules.js";
 import { repFilterSql, repJoinSql, ownerLive, myChannelKeys, myChannelCodes } from "../owner.js";
 import { statementCustomer } from "../statementCustomer.js";
 import { sameChannelKey } from "../channelHistoryRules.js";
+import { channelStartAsked, assignedRepProblem } from "../channelChangeRequest.js";
 import { planCustomerChange, planOfCustomer, defaultCustomerDay, cancelCustomerPlan } from "../../team/channelMovePlans.js";
 import { pool, inTransaction } from "../../db/pool.js";
 import { placeNewCustomer } from "../../field/autoRoutePlan.js";
@@ -16,7 +17,7 @@ import { CHECKIN_ORDER_LINKS_SQL, DELIVERY_DUE_SQL } from "../../field/checkinDe
 import { yerevanToday, yerevanDateOf } from "../../utils/yerevanDate.js";
 import { shelfRecordedSql } from "../../field/shelfData.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
-import { canManagePotentialAll, canResolveCounterfeit, canConfirmOrders, seesAllActivity, canReassignCustomers, canDeleteOrEditDirectly, canAssignErpCustomerId, canArrangeChannels, canEditOwnSalesChannel, seesFinancialExports, seesCustomerErpData, canSetCreditTerms, canCloseCustomers, seesAmountPapers, seesOnlyRecentAccountingDocs, ACCOUNTING_DOCS_RECENT_DAYS, seesAllPayments, mayGiveErpCodes } from "../../shared/roles.js";
+import { canManagePotentialAll, canResolveCounterfeit, canConfirmOrders, seesAllActivity, canReassignCustomers, canDeleteOrEditDirectly, canAssignErpCustomerId, canEditOwnSalesChannel, seesFinancialExports, seesCustomerErpData, canSetCreditTerms, canCloseCustomers, seesAmountPapers, seesOnlyRecentAccountingDocs, ACCOUNTING_DOCS_RECENT_DAYS, seesAllPayments, mayGiveErpCodes } from "../../shared/roles.js";
 import { suggestErpId, giveErpCode, logErpCodeChange, checkErpCode, otherChannelOf, otherChannelBody } from "../erpCode.js";
 import { submitWaitingDrafts } from "../../orders/draftSubmit.js";
 import { creditSnapshot } from "../../orders/creditLimit.js";
@@ -1123,7 +1124,7 @@ customersRouter.patch("/:id", async (req, res) => {
   const onlyChannelField = fieldsPresent.length === 1 && fieldsPresent[0] === "sales_channel";
 
   const { rows: currentRows } = await pool.query(
-    "SELECT created_by, erp_customer_id, erp_tier, customer_tier, name, lat, lng, region, subregion, sales_channel FROM customers WHERE id = $1",
+    "SELECT created_by, erp_customer_id, erp_tier, customer_tier, name, lat, lng, region, subregion, sales_channel, assigned_manager_id FROM customers WHERE id = $1",
     [req.params.id]
   );
   const current = currentRows[0];
@@ -1135,8 +1136,9 @@ customersRouter.patch("/:id", async (req, res) => {
     return res.status(400).json({ error: "Unknown sales direction", code: "unknown_sales_channel" });
   }
 
-  const channelWhen = req.body?.sales_channel_when;
-  if (channelWhen !== undefined && !["today", "tomorrow"].includes(channelWhen)) return res.status(400).json({ error: "sales_channel_when must be 'today' or 'tomorrow'" });
+  const { when: channelWhen, error: whenProblem } = channelStartAsked(req);
+  const askedProblem = whenProblem ?? (await assignedRepProblem(pool, req.body?.assigned_manager_id, current.assigned_manager_id));
+  if (askedProblem) return res.status(400).json({ error: askedProblem });
 
   if (onlyErpField) {
     // Linking to ERP has its own ownership-based rule (see
@@ -1388,15 +1390,13 @@ customersRouter.patch("/:id", async (req, res) => {
   res.json({ ...rows[0], place_notice: placeNotice(placeOutcome), ...(channelMove ? { channel_move: channelMove } : {}), ...(submitted_drafts ? { submitted_drafts } : {}) });
 });
 
-// The planned channel change of this customer (channel_move of the card) is called off: by whoever may change its channel here, and by
-// the people of Channels & reps. A planned merge of the whole channel is cancelled there.
+// The planned channel change of this customer (channel_move of the card) is called off: by whoever moves customers between reps or
+// arranges channels, or by the person who planned it (roles.js cancelsChannelMove). A planned merge is cancelled on Channels & reps.
 customersRouter.delete("/:id/channel-move", async (req, res) => {
-  const { rows: [c] } = Number.isInteger(Number(req.params.id)) ? await pool.query("SELECT id, created_by FROM customers WHERE id = $1", [Number(req.params.id)]) : { rows: [] };
+  const { rows: [c] } = Number.isInteger(Number(req.params.id)) ? await pool.query("SELECT id FROM customers WHERE id = $1", [Number(req.params.id)]) : { rows: [] };
   if (!c) return res.status(404).json({ error: "Customer not found" });
-  if (!canArrangeChannels(req.user.role) && !canEditOwnSalesChannel(req.user.role, c.created_by, req.user.id)) {
-    return res.status(403).json({ error: "Not allowed to change this customer's sales channel" });
-  }
   const out = await inTransaction((db) => cancelCustomerPlan(db, c.id, req.user));
+  if (out.error === "not_yours") return res.status(403).json({ error: "Only the person who planned it or management can cancel it", code: out.error });
   if (out.error) return res.status(409).json({ error: "This move is no longer waiting: it was applied, cancelled or replaced", code: out.error });
   res.json(out);
 });

@@ -335,6 +335,8 @@ export const hyCustomers = {
     channel_move_none: "առանց ուղղության",
     channel_move_cancel: "Չեղարկել",
     channel_move_cancel_confirm: "Չեղարկե՞լ։ Սեղմեք ևս մեկ անգամ։",
+    channel_move_gone: "Այս փոփոխությունն այլևս չի սպասում․ այն արդեն կատարվել է, չեղարկվել կամ փոխարինվել։",
+    channel_move_not_yours: "Չեղարկել կարող է միայն պլանավորողը կամ ղեկավարությունը։",
     channel_move_cancelled: "Փոփոխությունը չեղարկված է",
     channel_move_planned: "Վաճառքի ուղղությունը կփոխվի {a}-ից",
     payment_settings: "Վճարման կարգավորումներ",
