@@ -92,6 +92,13 @@ export function sharedGet(path, options) {
   return promise;
 }
 
+/** The language changed: the answers kept here carry the names of the other one. */
+export function forgetAnswers() {
+  getCache.clear();
+  prefetched.clear();
+  inflightGets.clear();
+}
+
 export async function request(path, options = {}) {
   const method = (options.method || "GET").toUpperCase();
   if (method !== "GET") {

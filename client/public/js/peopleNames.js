@@ -13,31 +13,33 @@ export const personName = (name) => people()?.[String(name ?? "").trim()] ?? nam
 // keys that hold a person: "..._name", "..._name_snapshot", and a few short ones
 const PERSON_KEY = /(^|_)name(_snapshot)?$|^(from|to|by|rep|who|user|holder|manager|driver|sender|receiver|recipient|assignee|author|person|contact)$/;
 const NOT_PERSON = /customer|product|brand|supplier|shop|channel|category|account|region|partner|file|legal|line|route|template|field|group|custom/;
-// a form that saves a login or a staff card must get the name exactly as it is stored; a customer, product or supplier may be called like a person
+// a form that saves a login or a staff card must get the name exactly as it is stored
 const RAW_PATH = /^\/((me|auth|staff|settings)(\/|\?|$)|users(\/\d+)?(\?|$))/;
-const PLAIN_NAME_PATH = /^\/(customers|products|suppliers|purchases|pricelist|competitors|market|map)(\/|\?|$)/;
+// a bare "name" may be anybody's or anything's (a cash desk, a shop called "Artak"), and a form may save it back: it is worded only in a list
+// known to be of people, or on a row with a role or a position
+const PEOPLE_LIST = /^(people|reps|managers|users|recipients|senders|drivers|by_person|by_rep|by_user|incoming|outgoing|cash_place|colleagues|assignees|holders|no_desk|reps_without_desk|without_desk)$/;
+const PEOPLE_PATH = /^\/(users\/(plannable|assignable-managers)|payments\/eligible-managers|cash-handoffs\/senders|birthdays|dashboard\/rep-progress|delivery\/drivers|audit\/people|visit-plans\/team-today)/;
 
 /** Rewrites the names in an answer, in place. */
 export function localizePeople(path, body) {
   const map = people();
   if (!map || !body || typeof body !== "object" || RAW_PATH.test(path)) return body;
-  const plain = !PLAIN_NAME_PATH.test(path);
-  const walk = (node) => {
+  const walk = (node, people) => {
     if (Array.isArray(node)) {
-      for (const x of node) if (x && typeof x === "object") walk(x);
+      for (const x of node) if (x && typeof x === "object") walk(x, people);
       return;
     }
-    // {name} of a row that is a customer, a product or a channel, whatever the address
-    const thing = "erp_customer_id" in node || "erp_product_id" in node || "sales_channel" in node || "size_l" in node || "brand" in node || "code" in node;
+    const thing = "erp_customer_id" in node || "erp_product_id" in node || "sales_channel" in node || "code" in node;
+    const person = !thing && (people || typeof node.role === "string" || typeof node.position === "string");
     for (const key of Object.keys(node)) {
       const value = node[key];
-      if (value && typeof value === "object") walk(value);
-      else if (typeof value === "string" && PERSON_KEY.test(key) && !NOT_PERSON.test(key) && (key !== "name" || (plain && !thing))) {
+      if (value && typeof value === "object") walk(value, PEOPLE_LIST.test(key));
+      else if (typeof value === "string" && PERSON_KEY.test(key) && !NOT_PERSON.test(key) && (key !== "name" || person)) {
         const hy = Object.hasOwn(map, value.trim()) ? map[value.trim()] : null;
         if (hy) node[key] = hy;
       }
     }
   };
-  walk(body);
+  walk(body, PEOPLE_PATH.test(path));
   return body;
 }

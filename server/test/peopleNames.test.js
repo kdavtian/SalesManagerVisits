@@ -28,7 +28,7 @@ test("an answer's people are worded in Armenian, its customers, products and cha
     rows: [{ user_name: "Artak", sales_manager_name_snapshot: " Artak ", customer_name: "Artak", customer_name_snapshot: "Artak", product_name: "Artak", note: "Artak",
       cash_place: { place: "with_rep", name: "Artak", to: "Artak" } }],
     people: [{ id: 2, name: "Artak", amd: 5, incoming: [{ name: "Artak" }] }],
-    shops: [{ id: 1, name: "Artak", erp_customer_id: "10001" }, { name: "Artak", code: "SM X" }],
+    shops: [{ id: 1, name: "Artak", erp_customer_id: "10001" }, { name: "Artak", code: "SM X" }, { id: 3, name: "Artak", holders: [] }],
   });
   const out = localizePeople("/payments?x=1", answer());
   assert.deepEqual(out.rows[0], { ...answer().rows[0], user_name: "Արտակ", sales_manager_name_snapshot: "Արտակ", cash_place: { place: "with_rep", name: "Արտակ", to: "Արտակ" } });
@@ -36,6 +36,7 @@ test("an answer's people are worded in Armenian, its customers, products and cha
   assert.deepEqual(out.shops, answer().shops);
   for (const path of ["/users", "/users/7", "/staff/people", "/me"]) assert.deepEqual(localizePeople(path, answer()), answer(), path);
   assert.equal(localizePeople("/users/plannable", [{ name: "Artak" }])[0].name, "Արտակ");
+  assert.equal(localizePeople("/cash-desks", { desks: [{ id: 1, name: "Artak" }] }).desks[0].name, "Artak", "a cash desk called like a person: a form saves its name back");
   assert.equal(localizePeople("/customers", [{ name: "Artak", assigned_manager_name: "Artak" }])[0].name, "Artak");
   assert.equal(personName("Artak"), "Արտակ");
   assert.equal(personName("K"), "K");

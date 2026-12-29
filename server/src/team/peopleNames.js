@@ -28,7 +28,8 @@ export function armenianName(name, nameHy) {
 
 /** { "Artak": "Արտակ", ... } of every login, also former ones (their names stand on old records). Two people of one name and two Armenian ones: left out. */
 export async function peopleHy(db = pool) {
-  const { rows } = await db.query("SELECT name, name_hy FROM users WHERE btrim(COALESCE(name, '')) <> ''");
+  // the shops' KAD OS logins are no colleagues
+  const { rows } = await db.query("SELECT name, name_hy FROM users u WHERE btrim(COALESCE(name, '')) <> '' AND NOT EXISTS (SELECT 1 FROM partner_links l WHERE l.user_id = u.id)");
   const out = new Map();
   for (const r of rows) {
     const key = r.name.trim();
