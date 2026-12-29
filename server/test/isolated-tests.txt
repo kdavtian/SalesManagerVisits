@@ -110,6 +110,8 @@ test/integration/paymentRecording.test.js
 # plan step D1c1: switches app_settings.channel_owner_live (owner by channel), which every sales manager's request reads
 test/integration/ownerByChannel.test.js
 test/integration/ownerReaders.test.js
+# plan step D1c3: the same switch (payment / delivery snapshots, anti-fraud, the give-from-tomorrow default)
+test/integration/ownerSnapshots.test.js
 # December's desks: counts every old payment row of the database
 test/integration/deskRepair.test.js
 # cash expenses in Cashflow: sets the company-wide "Excel stopped" setting

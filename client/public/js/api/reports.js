@@ -115,7 +115,10 @@ export const reportsApi = {
   setFunnelExpectedVolume: (customerId, litres) => json(`/funnel/customers/${customerId}/expected-volume`, "PUT", { expected_volume_l: litres }),
   getPerfChannels: () => request("/team-performance/channels"),
   // the sales directions and their rules (admin panel, owner 2026-11-12)
-  listSalesChannels: ({ counts = false } = {}) => request(`/sales-channels${counts ? "?counts=1" : ""}`),
+  listSalesChannels: ({ counts = false, held = false } = {}) => {
+    const q = [counts ? "counts=1" : "", held ? "held=1" : ""].filter(Boolean).join("&");
+    return request(`/sales-channels${q ? `?${q}` : ""}`);
+  },
   createSalesChannel: (data) => json("/sales-channels", "POST", data),
   updateSalesChannel: (id, data) => json(`/sales-channels/${id}`, "PATCH", data),
   updatePerfChannelManager: (channelId, managerUserId) =>

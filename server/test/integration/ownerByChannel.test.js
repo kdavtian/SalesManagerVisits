@@ -520,8 +520,9 @@ test("switch on: orders, documents, check-ins, files, shelf, social, returns", a
   }
 });
 
-test("switch on: a channel given to another rep from today moves what each one sees at once", async () => {
-  const give = await call("admin", `/api/channels/${ch.B}/give`, "POST", { staff_id: staff.repA });
+test("switch on: a channel given to another rep from today (asked explicitly) moves what each one sees at once", async () => {
+  // no "from" = tomorrow since D1c3 (ownerSnapshots.test.js); today only when the arranger picks it
+  const give = await call("admin", `/api/channels/${ch.B}/give`, "POST", { staff_id: staff.repA, from: today });
   assert.equal(give.status, 201, JSON.stringify(give.data));
   assert.ok((await listIds("repA")).has(cust.b.id), "rep A now holds B");
   assert.ok(!(await listIds("repB")).has(cust.b.id), "rep B no longer does");

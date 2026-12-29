@@ -15,6 +15,9 @@ const TABS = ["pay", "people", "tree", "rules"];
 const KINDS = ["executive", "director", "rep", "office", "warehouse", "driver"];
 // the company's month (Yerevan), not the phone's clock: a phone set to another zone opened the wrong month around midnight
 const thisMonth = () => yerevanToday().slice(0, 7);
+// a channel somebody holds today is given from TOMORROW by default (owner 2026-12-28, plan D1c3 (a)): today stays with him; a channel
+// nobody holds (and a single client) from today, as before
+const tomorrow = () => new Date(Date.parse(`${yerevanToday()}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
 const shiftMonth = (m, delta) => {
   const [y, mo] = m.split("-").map(Number);
   const d = new Date(Date.UTC(y, mo - 1 + delta, 1));
@@ -531,6 +534,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
             <label class="st-ch-from">${t("st_channel_from")}<input id="st-ch-from" type="date" value="${yerevanToday()}" /></label>
             <button type="button" class="btn" id="st-ch-give">${t("st_channel_add")}</button>
           </div>
+          <p class="muted st-small" id="st-ch-tomorrow" hidden>${escapeHtml(t("chr_give_tomorrow"))}</p>
           <label class="st-cl-search">${t("st_client_add")}<input id="st-cl-q" type="search" autocomplete="off" placeholder="${escapeHtml(t("st_client_search"))}" /></label>
           <div id="st-cl-found" class="st-cl-found" hidden></div>
           <div id="st-ch-taken" class="st-ch-taken" hidden></div>
@@ -610,8 +614,21 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
       };
       // loaded beside the form, never before it: the form's own buttons must work at once, and a failed load only says so here
       paintRows().catch(fail);
-      api.listSalesChannels()
-        .then((channels) => codeEl.insertAdjacentHTML("beforeend", channels.filter((c) => c.active !== false).map((c) => opt(c.code, c.name && c.name !== c.code ? `${c.code} · ${c.name}` : c.code, false)).join("")))
+      // the channels nobody / somebody holds today: picking a held one moves the day to tomorrow (unless the day was typed) and says why
+      const held = new Set();
+      let dayTyped = false;
+      fromEl.addEventListener("change", () => (dayTyped = true));
+      const tomorrowHint = overlay.querySelector("#st-ch-tomorrow");
+      codeEl.addEventListener("change", () => {
+        const isHeld = held.has(codeEl.value);
+        tomorrowHint.hidden = !isHeld;
+        if (!dayTyped) fromEl.value = isHeld ? tomorrow() : yerevanToday();
+      });
+      api.listSalesChannels({ held: true })
+        .then((channels) => {
+          for (const c of channels) if (c.held_today) held.add(c.code);
+          codeEl.insertAdjacentHTML("beforeend", channels.filter((c) => c.active !== false).map((c) => opt(c.code, c.name && c.name !== c.code ? `${c.code} · ${c.name}` : c.code, false)).join(""));
+        })
         .catch(fail);
       let giving = false; // a second tap while the first is on its way
       // what is being given: a direction ({ channel_code }) or one client ({ erp_customer_id }), and how it reads in the question

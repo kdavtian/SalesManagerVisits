@@ -20,9 +20,15 @@ const COLUMNS = `c.id, c.code, c.name, c.active, c.manager_user_id, u.name AS ma
   ${RULE_COLUMNS.map((k) => `c.${k}`).join(", ")}`;
 
 // counts = how many customers each direction has (the admin screen only: every phone reads this list at start)
-async function listChannels(db = pool, { counts = false } = {}) {
+// held=1 adds held_today: somebody's channel row (staff_assignments) covers today -- the Staff "Channels & clients" then starts a give
+// tomorrow (plan D1c3 (a)), as the Channels & reps sheet does
+async function listChannels(db = pool, { counts = false, held = false } = {}) {
   const count = counts ? ", (SELECT count(*)::int FROM customers cu WHERE cu.sales_channel = c.code) AS customer_count" : "";
-  const { rows } = await db.query(`SELECT ${COLUMNS}${count} FROM sales_channels c LEFT JOIN users u ON u.id = c.manager_user_id ORDER BY c.display_order, c.code`);
+  const heldSql = held
+    ? `, EXISTS (SELECT 1 FROM staff_assignments a WHERE a.channel_code IS NOT NULL AND channel_key(a.channel_code) = channel_key(c.code)
+         AND a.from_date <= (now() AT TIME ZONE 'Asia/Yerevan')::date AND (a.to_date IS NULL OR a.to_date >= (now() AT TIME ZONE 'Asia/Yerevan')::date)) AS held_today`
+    : "";
+  const { rows } = await db.query(`SELECT ${COLUMNS}${count}${heldSql} FROM sales_channels c LEFT JOIN users u ON u.id = c.manager_user_id ORDER BY c.display_order, c.code`);
   return rows;
 }
 
@@ -32,7 +38,7 @@ async function refreshQuietly() {
 }
 
 salesChannelsRouter.get("/", async (req, res) => {
-  res.json(await listChannels(pool, { counts: req.query.counts === "1" }));
+  res.json(await listChannels(pool, { counts: req.query.counts === "1", held: req.query.held === "1" }));
 });
 
 class Invalid extends Error {

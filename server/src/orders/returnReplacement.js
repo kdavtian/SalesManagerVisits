@@ -10,6 +10,8 @@ import { nextOrderCode } from "./orderCode.js";
 import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
 import { ORDER_NOTIFY_ROLES } from "../shared/notificationPreferences.js";
+import { repOnDay } from "../customers/ownerSnapshot.js";
+import { yerevanToday } from "../utils/yerevanDate.js";
 
 export const RETURN_RESOLUTIONS = ["credit", "replacement"];
 export const resolutionOf = (value) => (value === "replacement" ? "replacement" : "credit");
@@ -35,7 +37,8 @@ export async function replacementBlockedReason(client, order) {
 
 // Who the replacement order belongs to: the original order's rep. An order the customer placed in KAD OS (placed_via_app) is in the name of the
 // customer's own partner login, which must not own an office order (it would not be in the rep's list and the customer would get the staff push):
-// it goes to the customer's sales manager, else to the person who approved the return.
+// it goes to the customer's sales manager, else to the person who approved the return. customer.assigned_manager_id here is the rep the
+// caller found for the day the replacement is made (ownerSnapshot.js repOnDay: switch off = the assigned rep, as before).
 export const replacementOwnerId = (order, customer, actorId) => (order.placed_via_app ? customer?.assigned_manager_id ?? actorId : order.user_id);
 
 // Creates the replacement order of an approved return inside the caller's transaction (`client` holds the return row FOR UPDATE).
@@ -71,7 +74,9 @@ export async function createReplacementOrder(client, ret, order, actorId) {
   }
   const { rows: [customer] } = await client.query("SELECT name, erp_customer_id, assigned_manager_id FROM customers WHERE id = $1", [order.customer_id]);
   const status = customer?.erp_customer_id ? "submitted" : "draft";
-  const ownerId = replacementOwnerId(order, customer, actorId);
+  // the customer's rep on the day the replacement is made (plan D1c3): only asked when the original order came from KAD OS
+  const rep = order.placed_via_app ? await repOnDay(client, { id: order.customer_id, assigned_manager_id: customer?.assigned_manager_id }, yerevanToday()) : null;
+  const ownerId = replacementOwnerId(order, { assigned_manager_id: rep }, actorId);
   const code = await nextOrderCode(client);
   const note = `Replacement for return #${ret.id} of order ${order.order_code ?? `#${order.id}`}`;
   const { rows: [made] } = await client.query(

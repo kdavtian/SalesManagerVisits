@@ -5,7 +5,9 @@
 //   POST   /api/channels/:id/rename            { code, name? }         the code changes everywhere the app keeps it
 //   POST   /api/channels/:id/merge             { into_id, from, reason? }
 //   POST   /api/channels/:id/give              { staff_id, from, reason? }  the holder on that day ends the day before; a day before
-//                                                                      today needs a reason (any arranger: Staff lets the accountant too)
+//                                                                      today needs a reason (any arranger: Staff lets the accountant too);
+//                                                                      no "from" = TOMORROW when somebody holds it today (owner 2026-12-28,
+//                                                                      plan D1c3 (a): he keeps today's visits, plan and pay), else today
 //   POST   /api/channels/:id/move-customers    { customer_ids | all: true, to_id, from, reason? }
 //   PATCH  /api/channels/:id                   { active, confirm? }    close / reopen
 //   DELETE /api/channels/:id                   only a channel nothing ever used
@@ -21,7 +23,7 @@ import { ownerLive, ownerPreview, setOwnerLive, forgetOwnerLive } from "../../cu
 import { OWNER_LIVE_READY } from "../../customers/ownerRules.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { customerMoveProblem, pastReasonProblem } from "../channelArrangeRules.js";
-import { channelCards, channelCustomers, renameChannel, mergeChannel, giveChannel, moveCustomers, removeChannel, setChannelActive } from "../channelArrange.js";
+import { channelCards, channelCustomers, renameChannel, mergeChannel, giveChannel, defaultGiveDay, moveCustomers, removeChannel, setChannelActive } from "../channelArrange.js";
 
 export const channelsRouter = Router();
 channelsRouter.use(requireAuth);
@@ -69,8 +71,9 @@ const idOf = (v) => {
   const n = Number(v);
   return Number.isInteger(n) && n > 0 && n <= 2147483647 ? n : null;
 };
-// "from" missing = today
-const fromOf = (body) => (body?.from === undefined || body?.from === null || body?.from === "" ? yerevanToday() : String(body.from));
+// "from" missing = today (a customer move / merge cannot start in the future: customers.sales_channel is today's channel), or the
+// given default (a give: channelArrange.js defaultGiveDay)
+const fromOf = (body, missing = yerevanToday()) => (body?.from === undefined || body?.from === null || body?.from === "" ? missing : String(body.from));
 
 channelsRouter.get("/", async (req, res) => {
   res.json(await channelCards(pool));
@@ -124,7 +127,7 @@ channelsRouter.post("/:id/give", async (req, res) => {
   const staffId = idOf(req.body?.staff_id);
   if (!id) return send(res, { error: "not_found" });
   if (!staffId) return send(res, { error: "staff_not_found" });
-  const from = fromOf(req.body);
+  const from = fromOf(req.body, await defaultGiveDay(pool, id));
   const problem = pastReasonProblem(from, yerevanToday(), req.body?.reason);
   if (problem) return send(res, { error: problem });
   send(res, await giveChannel({ id, staffId, from, reason: req.body?.reason, actor: req.user }), 201);
