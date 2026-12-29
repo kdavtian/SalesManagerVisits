@@ -144,6 +144,14 @@ export async function freezeFinishedDays(now = new Date(), db = pool) {
   return { frozen };
 }
 
+// Before planned customer moves are applied (team/channelMovesDue.js): every finished day from the day before the first of them is frozen
+// while its customers still have the rep who worked that day. The jobs of one scheduler turn run side by side, so the freeze job alone does
+// not guarantee it when the server was down at 23:30 (Codex on #874). At most a month back; a day already frozen costs one read.
+export async function freezeDaysBeforeMoves(firstMoveDay, today, db = pool) {
+  const from = [addDays(firstMoveDay, -1), addDays(today, -31)].sort()[1];
+  for (let day = from; day < today; day = addDays(day, 1)) await freezeRuleDay(day, db);
+}
+
 // Weekly-rule lists of several days: Map(day -> Map(user_id -> ids[])). Past days frozen, today live, future days a forecast.
 async function ruleIdsForDays(db, userIds, days, today) {
   const out = new Map();

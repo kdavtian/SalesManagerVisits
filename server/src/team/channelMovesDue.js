@@ -12,6 +12,7 @@ import { tx, setActor, mergeInto, lockForMerge, logChannelChange } from "./chann
 import { notifyUser } from "../shared/notifications.js";
 import { bulletNames } from "../utils/bullets.js";
 import { handOverAutoTasksJob } from "./autoTaskHandover.js";
+import { freezeDaysBeforeMoves } from "../field/plannedCustomers.js";
 
 const lockPlan = async (db, id) => (await db.query(
   `SELECT m.*, m.from_date::text AS day, COALESCE((SELECT code FROM sales_channels c WHERE c.id = m.from_channel_id), m.from_code) AS from_code
@@ -81,9 +82,11 @@ async function applyPlan(id, today) {
 export async function applyDueMoves(now = new Date()) {
   const today = yerevanToday(now);
   const { rows } = await pool.query(
-    "SELECT id, kind FROM channel_moves WHERE state = 'pending' AND from_date <= $1::date ORDER BY from_date, (kind = 'merge'), id",
+    "SELECT id, kind, from_date::text AS day FROM channel_moves WHERE state = 'pending' AND from_date <= $1::date ORDER BY from_date, (kind = 'merge'), id",
     [today]
   );
+  // the finished days' plans are pay: frozen with the old rep first. If that fails nothing moves, and the next run tries again
+  if (rows.length) await freezeDaysBeforeMoves(rows[0].day, today);
   const errors = [];
   for (const plan of rows) {
     try {

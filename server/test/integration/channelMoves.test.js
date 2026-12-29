@@ -19,6 +19,7 @@ import { cardChangeDay, customerMoveProblem } from "../../src/team/channelArrang
 import { createGapTasks } from "../../src/reports/market/gaps.js";
 import { createScheduler } from "../../src/jobs/scheduler.js";
 import { JOBS } from "../../src/jobs/index.js";
+import { plannedForUsers } from "../../src/field/plannedCustomers.js";
 
 const stamp = `${Date.now()}${process.pid}`.slice(-8);
 const P = "ITMV";
@@ -278,6 +279,29 @@ test("the server restarts at midnight: the scheduler's first turn after it runs 
   await pool.query("INSERT INTO background_jobs (name, every_seconds, next_run_at) VALUES ('customer-moves', 60, now() - interval '3 hours') ON CONFLICT (name) DO UPDATE SET next_run_at = now() - interval '3 hours'");
   assert.equal(await createScheduler([job]).tick(), 1);
   assert.equal((await row(x.id)).sales_channel, b.code);
+});
+
+test("the server was down at 23:30: the finished days' plans are frozen with the old rep before a move is applied (pay)", async () => {
+  const [a, b] = [await channel("A16", "repA"), await channel("B16", "repB")];
+  const x = await customer(a.code);
+  for (const dow of [0, 1, 2, 3, 4, 5, 6]) {
+    await pool.query("INSERT INTO visit_plan_rules (user_id, day_of_week, customer_ids, created_by) VALUES ($1, $2, $3::int[], $4)", [users.repA.id, dow, [x.id], users.admin.id]);
+  }
+  try {
+    for (const late of [0, -2]) { // back just after midnight; back two days later
+      await call("director", `/api/customers/${x.id}`, "PATCH", { sales_channel: a.code, assigned_manager_id: users.repA.id, sales_channel_when: "today" });
+      await call("director", `/api/customers/${x.id}`, "PATCH", { sales_channel: b.code, assigned_manager_id: users.repB.id });
+      await dayComes(late);
+      await pool.query("DELETE FROM weekly_plan_days"); // no day was frozen
+      await applyDueMoves();
+      assert.equal((await row(x.id)).assigned_manager_id, users.repB.id);
+      const worked = await plannedForUsers([users.repA.id], day(late - 1));
+      assert.deepEqual(worked.get(users.repA.id).ids, [x.id], `moved from day ${late}: the day before stays with the rep who worked it`);
+    }
+  } finally {
+    await pool.query("DELETE FROM visit_plan_rules WHERE user_id = $1", [users.repA.id]);
+    await pool.query("DELETE FROM weekly_plan_days");
+  }
 });
 
 test("customer card: the channel waits with the assigned rep named next to it, the rest is saved now; today at once; no holder / a new card at once", async () => {
