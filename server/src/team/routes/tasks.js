@@ -9,6 +9,7 @@ import { notifyUser } from "../../shared/notifications.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { assigneeSql, assigneeAllowed } from "../taskAssignees.js";
 import { subordinatesSql } from "../taskAssignees.js";
+import { hyName } from "../../team/peopleNames.js";
 export { subordinatesSql } from "../taskAssignees.js";
 
 export const tasksRouter = Router();
@@ -237,7 +238,7 @@ tasksRouter.post("/", async (req, res) => {
   if (Number(assignee_id) !== req.user.id) {
     notifyUser(Number(assignee_id), "task_assigned", {
       title: `${sendsRequests(req.user.role) ? "Նոր խնդրանք" : "Նոր առաջադրանք"}՝ ${text}`,
-      body: `${req.user.name}${customerName ? ` · ${customerName}` : ""} · ժամկետ՝ ${due_date}`,
+      body: `${await hyName(req.user.name)}${customerName ? ` · ${customerName}` : ""} · ժամկետ՝ ${due_date}`,
       url: `/#/tasks?open=${taskId}`,
     }).catch((err) => console.error("Task notification failed:", err.message));
   }
@@ -331,7 +332,7 @@ tasksRouter.patch("/:id", async (req, res) => {
   if (newAssignee && newAssignee !== req.user.id) {
     notifyUser(newAssignee, "task_assigned", {
       title: `${task.is_request ? "Նոր խնդրանք" : "Նոր առաջադրանք"}՝ ${task.title}`,
-      body: `${req.user.name} · ժամկետ՝ ${due_date ?? task.due_date}`,
+      body: `${await hyName(req.user.name)} · ժամկետ՝ ${due_date ?? task.due_date}`,
       url: `/#/tasks?open=${task.id}`,
     }).catch(() => {});
   }

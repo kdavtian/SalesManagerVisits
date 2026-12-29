@@ -10,6 +10,7 @@ import { pool } from "../../db/pool.js";
 import { CASH_IN_HAND_SQL } from "../cashCustody.js";
 import { getCutover } from "./service.js";
 import { afterExcelStopSql } from "../../erp/excelStopped.js";
+import { hyName } from "../../team/peopleNames.js";
 
 // "on that Yerevan day" as a time range, so the indexes on the time columns are used (not a date computed per row)
 const onDay = (col) => `${col} >= ($1::date::timestamp AT TIME ZONE 'Asia/Yerevan') AND ${col} < (($1::date + 1)::timestamp AT TIME ZONE 'Asia/Yerevan')`;
@@ -104,7 +105,9 @@ export async function pendingBoardPost(db = pool) {
   if (t.hour < 20) return null;
   const { rows: [post] } = await db.query("SELECT posted_at, attempts FROM money_board_posts WHERE day = $1", [t.day]);
   if (post?.posted_at || (post?.attempts ?? 0) >= 10) return null;
-  return { day: t.day, text: boardText(await moneyBoard(db, t.day)) };
+  const board = await moneyBoard(db, t.day);
+  for (const r of [...board.collected.by_rep, ...board.in_hands.by_person]) r.name = await hyName(r.name, db);
+  return { day: t.day, text: boardText(board) };
 }
 
 export async function markBoardPosted(db, day, ok, error = null) {

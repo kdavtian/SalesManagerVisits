@@ -11,6 +11,7 @@ import { notifyTelegram, escapeHtml } from "../shared/telegram.js";
 import { notifyUser } from "../shared/notifications.js";
 import { ORDER_NOTIFY_ROLES } from "../shared/notificationPreferences.js";
 import { notifyApproversOf } from "../system/requests/notify.js";
+import { hyName } from "../team/peopleNames.js";
 
 const fail = (status, body) => ({ ok: false, status, body });
 
@@ -81,8 +82,8 @@ async function notifySubmitted(order, user, attribution) {
   const approverIds = order.approval_status === "pending" ? await notifyApproversOf("discount", order.id) : [];
   const { rows: notifyRecipients } = await pool.query("SELECT id FROM users WHERE role = ANY($1)", [ORDER_NOTIFY_ROLES]);
   const body = attribution
-    ? `${attribution.placerName}-ի պատվերը (ուղարկվեց, երբ ${attribution.giverName}-ը տվեց Excel կոդը)՝ ${order.customer_name} — ${amount} դր։`
-    : `${repName}-ը պատվեր է ուղարկել ${order.customer_name}-ի համար — ${amount} դր։`;
+    ? `${await hyName(attribution.placerName)}-ի պատվերը (ուղարկվեց, երբ ${await hyName(attribution.giverName)}-ը տվեց Excel կոդը)՝ ${order.customer_name} — ${amount} դր։`
+    : `${await hyName(repName)}-ը պատվեր է ուղարկել ${order.customer_name}-ի համար — ${amount} դր։`;
   for (const recipient of notifyRecipients) {
     if (approverIds.includes(recipient.id)) continue;
     notifyUser(recipient.id, "order_placed", { title: "Նոր պատվեր", body, url: `/#/orders?open=${order.id}` });
@@ -127,7 +128,7 @@ export async function submitWaitingDrafts(customerId, giver, { exceptOrderId = n
         if (!own && d.user_id) {
           notifyUser(d.user_id, "order_status_changed", {
             title: "Պատվերն ուղարկվեց",
-            body: `${d.customer_name}-ը ստացավ Excel կոդ ${d.erp_customer_id}․ ${giverName}-ը ուղարկեց ձեր պատվերը ${d.order_code}։`,
+            body: `${d.customer_name}-ը ստացավ Excel կոդ ${d.erp_customer_id}․ ${await hyName(giverName)}-ը ուղարկեց ձեր պատվերը ${d.order_code}։`,
             url: `/#/orders?open=${d.id}`,
           }).catch(() => {});
         }

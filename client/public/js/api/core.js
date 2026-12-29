@@ -2,6 +2,7 @@
 // and the customer rules every customer read goes through (normalizeCustomer, competitors). Moved out of api.js in step 8a.
 import { APP_VERSION } from "../version.js";
 import { t } from "../i18n.js";
+import { localizePeople } from "../peopleNames.js";
 
 // The bottom-nav tabs (Dashboard/Activity/Customers/Orders) each re-fetch
 // their list/summary data from scratch on every visit, showing a "Loading"
@@ -91,6 +92,13 @@ export function sharedGet(path, options) {
   return promise;
 }
 
+/** The language changed: the answers kept here carry the names of the other one. */
+export function forgetAnswers() {
+  getCache.clear();
+  prefetched.clear();
+  inflightGets.clear();
+}
+
 export async function request(path, options = {}) {
   const method = (options.method || "GET").toUpperCase();
   if (method !== "GET") {
@@ -169,7 +177,7 @@ async function offlineCopy(path, why = "offline") {
     const stored = await (await import("../listCache.js")).readOfflineCopy(path);
     if (!stored) return undefined;
     window.dispatchEvent(new CustomEvent("fv:offline-copy", { detail: { at: stored.at, why } }));
-    return stored.body;
+    return localizePeople(path, stored.body);
   } catch {
     return undefined;
   }
@@ -323,7 +331,7 @@ export async function doRequest(path, options) {
     if (body?.code === "update_required") err.code = "update_required";
     throw err;
   }
-  return body;
+  return localizePeople(path, body);
 }
 
 export function json(path, method, data, extra = {}) {

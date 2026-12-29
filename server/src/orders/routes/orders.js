@@ -45,6 +45,7 @@ import { syncOrderPostSoon } from "../orderGroupPost.js";
 import { partnerLinkFor, priceAppOrderLines, promisedDateFor, getAppOrderSettings, firstOverLimit, contactFor } from "../appOrders.js";
 import { nextOrderCode } from "../orderCode.js";
 import { compareErpOrder, isCloseMatch, bestCloseMatch, compareCandidates } from "../erpTwinCompare.js";
+import { hyName } from "../../team/peopleNames.js";
 export { formatOrderCode } from "../orderCode.js";
 
 export const ordersRouter = Router();
@@ -458,7 +459,7 @@ export async function createOrderHandler(req, res) {
         if (approverIds.includes(recipient.id)) continue;
         notifyUser(recipient.id, "order_placed", {
           title: partner ? (replaces ? "Պատվերը փոխվեց (KAD OS)" : "Նոր պատվեր (KAD OS)") : "Նոր պատվեր",
-          body: `${repName}-ը պատվեր է ձևակերպել ${customer.name}-ի համար\n${bullets([
+          body: `${await hyName(repName)}-ը պատվեր է ձևակերպել ${customer.name}-ի համար\n${bullets([
             replaces ? `Փոխարինում է ${replaces.order_code} պատվերին (այն չեղարկված է)` : null,
             `${lines.length} ապրանք`,
             `Գումար՝ ${Number(totalAmd).toLocaleString()} դր`,
@@ -2169,7 +2170,7 @@ ordersRouter.delete("/:id", async (req, res) => {
         for (const recipient of recipients) {
           notifyUser(recipient.id, "order_placed", {
             title: "Պատվերը ջնջվել է",
-            body: `${repName}-ը ջնջել է իր պատվերը ${order.customer_name}-ի համար — ${Number(order.total_amd).toLocaleString()} դր։`,
+            body: `${await hyName(repName)}-ը ջնջել է իր պատվերը ${order.customer_name}-ի համար — ${Number(order.total_amd).toLocaleString()} դր։`,
             url: "/#/orders",
           });
         }

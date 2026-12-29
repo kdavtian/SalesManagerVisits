@@ -37,7 +37,7 @@ test("one tile opens Payments with its tabs; Recording records in one tap; the d
     await page.locator("#qa-money").click();
     await expect(page).toHaveURL(/#\/payments$/);
     // what waits for her is on top, its number on the tab
-    await expect(page.locator("#cash-turn")).toContainText("Artak", { timeout: 15000 });
+    await expect(page.locator("#cash-turn")).toContainText("Արտակ", { timeout: 15000 });
     await expect(page.locator('[data-money-count="handovers"]')).toHaveText("1");
     await shot(page, "payments");
     await page.locator('[data-money-tab="#/cash-handoffs"]').click();

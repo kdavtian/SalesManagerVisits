@@ -1,6 +1,7 @@
 import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
 import { DELIVERY_OUTCOME_NOTIFY_ROLES } from "../shared/notificationPreferences.js";
+import { hyName } from "../team/peopleNames.js";
 
 // "Products delivered" on a check-in (owner, 2026-10-23): the rep ticks it at the customer, picks which of that
 // customer's CONFIRMED / PACKED orders were handed over, and on submit those orders move to Delivered.
@@ -82,7 +83,7 @@ export function notifyCheckinDelivered({ delivered, customerName, actorId, how =
   (async () => {
     try {
       const { rows: actorRows } = await pool.query("SELECT name FROM users WHERE id = $1", [actorId]);
-      const actorName = actorRows[0]?.name ?? "";
+      const actorName = await hyName(actorRows[0]?.name ?? "");
       const { rows: recipients } = await pool.query("SELECT id FROM users WHERE role = ANY($1)", [DELIVERY_OUTCOME_NOTIFY_ROLES]);
       for (const recipient of recipients) {
         if (recipient.id === actorId) continue;

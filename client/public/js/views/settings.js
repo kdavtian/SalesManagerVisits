@@ -28,6 +28,8 @@ import { ICON, formatStorageMb } from "./settings/rows.js";
 import { loadNotificationPreferences } from "./settings/notifications.js";
 import { installSearchCollapse } from "./settings/searchCollapse.js";
 import { openGuideOverlay, openAdminSection, openChangePasswordSheet, openHomeOrderSheet, loadSalesPerformance } from "./settings/sheets.js";
+import { forgetAnswers } from "../api/core.js";
+import { clearListCache } from "../listCache.js";
 
 // Who hands over delivery-acceptance acts and so has a signature on the profile (owner, 2026-10-26).
 
@@ -527,6 +529,8 @@ export async function renderSettings(root, onLogout, onLanguageChange, section =
   });
   root.querySelector("#toggle-language").addEventListener("click", async () => {
     await setLang(getLang() === "hy" ? "en" : "hy"); // loads the other language's texts first
+    forgetAnswers();
+    await clearListCache(); // the saved lists too: people's names are written in them in the language of before
     window.dispatchEvent(new Event("app-preferences-changed"));
     onLanguageChange();
   });

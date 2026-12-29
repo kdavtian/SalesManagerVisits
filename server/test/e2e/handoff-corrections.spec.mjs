@@ -82,7 +82,7 @@ test("hand-over: admin confirms one he declared himself, with a note; the CEO is
   await page.goto("about:blank");
   await loginViaUi(page, ceo.email);
   await page.goto(`/#/cash-handoffs/${ceos}`);
-  await expect(sheet.locator(".handoff-diff-note")).toContainText("Lilit");
+  await expect(sheet.locator(".handoff-diff-note")).toContainText("Լիլիթ");
   await expect(sheet.locator("#handoff-confirm-btn")).toHaveCount(0);
   await expect(sheet.locator("#handoff-reject-btn")).toBeVisible();
   if (process.env.GB_SHOTS) await page.screenshot({ path: `${process.env.GB_SHOTS}/own-blocked.png` });
