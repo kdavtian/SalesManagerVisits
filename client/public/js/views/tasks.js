@@ -16,7 +16,7 @@ import { t } from "../i18n.js";
 import { icons } from "../icons.js";
 import { state, canCreateTasks, sendsRequests } from "../state.js";
 import { seesAllTasks, taskClosesItself, canCancelSelfClosingTask } from "../shared/roles.js";
-import { pickDate } from "../activityDatePicker.js";
+import { nativeDate } from "../nativeDate.js";
 import { installClearButton } from "../searchBar.js";
 import { searchMatches } from "../shared/searchQuery.js";
 
@@ -895,28 +895,31 @@ export async function openTaskEditor({ customer = null, task = null, taskKind = 
     dueInput.classList.toggle("task-due-next", deadlineMode === "next");
     dueHint.hidden = true;
   }
-  // "Specific date" or a tap on the date: the wheel calendar opens at once (no extra step).
-  async function chooseDate() {
-    const picked = await pickDate({ value: dueDate, title: t("task_deadline") });
-    if (picked) dueDate = picked;
-    if (picked || deadlineMode !== "next") deadlineMode = "date";
-    paintDeadline();
-  }
+  // "Specific date" or a tap on the date: the device's date selector opens at once (no extra step).
+  const chosen = {
+    value: () => dueDate,
+    label: t("task_deadline"),
+    onPick: (day) => {
+      dueDate = day;
+      deadlineMode = "date";
+      paintDeadline();
+    },
+  };
   async function applyNextVisit() {
     if (deadlineMode !== "next" || !customerId) return;
     const d = await nextVisitDate(customerId);
     dueDate = d || todayISO;
     paintDeadline();
   }
-  overlay.querySelectorAll("[data-mode]").forEach((b) =>
+  nativeDate(overlay.querySelector('[data-mode="date"]'), chosen);
+  nativeDate(dueInput, chosen);
+  overlay.querySelectorAll('[data-mode]:not([data-mode="date"])').forEach((b) =>
     b.addEventListener("click", () => {
-      if (b.dataset.mode === "date") return chooseDate();
       deadlineMode = b.dataset.mode;
       paintDeadline();
       applyNextVisit();
     })
   );
-  dueInput.addEventListener("click", chooseDate);
 
   function paintCustomer() {
     if (customerId) {

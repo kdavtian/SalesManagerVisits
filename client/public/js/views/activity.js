@@ -470,7 +470,7 @@ export function renderActivity(root, navigate) {
       });
     });
 
-    enhanceDateRange(container); // the custom range's date fields open the wheel picker (activityDatePicker.js)
+    enhanceDateRange(container); // the custom range's date fields (activityDatePicker.js)
     enhanceActivity(container); // the search bar's clear "x" (searchBar.js)
     renderList();
   }

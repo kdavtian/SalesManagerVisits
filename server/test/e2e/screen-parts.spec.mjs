@@ -82,15 +82,18 @@ test.describe("Screens build their own parts", () => {
     await expect(page.locator('#plan-add-region option[value="Yerevan"]')).toHaveText("Երևան");
   });
 
-  test("Activity: the custom range's dates open the wheel picker", async ({ page, fixtures }) => {
+  test("Activity: the custom range's dates are the device's own date fields", async ({ page, fixtures }) => {
     const admin = await fixtures.createUser("admin");
     await loginViaUi(page, admin.email);
     await page.goto("/#/activity");
     await page.locator('[data-range="custom"], .activity-tab').last().click();
     const fields = page.locator(".activity-custom-range .activity-date-field");
     await expect(fields).toHaveCount(2);
-    await fields.first().click();
-    await expect(page.locator(".activity-date-picker-overlay")).toBeVisible(); // a wheel on a phone, a date box on a desktop
+    await page.locator("#custom-from").fill("2026-12-01");
+    const asked = page.waitForRequest((r) => r.url().includes("from=2026-12-01") && r.url().includes("to=2026-12-05"));
+    await page.locator("#custom-to").fill("2026-12-05");
+    await asked;
+    await expect(page.locator("#custom-from")).toHaveValue("2026-12-01");
   });
 
   test("Competitors are never in the overdue queue and never due", async ({ page, fixtures }) => {

@@ -2,7 +2,7 @@ import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 
 // Owner, 2026-10-27: "Specific date" opens the calendar at once; the date sits left-aligned in its box; checklist items one by one;
 // the accountant / financial director sends a REQUEST (Խնդրանք) to the sales director.
-test("new task: the date wheel opens at once, checklist items one by one", async ({ page, fixtures }) => {
+test("new task: the device's date selector lies on both date buttons, checklist items one by one", async ({ page, fixtures }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   const director = await fixtures.createUser("sales_director");
   const rep = await fixtures.createUser("sales_manager");
@@ -11,13 +11,17 @@ test("new task: the date wheel opens at once, checklist items one by one", async
   await page.locator("#task-new-btn").click();
   await expect(page.locator(".task-editor")).toBeVisible();
 
-  // one tap on "Specific date" -> the wheel picker, Done -> the date is in the box
-  await page.locator('.task-editor [data-mode="date"]').click();
-  await expect(page.locator(".wheel-date-picker")).toBeVisible();
-  if (process.env.SIG_SHOTS) await page.screenshot({ path: `${process.env.SIG_SHOTS}/task-date-wheel.png` });
-  await page.locator("[data-date-done]").click();
-  await expect(page.locator(".wheel-date-picker")).toHaveCount(0);
-  await expect(page.locator("#task-due-text")).toHaveText(/^\d{2}-\d{2}-\d{4}$/);
+  // the tap on "Specific date" (or on the date) lands on a real date field: the phone's own selector opens
+  for (const [button, day, shown] of [['[data-mode="date"]', "2027-02-03", "03-02-2027"], ["#task-due", "2027-02-04", "04-02-2027"]]) {
+    const field = page.locator(`.task-editor .date-over:has(${button}) input[type=date]`);
+    const onTop = await field.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el && r.height >= 40;
+    });
+    expect(onTop, button).toBe(true);
+    await field.fill(day);
+    await expect(page.locator("#task-due-text")).toHaveText(shown);
+  }
   await expect(page.locator('.task-editor [data-mode="date"]')).toHaveAttribute("aria-pressed", "true");
 
   // checklist: + is off until the item has text
