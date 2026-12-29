@@ -27,6 +27,7 @@ import { nativeDate } from "../nativeDate.js";
 import { icons } from "../icons.js";
 import { installClearButton, installInlineClearButton } from "../searchBar.js";
 import { openHandoverSheet, groupByDay, sumAmd } from "../handoverSheet.js";
+import { personName } from "../peopleNames.js";
 
 
 const STATUS_META = {
@@ -1352,7 +1353,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
               </select>
             </label>`
               : `<label>${t("payment_manager_label")}
-              <p class="muted">${escapeHtml(state.user.name)}</p>
+              <p class="muted">${escapeHtml(personName(state.user.name))}</p>
             </label>`
           }
           <label for="payment-amount-input">${t("payment_amount_amd")}

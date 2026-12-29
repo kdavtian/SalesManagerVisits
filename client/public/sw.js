@@ -198,6 +198,7 @@ const APP_SHELL = [
   "/js/handoverSheet.js",
   "/js/moneyPages.js",
   "/js/nativeDate.js",
+  "/js/peopleNames.js",
   "/js/cashTurn.js",
   "/js/firstPaint.js",
   "/js/paymentRecordSheet.js",

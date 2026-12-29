@@ -7,6 +7,7 @@ import { icons } from "../../icons.js";
 import { state } from "../../state.js";
 import { ownsCustomers } from "../../shared/roles.js";
 import { REP_COLORS, repColor } from "../../repColors.js";
+import { personName } from "../../peopleNames.js";
 
 export const ROLE_BADGE = {
   admin: { key: "role_admin", cls: "badge-accent", tint: "warning" },
@@ -122,7 +123,7 @@ export function openUserRecordsSheet(u, retryDelete, onPurged) {
 
     overlay.querySelector(".sheet").innerHTML = `
       <h2>${t("connected_records_title")}</h2>
-      <p class="muted">${escapeHtml(u.name)} · ${escapeHtml(u.email)}</p>
+      <p class="muted">${escapeHtml(personName(u.name))} · ${escapeHtml(u.email)}</p>
       ${report.purgeAllowed ? purgeBlockHtml(report.purge) : ""}
       ${!hasAnything && !report.purgeAllowed ? `<p class="empty-state">${t("connected_records_none")}</p>` : ""}
       ${
@@ -230,7 +231,7 @@ export async function renderTeamSection(container) {
           <span class="list-row-icon list-row-icon-${roleBadge.tint}" aria-hidden="true">${userInitials(u.name)}</span>
           <div class="list-row-body">
             <div class="list-row-top">
-              <strong>${escapeHtml(u.name)}</strong>${ownsCustomers(u.role) ? `<span class="team-color-dot" style="background:${repColor(u.id, u.map_color)}" aria-hidden="true"></span>` : ""}
+              <strong>${escapeHtml(personName(u.name))}</strong>${ownsCustomers(u.role) ? `<span class="team-color-dot" style="background:${repColor(u.id, u.map_color)}" aria-hidden="true"></span>` : ""}
               <span class="badge ${roleBadge.cls}">${t(roleBadge.key)}</span>
               ${u.status === "paused" ? `<span class="badge badge-warning">${t("team_status_paused")}</span>` : u.status === "offboarded" ? `<span class="badge badge-danger">${t("team_status_left")}</span>` : ""}
               ${u.login_locked ? `<span class="badge badge-danger">${t("team_login_locked")}</span>` : ""}
@@ -297,7 +298,7 @@ export async function renderTeamSection(container) {
   async function openOffboardSheet(u) {
     const overlay = document.createElement("div");
     overlay.className = "sheet-overlay";
-    overlay.innerHTML = `<div class="sheet"><h2>${t("offboard_title")}</h2><p class="muted">${escapeHtml(u.name)}</p><p class="loading-state" role="status">${t("loading")}</p></div>`;
+    overlay.innerHTML = `<div class="sheet"><h2>${t("offboard_title")}</h2><p class="muted">${escapeHtml(personName(u.name))}</p><p class="loading-state" role="status">${t("loading")}</p></div>`;
     document.body.appendChild(overlay);
     activateDialog(overlay);
     overlay.addEventListener("click", (e) => e.target === overlay && overlay.remove());
@@ -311,7 +312,7 @@ export async function renderTeamSection(container) {
       return;
     }
 
-    const who = (c) => `${escapeHtml(c.name)}${c.position ? ` · ${escapeHtml(c.position)}` : ""}`;
+    const who = (c) => `${escapeHtml(personName(c.name))}${c.position ? ` · ${escapeHtml(c.position)}` : ""}`;
     const receiverOptions = (selected) =>
       `<option value="">${t("offboard_keep")}</option>` + info.candidates.map((c) => `<option value="${c.id}" ${String(c.id) === String(selected) ? "selected" : ""}>${who(c)}</option>`).join("");
     const line = (text) => `<li>${text}</li>`;
@@ -329,7 +330,7 @@ export async function renderTeamSection(container) {
 
     overlay.querySelector(".sheet").innerHTML = `
       <h2 class="offboard-title">${t("offboard_title")} <button type="button" class="settings-hint-icon" id="offboard-info" aria-label="${t("more_info")}">!</button></h2>
-      <p class="muted">${escapeHtml(u.name)}</p>
+      <p class="muted">${escapeHtml(personName(u.name))}</p>
       <form id="offboard-form">
         <div class="segmented offboard-mode" role="group">
           <button type="button" class="chip chip-active" data-mode="paused">${t("offboard_mode_pause")}</button>
@@ -416,7 +417,7 @@ export async function renderTeamSection(container) {
     overlay.innerHTML = `
       <div class="sheet">
         <h2>${t("change_role")}</h2>
-        <p class="muted">${escapeHtml(u.name)}</p>
+        <p class="muted">${escapeHtml(personName(u.name))}</p>
         <form id="change-role-form">
           <label>${t("role")}
             <select name="role">${roleOptionsHtml(shownRole(u))}</select>

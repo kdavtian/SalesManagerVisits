@@ -42,7 +42,7 @@ test("Payments: a tapped card shows the person's hand-overs; the rep has his own
   await fits(page, 320);
   await shot(page, "d-rep-320");
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.locator(".pay-wallet")).toContainText("Artak"); // his own card has his name
+  await expect(page.locator(".pay-wallet")).toContainText("Արտակ"); // his own card has his name
   await desk.locator("[data-desk-all]").click(); // three first, then the other three
   await expect(desk.locator('[data-go^="#/cash-handoffs/"]:visible')).toHaveCount(7);
   await desk.locator("summary").click();
@@ -59,7 +59,7 @@ test("Payments: a tapped card shows the person's hand-overs; the rep has his own
   await expect(martin.page.locator(`.pay-wallet[data-wallet="${director.id}"]`)).toBeVisible({ timeout: 15000 });
   await expect(his).toBeHidden(); // nobody chosen: the whole company
   await martin.page.locator(`.pay-wallet[data-wallet="${director.id}"]`).click();
-  await expect(his.locator(`[data-go="#/cash-handoffs/${waits}"]`)).toContainText("Artak → Martin");
+  await expect(his.locator(`[data-go="#/cash-handoffs/${waits}"]`)).toContainText("Արտակ → Մարտին");
   await expect(his.locator(".cash-card-title").first()).toHaveText("Սպասում է քո հաստատմանը");
   await shot(martin.page, "d-martin");
   await fits(martin.page, 320);

@@ -6,6 +6,7 @@ import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
 import { activateDialog, escapeHtml, loadSalesChannels, showToast } from "../../util.js";
 import { ownsSalesChannels } from "../../shared/roles.js";
+import { personName } from "../../peopleNames.js";
 
 const VISIT_TYPES = ["sm", "cvo", "pco", "oem", "cas", "kf"];
 
@@ -43,7 +44,7 @@ export async function renderSalesChannelsSection(container) {
     const list = [...managers];
     // the current manager stays visible even when paused / left, so opening the card never hides who it is
     if (selectedId && !list.some((u) => u.id === selectedId) && current) list.push({ id: selectedId, name: `${current} (${t("sc_manager_inactive")})` });
-    return `<option value="">${t("unassigned")}</option>${list.map((u) => `<option value="${u.id}" ${u.id === selectedId ? "selected" : ""}>${escapeHtml(u.name)}</option>`).join("")}`;
+    return `<option value="">${t("unassigned")}</option>${list.map((u) => `<option value="${u.id}" ${u.id === selectedId ? "selected" : ""}>${escapeHtml(personName(u.name))}</option>`).join("")}`;
   }
 
   function render() {

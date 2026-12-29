@@ -20,7 +20,7 @@ test("desktop: Payments cells never overlap, totals stand in the Amount column, 
   await Promise.all([page.waitForResponse((res) => res.url().includes("/api/payments?") && res.url().includes("q=")), page.locator("#payment-search").fill(customer.name)]);
   await expect(page.locator(".pay-desk-row")).toHaveCount(1, { timeout: 15000 });
   const row = page.locator(`.pay-desk-row[data-payment-id="${pay.id}"]`);
-  await expect(row.locator(".cash-place-chip")).toContainText("Artak → Մարտին");
+  await expect(row.locator(".cash-place-chip")).toContainText("Արտակ → Մարտին");
   // a list narrowed to one place says its own count and money, not those of ALL waiting payments
   await expect(page.locator("#payments-pending-summary")).toHaveText("1 վճարում · 5,511,850 դր");
 

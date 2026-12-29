@@ -10,6 +10,7 @@ import { seesAllStaff, staffIsStructureOnly } from "../shared/roles.js";
 import { blockersHtml, wireBlockers } from "./channelBlockers.js";
 import { renderTimesheetGrid } from "./staffGrid.js";
 import { nf, fill, HY_MONTHS, HY_WEEKDAYS_NARROW, monthTitle, signed, ymdDate, openSheet, STATE_CLASS, LEGEND, markSign, dayClass, stateLabel, DAY_KIND_TEXT, openDaySheet } from "./staffShared.js";
+import { personName } from "../peopleNames.js";
 
 const TABS = ["pay", "people", "tree", "rules"];
 const KINDS = ["executive", "director", "rep", "office", "warehouse", "driver"];
@@ -93,12 +94,12 @@ function structureTreeHtml(structure, clickable = new Set()) {
     const sub = kids(p.id);
     return `<li>
       <button type="button" class="st-node${p.mine ? " st-node-me" : ""}" ${clickable.has(p.id) ? `data-person="${p.id}"` : ""}>
-        <strong>${escapeHtml(p.name)}</strong><span class="muted">${escapeHtml(p.position)}</span>
+        <strong>${escapeHtml(personName(p.name))}</strong><span class="muted">${escapeHtml(p.position)}</span>
       </button>${sub.length ? `<ul>${sub.map(node).join("")}</ul>` : ""}
     </li>`;
   };
   const boss = structure.boss;
-  const bossLine = `<p class="st-boss">${boss ? `${escapeHtml(t("st_your_boss"))}: <strong>${escapeHtml(boss.name)}</strong> <span class="muted">${escapeHtml(boss.position)}</span>` : escapeHtml(t("st_no_boss"))}</p>`;
+  const bossLine = `<p class="st-boss">${boss ? `${escapeHtml(t("st_your_boss"))}: <strong>${escapeHtml(personName(boss.name))}</strong> <span class="muted">${escapeHtml(boss.position)}</span>` : escapeHtml(t("st_no_boss"))}</p>`;
   return `${bossLine}<ul class="st-tree">${roots.map(node).join("")}</ul>`;
 }
 
@@ -259,7 +260,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
           <p class="muted">${escapeHtml(line.info || "")} · ${nf(line.amount_amd)}</p>
           <div class="st-list">${people
             .filter((p) => p.active)
-            .map((p) => `<button type="button" class="st-row" data-link="${p.id}"><span class="st-row-main"><strong>${escapeHtml(p.name)}</strong><span class="muted st-row-sub">${escapeHtml(p.position)}</span></span></button>`)
+            .map((p) => `<button type="button" class="st-row" data-link="${p.id}"><span class="st-row-main"><strong>${escapeHtml(personName(p.name))}</strong><span class="muted st-row-sub">${escapeHtml(p.position)}</span></span></button>`)
             .join("")}</div>
           <p class="form-error" id="st-link-error" hidden></p>
           <div class="sheet-actions"><button type="button" class="btn" data-close>${t("cancel")}</button></div>`);
@@ -286,7 +287,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
   const payRow = (r) => `
     <button type="button" class="st-row" data-person="${r.id}">
       <span class="st-row-main">
-        <strong>${escapeHtml(r.name)}</strong>
+        <strong>${escapeHtml(personName(r.name))}</strong>
         <span class="muted st-row-sub">${escapeHtml(r.position)}${r.active === false ? ` · ${t("st_inactive")}` : ""}${r.working_days ? ` · ${fill("st_days_paid", { n: r.paid_days, w: r.working_days })}` : ""}</span>
         ${r.unchecked_days ? `<span class="st-row-unchecked">${escapeHtml(fill("st_unchecked_days", { n: r.unchecked_days }))}</span>` : ""}
         ${r.visits_unknown ? `<span class="st-row-unchecked">${t("st_visits_unknown_short")}</span>` : ""}
@@ -316,7 +317,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
       <div class="st-list">${people.length ? people
         .map(
           (p) => `<button type="button" class="st-row ${p.active ? "" : "st-row-off"}" data-edit="${p.id}">
-            <span class="st-row-main"><strong>${escapeHtml(p.name)}</strong>
+            <span class="st-row-main"><strong>${escapeHtml(personName(p.name))}</strong>
               <span class="muted st-row-sub">${escapeHtml(p.position)} · ${t(`st_kind_${p.kind}`)}${p.reports_to ? ` → ${escapeHtml(byId.get(p.reports_to)?.name ?? "")}` : ""}${p.active ? "" : ` · ${t("st_inactive")}`}</span></span>
             <span class="st-row-amt"><strong>${nf(p.fixed_salary_amd)}</strong></span>
           </button>`
@@ -355,7 +356,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
       const sub = kids(p.id);
       return `<li>
         <button type="button" class="st-node ${p.active ? "" : "st-row-off"}" data-person="${p.id}">
-          <strong>${escapeHtml(p.name)}</strong><span class="muted">${escapeHtml(p.position)}</span>
+          <strong>${escapeHtml(personName(p.name))}</strong><span class="muted">${escapeHtml(p.position)}</span>
         </button>${sub.length ? `<ul>${sub.map(node).join("")}</ul>` : ""}
       </li>`;
     };
@@ -414,7 +415,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
   }
 
   function openChannelCheck(check) {
-    const who = (x) => (x ? escapeHtml(x.name) : `<span class="muted">${t("st_chk_nobody")}</span>`);
+    const who = (x) => (x ? escapeHtml(personName(x.name)) : `<span class="muted">${t("st_chk_nobody")}</span>`);
     const today = yerevanToday();
     const overlay = openSheet(`
       <h2>${t("st_chk_title")}</h2>
@@ -429,7 +430,7 @@ async function renderMain(root, navigate, month0, access, tab0, view0 = null) {
               : c.admin ? `<p class="muted st-small">${escapeHtml(fill("st_chk_no_person", { who: c.admin.name }))}</p>` : ""}
           </div>`).join("")}
         ${check.logins.map((u) => `<div class="st-chk-row">
-            <div class="st-chk-name"><strong>${escapeHtml(u.name)}</strong> <small class="muted">${t("sales_channel")}</small></div>
+            <div class="st-chk-name"><strong>${escapeHtml(personName(u.name))}</strong> <small class="muted">${t("sales_channel")}</small></div>
             <div class="st-chk-sides"><span>${t("st_chk_admin")}: ${u.position ? escapeHtml(u.position) : `<span class="muted">${t("st_chk_nobody")}</span>`}</span><span>${t("st_chk_staff")}: <strong>${escapeHtml(u.becomes)}</strong></span></div>
           </div>`).join("")}
         ${check.channels.length || check.logins.length ? "" : `<p class="st-small">${t("st_chk_all_agree")}</p>`}
@@ -873,7 +874,7 @@ async function renderPerson(root, navigate, id, month0, access) {
     root.innerHTML = `
       <div class="st-view">
         <div class="st-head"><button type="button" class="btn st-back" id="st-back" aria-label="${escapeHtml(t("back"))}">‹</button>
-          <div><h1>${escapeHtml(p.name)}</h1><span class="muted">${escapeHtml(p.position)}</span></div></div>
+          <div><h1>${escapeHtml(personName(p.name))}</h1><span class="muted">${escapeHtml(p.position)}</span></div></div>
         ${monthBar(month)}
         <div class="st-card">
           ${line(t("st_day_pay"), nf(d.day_pay))}
@@ -1069,7 +1070,7 @@ async function renderPerson(root, navigate, id, month0, access) {
 
   // Admin / CEO: every pay change of this person, newest first (plan 1.8).
   async function openHistorySheet(person) {
-    const overlay = openSheet(`<h2>${t("st_history")} · ${escapeHtml(person.name)}</h2><div id="st-hist-body"><p class="loading-state" role="status">${t("loading")}</p></div>
+    const overlay = openSheet(`<h2>${t("st_history")} · ${escapeHtml(personName(person.name))}</h2><div id="st-hist-body"><p class="loading-state" role="status">${t("loading")}</p></div>
       <div class="sheet-actions"><button type="button" class="btn" id="st-hist-close">${t("close")}</button></div>`);
     overlay.querySelector("#st-hist-close").addEventListener("click", () => overlay.remove());
     const box = overlay.querySelector("#st-hist-body");

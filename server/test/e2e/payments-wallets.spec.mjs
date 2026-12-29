@@ -32,7 +32,7 @@ test("Payments: the cards filter the list, the groups are people and the office,
   const card = (u) => page.locator(`.pay-wallet[data-wallet="${u.id}"]`);
   await expect(card(rep)).toContainText("63,000", { timeout: 15000 });
   await expect(card(director)).toContainText("90,000");
-  await expect(card(director).locator(".pay-wallet-line")).toHaveText("+100,000 դր Artakից");
+  await expect(card(director).locator(".pay-wallet-line")).toHaveText("+100,000 դր Արտակից");
   await expect(card(driver)).toContainText("7,000");
   await expect(page.locator("#payments-list")).not.toContainText("Davtashen");
   if (process.env.GB_SHOTS) await page.screenshot({ path: `${process.env.GB_SHOTS}/w-390.png` });
@@ -43,7 +43,7 @@ test("Payments: the cards filter the list, the groups are people and the office,
   await expect(row(moving)).toHaveCount(1);
   await expect(row(counted)).toHaveCount(1);
   await expect(page.locator("#payments-pending-summary")).toHaveText("2 վճարում · 190,000 դր");
-  await expect(page.locator(".list-group-heading")).toHaveText([/Artak → Martin/, /Martinի մոտ/]);
+  await expect(page.locator(".list-group-heading")).toHaveText([/Արտակ → Մարտին/, /Մարտինի մոտ/]);
   if (process.env.GB_SHOTS) await page.screenshot({ path: `${process.env.GB_SHOTS}/w-390-martin.png` });
   await page.setViewportSize({ width: 320, height: 700 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -61,7 +61,7 @@ test("Payments: the cards filter the list, the groups are people and the office,
   await page.setViewportSize({ width: 1470, height: 860 });
   await expect(page.locator(".desk-thead")).toContainText("Գանձող");
   await expect(page.locator(".desk-thead")).toContainText("Հաշվառում");
-  await expect(page.locator(`.pay-desk-row[data-payment-id="${mine}"] .cash-place-chip`)).toHaveText("Artakի մոտ");
+  await expect(page.locator(`.pay-desk-row[data-payment-id="${mine}"] .cash-place-chip`)).toHaveText("Արտակի մոտ");
   // the bell stays visible beside a wide badge
   await page.evaluate(() => { const b = document.querySelector("#topbar-bell-badge"); b.hidden = false; b.textContent = "99+"; });
   const bell = await page.locator("#topbar-bell-btn svg").boundingBox();
@@ -111,7 +111,7 @@ test("Payments: his last payment approved -> his card goes, a chip says the filt
   const card = page.locator(`.pay-wallet[data-wallet="${rep.id}"]`);
   await card.click();
   const row = page.locator(`#payments-list .pay-row[data-payment-id="${p.id}"]`);
-  await expect(row.locator(".list-row-meta")).toHaveText(/^\s*Artak\s*$/); // no 04:00
+  await expect(row.locator(".list-row-meta")).toHaveText(/^\s*Արտակ\s*$/); // no 04:00
   // two approvals; the cards' answer after the first one is slow and arrives after the second one's
   const second = page.locator(`#payments-list .pay-row[data-payment-id="${p2.id}"]`);
   let release = null;
@@ -158,6 +158,6 @@ test("Payments cards right after an update: the money on its way is said also be
   await page.goto("/#/payments");
   const line = page.locator(`.pay-wallet[data-wallet="${director.id}"] .pay-wallet-line`);
   await expect(line).toContainText("7,000", { timeout: 15000 });
-  await expect(line).toContainText("Artak");
+  await expect(line).toContainText("Արտակ");
   await expect(line).not.toContainText("{");
 });
