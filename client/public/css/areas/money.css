@@ -2162,6 +2162,8 @@ button.cash-row:active { background: var(--bg-card-pressed); }
 
 /* A page made of several answers appears once, whole (js/firstPaint.js): header and tabs stand, the rest waits under one placeholder. */
 .first-paint-hold > :not(.pay-head):not(.detail-header):not(.money-tabs):not(.first-paint-wait) { display: none !important; }
+/* A saved copy of the hand-overs, shown until the live answer: to read, not to act on. */
+.detail-view.is-copy > section { pointer-events: none; }
 /* The rows of the last answer while the next one is on its way. */
 .card-list.is-refreshing { opacity: 0.45; transition: opacity 0.15s ease 0.15s; pointer-events: none; }
 .pay-filter-title { margin: 14px 4px 2px; font-size: 0.8rem; font-weight: 600; color: var(--text-dim); }

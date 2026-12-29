@@ -526,7 +526,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     if (!listEl.isConnected || document.visibilityState === "hidden" || Date.now() - lastLoadedAt < maxAgeMs) return;
     loadTurn(); // a hand-over approved on the screen before leaves "Your turn"
     loadWallets(); // the cards also when the list itself is left alone (more pages loaded, payments being ticked)
-    if (pagesLoaded > 1 || selectMode) return;
+    if (pagesLoaded > 1 || selectMode || listEl.classList.contains("is-refreshing")) return; // (or an answer is on its way already)
     load({ silent: true });
   }
   const onVisible = () => document.visibilityState === "visible" && refreshIfStale(8000);
@@ -1315,14 +1315,18 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     // The customer's own sales manager, chosen by itself (owner, 2026-12-30); it can be changed. One chosen by hand while the answer was on
     // its way stays; a customer nobody holds leaves the choice to the person.
     let managerPick = 0;
+    let managerByHand = false;
     async function pickManagerOf(customer) {
       const select = overlay.querySelector("#payment-manager-select");
       if (!select) return;
       const mine = ++managerPick;
-      setManager(null);
+      if (!managerByHand) setManager(null);
       const [answer] = await Promise.all([api.getPaymentManagerOf(customer.id).catch(() => null), ensureManagers()]);
       if (mine !== managerPick) return;
-      setManager((managers || []).find((m) => m.id === answer?.id) ?? null);
+      const found = (managers || []).find((m) => m.id === answer?.id);
+      if (!found) return; // nobody: what was chosen by hand stays
+      managerByHand = false;
+      setManager(found);
     }
     function setManager(manager) {
       selectedManager = manager;
@@ -1416,6 +1420,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         });
         managerSelect.addEventListener("change", () => {
           managerPick += 1; // chosen by hand: a late answer about the customer changes nothing
+          managerByHand = Boolean(managerSelect.value);
           selectedManager = (managers || []).find((m) => m.id === Number(managerSelect.value)) || null;
         });
       }
@@ -1480,6 +1485,11 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
             selectedCustomer = customer;
             picker.remove();
             overlay.querySelector("#payment-pick-customer").textContent = customer.name;
+            // a warning or an error was about the customer before
+            for (const id of ["#payment-add-warn", "#payment-add-error"]) {
+              overlay.querySelector(id).hidden = true;
+              overlay.querySelector(id).textContent = "";
+            }
             pickManagerOf(customer);
           });
         });

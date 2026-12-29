@@ -12,6 +12,9 @@ test("AMD and the Armenian word for dram become USD / dollar", () => {
   assert.equal(inUsd("Top scorer wins a 50,000amd bonus"), "Top scorer wins a 125 USD bonus");
   assert.equal(inUsd("8,000 դրամ"), "20 դոլար");
   assert.equal(inUsd("դրամով"), "դոլարով");
+  assert.equal(inUsd("Գումար (դր)"), "Գումար (դոլար)");
+  assert.equal(inUsd("8,000 դր"), "20 դոլար");
+  assert.equal(inUsd("դրական"), "դրական");
   assert.equal(inUsd("300,000 դրամից"), "750 դոլարից");
   assert.equal(inUsd("Small yellow coin: owes under 300,000 AMD"), "Small yellow coin: owes under 750 USD");
   assert.equal(inUsd("{amount} դրամ՝"), "{amount} դոլար՝");

@@ -43,6 +43,10 @@ for (const [name, hash, parts] of [
     await page.waitForTimeout(500);
     await open();
     await expect(page.locator(name === "payments" ? "#payments-list" : "#handoff-history")).toBeVisible({ timeout: 400 }); // the saved copy, long before any answer
+    if (name === "hand-overs") {
+      await expect(page.locator(".detail-view.is-copy")).toHaveCount(1); // to be read only: no hand-over on an old list
+      await expect(page.locator(".detail-view.is-copy")).toHaveCount(0, { timeout: 8000 });
+    }
   });
 }
 
@@ -80,6 +84,17 @@ test("filter: a sheet, its last row can be tapped; a new payment takes the custo
   await pick(customer.id, name);
   await expect(manager).toHaveValue(String(rep.id));
   await manager.selectOption(String(other.id));
+  await pick(nobody.id, `${name} alone`);
+  await expect(manager).toHaveValue(String(other.id)); // chosen by hand: a customer nobody holds does not take it away
+  await page.locator("#payment-amount-input").fill("7"); // (typed, then deleted: a field only tapped gets its old number back, app.js)
+  await page.locator("#payment-amount-input").fill("");
+  await page.locator("#payment-add-submit").click();
+  await expect(page.locator("#payment-add-error")).toBeVisible();
+  await pick(customer.id, name);
+  await expect(page.locator("#payment-add-error")).toBeHidden(); // it was about the customer before
+  await expect(manager).toHaveValue(String(rep.id));
+  await manager.selectOption(String(other.id));
+  await page.locator("#payment-amount-input").fill("15000");
   await page.locator("#payment-add-submit").click();
   await expect(page.locator("#payment-add-form")).toHaveCount(0);
   const { rows } = await pool.query("SELECT sales_manager_id FROM payments WHERE customer_id = $1", [customer.id]);

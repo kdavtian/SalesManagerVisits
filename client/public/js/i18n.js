@@ -56,9 +56,9 @@ export const siteBrandGroups = (groups) => (CASTROL_ONLY ? groups.filter((g) => 
 // A dram amount written in a text ("a 50,000 AMD bonus", "under 300,000 AMD") is shown in dollars at the rate the demo data uses
 // (server/scripts/demo-site.mjs AMD_PER_USD).
 const AMD_PER_USD = 400;
-const AMOUNT_BEFORE_DRAM = /(\d[\d,]*\d|\d)(\s?)(?=(?:AMD|amd)(?![A-Za-z])|դրամ)/g;
 const ARM_LETTER = "\u0531-\u0556\u0561-\u0587"; // letters only: the Armenian comma/emphasis marks (U+055A-U+055F) end a word
-const DRAM_WORD = new RegExp(`(^|[^${ARM_LETTER}])դրամ(ով|ից|ի|անոց|անոցը)?(?![${ARM_LETTER}])`, "g");
+const AMOUNT_BEFORE_DRAM = new RegExp(`(\\d[\\d,]*\\d|\\d)(\\s?)(?=(?:AMD|amd)(?![A-Za-z])|դրամ|դր(?![${ARM_LETTER}]))`, "g");
+const DRAM_WORD = new RegExp(`(^|[^${ARM_LETTER}])(?:դրամ(ով|ից|ի|անոց|անոցը)?|դր)(?![${ARM_LETTER}])`, "g");
 const usdTexts = new Map();
 export function inUsd(text) {
   if (typeof text !== "string" || /\bUSD\b|դոլար/.test(text)) return text;
