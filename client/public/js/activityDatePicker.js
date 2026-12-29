@@ -86,7 +86,19 @@ function enhanceInput(input) {
   label.insertBefore(button, input);
   button.classList.toggle("activity-date-field-filled", Boolean(input.value));
   input.setAttribute("aria-label", isFromInput(input) ? text().start : text().end);
-  input.addEventListener("change", () => updateFieldButton(input));
+  // before the screen reads the two dates: one moved past the other takes it along, never a range that holds nothing
+  input.addEventListener(
+    "change",
+    () => {
+      const other = [...input.closest(".activity-custom-range").querySelectorAll('input[type="date"]')].find((el) => el !== input);
+      if (input.value && other?.value && (isFromInput(input) ? input.value > other.value : input.value < other.value)) {
+        other.value = input.value;
+        updateFieldButton(other);
+      }
+      updateFieldButton(input);
+    },
+    true
+  );
   input.addEventListener("click", () => openOnComputer(input));
 }
 

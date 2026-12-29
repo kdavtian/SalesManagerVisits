@@ -911,7 +911,13 @@ export async function openTaskEditor({ customer = null, task = null, taskKind = 
     dueDate = d || todayISO;
     paintDeadline();
   }
-  nativeDate(overlay.querySelector('[data-mode="date"]'), chosen);
+  nativeDate(overlay.querySelector('[data-mode="date"]'), {
+    ...chosen,
+    onOpen: () => {
+      deadlineMode = "date"; // also when the day on it stays
+      paintDeadline();
+    },
+  });
   nativeDate(dueInput, chosen);
   overlay.querySelectorAll('[data-mode]:not([data-mode="date"])').forEach((b) =>
     b.addEventListener("click", () => {

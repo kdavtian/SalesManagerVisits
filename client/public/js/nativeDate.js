@@ -1,14 +1,12 @@
 // The device's own date selector on any button (owner, 2026-12-30: "it should open the native date selector. Everywhere"; until then a wheel
 // of ours). A real <input type="date"> lies, see-through, over the button, so the tap itself opens it: Safari opens it for nothing else.
 
-const SETTLE_MS = 900;
-
 /**
- * nativeDate(button, { value: () => "YYYY-MM-DD" | "", label, onPick(day), settle })
- * onPick is told every day chosen (an iPhone keeps its calendar open and tells each tap). settle: for a choice that saves at once, only the
- * last one, when the selector closed or nothing changed for a moment.
+ * nativeDate(button, { value: () => "YYYY-MM-DD" | "", label, onPick(day), onOpen })
+ * onPick is told every day chosen on the way (an iPhone keeps its calendar open and tells each tap), so it fills a form in and never saves.
+ * onOpen: the button was tapped, whatever is chosen then (the same day again tells nothing).
  */
-export function nativeDate(button, { value, label = "", onPick, settle = false }) {
+export function nativeDate(button, { value, label = "", onPick, onOpen = null }) {
   const box = document.createElement("span");
   box.className = "date-over";
   const input = document.createElement("input");
@@ -25,20 +23,11 @@ export function nativeDate(button, { value, label = "", onPick, settle = false }
   input.addEventListener("focus", sync);
   input.addEventListener("click", () => openOnComputer(input));
   button.addEventListener("click", () => showPicker(input)); // a tap on the field's caption (<label for>)
-  let waiting = null;
-  const tell = () => {
-    clearTimeout(waiting);
-    if (waiting === null) return;
-    waiting = null;
-    if (input.value) onPick(input.value);
-  };
+  input.addEventListener("click", () => onOpen?.());
   input.addEventListener("change", () => {
-    if (!input.value) return void setTimeout(sync); // "Reset" on the iPhone: these dates are never empty
-    clearTimeout(waiting);
-    waiting = settle ? setTimeout(tell, SETTLE_MS) : 0;
-    if (!settle) tell();
+    if (input.value) onPick(input.value);
+    else setTimeout(sync); // "Reset" on the iPhone: these dates are never empty
   });
-  input.addEventListener("blur", tell);
   return input;
 }
 

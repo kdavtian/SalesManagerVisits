@@ -94,6 +94,9 @@ test.describe("Screens build their own parts", () => {
     await page.locator("#custom-to").fill("2026-12-05");
     await asked;
     await expect(page.locator("#custom-from")).toHaveValue("2026-12-01");
+    const moved = page.waitForRequest((r) => r.url().includes("from=2026-12-10") && r.url().includes("to=2026-12-10"));
+    await page.locator("#custom-from").fill("2026-12-10"); // past the end: the end goes along
+    await moved;
   });
 
   test("Competitors are never in the overdue queue and never due", async ({ page, fixtures }) => {

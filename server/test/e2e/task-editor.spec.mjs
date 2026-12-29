@@ -11,6 +11,8 @@ test("new task: the device's date selector lies on both date buttons, checklist 
   await page.locator("#task-new-btn").click();
   await expect(page.locator(".task-editor")).toBeVisible();
 
+  await page.locator('.task-editor .date-over:has([data-mode="date"]) input').click(); // the day on it stays: still a specific date
+  await expect(page.locator('.task-editor [data-mode="date"]')).toHaveAttribute("aria-pressed", "true");
   // the tap on "Specific date" (or on the date) lands on a real date field: the phone's own selector opens
   for (const [button, day, shown] of [['[data-mode="date"]', "2027-02-03", "03-02-2027"], ["#task-due", "2027-02-04", "04-02-2027"]]) {
     const field = page.locator(`.task-editor .date-over:has(${button}) input[type=date]`);
