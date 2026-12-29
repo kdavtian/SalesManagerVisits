@@ -3,7 +3,7 @@
 import { compareVersions, parseVersion } from "../middleware/appVersion.js";
 
 // The first app version that shows a waiting channel change (the version that ships it: keep it equal to APP_VERSION of that release).
-export const SHOWS_CHANNEL_MOVES_SINCE = [1, 733, 0];
+export const SHOWS_CHANNEL_MOVES_SINCE = [1, 735, 0];
 
 /**
  * sales_channel_when: "today" | "tomorrow" as asked. Not said: an older phone keeps what it always did, at once -- it shows nothing about a
