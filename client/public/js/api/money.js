@@ -78,6 +78,7 @@ export const moneyApi = {
   getWallets: () => request("/payments/wallets"),
   getCashDesk: (holder, take = 10) => request(`/payments/wallets/${encodeURIComponent(holder)}?take=${take}`),
   getPaymentsPendingCount: () => request("/payments/pending-count"),
+  getPaymentManagerOf: (customerId) => request(`/payments/manager-of/${customerId}`),
   getEligiblePaymentManagers: () => request("/payments/eligible-managers"),
   // with the amount on the screen: corrected meanwhile = refused, never approved unseen
   approvePayment: (id, amount) => json(`/payments/${id}/approve`, "POST", { amount: amount === undefined ? undefined : Number(amount) }),

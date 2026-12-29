@@ -177,11 +177,11 @@ test("payment collected: a photo of the paper slip confirms it; without anything
     ids.push(bare.id);
     expect(bare.customer_confirmation).toBe("none");
 
-    // Payments: the Not confirmed filter shows only the unconfirmed one, with its badge
+    // Payments: the No receipt filter shows only the unconfirmed one, with its badge
     await page.goto("/#/payments");
     await page.locator("#payment-filter-btn").click();
     await page.locator('[data-confirmation="none"]').click();
-    await expect(page.locator("#payment-active-filters")).toContainText("Not confirmed");
+    await expect(page.locator("#payment-active-filters")).toContainText("No receipt");
     await expect(page.locator(".list-row", { hasText: "32,000" }).first()).toBeVisible();
     await expect(page.locator(".list-row", { hasText: "31,000" })).toHaveCount(0);
     if (process.env.SIG_SHOTS) await page.screenshot({ path: `${process.env.SIG_SHOTS}/payments-not-confirmed.png` });

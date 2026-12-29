@@ -9,6 +9,8 @@ import { recordBadgeHtml } from "../paymentRecordSheet.js";
 import { openExpense } from "../expenseRecordSheet.js";
 import { installInlineClearButton } from "../searchBar.js";
 import { textMatches } from "../shared/searchKey.js";
+import { paintCached } from "../firstPaint.js";
+import { refreshCache } from "../listCache.js";
 
 // "15 Sep 2026" style, same short-date convention as sales.js's own
 // formatSalesDateCaption -- parseDateOnly rather than `new Date(value)`
@@ -90,20 +92,34 @@ export async function renderCashExpenses(root, navigate) {
   // of that filtered view to fetch, only of the whole list, so the button
   // hides (same reasoning as orders.js).
   let asked = 0;
-  async function load() {
+  // changed: something was saved just now -- never the copy from before it
+  async function load({ changed = false } = {}) {
     const mine = ++asked;
-    listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
-    try {
-      const { rows, has_more } = await api.listCashExpenses(listParams());
+    // the rows on screen stay, dimmed, until the new ones are here; the first time the saved copy shows at once
+    if (listEl.querySelector(".expense-card")) listEl.classList.add("is-refreshing");
+    else listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
+    const params = listParams();
+    const key = `expenses:${JSON.stringify(params)}`;
+    const draw = ({ rows, has_more }) => {
       if (mine !== asked) return; // the filter was changed meanwhile: this answer is to the old question
       allExpenses = rows;
       hasMore = has_more;
       paintFiltered();
+    };
+    errorEl.hidden = true;
+    try {
+      if (changed) draw(await refreshCache(key, () => api.listCashExpenses(params), { force: true }));
+      else await paintCached(key, () => api.listCashExpenses(params), draw);
     } catch (err) {
+      if (mine !== asked) return;
+      listEl.classList.remove("is-refreshing");
+      if (!listEl.querySelector(".expense-card")) listEl.innerHTML = "";
       errorEl.textContent = err.message;
       errorEl.hidden = false;
     }
   }
+
+  const reload = () => load({ changed: true });
 
   async function loadMore() {
     const mine = asked;
@@ -138,6 +154,7 @@ export async function renderCashExpenses(root, navigate) {
   const opens = (e) => mayRecord || mayModify(e);
 
   function paint(expenses, canLoadMore) {
+    listEl.classList.remove("is-refreshing");
     if (!expenses.length) {
       listEl.innerHTML = `<p class="empty-state">${t("no_expenses_yet")}</p>`;
       return;
@@ -168,13 +185,13 @@ export async function renderCashExpenses(root, navigate) {
         if (!opens(expense)) return;
         const can = { record: mayRecord, modify: mayModify(expense) };
         // his own, not in Cashflow yet: straight to the form, as always
-        if (!can.record && !expense.cash_entry_id) return openExpenseSheet(expense, load);
-        openExpense(expense, { can, onEdit: () => openExpenseSheet(expense, load), onChange: load });
+        if (!can.record && !expense.cash_entry_id) return openExpenseSheet(expense, reload);
+        openExpense(expense, { can, onEdit: () => openExpenseSheet(expense, reload), onChange: reload });
       });
     });
   }
 
-  container.querySelector("#add-expense-btn").addEventListener("click", () => openExpenseSheet(null, load));
+  container.querySelector("#add-expense-btn").addEventListener("click", () => openExpenseSheet(null, reload));
 
   await load();
 }

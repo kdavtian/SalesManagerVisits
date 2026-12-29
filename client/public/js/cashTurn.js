@@ -2,6 +2,7 @@
 // those that came back to them. Nothing waits = nothing is shown. What they hold themselves is in their own card below (views/payments.js).
 import { api } from "./api.js";
 import { cashRowHtml } from "./cashRow.js";
+import { paintCached } from "./firstPaint.js";
 import { t } from "./i18n.js";
 import { escapeHtml } from "./util.js";
 import { state } from "./state.js";
@@ -9,9 +10,11 @@ import { correctsCashHandoffs } from "./shared/roles.js";
 
 const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replace(`{${k}}`, () => String(v)), t(key));
 
-/** Draws into `el`; -> how many hand-overs wait for this person. */
-export async function paintCashTurn(el, navigate) {
-  const o = await api.getCashOverview();
+/** Draws into `el` (the saved copy at once, then the live answer); onCount(n): how many hand-overs wait for this person. -> first paint. */
+export const loadCashTurn = (el, navigate, onCount) =>
+  paintCached("cash-turn", () => api.getCashOverview(), (o) => onCount(paintCashTurn(o, el, navigate)));
+
+function paintCashTurn(o, el, navigate) {
   const mine = o.to_confirm.filter((h) => h.mine);
   // admin: hand-overs waiting more than a week are cleaned up together (server money/oldHandoffs.js)
   const old = correctsCashHandoffs(state.user.role) ? o.to_confirm.filter((h) => Date.now() - new Date(h.submitted_at) > 8 * 86400000) : [];

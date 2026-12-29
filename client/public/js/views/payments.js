@@ -18,9 +18,11 @@ import { cashPlaceChipHtml, cashPlaceText, withName } from "../cashPlaceChip.js"
 import { canRecordPayments, canReviewPayments, correctsCashHandoffs, canSubmitPaymentsForOthers, seesAllPayments, canDeletePayments, validHandoffRecipientRoles } from "../shared/roles.js";
 import { cashRowHtml } from "../cashRow.js";
 import { moneyTabsHtml, setMoneyCount, wireMoneyTabs } from "../moneyPages.js";
-import { paintCashTurn } from "../cashTurn.js";
+import { loadCashTurn } from "../cashTurn.js";
+import { paintCached, showWhenReady } from "../firstPaint.js";
 import { openRecordMany, openUnrecord, recordBadgeHtml, recordErrorText, recordOne } from "../paymentRecordSheet.js";
 import { loadWithCache } from "../listCache.js";
+import { openPaymentFilter } from "./payments/filterSheet.js";
 import { pickDate } from "../activityDatePicker.js";
 import { icons } from "../icons.js";
 import { installClearButton, installInlineClearButton } from "../searchBar.js";
@@ -143,7 +145,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         <button type="button" class="icon-btn" id="payments-new-btn" aria-label="${t("add_payment")}">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg><span class="pay-btn-text">${t("pay_new_short")}</span>
         </button>
-        <p class="muted" id="payments-pending-summary" hidden></p>
+        <p class="muted" id="payments-pending-summary">&nbsp;</p>
       </div>
       ${moneyTabsHtml("payments", "list")}
       <section class="card cash-card" id="cash-turn" hidden></section>
@@ -154,8 +156,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       <div class="order-status-filter-row pay-active-filters" id="payment-active-filters" hidden></div>
       <div class="list-toolbar">
         <input type="search" id="payment-search" placeholder="${t("search_payments")}" aria-label="${t("search_payments")}" />
-        <button type="button" class="icon-btn" id="payment-filter-btn" aria-label="${t("filter")}" aria-haspopup="menu" aria-expanded="false" aria-controls="payment-filter-menu">${icons.filter}</button>
-        <div id="payment-filter-menu" class="dropdown-menu" role="menu" hidden></div>
+        <button type="button" class="icon-btn" id="payment-filter-btn" aria-label="${t("filter")}" aria-haspopup="dialog">${icons.filter}</button>
       </div>
       </div>
       <div class="card-list" id="payments-list"><p class="loading-state" role="status">${t("loading")}</p></div>
@@ -180,7 +181,6 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   const deskEl = root.querySelector("#payments-desk");
   const searchInput = root.querySelector("#payment-search");
   const filterBtn = root.querySelector("#payment-filter-btn");
-  const filterMenu = root.querySelector("#payment-filter-menu");
 
   // Everything not refused, in the groups of who holds it, is the default. A link may ask for one status (Reports, Home): "pending",
   // "approved" and "waiting" are no filters of this screen any more, they come as a chip with an x.
@@ -230,17 +230,14 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   let walletSeq = 0;
   async function loadWallets() {
     const mine = ++walletSeq; // a slow older answer never replaces a newer one
-    loadDesk();
-    try {
-      const data = await api.getWallets();
-      if (mine !== walletSeq || !walletsEl.isConnected) return;
+    const cards = paintCached("payments-wallets", () => api.getWallets(), (data) => {
+      if (mine !== walletSeq) return;
       walletData = data;
       paintWallets();
       paintHolderDesk(); // "Hand over" is offered from the balance, which may come after the hand-overs
       paintActiveFilters();
-    } catch {
-      /* the list works without the cards */
-    }
+    }).catch(() => {}); // the list works without the cards
+    await Promise.all([loadDesk(), cards]);
   }
   function paintWallets() {
     const { people = [], office } = walletData ?? {};
@@ -302,10 +299,11 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     }
     if (!holder) return;
     try {
-      const data = await api.getCashDesk(holder, deskTake);
-      if (mine !== deskSeq || !deskEl.isConnected) return;
-      desk = { holder, data };
-      paintHolderDesk();
+      await paintCached(`payments-desk:${holder}:${deskTake}`, () => api.getCashDesk(holder, deskTake), (data) => {
+        if (mine !== deskSeq) return;
+        desk = { holder, data };
+        paintHolderDesk();
+      });
     } catch {
       /* the card and its list work without it (an older server has no such address) */
       const more = deskEl.querySelector("[data-desk-more]");
@@ -422,6 +420,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   // whatever's already loaded rather than firing an extra request for it.
   function paintActiveFilters() {
     paintQuickFilters();
+    filterBtn.classList.toggle("activity-search-filter-btn-active", Boolean(confirmationFilter));
     const chips = [];
     // the chosen person's card went away (his last payment was approved) or the cards did not load: still said, with a way out
     if (wallet && ![...walletsEl.querySelectorAll("[data-wallet]")].some((c) => c.dataset.wallet === wallet)) {
@@ -469,7 +468,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   let lastLoadedAt = 0;
   let lastSig = null;
   let pagesLoaded = 1;
-  async function load({ silent = false } = {}) {
+  async function load({ silent = false, onFirst = null } = {}) {
     const mine = ++loadSeq;
     const params = buildParams();
     if (silent) {
@@ -491,7 +490,9 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       }
       return;
     }
-    listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
+    // the rows on screen stay, dimmed, until the new ones are here: the page does not collapse and grow again on every filter tap
+    if (listEl.querySelector("[data-payment-id]")) listEl.classList.add("is-refreshing");
+    else listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
     pagesLoaded = 1;
     let painted = false;
     try {
@@ -510,10 +511,14 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
           paintActiveFilters();
           paint();
           painted = true;
+          onFirst?.();
         }
       );
     } catch (err) {
-      if (!painted && mine === loadSeq) listEl.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
+      if (!painted && mine === loadSeq) {
+        listEl.classList.remove("is-refreshing");
+        listEl.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
+      }
     }
   }
 
@@ -521,7 +526,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     if (!listEl.isConnected || document.visibilityState === "hidden" || Date.now() - lastLoadedAt < maxAgeMs) return;
     loadTurn(); // a hand-over approved on the screen before leaves "Your turn"
     loadWallets(); // the cards also when the list itself is left alone (more pages loaded, payments being ticked)
-    if (pagesLoaded > 1 || selectMode) return;
+    if (pagesLoaded > 1 || selectMode || listEl.classList.contains("is-refreshing")) return; // (or an answer is on its way already)
     load({ silent: true });
   }
   const onVisible = () => document.visibilityState === "visible" && refreshIfStale(8000);
@@ -545,50 +550,22 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     paint();
   }
 
-  function renderFilterMenu() {
-    filterMenu.innerHTML = `
-      <span class="dropdown-menu-label muted">${t("pay_confirmation")}</span>
-      <button role="menuitemradio" aria-checked="${confirmationFilter === ""}" data-confirmation="">${t("filter_all")}</button>
-      ${CONFIRMATIONS.map((c) => `<button role="menuitemradio" aria-checked="${c === confirmationFilter}" data-confirmation="${c}">${t(`pay_conf_${c}`)}</button>`).join("")}
-      ${
-        canSeeAll
-          ? `<hr />
-      <button class="sort-menu-item" role="menuitemradio" aria-checked="${sort === "date"}" data-sort="date"><span>${t("sort_by_date")}</span><span class="sort-menu-arrow" aria-hidden="true">${sort === "date" ? (orderReversed ? "▲" : "▼") : ""}</span></button>
-      <button class="sort-menu-item" role="menuitemradio" aria-checked="${sort === "holder"}" data-sort="holder"><span>${t("sort_by_holder")}</span><span class="sort-menu-arrow" aria-hidden="true">${sort === "holder" ? (orderReversed ? "▲" : "▼") : ""}</span></button>`
-          : ""
-      }
-    `;
-    filterMenu.querySelectorAll("[data-confirmation]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        confirmationFilter = btn.dataset.confirmation;
-        filterMenu.hidden = true;
-        filterBtn.setAttribute("aria-expanded", "false");
+  // the receipt and the order of the list, in a sheet like every other filter: every row reachable, one tap chooses and closes
+  filterBtn.addEventListener("click", () =>
+    openPaymentFilter({
+      confirmation: confirmationFilter,
+      sort: sort === "holder" ? "holder" : orderReversed ? "oldest" : "newest",
+      canSortByHolder: canSeeAll,
+      onPick: (pick) => {
+        if ("confirmation" in pick) confirmationFilter = pick.confirmation;
+        if (pick.sort) {
+          sort = pick.sort === "holder" ? "holder" : "date";
+          orderReversed = pick.sort === "oldest";
+        }
         load();
-      });
-    });
-    filterMenu.querySelectorAll("[data-sort]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (btn.dataset.sort === sort) orderReversed = !orderReversed;
-        else orderReversed = false;
-        sort = btn.dataset.sort;
-        filterMenu.hidden = true;
-        filterBtn.setAttribute("aria-expanded", "false");
-        load();
-      });
-    });
-  }
-
-  filterBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const willShow = filterMenu.hidden;
-    if (willShow) renderFilterMenu();
-    filterMenu.hidden = !willShow;
-    filterBtn.setAttribute("aria-expanded", String(willShow));
-  });
-  root.addEventListener("click", () => {
-    filterMenu.hidden = true;
-    filterBtn.setAttribute("aria-expanded", "false");
-  });
+      },
+    })
+  );
 
   filterRow.querySelectorAll("[data-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -909,6 +886,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   }
 
   function paint() {
+    listEl.classList.remove("is-refreshing");
     paintListTotal();
     // the selection follows the list: a ticked payment no longer shown (another filter, approved meanwhile) is dropped, the others are
     // replaced by their fresh row, so the bar's count, money and buttons are always what is on screen
@@ -990,12 +968,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
 
   // the hand-overs that wait for this person, on top; their number on the tab too (an older server: neither)
   const turnEl = root.querySelector("#cash-turn");
-  const loadTurn = () =>
-    paintCashTurn(turnEl, navigate).then(
-      (n) => setMoneyCount(root, "handovers", n),
-      () => {}
-    );
-  loadTurn();
+  const loadTurn = () => loadCashTurn(turnEl, navigate, (n) => setMoneyCount(root, "handovers", n)).catch(() => {});
 
   let reopenPaymentId = null;
   async function openPaymentDetail(paymentId) {
@@ -1339,6 +1312,28 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       }
     }
 
+    // The customer's own sales manager, chosen by itself (owner, 2026-12-30); it can be changed. One chosen by hand while the answer was on
+    // its way stays; a customer nobody holds leaves the choice to the person.
+    let managerPick = 0;
+    let managerByHand = false;
+    async function pickManagerOf(customer) {
+      const select = overlay.querySelector("#payment-manager-select");
+      if (!select) return;
+      const mine = ++managerPick;
+      if (!managerByHand) setManager(null);
+      const [answer] = await Promise.all([api.getPaymentManagerOf(customer.id).catch(() => null), ensureManagers()]);
+      if (mine !== managerPick) return;
+      const found = (managers || []).find((m) => m.id === answer?.id);
+      if (!found) return; // nobody: what was chosen by hand stays
+      managerByHand = false;
+      setManager(found);
+    }
+    function setManager(manager) {
+      selectedManager = manager;
+      const select = overlay.querySelector("#payment-manager-select");
+      if (select) select.value = manager ? String(manager.id) : "";
+    }
+
     function paintForm() {
       overlay.innerHTML = `
         <div class="sheet">
@@ -1395,7 +1390,6 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
           </form>
         </div>
       `;
-      // what was typed survives the repaint after a customer is picked
       if (typed.amount) overlay.querySelector("#payment-amount-input").value = typed.amount;
       // the wheel date picker, not a native date field (owner: a date opens the wheel at once)
       overlay.querySelector("#payment-date-btn").addEventListener("click", async () => {
@@ -1425,6 +1419,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
               .join("");
         });
         managerSelect.addEventListener("change", () => {
+          managerPick += 1; // chosen by hand: a late answer about the customer changes nothing
+          managerByHand = Boolean(managerSelect.value);
           selectedManager = (managers || []).find((m) => m.id === Number(managerSelect.value)) || null;
         });
       }
@@ -1488,7 +1484,13 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
             const customer = results.find((c) => c.id === Number(btn.dataset.customerId));
             selectedCustomer = customer;
             picker.remove();
-            paintForm();
+            overlay.querySelector("#payment-pick-customer").textContent = customer.name;
+            // a warning or an error was about the customer before
+            for (const id of ["#payment-add-warn", "#payment-add-error"]) {
+              overlay.querySelector(id).hidden = true;
+              overlay.querySelector(id).textContent = "";
+            }
+            pickManagerOf(customer);
           });
         });
       }
@@ -1621,8 +1623,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     paintForm();
   }
 
-  load();
-  loadWallets();
+  // everything asked at once, shown together
+  showWhenReady(root.querySelector(".detail-view"), [loadTurn(), loadWallets(), new Promise((resolve) => load({ onFirst: resolve }).then(resolve, resolve))]);
 
   if (focusPaymentId) openPaymentDetail(Number(focusPaymentId));
 
@@ -1643,8 +1645,8 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
 // layout every other list screen has already moved off of (see
 // enhanceCustomers/enhanceOrders above) -- reported as not matching
 // Customers/Activity and the filter icon sitting outside the search field
-// instead of inside it. Same reparent-in-place approach: the button and
-// its menu already exist in payments.js's own markup (so their click
+// instead of inside it. Same reparent-in-place approach: the button
+// already exists in payments.js's own markup (so their click
 // handlers survive being moved, DOM listeners aren't lost on reparenting),
 // this just wraps them into the shared combined-search look.
 function enhancePayments(root) {
@@ -1660,17 +1662,14 @@ function enhancePayments(root) {
     toolbar.appendChild(actions);
 
     const filterBtn = toolbar.querySelector("#payment-filter-btn");
-    const filterMenu = toolbar.querySelector("#payment-filter-menu");
-    if (filterBtn && filterMenu) {
+    if (filterBtn) {
       const wrap = document.createElement("div");
       wrap.className = "activity-icon-dropdown payments-filter-wrap";
       actions.appendChild(wrap);
-      wrap.append(filterBtn, filterMenu);
+      wrap.append(filterBtn);
       filterBtn.classList.remove("icon-btn");
       filterBtn.classList.add("activity-search-filter-btn");
       filterBtn.innerHTML = icons.filter; // the menu filters by receipt and sorts; it chooses no people
-      filterMenu.classList.remove("dropdown-menu");
-      filterMenu.classList.add("activity-search-menu", "payments-search-menu");
     }
   }
 

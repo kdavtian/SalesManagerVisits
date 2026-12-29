@@ -2159,3 +2159,18 @@ button.cash-row:active { background: var(--bg-card-pressed); }
 .rq-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .rq-side .btn { width: auto; min-height: 44px; }
 @media (min-width: 1024px) { .rq-side { flex-direction: row; align-items: center; gap: 16px; } }
+
+/* A page made of several answers appears once, whole (js/firstPaint.js): header and tabs stand, the rest waits under one placeholder. */
+.first-paint-hold > :not(.pay-head):not(.detail-header):not(.money-tabs):not(.first-paint-wait) { display: none !important; }
+/* A saved copy of the hand-overs, shown until the live answer: to read, not to act on. */
+.detail-view.is-copy > section { pointer-events: none; }
+/* The rows of the last answer while the next one is on its way. */
+.card-list.is-refreshing { opacity: 0.45; transition: opacity 0.15s ease 0.15s; pointer-events: none; }
+.pay-filter-title { margin: 14px 4px 2px; font-size: 0.8rem; font-weight: 600; color: var(--text-dim); }
+.pay-filter-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 48px; padding: 0 4px;
+  background: none; border: 0; border-bottom: 1px solid var(--border); color: var(--text); font: inherit; font-size: 0.95rem; text-align: left; cursor: pointer;
+}
+.pay-filter-option:last-child { border-bottom: 0; }
+.pay-filter-option[aria-checked="true"] { color: var(--accent); font-weight: 600; }
+.pay-filter-check { font-weight: 800; }

@@ -449,8 +449,8 @@ export async function createOrderHandler(req, res) {
       // what the plain "new order" push said that the request card's lines do not: credit limit, overdue debt, the order it replaces
       const extra = [
         replaces ? `Փոխարինում է ${replaces.order_code} պատվերին (այն չեղարկված է)` : null,
-        credit?.exceeded ? `Վարկային սահմանը գերազանցված է ${Math.round(credit.over).toLocaleString()} ԱՄԴ-ով` : null,
-        hold?.on_hold ? `Ժամկետանց պարտք՝ ${Math.round(hold.overdue_amd).toLocaleString()} ԱՄԴ, ${hold.oldest_due_days} օր ուշացումով` : null,
+        credit?.exceeded ? `Վարկային սահմանը գերազանցված է ${Math.round(credit.over).toLocaleString()} դր-ով` : null,
+        hold?.on_hold ? `Ժամկետանց պարտք՝ ${Math.round(hold.overdue_amd).toLocaleString()} դր, ${hold.oldest_due_days} օր ուշացումով` : null,
       ];
       const approverIds = approvalStatus === "pending" ? await notifyApproversOf("discount", order.id, { extra }) : [];
       const { rows: notifyRecipients } = await pool.query("SELECT id FROM users WHERE role = ANY($1)", [ORDER_NOTIFY_ROLES]);
@@ -461,10 +461,10 @@ export async function createOrderHandler(req, res) {
           body: `${repName}-ը պատվեր է ձևակերպել ${customer.name}-ի համար\n${bullets([
             replaces ? `Փոխարինում է ${replaces.order_code} պատվերին (այն չեղարկված է)` : null,
             `${lines.length} ապրանք`,
-            `Գումար՝ ${Number(totalAmd).toLocaleString()} ԱՄԴ`,
-            approvalStatus !== "pending" ? null : discountAmd > 0 ? `Զեղչ՝ ${discountAmd.toLocaleString()} ԱՄԴ — սպասում է տնօրենի հաստատմանը` : discountPct > 0 ? `Զեղչ՝ ${discountPct}% — սպասում է տնօրենի հաստատմանը` : null,
-            credit?.exceeded ? `Վարկային սահմանը գերազանցված է ${Math.round(credit.over).toLocaleString()} ԱՄԴ-ով${selfApprovedCredit ? "" : " — սպասում է հաստատման"}` : null,
-            hold?.on_hold ? `Ժամկետանց պարտք՝ ${Math.round(hold.overdue_amd).toLocaleString()} ԱՄԴ, ամենահինը՝ ${hold.oldest_due_days} օր ուշացումով` : null,
+            `Գումար՝ ${Number(totalAmd).toLocaleString()} դր`,
+            approvalStatus !== "pending" ? null : discountAmd > 0 ? `Զեղչ՝ ${discountAmd.toLocaleString()} դր — սպասում է տնօրենի հաստատմանը` : discountPct > 0 ? `Զեղչ՝ ${discountPct}% — սպասում է տնօրենի հաստատմանը` : null,
+            credit?.exceeded ? `Վարկային սահմանը գերազանցված է ${Math.round(credit.over).toLocaleString()} դր-ով${selfApprovedCredit ? "" : " — սպասում է հաստատման"}` : null,
+            hold?.on_hold ? `Ժամկետանց պարտք՝ ${Math.round(hold.overdue_amd).toLocaleString()} դր, ամենահինը՝ ${hold.oldest_due_days} օր ուշացումով` : null,
           ])}`,
           url: `/#/orders?open=${order.id}`,
         });
@@ -478,7 +478,7 @@ export async function createOrderHandler(req, res) {
           title: "Հաճախորդը պատվիրեց KAD OS-ով",
           body: `${customer.name}\n${bullets([
             `${lines.length} ապրանք`,
-            `Գումար՝ ${Number(totalAmd).toLocaleString()} ԱՄԴ`,
+            `Գումար՝ ${Number(totalAmd).toLocaleString()} դր`,
             promisedDate ? `Առաքում՝ մինչև ${String(promisedDate).slice(0, 10).split("-").reverse().join("-")}` : null,
           ])}`,
           url: `/#/orders?open=${order.id}`,
@@ -2169,7 +2169,7 @@ ordersRouter.delete("/:id", async (req, res) => {
         for (const recipient of recipients) {
           notifyUser(recipient.id, "order_placed", {
             title: "Պատվերը ջնջվել է",
-            body: `${repName}-ը ջնջել է իր պատվերը ${order.customer_name}-ի համար — ${Number(order.total_amd).toLocaleString()} ԱՄԴ։`,
+            body: `${repName}-ը ջնջել է իր պատվերը ${order.customer_name}-ի համար — ${Number(order.total_amd).toLocaleString()} դր։`,
             url: "/#/orders",
           });
         }

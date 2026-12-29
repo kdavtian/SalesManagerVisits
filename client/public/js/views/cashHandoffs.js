@@ -17,6 +17,8 @@ import { state } from "../state.js";
 import { validHandoffRecipientRoles, offersHandoffOnBehalf, seesExcelBalance, setsExcelBalanceMode, decidesAnyHandoff, correctsCashHandoffs, confirmsOwnDeclaredHandoff } from "../shared/roles.js";
 import { deskSelectChip } from "../deskTable.js";
 import { openHandoverSheet, groupByDay, sumAmd } from "../handoverSheet.js";
+import { showWhenReady } from "../firstPaint.js";
+import { peekCache, refreshCache } from "../listCache.js";
 
 
 const HANDOFF_STATUS_META = {
@@ -85,6 +87,29 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
   `;
 
   const container = root.querySelector(".detail-view");
+  // Every part's answer, by name. The first time all of them come from the saved copy at once, only to be read (nothing on it can be tapped:
+  // money is never handed over on an old list); the live answers then draw only what changed.
+  const drawn = {};
+  let saved = null; // the saved copies while they are being drawn
+  const SAME = Symbol("the same as on screen");
+  async function ask(name, fetcher) {
+    if (saved) {
+      if (!(name in saved)) throw new Error("no saved copy");
+      return structuredClone(saved[name]);
+    }
+    const data = await fetcher();
+    const same = firstRound && copyShown && JSON.stringify(drawn[name]) === JSON.stringify(data);
+    drawn[name] = structuredClone(data);
+    clearTimeout(keepTimer);
+    if (state.user?.id === openedBy) keepTimer = setTimeout(() => state.user?.id === openedBy && refreshCache(COPY, async () => structuredClone(drawn), { force: true }).catch(() => {}), 300);
+    return same ? SAME : data;
+  }
+  let firstRound = false;
+  let copyShown = false;
+  let keepTimer = null;
+  const openedBy = state.user.id; // the copy is this person's, also when somebody else signs in on the phone meanwhile
+  window.addEventListener("fv:cache-cleared", () => clearTimeout(keepTimer), { once: true });
+  const COPY = "handoffs-page";
   container.querySelector("#back-btn").addEventListener("click", () => navigate.goBack("#/payments"));
   wireMoneyTabs(root, navigate);
   const incomingSection = container.querySelector("#handoff-incoming-section");
@@ -103,11 +128,11 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
   async function loadShortfalls() {
     let data;
     try {
-      data = await api.getCashShortfalls();
+      data = await ask("shortfalls", () => api.getCashShortfalls());
     } catch {
       return;
     }
-    if (!root.isConnected) return;
+    if (data === SAME || !container.isConnected) return;
     shortfallsSection.hidden = !data.open.length && !data.closed.length;
     const when = (s) => formatDateDMY(s.confirmed_at || s.created_at);
     // per card (plan 0.15): never your own; paid in = the person who counted it or admin / CEO. An older server sends only the top-level flags.
@@ -180,11 +205,12 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
   async function loadSheets() {
     let data;
     try {
-      data = await api.listCashSheets();
+      data = await ask("sheets", () => api.listCashSheets());
     } catch {
       sheetsSection.hidden = true;
       return;
     }
+    if (data === SAME) return;
     sheetsSection.hidden = !data.sheets.length;
     sheetsEl.innerHTML = data.sheets
       .map(
@@ -262,11 +288,13 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
   async function loadInbox() {
     let result;
     try {
-      result = await api.listCashHandoffs(0);
+      result = await ask("inbox", () => api.listCashHandoffs(0));
     } catch (err) {
+      if (saved || drawn.inbox) return; // what is on screen stays
       historyEl.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
       return;
     }
+    if (result === SAME) return;
     historyRows = result.rows;
     historyHasMore = result.has_more;
     historyOffset = result.rows.length;
@@ -318,8 +346,9 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
     const el = container.querySelector("#excel-balance");
     let data;
     try {
-      data = await api.getExcelBalance();
-      if (data.excel_stopped) return; // the Excel writes no Balance any more: nothing to show
+      data = await ask("excel", () => api.getExcelBalance());
+      if (data === SAME) return;
+      if (data.excel_stopped) return void (section.hidden = true); // the Excel writes no Balance any more: nothing to show
     } catch {
       return;
     }
@@ -385,13 +414,15 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
 
   // Hand-overs nobody confirmed for more than a week (admin; server money/oldHandoffs.js): the ones the Excel holds completely are ticked and
   // closed together with one note; the others say what the Excel does not have.
-  async function loadOld({ scroll = false } = {}) {
+  async function loadOld() {
     if (!correctsCashHandoffs(role)) return;
     const section = container.querySelector("#old-section");
     const el = container.querySelector("#old-handoffs");
     let list;
     try {
-      list = (await api.getOldHandoffs()).handoffs;
+      const answer = await ask("old", () => api.getOldHandoffs());
+      if (answer === SAME) return;
+      list = answer.handoffs;
     } catch {
       return;
     }
@@ -426,7 +457,6 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
           : ""
       }`;
     el.querySelectorAll("[data-open-handoff]").forEach((b) => b.addEventListener("click", () => openHandoffSheet(Number(b.dataset.openHandoff))));
-    if (scroll) section.scrollIntoView({ block: "start" });
     if (!ready.length) return;
     const form = el.querySelector("#old-form");
     const boxes = [...el.querySelectorAll(".old-pick input")];
@@ -489,26 +519,30 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
     });
   }
 
+  let availableSeq = 0;
   async function loadAvailable() {
     if (!canSendOwn && !canActForOthers) {
       availableSection.hidden = true;
       return;
     }
     availableSection.hidden = false;
-    availableEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
+    if (!availableEl.firstElementChild) availableEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
 
-    if (canActForOthers && !senders.length) {
-      try {
-        senders = await api.getHandoffSenders();
-      } catch {
-        senders = [];
-      }
-    }
+    const mine = ++availableSeq; // a slow answer about one person's cash is never drawn under another's name
+    // whose cash, and what is there to hand over: asked together
+    const asking = canActForOthers && (!senders.length || firstRound) ? ask("senders", () => api.getHandoffSenders()).catch(() => []) : null;
 
     let data;
     try {
-      data = await api.getHandoffAvailable(revising ? (revising.from_user_id === state.user.id ? undefined : revising.from_user_id) : actingFor?.id);
+      const whose = revising ? (revising.from_user_id === state.user.id ? undefined : revising.from_user_id) : actingFor?.id;
+      const get = () => api.getHandoffAvailable(whose);
+      const [list, answer] = await Promise.all([asking, whose ? get() : ask("available", get)]);
+      if (mine !== availableSeq) return;
+      if (list && list !== SAME) senders = list;
+      if (answer === SAME && (!list || list === SAME)) return;
+      data = answer === SAME ? structuredClone(drawn.available) : answer;
     } catch (err) {
+      if (mine !== availableSeq || saved || (copyShown && firstRound && drawn.available)) return;
       availableEl.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
       return;
     }
@@ -1011,16 +1045,37 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
     });
   }
 
-  await loadInbox();
-  await loadAvailable();
-  loadSheets();
-  loadShortfalls();
-  loadExcelBalance();
-  loadOld({ scroll: old });
+  // Asked together and shown together (firstPaint.js). A saved copy of the page is drawn at once; then only what changed.
+  const loadAll = () => Promise.all([loadInbox(), loadAvailable(), loadSheets(), loadShortfalls(), loadExcelBalance(), loadOld()]);
+  async function open() {
+    // a saved copy that is slow to come (an iPhone's storage can hang) does not hold the live answers back
+    const copy = await Promise.race([peekCache(COPY), new Promise((resolve) => setTimeout(resolve, 250))]);
+    if (copy) {
+      saved = copy;
+      await loadAll();
+      saved = null;
+      Object.assign(drawn, copy);
+      copyShown = true;
+      container.classList.add("is-copy");
+    }
+    return copyShown;
+  }
+  async function refresh() {
+    firstRound = true;
+    await loadAll();
+    firstRound = false;
+    container.classList.remove("is-copy");
+  }
+  const live = open().then((shown) => (shown ? { rest: refresh() } : refresh().then(() => ({ rest: null }))));
+  if (focusHandoffId && !change) openHandoffSheet(Number(focusHandoffId)); // it asks for itself
+  await showWhenReady(container, [live]);
+  if (handover || change) await (await live).rest; // what is opened by itself is opened on the live answer
+  if (!container.isConnected) return; // left meanwhile
+  if (old) container.querySelector("#old-section:not([hidden])")?.scrollIntoView({ block: "start" });
   if (change) {
     const h = await api.getCashHandoff(change).catch(() => null);
     if (h?.can_change) await startChange(h);
-  } else if (focusHandoffId) openHandoffSheet(Number(focusHandoffId));
+  }
   // From the Home card "Hand over today's cash": straight to the one confirm step when there is cash and one place to give it.
-  else if (handover) availableEl.querySelector("#handoff-submit-all:not([disabled])")?.click();
+  else if (handover && !focusHandoffId) availableEl.querySelector("#handoff-submit-all:not([disabled])")?.click();
 }

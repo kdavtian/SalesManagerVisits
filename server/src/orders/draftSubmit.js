@@ -81,8 +81,8 @@ async function notifySubmitted(order, user, attribution) {
   const approverIds = order.approval_status === "pending" ? await notifyApproversOf("discount", order.id) : [];
   const { rows: notifyRecipients } = await pool.query("SELECT id FROM users WHERE role = ANY($1)", [ORDER_NOTIFY_ROLES]);
   const body = attribution
-    ? `${attribution.placerName}-ի պատվերը (ուղարկվեց, երբ ${attribution.giverName}-ը տվեց Excel կոդը)՝ ${order.customer_name} — ${amount} ԱՄԴ։`
-    : `${repName}-ը պատվեր է ուղարկել ${order.customer_name}-ի համար — ${amount} ԱՄԴ։`;
+    ? `${attribution.placerName}-ի պատվերը (ուղարկվեց, երբ ${attribution.giverName}-ը տվեց Excel կոդը)՝ ${order.customer_name} — ${amount} դր։`
+    : `${repName}-ը պատվեր է ուղարկել ${order.customer_name}-ի համար — ${amount} դր։`;
   for (const recipient of notifyRecipients) {
     if (approverIds.includes(recipient.id)) continue;
     notifyUser(recipient.id, "order_placed", { title: "Նոր պատվեր", body, url: `/#/orders?open=${order.id}` });
