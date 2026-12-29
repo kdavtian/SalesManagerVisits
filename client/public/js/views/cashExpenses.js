@@ -9,6 +9,7 @@ import { recordBadgeHtml } from "../paymentRecordSheet.js";
 import { openExpense } from "../expenseRecordSheet.js";
 import { installInlineClearButton } from "../searchBar.js";
 import { textMatches } from "../shared/searchKey.js";
+import { paintCached } from "../firstPaint.js";
 
 // "15 Sep 2026" style, same short-date convention as sales.js's own
 // formatSalesDateCaption -- parseDateOnly rather than `new Date(value)`
@@ -92,13 +93,17 @@ export async function renderCashExpenses(root, navigate) {
   let asked = 0;
   async function load() {
     const mine = ++asked;
-    listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
+    // the rows on screen stay, dimmed, until the new ones are here; the first time the saved copy shows at once
+    if (listEl.querySelector(".expense-card")) listEl.classList.add("is-refreshing");
+    else listEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
+    const params = listParams();
     try {
-      const { rows, has_more } = await api.listCashExpenses(listParams());
-      if (mine !== asked) return; // the filter was changed meanwhile: this answer is to the old question
-      allExpenses = rows;
-      hasMore = has_more;
-      paintFiltered();
+      await paintCached(`expenses:${JSON.stringify(params)}`, () => api.listCashExpenses(params), ({ rows, has_more }) => {
+        if (mine !== asked) return; // the filter was changed meanwhile: this answer is to the old question
+        allExpenses = rows;
+        hasMore = has_more;
+        paintFiltered();
+      });
     } catch (err) {
       errorEl.textContent = err.message;
       errorEl.hidden = false;
@@ -138,6 +143,7 @@ export async function renderCashExpenses(root, navigate) {
   const opens = (e) => mayRecord || mayModify(e);
 
   function paint(expenses, canLoadMore) {
+    listEl.classList.remove("is-refreshing");
     if (!expenses.length) {
       listEl.innerHTML = `<p class="empty-state">${t("no_expenses_yet")}</p>`;
       return;
