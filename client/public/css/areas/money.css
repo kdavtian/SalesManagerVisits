@@ -2165,7 +2165,8 @@ button.cash-row:active { background: var(--bg-card-pressed); }
 /* A saved copy of the hand-overs, shown until the live answer: to read, not to act on. */
 .detail-view.is-copy > section { pointer-events: none; }
 /* The rows of the last answer while the next one is on its way. */
-.card-list.is-refreshing { opacity: 0.45; transition: opacity 0.15s ease 0.15s; pointer-events: none; }
+.card-list.is-refreshing,
+#handoff-available.is-refreshing { opacity: 0.45; transition: opacity 0.15s ease 0.15s; pointer-events: none; }
 .pay-filter-title { margin: 14px 4px 2px; font-size: 0.8rem; font-weight: 600; color: var(--text-dim); }
 .pay-filter-option {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 48px; padding: 0 4px;

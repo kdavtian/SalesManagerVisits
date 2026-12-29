@@ -528,6 +528,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
     availableSection.hidden = false;
     if (!availableEl.firstElementChild) availableEl.innerHTML = `<p class="loading-state" role="status">${t("loading")}</p>`;
 
+    availableEl.classList.add("is-refreshing"); // the list of before is not to be tapped while another person's is on its way (Codex, 2026-12-30)
     const mine = ++availableSeq; // a slow answer about one person's cash is never drawn under another's name
     // whose cash, and what is there to hand over: asked together
     const asking = canActForOthers && (!senders.length || firstRound) ? ask("senders", () => api.getHandoffSenders()).catch(() => []) : null;
@@ -538,10 +539,12 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
       const get = () => api.getHandoffAvailable(whose);
       const [list, answer] = await Promise.all([asking, whose ? get() : ask("available", get)]);
       if (mine !== availableSeq) return;
+      availableEl.classList.remove("is-refreshing");
       if (list && list !== SAME) senders = list;
       if (answer === SAME && (!list || list === SAME)) return;
       data = answer === SAME ? structuredClone(drawn.available) : answer;
     } catch (err) {
+      if (mine === availableSeq) availableEl.classList.remove("is-refreshing");
       if (mine !== availableSeq || saved || (copyShown && firstRound && drawn.available)) return;
       availableEl.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
       return;
