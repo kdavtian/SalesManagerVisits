@@ -4,7 +4,7 @@
 import { api } from "../api.js";
 import { catName } from "../cashCategoryNames.js";
 import { t } from "../i18n.js";
-import { pickDate } from "../activityDatePicker.js";
+import { nativeDate } from "../nativeDate.js";
 import { icons } from "../icons.js";
 import { activateDialog, bindAmdInput, escapeHtml, formatAmd, formatDateDMY, parseAmd, showToast } from "../util.js";
 
@@ -51,17 +51,18 @@ export function openTenders({ meta, onChanged, start = {} }) {
       .join("")}</select></label>`;
   const bank = () => meta.accounts.find((a) => a.kind === "bank" && !/usd/i.test(a.name))?.id ?? meta.accounts[0]?.id;
   const amountField = (label, name = "amount", value = "") => `<label>${escapeHtml(label)}<input name="${name}" inputmode="numeric" value="${value ? value.toLocaleString("en-US") : ""}" /></label>`;
-  // a date opens the wheel picker at once
   const dateField = (label, name, value) =>
     `<label>${escapeHtml(label)}<button type="button" class="tn-date" data-date="${name}" data-value="${value ?? ""}">${value ? escapeHtml(formatDateDMY(value)) : "—"}</button></label>`;
   const wireForm = (form) => {
     form.querySelectorAll("[inputmode=numeric]").forEach((i) => bindAmdInput(i));
     form.querySelectorAll("[data-date]").forEach((b) =>
-      b.addEventListener("click", async () => {
-        const v = await pickDate({ value: b.dataset.value || today(), title: b.parentElement.firstChild.textContent });
-        if (!v) return;
-        b.dataset.value = v;
-        b.textContent = formatDateDMY(v);
+      nativeDate(b, {
+        value: () => b.dataset.value,
+        label: b.parentElement.firstChild.textContent,
+        onPick: (v) => {
+          b.dataset.value = v;
+          b.textContent = formatDateDMY(v);
+        },
       })
     );
   };
@@ -179,18 +180,14 @@ export function openTenders({ meta, onChanged, start = {} }) {
     const again = () => showTender(id);
     const act = body.querySelector("[data-act]");
 
-    body.querySelector("[data-date=due_date]")?.addEventListener("click", async (e) => {
-      const v = await pickDate({ value: x.due_date || today(), title: t("tn_due_when") });
-      if (v) save(e.target, () => api.updateTender(id, { due_date: v }), again);
-    });
+    body.querySelector("[data-date=due_date]")?.addEventListener("click", () => dueForm(null));
     body.querySelectorAll("[data-status]").forEach((b) =>
-      b.addEventListener("click", async () => {
+      b.addEventListener("click", () => {
         const status = b.dataset.status;
         if (status === x.status) return;
-        // won: when does it come back; lost: 7 days, set by the server
-        const due = status === "won" ? await pickDate({ value: x.due_date && x.due_date > today() ? x.due_date : "", title: t("tn_due_when") }) : null;
-        if (status === "won" && !due) return;
-        save(b, () => api.updateTender(id, { status, ...(due ? { due_date: due } : {}) }), again);
+        // won: when does it come back, asked first; lost: 7 days, set by the server
+        if (status === "won") return dueForm(status);
+        save(b, () => api.updateTender(id, { status }), again);
       })
     );
     let armed = "";
@@ -208,6 +205,23 @@ export function openTenders({ meta, onChanged, start = {} }) {
         else save(b, () => api.tenderMoney(id, { action, client_ref: newRef() }), again);
       })
     );
+
+    // The date with a Save of its own: a phone's date selector tells every day passed on the way, and some fill in today by themselves.
+    function dueForm(status) {
+      act.innerHTML = `<form class="tn-form tn-box" autocomplete="off">
+          ${dateField(t("tn_due_when"), "due", status && !(x.due_date > today()) ? null : x.due_date)}
+          <button type="submit" class="btn btn-primary btn-block">${escapeHtml(status ? `${t(`tn_st_${status}`)} · ${t("save")}` : t("save"))}</button>
+        </form>`;
+      const form = act.querySelector("form");
+      wireForm(form);
+      act.scrollIntoView({ block: "nearest" });
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const due = dateOf(form, "due");
+        if (!due) return form.querySelector(".date-over-input").focus();
+        save(form.querySelector("[type=submit]"), () => api.updateTender(id, { ...(status ? { status } : {}), due_date: due }), again);
+      });
+    }
 
     function moneyForm(action) {
       const ref = newRef();

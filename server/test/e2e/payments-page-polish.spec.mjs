@@ -1,8 +1,8 @@
 import { test, expect, loginViaUi } from "./fixtures.mjs";
 
 // Owner, 2026-11-05: the Payments page checkup. Banner with the money and the oldest wait, group totals, two-tap approve, inline reject
-// reason (no browser pop-ups), the wheel date picker, a return from Back shows no loading flash.
-test("Payments page: banner, group totals, two-tap approve, inline reason, wheel date", async ({ page, fixtures }) => {
+// reason (no browser pop-ups), the native date field, a return from Back shows no loading flash.
+test("Payments page: banner, group totals, two-tap approve, inline reason", async ({ page, fixtures }) => {
   const manager = await fixtures.createUser("sales_manager");
   const accountant = await fixtures.createUser("accountant");
   const customer = await fixtures.createCustomer({ created_by: manager.id, name: "E2E Pay Polish Shop" });
@@ -46,7 +46,7 @@ test("Payments page: banner, group totals, two-tap approve, inline reason, wheel
   expect(dialogs).toEqual([]); // not one browser dialog
 });
 
-test("Payments page: a rep adds a payment with the wheel date picker; a far-future date is refused", async ({ page, fixtures }) => {
+test("Payments page: a rep adds a payment with the native date field; a far-future date is refused", async ({ page, fixtures }) => {
   const rep = await fixtures.createUser("sales_manager");
   await fixtures.createCustomer({ created_by: rep.id, assigned_manager_id: rep.id, name: "E2E Pay Date Shop" });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -56,6 +56,15 @@ test("Payments page: a rep adds a payment with the wheel date picker; a far-futu
   await expect(page.locator("#payment-date-btn")).toBeVisible();
   await expect(page.locator("#payment-date-input")).toHaveAttribute("type", "hidden");
   await page.screenshot({ path: "/tmp/payments-add.png" });
-  await page.locator("#payment-date-btn").click();
-  await expect(page.locator(".date-picker, .sheet-overlay .wheel, [data-picker-title]").first()).toBeVisible({ timeout: 5000 }).catch(() => {});
+  const date = page.locator(".date-over:has(#payment-date-btn) input[type=date]");
+  await date.fill("2026-12-20");
+  await expect(page.locator("#payment-date-btn")).toHaveText("20-12-2026");
+  await expect(page.locator("#payment-date-input")).toHaveValue("2026-12-20");
+  await date.fill("2030-01-01");
+  await page.locator("#payment-pick-customer").click();
+  await page.locator("#payment-customer-search").fill("E2E Pay Date Shop");
+  await page.locator("#payment-customer-results [data-customer-id]").first().click();
+  await page.locator("#payment-amount-input").fill("1000");
+  await page.locator("#payment-add-submit").click();
+  await expect(page.locator("#payment-add-error")).toBeVisible();
 });

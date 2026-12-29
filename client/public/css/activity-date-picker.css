@@ -1,9 +1,4 @@
-/* Custom Activity/Sales date-range controls.
-   Native iOS date inputs are hidden because Safari localizes its own Reset/
-   Done toolbar from the device language and gives the web app no supported
-   way to add a third Today action. This sheet provides a fully controlled,
-   accessible, touch-first wheel picker (day/month/year scrollable columns,
-   like a native iOS date wheel) that matches the KAD light design system. */
+/* The Activity date range (a caption and the date in one field) and the see-through native date field over a button (js/nativeDate.js). */
 
 .activity-custom-range {
   display: grid;
@@ -18,14 +13,27 @@
   display: block;
 }
 
+.date-over,
+.activity-date-label { position: relative; }
+.date-over { display: flex; min-width: 0; }
+.date-over > button { flex: 1 1 auto; width: 100%; min-width: 0; }
+.date-over-input,
 .activity-native-date-input {
   position: absolute !important;
-  width: 1px !important;
-  height: 1px !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-  overflow: hidden !important;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  opacity: 0;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
 }
+.date-over:focus-within > button,
+.activity-date-label:focus-within > .activity-date-field { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .activity-date-field {
   width: 100%;
@@ -110,217 +118,6 @@
   height: 18px;
 }
 
-.activity-date-picker-open,
-.activity-date-picker-open body {
-  overflow: hidden;
-}
-
-.activity-date-picker-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 3200; /* above the bottom sheets (2000): the task editor opens it from inside its sheet (owner, 2026-10-27) */
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  padding: 12px;
-  padding-bottom: max(12px, env(safe-area-inset-bottom));
-}
-
-.activity-date-picker-backdrop {
-  position: absolute;
-  inset: 0;
-  background: rgb(12 18 28 / 38%);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
-  animation: activity-date-backdrop-in 140ms ease-out both;
-}
-
-.activity-date-picker {
-  position: relative;
-  z-index: 1;
-  width: min(100%, 430px);
-  box-sizing: border-box;
-  padding: 8px 16px 10px;
-  padding-bottom: max(10px, env(safe-area-inset-bottom));
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
-  border-radius: 24px;
-  background: var(--bg-card);
-  color: var(--text);
-  box-shadow: 0 24px 70px rgb(10 15 25 / 24%);
-  animation: activity-date-sheet-in 180ms cubic-bezier(.2,.85,.25,1) both;
-}
-
-.activity-date-picker-grabber {
-  width: 38px;
-  height: 4px;
-  margin: 1px auto 10px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text-muted) 40%, transparent);
-}
-
-.activity-date-picker-topline {
-  min-height: 54px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.activity-date-picker-target {
-  color: var(--text-dim);
-  font-size: 0.78rem;
-  font-weight: 650;
-}
-
-.activity-date-picker-selected {
-  margin-top: 2px;
-  color: var(--text);
-  font-size: 1.08rem;
-  font-weight: 750;
-}
-
-.activity-date-picker-close {
-  border: 0;
-  background: transparent;
-  color: var(--text-dim);
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-  width: 44px;
-  height: 44px;
-  border-radius: 14px;
-  display: grid;
-  place-items: center;
-  font-size: 1.7rem;
-  line-height: 1;
-}
-
-.activity-date-picker-close:active {
-  background: var(--bg-card-pressed);
-}
-
-/* --- Wheel picker: 3 scrollable columns (day/month/year), native
-   scroll-snap for the momentum/snap feel instead of custom JS physics. --- */
-.wheel-picker-wrap {
-  position: relative;
-  display: grid;
-  grid-template-columns: 1fr 1.3fr 1.1fr;
-  height: 220px;
-  margin: 8px 0 2px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
-}
-
-.wheel-selection-band {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 44px;
-  transform: translateY(-50%);
-  border-top: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
-  border-bottom: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
-  pointer-events: none;
-}
-
-.wheel-col {
-  position: relative;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.wheel-col:not(:last-child) {
-  border-right: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-}
-
-.wheel-col-list {
-  height: 100%;
-  overflow-y: auto;
-  scroll-snap-type: y mandatory;
-  padding: 88px 0; /* 2 rows of 44px above/below so edge items can center */
-  box-sizing: border-box;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  -webkit-overflow-scrolling: touch;
-}
-
-.wheel-col-list::-webkit-scrollbar {
-  display: none;
-}
-
-.wheel-item {
-  height: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  scroll-snap-align: center;
-  font-size: 1.05rem;
-  font-weight: 600;
-  color: var(--text);
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-  transition: opacity 80ms linear;
-}
-
-.wheel-item-selected {
-  font-weight: 750;
-  color: var(--accent);
-}
-
-.activity-date-picker-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  align-items: center;
-  gap: 6px;
-  margin-top: 10px;
-  padding-top: 9px;
-  border-top: 1px solid var(--border);
-}
-
-.activity-date-action {
-  min-height: 46px;
-  border: 0;
-  border-radius: 13px;
-  background: transparent;
-  color: var(--accent);
-  font: inherit;
-  font-size: 0.88rem;
-  font-weight: 750;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.activity-date-action:active {
-  background: var(--bg-card-pressed);
-}
-
-.activity-date-today {
-  background: color-mix(in srgb, var(--accent) 9%, var(--bg-card));
-}
-
-.activity-date-done {
-  background: var(--accent);
-  color: #fff;
-}
-
-.activity-date-done:active {
-  background: color-mix(in srgb, var(--accent) 88%, #000);
-}
-
-@media (min-width: 600px) {
-  .activity-date-picker-overlay {
-    align-items: center;
-  }
-
-  .activity-date-picker {
-    border-radius: 22px;
-  }
-
-  .activity-date-picker-grabber {
-    display: none;
-  }
-}
-
 @media (max-width: 380px) {
   .activity-custom-range {
     padding-left: 12px;
@@ -341,43 +138,4 @@
     width: 28px;
     height: 28px;
   }
-
-  .activity-date-picker {
-    padding-left: 12px;
-    padding-right: 12px;
-  }
-}
-
-@keyframes activity-date-sheet-in {
-  from { opacity: 0; transform: translateY(16px) scale(.985); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-@keyframes activity-date-backdrop-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .activity-date-picker,
-  .activity-date-picker-backdrop {
-    animation: none;
-  }
-}
-
-/* Desktop (pointer: fine, >= 1024 px; desktop roadmap step 9): a small dialog with a typable date field instead of the touch wheel. */
-.desk-date-picker {
-  max-width: 360px;
-}
-.desk-date-input {
-  display: block;
-  width: 100%;
-  min-height: 44px;
-  margin: 8px 0 14px;
-  padding: 8px 12px;
-  font-size: 1.05rem;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface, #fff);
-  color: inherit;
 }

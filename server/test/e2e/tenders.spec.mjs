@@ -30,6 +30,15 @@ test("@smoke tender deposit: paid from Cashflow, shown as money to get back, ret
     await sheet.locator('[type="submit"]').click();
     await expect(sheet.locator("h2")).toHaveText(code);
     await expect(sheet.locator(".tn-total")).toContainText("1,250,000");
+    // won: nothing is saved until the day is given and Save is tapped
+    await sheet.locator('[data-status="won"]').click();
+    await expect(sheet.locator('[data-status="waiting"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(sheet.locator('.tn-box [type="submit"]')).not.toContainText("tn_");
+    await sheet.locator(".tn-box .date-over-input").fill("2027-03-04");
+    await expect(sheet.locator('[data-status="waiting"]')).toHaveAttribute("aria-pressed", "true");
+    await sheet.locator('.tn-box [type="submit"]').click();
+    await expect(sheet.locator('[data-status="won"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(sheet.locator('[data-date="due_date"]')).toHaveText("04-03-2027");
     await sheet.locator('[data-status="lost"]').click();
     await expect(sheet.locator('[data-status="lost"]')).toHaveAttribute("aria-pressed", "true");
     await shot("one");

@@ -1,7 +1,7 @@
 import { test, expect, loginViaUi, pool } from "./fixtures.mjs";
 
 // docs/desktop-roadmap.md, step 9: on a computer the controls are mouse-sized. Page-wide buttons become normal buttons, a filter <select> is
-// the tables' dropdown chip, a cut-off text shows in full on hover, and a date is typed (or taken from the calendar) instead of the wheel.
+// the tables' dropdown chip, a cut-off text shows in full on hover.
 test("desktop: normal-width buttons, select chips, hover text, typed date", async ({ page, fixtures }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const admin = await fixtures.createUser("admin");
@@ -40,15 +40,6 @@ test("desktop: normal-width buttons, select chips, hover text, typed date", asyn
   await expect(name).toBeVisible({ timeout: 15000 });
   await name.hover();
   await expect(name).toHaveAttribute("title", new RegExp(`HoverShop${stamp} with a name long enough`));
-
-  // 4. the date is typed on a computer (no wheel), Enter confirms
-  const picked = page.evaluate(() => import("/js/activityDatePicker.js").then((m) => m.pickDate({ value: "2026-10-28", title: "Due" })));
-  const field = page.locator(".desk-date-input");
-  await expect(field).toBeFocused();
-  await expect(page.locator(".wheel-picker-wrap")).toHaveCount(0);
-  await field.fill("2026-11-05");
-  await field.press("Enter");
-  expect(await picked).toBe("2026-11-05");
 });
 
 test("desktop forms: Staff person form uses dropdown chips and saves the chosen value", async ({ page, fixtures }) => {
@@ -77,15 +68,11 @@ test("desktop forms: Staff person form uses dropdown chips and saves the chosen 
   expect(rows[0].kind).toBe("warehouse");
 });
 
-test("phone keeps the native select and the wheel", async ({ page, fixtures }) => {
+test("phone keeps the native select", async ({ page, fixtures }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const admin = await fixtures.createUser("admin");
   await loginViaUi(page, admin.email);
   await page.goto("/#/documents");
   await expect(page.locator("#doc-kind")).toBeVisible({ timeout: 15000 });
   await expect(page.locator(".desk-select-chip")).toHaveCount(0);
-  const picked = page.evaluate(() => import("/js/activityDatePicker.js").then((m) => m.pickDate({ value: "2026-10-28" })));
-  await expect(page.locator(".wheel-picker-wrap")).toBeVisible();
-  await page.keyboard.press("Escape");
-  expect(await picked).toBeNull();
 });
