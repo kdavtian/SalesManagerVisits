@@ -131,7 +131,7 @@
   z-index: 80;
   min-width: 205px;
   max-width: min(300px, calc(100vw - 32px));
-  max-height: 300px;
+  max-height: min(300px, 40dvh); /* its last row stays above the tab bar on a small phone */
   overflow-y: auto;
   padding: 6px;
   background: var(--bg-card);

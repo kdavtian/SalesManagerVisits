@@ -148,7 +148,7 @@ export const hyOrders = {
     delivery_debt_before: "Պարտքը մինչ այս պատվերը",
     delivery_new_balance: "Նոր մնացորդը այս առաքումից հետո",
     delivery_order_amount: "Պատվերի գումարը",
-    delivery_amount_collected: "Հիմա հավաքագրված գումարը (ԱՄԴ)",
+    delivery_amount_collected: "Հիմա հավաքագրված գումարը (դր)",
     delivery_signature_label: "Հաճախորդի ստորագրություն",
     delivery_clear_signature: "Մաքրել",
     delivery_failed_btn: "Առաքումը ձախողվեց",

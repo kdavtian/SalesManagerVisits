@@ -1032,7 +1032,7 @@ export const enCommon = {
     unconfirmed_payment_save: "Save anyway",
     pay_conf_signed: "Signed electronically",
     pay_conf_photo: "Paper slip photo",
-    slip_sign_required: "Not confirmed: no signature and no photo of the slip",
+    slip_sign_required: "No receipt: no signature and no photo of the slip",
     add_document: "Add document",
     choose_from_library: "Choose from library",
     add_document_orders: "Which orders is it for? (optional)",

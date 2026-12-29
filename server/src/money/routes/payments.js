@@ -6,6 +6,7 @@
 // only status that represents confirmed, reconciled collection -- reports
 // and Team Performance must never treat PENDING as collected.
 import { exactIdOrAmountSql } from "../../shared/searchQuery.js";
+import { ownerOn, repOfCustomer } from "../../customers/owner.js";
 import { Router } from "express";
 import { autoCompleteCollectionTasks } from "../../team/taskAutoComplete.js";
 import { inTransaction, pool } from "../../db/pool.js";
@@ -53,6 +54,17 @@ paymentsRouter.get("/eligible-managers", async (req, res) => {
     "SELECT id, name, position FROM users WHERE role = 'sales_manager' AND status = 'active' ORDER BY name"
   );
   res.json(rows);
+});
+
+// The sales manager a customer's payment belongs to by default (owner, 2026-12-30: filled in by itself, can be changed): the rep of the
+// customer (customers/owner.js), else the rep of its direction. { id: null } = nobody, or a login that is no active sales manager.
+paymentsRouter.get("/manager-of/:customerId", async (req, res) => {
+  if (!canSubmitPaymentsForOthers(req.user.role)) return res.status(403).json({ error: "Not allowed" });
+  const customerId = Number(req.params.customerId);
+  if (!Number.isInteger(customerId) || customerId <= 0 || customerId > 2147483647) return res.status(400).json({ error: "Invalid customer id" });
+  const candidates = [await repOfCustomer(pool, customerId), await ownerOn(pool, customerId)].filter(Boolean);
+  const { rows } = await pool.query("SELECT id FROM users WHERE id = ANY($1::int[]) AND role = 'sales_manager' AND status = 'active'", [candidates]);
+  res.json({ id: candidates.find((id) => rows.some((r) => r.id === id)) ?? null });
 });
 
 async function loadPaymentRow(id) {

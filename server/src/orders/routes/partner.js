@@ -457,7 +457,7 @@ async function tellStaffCancelled(order, customer, reason) {
     for (const id of ids) {
       notifyUser(id, "order_status_changed", {
         title: "Հաճախորդը չեղարկեց պատվերը (KAD OS)",
-        body: `${customer.name}\n${bullets([`Պատվեր՝ ${order.order_code}`, `Գումար՝ ${Number(order.total_amd).toLocaleString()} ԱՄԴ`, reason ? `Պատճառ՝ ${reason}` : null])}`,
+        body: `${customer.name}\n${bullets([`Պատվեր՝ ${order.order_code}`, `Գումար՝ ${Number(order.total_amd).toLocaleString()} դր`, reason ? `Պատճառ՝ ${reason}` : null])}`,
         url: `/#/orders?open=${order.id}`,
       });
     }
