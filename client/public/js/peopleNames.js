@@ -30,7 +30,8 @@ export function localizePeople(path, body) {
       return;
     }
     const thing = "erp_customer_id" in node || "erp_product_id" in node || "sales_channel" in node || "code" in node;
-    const person = !thing && (people || typeof node.role === "string" || typeof node.position === "string");
+    // ("place": where cash is and who holds it -- on a payment and on the totals of the list, matched by name)
+    const person = !thing && (people || typeof node.place === "string" || typeof node.role === "string" || typeof node.position === "string");
     for (const key of Object.keys(node)) {
       const value = node[key];
       if (value && typeof value === "object") walk(value, PEOPLE_LIST.test(key));
