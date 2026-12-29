@@ -210,13 +210,9 @@ test("@smoke Purchases form: supplier chip, next number, last rate, history besi
     await page.locator("#pu-no").fill("DATE-1");
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
-    const before = await page.locator("#pu-date").textContent();
-    await page.locator("#pu-date").click();
-    await page.locator("[data-date-today]").click();
-    await page.locator("[data-date-done]").click();
-    await expect(page.locator(".activity-date-picker, [data-date-done]")).toHaveCount(0);
+    await page.locator(".date-over:has(#pu-date) input").fill("2026-12-20");
     expect(errors, "choosing a date raises no script error").toEqual([]);
-    await expect(page.locator("#pu-date")).toHaveText(before);
+    await expect(page.locator("#pu-date")).toHaveText("20-12-2026");
     await page.locator("#pu-search").fill("Hist");
     await page.locator("#pu-search").press("Enter");
     await page.keyboard.type("5");

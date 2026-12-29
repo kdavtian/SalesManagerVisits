@@ -414,16 +414,26 @@ export function renderActivity(root, navigate) {
     if (range === "custom") {
       const fromInput = container.querySelector("#custom-from");
       const toInput = container.querySelector("#custom-to");
-      const onCustomChange = () => {
-        customFrom = fromInput.value;
-        customTo = toInput.value;
-        if (customFrom && customTo) {
-          visibleCount = PAGE_SIZE;
-          load();
-        }
+      // The list is asked once the choice is done (the selector closed, or a moment without a change): it draws the two fields again, and an
+      // iPhone's open calendar, or a date half typed on a computer, would be gone with the old ones.
+      let choosing = null;
+      const done = () => {
+        clearTimeout(choosing);
+        if (choosing === null) return;
+        choosing = null;
+        if (!fromInput.isConnected || !customFrom || !customTo) return;
+        visibleCount = PAGE_SIZE;
+        load();
       };
-      fromInput.addEventListener("change", onCustomChange);
-      toInput.addEventListener("change", onCustomChange);
+      for (const input of [fromInput, toInput]) {
+        input.addEventListener("change", () => {
+          customFrom = fromInput.value;
+          customTo = toInput.value;
+          clearTimeout(choosing);
+          choosing = setTimeout(done, 1200);
+        });
+        input.addEventListener("blur", done);
+      }
     }
 
     const searchInput = container.querySelector("#activity-search");
@@ -470,7 +480,7 @@ export function renderActivity(root, navigate) {
       });
     });
 
-    enhanceDateRange(container); // the custom range's date fields open the wheel picker (activityDatePicker.js)
+    enhanceDateRange(container); // the custom range's date fields (activityDatePicker.js)
     enhanceActivity(container); // the search bar's clear "x" (searchBar.js)
     renderList();
   }

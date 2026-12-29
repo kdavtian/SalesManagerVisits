@@ -23,7 +23,7 @@ import { paintCached, showWhenReady } from "../firstPaint.js";
 import { openRecordMany, openUnrecord, recordBadgeHtml, recordErrorText, recordOne } from "../paymentRecordSheet.js";
 import { loadWithCache } from "../listCache.js";
 import { openPaymentFilter } from "./payments/filterSheet.js";
-import { pickDate } from "../activityDatePicker.js";
+import { nativeDate } from "../nativeDate.js";
 import { icons } from "../icons.js";
 import { installClearButton, installInlineClearButton } from "../searchBar.js";
 import { openHandoverSheet, groupByDay, sumAmd } from "../handoverSheet.js";
@@ -1391,14 +1391,15 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         </div>
       `;
       if (typed.amount) overlay.querySelector("#payment-amount-input").value = typed.amount;
-      // the wheel date picker, not a native date field (owner: a date opens the wheel at once)
-      overlay.querySelector("#payment-date-btn").addEventListener("click", async () => {
-        const dateEl = overlay.querySelector("#payment-date-input");
-        const picked = await pickDate({ value: dateEl.value, title: t("payment_date_label") });
-        if (!picked) return;
-        dateEl.value = picked;
-        typed.date = picked;
-        overlay.querySelector("#payment-date-btn").textContent = formatDateDMY(picked);
+      const dateEl = overlay.querySelector("#payment-date-input");
+      const dateBtn = overlay.querySelector("#payment-date-btn");
+      nativeDate(dateBtn, {
+        value: () => dateEl.value,
+        label: t("payment_date_label"),
+        onPick: (day) => {
+          dateEl.value = typed.date = day;
+          dateBtn.textContent = formatDateDMY(day);
+        },
       });
       if (typed.note) overlay.querySelector("#payment-note-input").value = typed.note;
       ["#payment-amount-input", "#payment-note-input"].forEach((sel, i) =>

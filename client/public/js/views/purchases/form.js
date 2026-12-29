@@ -8,7 +8,7 @@ import { api } from "../../api.js";
 import { t } from "../../i18n.js";
 import { icons } from "../../icons.js";
 import { activateDialog, escapeHtml, formatAmd, formatDateDMY, groupDigits } from "../../util.js";
-import { pickDate } from "../../activityDatePicker.js";
+import { nativeDate } from "../../nativeDate.js";
 import { getProductCatalog } from "../../productCatalog.js";
 import { searchProducts } from "../../productSearch.js";
 import { compareProducts, sortedBrands } from "../../productSort.js";
@@ -473,25 +473,25 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
       scheduleDraft();
     })
   );
-  $("#pu-expected").addEventListener("click", async () => {
-    const button = $("#pu-expected");
-    const picked = await pickDate({ value: expected ?? date, title: t("pu_expected") });
-    if (picked) {
-      expected = picked;
-      button.textContent = formatDateDMY(expected);
+  nativeDate($("#pu-expected"), {
+    value: () => expected ?? "", // empty until one is chosen: the invoice's own day can be chosen too
+    label: t("pu_expected"),
+    onPick: (day) => {
+      expected = day;
+      $("#pu-expected").textContent = formatDateDMY(expected);
       $("#pu-expected-hint").hidden = true;
       scheduleDraft();
-    }
+    },
   });
-  $("#pu-date").addEventListener("click", async () => {
-    const button = $("#pu-date"); // not e.currentTarget: it is null once the click has been dispatched and the picker answers
-    const picked = await pickDate({ value: date, title: t("pu_date") });
-    if (picked) {
-      date = picked;
-      button.textContent = formatDateDMY(date);
+  nativeDate($("#pu-date"), {
+    value: () => date,
+    label: t("pu_date"),
+    onPick: (day) => {
+      date = day;
+      $("#pu-date").textContent = formatDateDMY(date);
       checkDuplicate();
       scheduleDraft();
-    }
+    },
   });
 
   // ---- history of the products on the invoice ------------------------------------------------------------------------------------------
