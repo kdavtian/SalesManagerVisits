@@ -118,3 +118,5 @@ test/integration/deskRepair.test.js
 test/integration/expenseRecording.test.js
 test/integration/cashSheets.test.js
 test/integration/productsAndPricing.test.js
+# plan step D1c4 "moves": the owner switch, planned customer moves and the task hand-over job over the whole database
+test/integration/channelMoves.test.js

@@ -7,6 +7,7 @@
 import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { catName, rememberCategoryNames } from "../cashCategoryNames.js";
+import { plannedToast } from "./customer/channelMove.js";
 import { escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, showToast, noCostNoteHtml } from "../util.js";
 import { refreshAllBadgesFromServer } from "../badges.js";
 import { promoTagHtml } from "../promoTag.js";
@@ -25,7 +26,7 @@ const DECIDE = {
   discount: { approve: (r) => api.approveOrderDiscount(r.id), deny: (r, reason) => api.rejectOrderDiscount(r.id, reason) },
   // a return: the approver's choice of outcome (reduce the total / send a replacement) goes with the approval
   return: { approve: (r) => api.approveReturn(r.id, "", r.details?.resolution ?? undefined), deny: (r, reason) => api.rejectReturn(r.id, reason) },
-  customer_edit: { approve: (r) => api.reviewEditRequest(r.id, "approve"), deny: (r, reason) => api.reviewEditRequest(r.id, "reject", reason) },
+  customer_edit: { approve: (r) => api.reviewEditRequest(r.id, "approve").then((done) => (plannedToast(done?.channel_move), done)), deny: (r, reason) => api.reviewEditRequest(r.id, "reject", reason) },
   payment: { approve: (r) => api.approvePayment(r.id, r.amount_amd), deny: (r, reason) => api.rejectPayment(r.id, reason) },
   cashflow: { approve: (r) => api.decideCashRequest(r.id, "approve"), deny: (r, reason) => api.decideCashRequest(r.id, "reject", reason) },
   visit_plan: { approve: (r) => api.reviewVisitPlan(r.id, "approve"), deny: (r, reason) => api.reviewVisitPlan(r.id, "reject", reason) },

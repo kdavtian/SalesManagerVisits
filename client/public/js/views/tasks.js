@@ -631,6 +631,7 @@ export async function openTaskSheet(taskId, { onChanged, navigate } = {}) {
         ${task.customer_name ? `<div class="detail-fact"><span class="detail-fact-icon">${icons.store}</span><a href="#/customers/${task.customer_id}" data-customer-link>${escapeHtml(task.customer_name)}</a></div>` : ""}
         <div class="detail-fact"><span class="detail-fact-icon">${icons.customers}</span><span>${t("task_assigned_to")}${labelColon()}${escapeHtml(task.assignee_name)}</span></div>
         <div class="detail-fact"><span class="detail-fact-icon">${icons.note}</span><span>${t("task_created_by")}${labelColon()}${escapeHtml(task.creator_name)}</span></div>
+        ${task.handed_over ? `<div class="detail-fact muted" id="task-handed-over"><span class="detail-fact-icon">${icons.repeat}</span><span>${escapeHtml(t(task.handed_over.why === "no_rep" ? "task_handed_no_rep" : "task_handed_over").replace("{a}", formatDayMonth(parseDateOnly(task.handed_over.day))).replace("{from}", () => task.handed_over.from_name ?? "—").replace("{to}", () => task.handed_over.to_name ?? "—"))}</span></div>` : ""}
       </div>
       ${
         task.items.length

@@ -7,6 +7,8 @@
 //            every sync and are never rewritten here: the screen warns "Excel still uses OLD: N lines" until Excel is renamed.
 //   merge    A into B from a day: A's customers move to B from that day (customer_channel_set), A's rep periods end the day before,
 //            A is closed. Excel is renamed by the owner (the same warning).
+//            A move or a merge from TOMORROW (the default while somebody holds the channel today) is only planned here
+//            (channelMovePlans.js); the job applies it on the day (channelMovesDue.js).
 //   give     a channel to a rep from a day: the Staff "move" (staffAssignments.giveAssignment): the holder on that day ends the day before.
 //   move     some customers of a channel to another one from a day, all or none.
 //   remove   only a channel nothing ever used; otherwise close (history kept).
@@ -18,7 +20,8 @@ import { supersedePending } from "../customers/pendingEdits.js";
 import { giveAssignment, liveChannelRows, endRowsFrom, channelBlockers, isDay } from "./staffAssignments.js";
 import { syncChannelOwners, afterSync } from "./channelOwners.js";
 import { refreshChannelRules } from "../shared/salesChannelRules.js";
-import { normalizeCode, codeProblem, cleanName, isUnused, excelWarnings, laterDay, dayBefore, dayAfter, USAGE_KEYS } from "./channelArrangeRules.js";
+import { planMove, planMerge, redirectPlans, listPlans, plansPerChannel } from "./channelMovePlans.js";
+import { normalizeCode, codeProblem, cleanName, isUnused, excelWarnings, laterDay, dayBefore, USAGE_KEYS } from "./channelArrangeRules.js";
 
 // A refusal inside a transaction: thrown to roll everything back, answered as { error, ...extra }.
 class Refused extends Error {
@@ -35,7 +38,7 @@ const ONE_REP_SQLSTATE = "KD001"; // migration 263, trigger staff_assignments_on
 
 // One transaction; a refusal or the database's one-rep refusal comes back as { error }. synced (from syncChannelOwners) re-reads the
 // in-memory channel rules after the commit, as the Staff routes do.
-async function tx(fn) {
+export async function tx(fn) {
   const client = await pool.connect();
   let out;
   try {
@@ -57,7 +60,7 @@ async function tx(fn) {
   return out;
 }
 
-const setActor = (db, actor) => db.query("SELECT set_config('app.actor_id', $1, true)", [actor?.id ? String(actor.id) : ""]);
+export const setActor = (db, actor) => db.query("SELECT set_config('app.actor_id', $1, true)", [actor?.id ? String(actor.id) : ""]);
 
 export async function logChannelChange(db, { kind, channelId = null, oldCode = null, newCode = null, from = null, reason = null, counts = {}, actor }) {
   await db.query(
@@ -122,17 +125,16 @@ async function usageMaps(db) {
        UNION ALL SELECT channel_id FROM perf_plan_comments UNION ALL SELECT channel_id FROM perf_plan_closed_snapshot) p
       WHERE channel_id IS NOT NULL GROUP BY 1`
   );
-  return { customers, history, reps, payments, routes, staff, logins, edit_requests: editRequests, excel: sumMaps(excelParts), plans: new Map(planRows.map((r) => [r.channel_id, r.n])) };
+  return { customers, history, reps, payments, routes, staff, logins, edit_requests: editRequests, excel: sumMaps(excelParts), plans: new Map(planRows.map((r) => [r.channel_id, r.n])), moves: await plansPerChannel(db) };
 }
 const usageOf = (maps, channel) => {
   const k = sameChannelKey(channel.code);
   const u = {};
-  for (const name of USAGE_KEYS) if (name !== "plans") u[name] = maps[name].get(k) ?? 0;
-  u.plans = maps.plans.get(channel.id) ?? 0;
+  for (const name of USAGE_KEYS) u[name] = maps[name].get(name === "plans" || name === "moves" ? channel.id : k) ?? 0; // those two by its id
   return u;
 };
 
-/** The screen: every channel as a card, the Excel warnings, the people a channel can be given to. */
+/** The screen: every channel as a card, the Excel warnings, the planned moves, the people a channel can be given to. */
 export async function channelCards(db = pool, today = yerevanToday()) {
   const { rows: channels } = await db.query("SELECT id, code, name, active, display_order FROM sales_channels ORDER BY display_order, code");
   const { rows: periods } = await db.query(
@@ -169,12 +171,12 @@ export async function channelCards(db = pool, today = yerevanToday()) {
       WHERE active AND (end_date IS NULL OR end_date >= $1) ORDER BY (kind = 'rep') DESC, name, id`,
     [today]
   );
-  return { today, channels: cards, excel_old: excelWarnings(changes, maps.excel, activeKeys), people };
+  return { today, channels: cards, excel_old: excelWarnings(changes, maps.excel, activeKeys), moves: await listPlans(db), people };
 }
 
 export const CUSTOMER_LIST_LIMIT = 3000;
 /**
- * The customers in a channel today (the Move customers list), with the day their period in it started: at most CUSTOMER_LIST_LIMIT,
+ * The customers in a channel today (the Move customers list), with the day their period in it started and a move already planned: at most CUSTOMER_LIST_LIMIT,
  * and how many there are in all (moving "all of them" is { all: true }, done by the server, never limited by this list).
  * -> { customers, total, limit } | null
  */
@@ -182,8 +184,10 @@ export async function channelCustomers(db, id) {
   const { rows: ch } = await db.query("SELECT code FROM sales_channels WHERE id = $1", [id]);
   if (!ch[0]) return null;
   const { rows } = await db.query(
-    `SELECT c.id, c.name, c.erp_customer_id, c.closed_at IS NOT NULL AS closed, h.from_date::text AS since, count(*) OVER ()::int AS total
+    `SELECT c.id, c.name, c.erp_customer_id, c.closed_at IS NOT NULL AS closed, h.from_date::text AS since, count(*) OVER ()::int AS total,
+            p.to_code AS moves_to, p.from_date::text AS moves_from
        FROM customers c LEFT JOIN customer_channel_history h ON h.customer_id = c.id AND h.to_date IS NULL
+       LEFT JOIN channel_move_customers i ON i.customer_id = c.id AND i.state = 'pending' LEFT JOIN channel_moves p ON p.id = i.move_id
       WHERE c.sales_channel IS NOT NULL AND channel_key(c.sales_channel) = channel_key($1)
       ORDER BY c.closed_at IS NOT NULL, c.name, c.id LIMIT $2`,
     [ch[0].code, CUSTOMER_LIST_LIMIT]
@@ -327,62 +331,65 @@ async function rewritePeriods(db, customerId, aCode, bCode, from, reason, actor,
 }
 
 /**
- * Merges channel `id` (A) into `intoId` (B) from a day (the caller checked who may go back before today, and the reason): every day of
- * A from that day on becomes B's -- for the customers in A today and for those that were in A then and left (or left and came back);
- * A's rep periods end the day before; A is closed.
- * -> { id, into_id, customers, rep_rows: { ended, removed } } | { error: "not_found" | "target_not_found" | "merge_self" | "target_inactive" }
+ * Merges channel A into B (rows { id, code, name, active }, locked by the caller) from a day: every day of A from that day on becomes B's --
+ * for the customers in A today and for those that were in A then and left (or left and came back); A's rep periods end the day before; A is
+ * closed. A single customer's planned move stays planned; what was planned to go into A goes to B (redirectPlans). Runs in the caller's
+ * transaction: a merge made now, and the job on the day of a planned one. -> { customers, rep_rows: { ended, removed }, synced }
+ */
+export async function mergeInto(db, { a, b, from, reason, actor, today }) {
+  await setActor(db, actor);
+  await db.query("SELECT set_config('app.keep_channel_moves', 'on', true)");
+  const why = `merged ${a.code} into ${b.code}${reason && String(reason).trim() ? `: ${String(reason).trim()}` : ""}`.slice(0, 500);
+  // every customer with a day of A from `from` on (or in A today), each locked before its periods are read again
+  const { rows: customers } = await db.query(
+    `SELECT DISTINCT customer_id AS id FROM customer_channel_history
+      WHERE channel_key(channel_code) = channel_key($1) AND (to_date IS NULL OR to_date >= $2::date)
+     UNION SELECT id FROM customers WHERE sales_channel IS NOT NULL AND channel_key(sales_channel) = channel_key($1)
+     ORDER BY 1`,
+    [a.code, from]
+  );
+  let moved = 0;
+  for (const c of customers) {
+    const { rows: locked } = await db.query("SELECT id FROM customers WHERE id = $1 FOR UPDATE", [c.id]);
+    if (!locked[0]) continue;
+    if (await rewritePeriods(db, c.id, a.code, b.code, from, why, actor, today)) {
+      moved += 1;
+      await supersedePending(db, c.id, 0, ["sales_channel"], actor?.id ?? null, "Auto-rejected: superseded by a direct edit");
+    }
+  }
+  await redirectPlans(db, a, b, actor);
+  await db.query("SELECT set_config('app.keep_channel_moves', '', true)");
+  const repRows = await endRowsFrom(db, await liveChannelRows(db, a.code, from), from, { name: a.name, movedTo: b.code, actor });
+  await db.query("UPDATE sales_channels SET active = false, updated_at = now() WHERE id = $1", [a.id]);
+  await logChannelChange(db, { kind: "merge", channelId: a.id, oldCode: a.code, newCode: b.code, from, reason, counts: { customers: moved, rep_rows_ended: repRows.ended, rep_rows_removed: repRows.removed }, actor });
+  return { customers: moved, rep_rows: repRows, synced: await syncChannelOwners(db) };
+}
+
+/** The two channels of a merge, locked and checked: refuses (inside tx) what cannot be merged. -> [a, b] */
+export async function lockForMerge(db, id, intoId) {
+  if (Number(id) === Number(intoId)) refuse("merge_self");
+  const [a, b] = await lockPair(db, id, intoId, "UPDATE");
+  if (!a) refuse("not_found");
+  if (!b) refuse("target_not_found");
+  if (!b.active) refuse("target_inactive");
+  return [a, b];
+}
+
+/**
+ * Merges channel `id` (A) into `intoId` (B) from a day (the caller checked who may go back before today, and the reason); from tomorrow it
+ * is planned. -> { id, into_id, customers, rep_rows: { ended, removed } } | { id, into_id, planned: { id, from_date } } |
+ * { error: "not_found" | "target_not_found" | "merge_self" | "target_inactive" }
  */
 export async function mergeChannel({ id, intoId, from, reason, actor }) {
   const today = yerevanToday();
   return tx(async (db) => {
-    if (Number(id) === Number(intoId)) refuse("merge_self");
-    const [a, b] = await lockPair(db, id, intoId, "UPDATE");
-    if (!a) refuse("not_found");
-    if (!b) refuse("target_not_found");
-    if (!b.active) refuse("target_inactive");
-    await setActor(db, actor);
-    const why = `merged ${a.code} into ${b.code}${reason && String(reason).trim() ? `: ${String(reason).trim()}` : ""}`.slice(0, 500);
-    // every customer with a day of A from `from` on (or in A today), each locked before its periods are read again
-    const { rows: customers } = await db.query(
-      `SELECT DISTINCT customer_id AS id FROM customer_channel_history
-        WHERE channel_key(channel_code) = channel_key($1) AND (to_date IS NULL OR to_date >= $2::date)
-       UNION SELECT id FROM customers WHERE sales_channel IS NOT NULL AND channel_key(sales_channel) = channel_key($1)
-       ORDER BY 1`,
-      [a.code, from]
-    );
-    let moved = 0;
-    for (const c of customers) {
-      const { rows: locked } = await db.query("SELECT id FROM customers WHERE id = $1 FOR UPDATE", [c.id]);
-      if (!locked[0]) continue;
-      if (await rewritePeriods(db, c.id, a.code, b.code, from, why, actor, today)) {
-        moved += 1;
-        await supersedePending(db, c.id, 0, ["sales_channel"], actor?.id ?? null, "Auto-rejected: superseded by a direct edit");
-      }
-    }
-    const repRows = await endRowsFrom(db, await liveChannelRows(db, a.code, from), from, { name: a.name, movedTo: b.code, actor });
-    await db.query("UPDATE sales_channels SET active = false, updated_at = now() WHERE id = $1", [a.id]);
-    await logChannelChange(db, { kind: "merge", channelId: a.id, oldCode: a.code, newCode: b.code, from, reason, counts: { customers: moved, rep_rows_ended: repRows.ended, rep_rows_removed: repRows.removed }, actor });
-    const synced = await syncChannelOwners(db);
-    return { id: a.id, into_id: b.id, customers: moved, rep_rows: repRows, synced };
+    const [a, b] = await lockForMerge(db, id, intoId);
+    if (from > today) return { id: a.id, into_id: b.id, planned: { id: await planMerge(db, { from: a, to: b, day: from, reason, actor }), from_date: from } };
+    return { id: a.id, into_id: b.id, ...(await mergeInto(db, { a, b, from, reason, actor, today })) };
   });
 }
 
 // ---- give a channel to a rep -----------------------------------------------------------------------------------------------------
-
-/**
- * The day a give starts when the arranger picks none (owner 2026-12-28, plan D1c3 (a)): TOMORROW when somebody holds the channel today
- * (he keeps today's visits, plan and pay), TODAY when nobody does (else today would belong to nobody). An unknown channel: today (the
- * give then answers not_found).
- */
-export async function defaultGiveDay(db, id, today = yerevanToday()) {
-  const { rows } = await db.query(
-    `SELECT EXISTS (SELECT 1 FROM staff_assignments a WHERE a.channel_code IS NOT NULL AND channel_key(a.channel_code) = channel_key(c.code)
-                      AND a.from_date <= $2::date AND (a.to_date IS NULL OR a.to_date >= $2::date)) AS held
-       FROM sales_channels c WHERE c.id = $1`,
-    [id, today]
-  );
-  return rows[0]?.held ? dayAfter(today) : today;
-}
 
 /**
  * Gives the channel to a Staff person from a day: the person holding it on that day ends the day before (the Staff "move"). Anybody
@@ -422,8 +429,8 @@ export async function giveChannel({ id, staffId, from, reason, actor }) {
  * Moves customers of channel `id` to channel `toId` from a day, all in one transaction (one refused customer = nobody moved). all: true =
  * every customer in the channel now (read inside the transaction, never limited by the screen's list). A customer that came into the
  * channel after the day moves from the day it came (its earlier channel keeps its days). The caller checked who may go back before
- * today, and the reason.
- * -> { moved, unchanged } | { error: "not_found" | "target_not_found" | "target_inactive" | "same_channel" | "no_customers" | "not_in_channel" | <setCustomerChannel error>, customer_id? }
+ * today, and the reason. From tomorrow the move is planned: these customers (all: those in the channel now) move on that day.
+ * -> { moved, unchanged } | { moved: 0, planned: { id, from_date, customers } } | { error: "not_found" | "target_not_found" | "target_inactive" | "same_channel" | "no_customers" | "not_in_channel" | <setCustomerChannel error>, customer_id? }
  */
 export async function moveCustomers({ id, customerIds = [], all = false, toId, from, reason, actor }) {
   return tx(async (db) => {
@@ -433,7 +440,8 @@ export async function moveCustomers({ id, customerIds = [], all = false, toId, f
     if (!src) refuse("not_found");
     if (!dst) refuse("target_not_found");
     if (!dst.active) refuse("target_inactive");
-    let ids = [...new Set(customerIds)];
+    const ahead = from > yerevanToday();
+    let ids = [...new Set(customerIds)].sort((x, y) => x - y); // locked in one order: two moves at once wait for each other
     if (all) {
       const { rows } = await db.query("SELECT id FROM customers WHERE sales_channel IS NOT NULL AND channel_key(sales_channel) = channel_key($1) ORDER BY id", [src.code]);
       ids = rows.map((r) => r.id);
@@ -451,12 +459,17 @@ export async function moveCustomers({ id, customerIds = [], all = false, toId, f
       );
       if (!rows[0]) refuse("customer_not_found", { customer_id: customerId });
       if (sameChannelKey(rows[0].sales_channel) !== sameChannelKey(src.code)) refuse("not_in_channel", { customer_id: customerId });
+      if (ahead) continue;
       const out = await setCustomerChannel(db, { customerId, channelCode: dst.code, fromDate: laterDay(from, rows[0].since), reason: why, actor });
       if (out.error) refuse(out.error, { customer_id: customerId });
       if (out.changed) {
         moved += 1;
         await supersedePending(db, customerId, 0, ["sales_channel"], actor?.id ?? null, "Auto-rejected: superseded by a direct edit");
       }
+    }
+    if (ahead) {
+      const planId = await planMove(db, { source: "channels", customerIds: ids, from: src, to: dst, day: from, reason, actor });
+      return { moved: 0, planned: { id: planId, from_date: from, customers: ids.length } };
     }
     await logChannelChange(db, { kind: "move_customers", channelId: src.id, oldCode: src.code, newCode: dst.code, from, reason, counts: { customers: moved, asked: ids.length, all }, actor });
     return { moved, unchanged: ids.length - moved };

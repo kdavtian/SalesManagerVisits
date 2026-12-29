@@ -87,6 +87,7 @@ export const teamApi = {
   mergeChannel: (id, data) => json(`/channels/${id}/merge`, "POST", data),
   giveChannel: (id, data) => json(`/channels/${id}/give`, "POST", data),
   moveChannelCustomers: (id, data) => json(`/channels/${id}/move-customers`, "POST", data),
+  cancelChannelMove: (moveId) => request(`/channels/moves/${moveId}`, { method: "DELETE" }),
   setChannelActive: (id, active, confirm = false) => json(`/channels/${id}`, "PATCH", { active, confirm }),
   removeChannel: (id) => request(`/channels/${id}`, { method: "DELETE" }),
   // owner by channel (plan D1c): the preview and the switch, admin and CEO

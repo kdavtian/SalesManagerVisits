@@ -102,7 +102,7 @@ test("sales director, Armenian, 320 px: the cards, a channel's sheet, give it to
   await shot(page, "move-since-hy-320");
 });
 
-test("accountant, English, 390 px, dark: No rep in words, Move customers list, today only", async ({ page, fixtures }) => {
+test("accountant, English, 390 px, dark: No rep in words, Move customers list, today or tomorrow", async ({ page, fixtures }) => {
   test.setTimeout(60_000);
   await page.addInitScript(() => {
     localStorage.setItem("fieldvisits_lang", "en");
@@ -121,7 +121,10 @@ test("accountant, English, 390 px, dark: No rep in words, Move customers list, t
   await south.click();
   await page.locator(".chr-sheet [data-act=move]").click();
   await expect(page.locator(".chr-sheet .chr-cust", { hasText: `${tag} Hayk Garage` })).toBeVisible();
-  await expect(page.locator(".chr-sheet input[name=from]")).toHaveAttribute("readonly", "");
+  // the accountant cannot go back; since D1c4 tomorrow can be chosen too (it was today only), so the day is no longer fixed
+  const dayField = page.locator(".chr-sheet input[name=from]");
+  await expect(dayField).toHaveAttribute("min", await dayField.inputValue());
+  expect(await dayField.getAttribute("max") > await dayField.getAttribute("min")).toBe(true);
   await page.locator(".chr-sheet .chr-cust input").first().check();
   await expect(page.locator(".chr-sheet [data-go]")).toHaveText("Move customers: 1");
   await shot(page, "move-en-390-dark");

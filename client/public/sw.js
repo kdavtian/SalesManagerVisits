@@ -179,6 +179,7 @@ const APP_SHELL = [
   "/js/views/customer/accountSettings.js",
   "/js/views/customer/editSheet.js",
   "/js/views/customer/closedBanner.js",
+  "/js/views/customer/channelMove.js",
   "/js/views/customer/erpCard.js",
   "/js/views/customer/todayLine.js",
   "/js/views/customer/files.js",

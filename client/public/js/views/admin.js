@@ -1,4 +1,5 @@
 import { api } from "../api.js";
+import { plannedToast } from "./customer/channelMove.js";
 import { escapeHtml, formatDateTime, regionLabelHy, parseDateOnly, formatPhoneDisplay, openInfoPopup, showToast } from "../util.js";
 import { excelLeftOutText } from "../excelLock.js";
 import { t } from "../i18n.js";
@@ -107,6 +108,7 @@ export async function renderEditRequestsSection(container) {
         if (btn.dataset.action === "reject") return void (location.hash = `#/requests/customer_edit/${btn.dataset.id}`);
         btn.closest(".plan-approval-row").querySelectorAll("button").forEach((b) => (b.disabled = true));
         const done = await api.reviewEditRequest(btn.dataset.id, btn.dataset.action);
+        plannedToast(done?.channel_move);
         if (done?.excel_left_out?.length) showToast(excelLeftOutText(done.excel_left_out));
         window.dispatchEvent(new Event("edit-requests-changed"));
         load();

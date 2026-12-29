@@ -37,6 +37,7 @@ export async function renderChannels(root, navigate) {
       <p class="muted st-small">${escapeHtml(t("chr_hint"))}</p>
       <button type="button" class="btn btn-primary chr-new" id="chr-new">${escapeHtml(t("chr_new"))}</button>
       ${canSwitchChannelOwner(role) ? `<div id="chr-owner"></div>` : ""}
+      <div id="chr-moves" class="chr-stack"></div>
       <div id="chr-warn" class="chr-stack"></div>
       ${canSortOutChannels(role) ? `<div id="chr-sort"></div>` : ""}
       <div id="chr-list" class="st-list"><p class="muted">${escapeHtml(t("loading"))}</p></div>
@@ -45,7 +46,7 @@ export async function renderChannels(root, navigate) {
   root.querySelector("#chr-back").addEventListener("click", () => navigate.goBack("#/dashboard"));
   const listEl = root.querySelector("#chr-list");
   const pageErr = root.querySelector("#chr-page-error");
-  let data = { channels: [], excel_old: [], people: [], today: yerevanToday() };
+  let data = { channels: [], excel_old: [], moves: [], people: [], today: yerevanToday() };
 
   // after a change here (create, rename, merge, close, reopen, remove) every channel dropdown and rule of the app follows at once, as
   // the Sales directions screen does (Codex review of #822); the first load needs no refresh (app start already loaded the list)
@@ -85,11 +86,48 @@ export async function renderChannels(root, navigate) {
       ? `${active.map(card).join("")}
         ${closed.length ? `<details class="chr-closed"><summary>${escapeHtml(fill("chr_closed_list", { n: closed.length }))}</summary><div class="st-list">${closed.map(card).join("")}</div></details>` : ""}`
       : `<p class="muted">${escapeHtml(t("chr_empty"))}</p>`;
+    paintMoves();
     root.querySelector("#chr-warn").innerHTML = data.excel_old
       .map((w) => `<div class="chr-warn" role="status"><strong>${escapeHtml(fill("chr_excel_warn", { old: w.old_code, n: w.lines.toLocaleString("en-US") }))}</strong>
         <span class="st-small">${escapeHtml(fill("chr_excel_warn_hint", { new: w.new_code ?? "" }))}</span></div>`)
       .join("");
   }
+
+  // the moves and merges that wait for tomorrow, each with Cancel; one that could not be applied says why (kept for a week)
+  function paintMoves() {
+    const what = (m) =>
+      m.kind === "merge" ? fill("chr_plan_merge", { from: m.from_name ?? "—", to: m.to_name ?? "—" })
+        : fill("chr_plan_move", { who: m.customers === 1 ? m.customer_name : fill("chr_customers", { n: m.customers }), from: m.from_name ?? "—", to: m.to_name ?? t("chr_problem_none") });
+    root.querySelector("#chr-moves").innerHTML = (data.moves ?? [])
+      .map((m) => m.state === "failed"
+        ? `<div class="chr-warn" role="status"><strong>${escapeHtml(what(m))}</strong><span class="st-small">${escapeHtml(fill("chr_plan_failed", { a: dayText(m.from_date) }))}</span></div>`
+        : `<div class="chr-plan" data-plan="${m.id}"><strong>${escapeHtml(what(m))}</strong>
+            <span class="muted st-small">${escapeHtml([fill("chr_plan_from", { a: dayText(m.from_date) }), m.by_name].filter(Boolean).join(" · "))}</span>
+            <button type="button" class="btn" data-cancel-plan>${escapeHtml(t("chr_plan_cancel"))}</button><p class="form-error" hidden></p></div>`)
+      .join("");
+  }
+  root.querySelector("#chr-moves").addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-cancel-plan]");
+    if (!btn || btn.disabled) return;
+    if (!btn.dataset.armed) {
+      btn.dataset.armed = "1";
+      btn.textContent = t("chr_plan_cancel_confirm");
+      return;
+    }
+    btn.disabled = true;
+    try {
+      await api.cancelChannelMove(btn.closest("[data-plan]").dataset.plan);
+      showToast(t("chr_plan_cancelled"));
+      await load();
+    } catch (err) {
+      const errEl = btn.nextElementSibling;
+      errEl.textContent = errText(err);
+      errEl.hidden = false;
+      btn.disabled = false;
+      delete btn.dataset.armed;
+      btn.textContent = t("chr_plan_cancel");
+    }
+  });
 
   listEl.addEventListener("click", (e) => {
     const btn = e.target.closest(".chr-card");
@@ -153,9 +191,13 @@ export async function renderChannels(root, navigate) {
         }
       });
     };
+    // a move or a merge: tomorrow while somebody has the channel (he keeps today), else today; tomorrow is the latest day
     const fromField = (allowPast) => `<label class="st-field">${escapeHtml(t("chr_from"))}
-        <input type="date" name="from" value="${data.today}" ${allowPast ? "" : `min="${data.today}"`} max="${data.today}" ${allowPast ? "" : "readonly"} /></label>
+        <input type="date" name="from" value="${c.rep_now ? dayAfter(data.today) : data.today}" ${allowPast ? "" : `min="${data.today}"`} max="${dayAfter(data.today)}" /></label>
+      ${c.rep_now ? `<p class="muted st-small chr-give-tomorrow">${escapeHtml(t("chr_give_tomorrow"))}</p>` : ""}
       ${allowPast ? "" : `<p class="muted st-small">${escapeHtml(t("chr_today_only"))}</p>`}`;
+    // what the server did: planned for tomorrow, or done now
+    const saidOf = (out, now) => (out?.planned ? fill("chr_planned", { a: dayText(out.planned.from_date) }) : now);
     const reasonField = () => `<label class="st-field chr-reason" hidden>${escapeHtml(t("chr_reason"))}<input name="reason" maxlength="300" />
       <small class="muted">${escapeHtml(t("chr_reason_hint"))}</small></label>`;
     const wireReason = () => {
@@ -276,7 +318,7 @@ export async function renderChannels(root, navigate) {
         const paintList = () => {
           listBox.innerHTML = shown()
             .map((r) => `<label class="checkbox-row chr-cust"><input type="checkbox" value="${r.id}" ${picked.has(r.id) ? "checked" : ""} />
-              <span><span class="chr-cust-name">${escapeHtml(r.name)}</span><small class="muted">${escapeHtml([r.erp_customer_id, r.since && r.since !== "2000-01-01" ? fill("chr_since", { a: dayText(r.since) }) : ""].filter(Boolean).join(" · "))}</small></span></label>`)
+              <span><span class="chr-cust-name">${escapeHtml(r.name)}</span><small class="muted">${escapeHtml([r.erp_customer_id, r.since && r.since !== "2000-01-01" ? fill("chr_since", { a: dayText(r.since) }) : "", r.moves_from ? fill("chr_moves_to", { to: r.moves_to ?? "—", a: dayText(r.moves_from) }) : ""].filter(Boolean).join(" · "))}</small></span></label>`)
             .join("");
           sync();
         };
@@ -303,7 +345,7 @@ export async function renderChannels(root, navigate) {
         }, async () => {
           const who = allMode ? { all: true } : { customer_ids: [...picked] };
           const out = await api.moveChannelCustomers(c.id, { ...who, to_id: Number(toEl.value) || null, from: fromEl.value, reason: sheet.querySelector("[name=reason]").value });
-          done(fill("chr_moved", { n: out.moved }));
+          done(saidOf(out, fill("chr_moved", { n: out.moved })));
         }, sync);
       },
       rename() {
@@ -356,14 +398,15 @@ export async function renderChannels(root, navigate) {
           const b = data.channels.find((x) => x.id === Number(intoEl.value));
           return fill("chr_merge_confirm", { old: nameOf(c), new: b ? nameOf(b) : "?" });
         }, async () => {
-          await api.mergeChannel(c.id, { into_id: Number(intoEl.value) || null, from: fromEl.value, reason: sheet.querySelector("[name=reason]").value });
-          done(t("chr_merged"));
+          const out = await api.mergeChannel(c.id, { into_id: Number(intoEl.value) || null, from: fromEl.value, reason: sheet.querySelector("[name=reason]").value });
+          done(saidOf(out, t("chr_merged")));
         });
       },
       close() {
         show(`<div class="st-form">
           <h3>${escapeHtml(t("chr_act_close"))}</h3>
           ${c.customer_count ? `<p class="chr-warn st-small">${escapeHtml(fill("chr_close_info", { n: c.customer_count }))}</p>` : ""}
+          ${(data.moves ?? []).some((m) => m.state === "pending" && m.to_channel_id === c.id) ? `<p class="chr-warn st-small">${escapeHtml(t("chr_close_planned"))}</p>` : ""}
           <button type="button" class="btn btn-primary btn-block" data-go>${escapeHtml(t("chr_close_btn"))}</button>
           <p class="form-error" hidden></p>
         </div>`);

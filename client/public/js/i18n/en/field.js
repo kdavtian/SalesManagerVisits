@@ -243,6 +243,8 @@ export const enField = {
     task_customer: "Customer",
     task_assigned_to: "Assigned to",
     task_created_by: "Given by",
+    task_handed_over: "{a}: from {from} to {to}. The customer's rep changed.",
+    task_handed_no_rep: "{a}: from {from} to {to}. The customer has no rep now.",
     task_choose_person: "Choose a person",
     task_deadline_next_visit: "Next visit",
     task_deadline_date: "Specific date",

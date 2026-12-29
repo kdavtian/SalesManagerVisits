@@ -1,6 +1,7 @@
 import { api } from "../api.js";
 import { layoutCustomerWide, wideCard } from "../customerWide.js";
 import { escapeHtml, formatDateTime, formatAmd, formatPhoneDisplay, openNavigation, tierBadgeHtml, categoryLabel, customerListIconHtml, placeText, channelDisplayLabel, labelColon, showToast, openInfoPopup } from "../util.js";
+import { channelMoveHtml, bindChannelMove } from "./customer/channelMove.js";
 import { currentChips, chipHtml, chipSections } from "../brandChips.js";
 import { nextVisitRowHtml } from "../visitSchedule.js";
 import { t } from "../i18n.js";
@@ -228,6 +229,7 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
           ? `<div class="detail-fact"><span class="detail-fact-icon">${icons.box}</span><span>${[customer.sales_channel ? channelDisplayLabel(customer.sales_channel) : "", customer.assigned_manager_name].filter(Boolean).map(escapeHtml).join(" &middot; ")}</span></div>`
           : ""
       }
+      ${channelMoveHtml(customer)}
       ${noVisitChannel ? "" : `<div class="detail-fact"><span class="detail-fact-icon">${icons.repeat}</span><span>${t("visit_every_prefix")}${customer.visit_frequency_days}${t("visit_every_suffix")}</span></div>`}
       <div class="detail-fact"><span class="detail-fact-icon">${icons.wallet}</span><span>${t(customer.payment_method === "cash" ? "payment_method_cash" : "payment_method_invoice")} &middot; ${t("credit_term_fact").replace("{n}", customer.credit_term_days)}</span></div>
       ${customer.credit_limit_amd != null ? `<div class="detail-fact"><span class="detail-fact-icon">${icons.wallet}</span><span>${t("credit_limit_label")}${labelColon()}${formatAmd(customer.credit_limit_amd)}</span></div>` : ""}
@@ -392,6 +394,7 @@ function paintCustomerCard(root, navigate, customerId, container, data, reload) 
     });
   }
   bindClosedBanner(container, customer, reload);
+  bindChannelMove(container, customer, reload);
   // A tap starts a new order at once; a long press opens the menu (new / usual / repeat last / repeat an order).
   if (container.querySelector("#new-order-btn")) bindStepperButton(container.querySelector("#new-order-btn"), {
     onTap: () => navigate(`#/orders/new/${customerId}`),

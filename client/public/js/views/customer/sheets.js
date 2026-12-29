@@ -14,6 +14,7 @@ import { openFileReadySheet } from "../../fileReadySheet.js";
 import { loadWithCache } from "../../listCache.js";
 import { allOrdersSource, orderDetailSource, paymentsSource } from "../../customerCardData.js";
 import { dueChipHtml, unpaidChipHtml, unpaidRowClass } from "../../debtChip.js";
+import { plannedToast } from "./channelMove.js";
 import { mountAppOrders, excelStoppedFor, appSaleBadge, isAppSaleRow, openAppSaleRow, appSaleIds } from "./appOrders.js";
 
 // Long lists (payments, orders, photos) paint this many rows first and the rest on "Show more": 1,000 rows at once froze a phone.
@@ -308,7 +309,7 @@ export function renderPendingRequest(slot, request, onDone) {
       </div>
     `;
     slot.querySelector("#approve-request-btn").addEventListener("click", async () => {
-      await api.reviewEditRequest(request.id, "approve");
+      plannedToast((await api.reviewEditRequest(request.id, "approve"))?.channel_move);
       window.dispatchEvent(new Event("edit-requests-changed"));
       onDone();
     });
