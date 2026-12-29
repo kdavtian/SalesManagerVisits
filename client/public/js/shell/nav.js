@@ -9,6 +9,7 @@ import { opsShellFor } from "../opsShell.js";
 import { QUICK_ACTIONS, QUICK_ACTION_ROUTE, visibleQuickActionIds } from "../quickActions.js";
 import { escapeHtml } from "../util.js";
 import { pinnedItems } from "../pins.js";
+import { personName } from "../peopleNames.js";
 
 // Icons for the sidebar's role-visible quick-action items that aren't
 // already one of the 5 core routes (see EXCLUDED_FROM_SIDEBAR below).
@@ -118,7 +119,7 @@ export function syncNavActive(ctx, hash) {
 
 export function renderNav(ctx) {
   const hash = moneyPageOf((location.hash || "#/dashboard").split("?")[0]);
-  const signature = `${getLang()}|${state.user.name}|${state.user.role}`;
+  const signature = `${getLang()}|${personName(state.user.name)}|${state.user.role}`;
   if (signature !== ctx.lastNavSignature) {
     ctx.lastNavSignature = signature;
     ctx.rebuildNavMarkup(hash);
@@ -318,7 +319,7 @@ export function rebuildNavMarkup(ctx, hash) {
       <span class="topbar-title">${t("app_name_suffix")}</span>
     </span>
     <div class="topbar-right">
-      <span class="topbar-user">${escapeHtml(state.user.name)}</span>
+      <span class="topbar-user">${escapeHtml(personName(state.user.name))}</span>
       <button type="button" class="topbar-menu-btn topbar-search-btn" id="topbar-search-btn" aria-label="${t("search_title")}" title="${t("search_title")}">
         ${icons.search}
       </button>

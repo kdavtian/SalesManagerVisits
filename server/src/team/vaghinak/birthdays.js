@@ -9,6 +9,7 @@ import { birthdaysOn, wishers, markBirthdayOff } from "../birthdays.js";
 import { getVaghinakSettings } from "./settings.js";
 import { createMessage, isWorkingDay, minuteOfDay, MANAGEMENT_ROLES } from "./engine.js";
 import { humanDelayPassed } from "./humanDelay.js";
+import { hyName } from "../peopleNames.js";
 
 const WEEKDAY_HY = ["Կիրակի", "Երկուշաբթի", "Երեքշաբթի", "Չորեքշաբթի", "Հինգշաբթի", "Ուրբաթ", "Շաբաթ"];
 const FROM_MIN = 9 * 60;
@@ -75,10 +76,11 @@ export async function applyBirthdayChoice(db, userId, choice) {
   if (!staff) return { applied: false };
   const applied = await markBirthdayOff(staff.id, choice, userId, db);
   if (applied) {
+    const who = await hyName(staff.name, db);
     const { rows } = await db.query("SELECT id FROM users WHERE role IN ('ceo', 'admin') AND status = 'active'");
     const ids = new Set([...rows.map((r) => r.id), ...(staff.boss_user_id ? [staff.boss_user_id] : [])]);
     ids.delete(userId);
-    for (const id of ids) notifyUser(id, "vaghinak", { title: "Վաղինակ", body: `${staff.name}-ը ծննդյան վճարովի հանգստյան օր ընտրեց՝ ${label(choice)}։`, url: "/#/staff" }).catch(() => {});
+    for (const id of ids) notifyUser(id, "vaghinak", { title: "Վաղինակ", body: `${who}-ը ծննդյան վճարովի հանգստյան օր ընտրեց՝ ${label(choice)}։`, url: "/#/staff" }).catch(() => {});
   }
   return { applied };
 }

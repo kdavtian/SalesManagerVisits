@@ -28,6 +28,7 @@
 import crypto from "node:crypto";
 import { pool } from "../db/pool.js";
 import { effectiveDiscountPct } from "./discountPolicy.js";
+import { hyName } from "../team/peopleNames.js";
 
 // the statuses in which the order's document is (or was) to be issued from these details
 const DOCUMENT_STATUSES = ["confirmed", "packed_stock_out", "delivered", "recorded"];
@@ -71,6 +72,7 @@ async function loadFacts(db, orderId) {
     [orderId]
   );
   if (!o) return null;
+  for (const key of ["rep", "confirmed_by", "requested_by"]) o[key] &&= await hyName(o[key], db); // the post is in Armenian
   const { rows: items } = await db.query(
     `SELECT oi.product_name, oi.quantity, oi.unit_price_amd, oi.line_total_amd, p.unit AS size
      FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = $1 ORDER BY oi.id`,

@@ -5,6 +5,7 @@ import { state, canPlanForOthers, canViewAllRoutePlans } from "../state.js";
 import { canReviewRoutePlanSuggestions } from "../shared/roles.js";
 import { buildCustomerTree, renderTriStateTree } from "../regionTree.js";
 import { icons } from "../icons.js";
+import { personName } from "../peopleNames.js";
 
 // The Route Plans screen kept in the back stack is a DOM snapshot; the plan editor (routePlanSets.js) calls this after it
 // changed something so that going back shows the new state instead of the old one.
@@ -143,7 +144,7 @@ export async function renderRoutePlans(root, navigate) {
         .map((plan) => {
           const byDay = new Map(plan.days.map((d) => [d.day_of_week, d]));
           return `
-      ${plan.scope ? `<h2 class="route-plan-scope-title">${escapeHtml(planTitle(state.user.name, plan.scope))}</h2>` : ""}
+      ${plan.scope ? `<h2 class="route-plan-scope-title">${escapeHtml(planTitle(personName(state.user.name), plan.scope))}</h2>` : ""}
       <div class="route-plan-week-row route-plan-week-row-standalone">
         ${WEEKDAY_ORDER.map((i) => {
           const count = byDay.get(i)?.customer_count ?? 0;
@@ -159,12 +160,12 @@ export async function renderRoutePlans(root, navigate) {
     `;
     bodyEl.querySelectorAll(".route-plan-day-chip").forEach((btn) => {
       btn.addEventListener("click", () => {
-        openEditSheet(state.user.id, planTitle(state.user.name, btn.dataset.scope), Number(btn.dataset.day), load, btn.dataset.scope);
+        openEditSheet(state.user.id, planTitle(personName(state.user.name), btn.dataset.scope), Number(btn.dataset.day), load, btn.dataset.scope);
       });
     });
     bodyEl.querySelectorAll(".route-plan-view-customers-btn").forEach((btn) => {
       btn.addEventListener("click", (e) => {
-        openCustomersByDaySheet(state.user.id, planTitle(state.user.name, btn.dataset.scope), btn.dataset.scope, { unplannedOnly: Boolean(e.target.closest(".route-plan-unplanned-badge")) });
+        openCustomersByDaySheet(state.user.id, planTitle(personName(state.user.name), btn.dataset.scope), btn.dataset.scope, { unplannedOnly: Boolean(e.target.closest(".route-plan-unplanned-badge")) });
       });
     });
   }

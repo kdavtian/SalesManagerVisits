@@ -12,6 +12,7 @@ import { getStatusBarTapPref, statusBarTapAvailable } from "../../statusBarTap.j
 import { getMapTileCacheEnabled, isStrongDevice } from "../../mapPrefs.js";
 import { APP_VERSION } from "../../version.js";
 import { getTextSize } from "../../textSize.js";
+import { personName } from "../../peopleNames.js";
 
 export function paintSettingsMarkup(ctx) {
   ctx.root.innerHTML = `
@@ -49,7 +50,7 @@ export function paintSettingsMarkup(ctx) {
           <button type="button" class="profile-avatar-badge" id="avatar-btn" aria-label="${t("change_photo")}">${ICON.camera}</button>
         </div>
         <div class="profile-info">
-          <strong>${escapeHtml(state.user.name)}</strong>
+          <strong>${escapeHtml(personName(state.user.name))}</strong>
           <span class="muted">${t(`role_${state.user.role_title || state.user.role}`)}${state.user.position ? ` · ${escapeHtml(state.user.position)}` : ""}</span>
           <span class="muted">${escapeHtml(state.user.email)}</span>
           ${state.user.has_avatar ? `<button type="button" class="settings-reset-link" id="avatar-remove-btn">${t("remove_avatar")}</button>` : ""}

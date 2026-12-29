@@ -13,6 +13,7 @@ import { normalizePhoneForStorage } from "../../shared/phoneFormat.js";
 import { MAX_PINS, cleanPins, movedPins, pinnableScreenIds } from "../../shared/screens.js";
 import { getQuickActionVisibility } from "../../shared/settings.js";
 import { getBonusesEnabled } from "../../bonus/bonusSettings.js";
+import { peopleHy } from "../../team/peopleNames.js";
 
 export const authRouter = Router();
 
@@ -84,7 +85,7 @@ authRouter.post("/login", loginLimiter, async (req, res) => {
 
   issueSession(res, user);
   writeAuditQuietly({ user, area: "security", action: "login", entity: "user", entityId: user.id, label: user.name, ip: req.ip });
-  res.json({ id: user.id, email: user.email, name: user.name, name_hy: user.name_hy ?? null, role: user.role, home_tile_order: user.home_tile_order ?? null, pinned_screens: user.pinned_screens ?? [] });
+  res.json({ id: user.id, email: user.email, name: user.name, name_hy: user.name_hy ?? null, role: user.role, home_tile_order: user.home_tile_order ?? null, pinned_screens: user.pinned_screens ?? [], people_hy: await peopleHy() });
 });
 
 authRouter.post("/logout", (req, res) => {
@@ -102,7 +103,7 @@ meRouter.get("/", requireAuth, async (req, res) => {
   if (!rows[0]) {
     return res.status(401).json({ error: "User no longer exists" });
   }
-  res.json(rows[0]);
+  res.json({ ...rows[0], people_hy: await peopleHy() });
 });
 
 // Self-service profile fields -- just phone for now, shown on the

@@ -34,6 +34,7 @@ import { CorrectionError, correctOwnAmount, ownAmountBlock, OWN_AMOUNT_SELECT } 
 import { cashDesk, HISTORY_MAX, HISTORY_PAGE, maySeeDesk } from "../cashDesk.js";
 import { holderCondition, holderOrderBy, holderTotalsSql, ownPaymentsSql, wallets } from "../wallets.js";
 import { canSeeHandoff } from "./cashHandoffs.js";
+import { hyName } from "../../team/peopleNames.js";
 
 export const paymentsRouter = Router();
 paymentsRouter.use(requireAuth);
@@ -195,7 +196,7 @@ export async function insertPayment({ customer, amount, paymentDate, salesManage
     lines: [
       `Հաճախորդ՝ ${customer.name}${customer.erp_customer_id ? ` · ID ${customer.erp_customer_id}` : ""}`,
       `Գումար՝ ${amdText(amount)}`,
-      `Մենեջեր՝ ${manager.name}${salesChannel ? ` · ${salesChannel}` : ""}`,
+      `Մենեջեր՝ ${await hyName(manager.name)}${salesChannel ? ` · ${salesChannel}` : ""}`,
     ],
   });
 

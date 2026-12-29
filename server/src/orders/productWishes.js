@@ -7,6 +7,7 @@ import { pool } from "../db/pool.js";
 import { notifyUser } from "../shared/notifications.js";
 import { HOLDS_STOCK_SQL } from "./appStock.js";
 import { repOfCustomerSql } from "../customers/owner.js";
+import { hyName } from "../team/peopleNames.js";
 
 export const WISH_NOTIFY_ROLES = ["admin", "ceo", "operations_director", "sales_director"];
 const MAX_NAME = 120;
@@ -55,7 +56,7 @@ async function notifyManagement(w) {
   for (const u of rows) {
     notifyUser(u.id, "product_wish", {
       title: `${w.product_id ? "Ցանկալի ապրանք (չկա պահեստում)" : "Ցանկալի նոր ապրանք"}՝ ${what}`,
-      body: [`• ${w.customer_name}`, `• ${w.quantity} հատ`, w.source === "kados" ? "• KAD OS-ից" : w.user_name ? `• ${w.user_name}` : null, w.note ? `• ${w.note}` : null]
+      body: [`• ${w.customer_name}`, `• ${w.quantity} հատ`, w.source === "kados" ? "• KAD OS-ից" : w.user_name ? `• ${await hyName(w.user_name)}` : null, w.note ? `• ${w.note}` : null]
         .filter(Boolean)
         .join("\n"),
       url: "/#/reports?r=product_wishes",
