@@ -474,7 +474,7 @@ export async function openPurchaseForm(invoice, { onSaved, rows = [], openInvoic
     })
   );
   nativeDate($("#pu-expected"), {
-    value: () => expected ?? date,
+    value: () => expected ?? "", // empty until one is chosen: the invoice's own day can be chosen too
     label: t("pu_expected"),
     onPick: (day) => {
       expected = day;
