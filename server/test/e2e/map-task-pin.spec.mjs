@@ -27,6 +27,8 @@ test("map: completing the customer's task on the card removes the task icon from
     await expect(page.locator(".leaflet-popup-content")).toContainText("E2E Task Pin Shop");
     await expect(page.locator("#leaflet-map .leaflet-marker-icon.kad-marker-selected")).toHaveCount(1);
 
+    // The map stays alive under the customer card, popup included: keep hold of this popup to know when the map has rebuilt it.
+    const oldPopup = await page.locator(".leaflet-popup").elementHandle();
     await page.locator('.leaflet-popup-content [data-action="details"]').click();
     await expect(page.locator("#edit-customer-btn")).toBeVisible();
     // complete the task the way the card does (same endpoint), then come back
@@ -36,6 +38,10 @@ test("map: completing the customer's task on the card removes the task icon from
       if (!r.ok) throw new Error(`complete failed ${r.status}`);
     }, taskId);
     await page.goBack();
+
+    // Back on the map the pins are rebuilt and the popup is opened again. Until then the old popup is still the one on the
+    // screen, and for its 200 ms fade-out both are in the page: wait for the old one to be gone before counting.
+    await expect.poll(() => oldPopup.evaluate((el) => el.isConnected), { timeout: 10000 }).toBe(false);
 
     await expect(page.locator(".leaflet-popup-content")).toHaveCount(1, { timeout: 10000 }); // the old popup is gone, one is reopened
     await expect(page.locator(".leaflet-popup-content")).toContainText("E2E Task Pin Shop"); // still selected: popup reopened
