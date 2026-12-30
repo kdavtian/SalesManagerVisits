@@ -90,7 +90,11 @@ test.describe("Search bars", () => {
     const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
     await page.route(/\/\d+\/\d+\/\d+(@2x)?\.(png|jpe?g|webp)(\?.*)?$/, (r) => r.fulfill({ status: 200, contentType: "image/png", body: PNG }));
     const admin = await fixtures.createUser("admin");
-    await fixtures.createCustomer({ name: `SB Map ${Date.now()}`, created_by: admin.id, sales_channel: "SM YVN", erp_customer_id: `SB-${Date.now()}` }); // a channel the Map shows by default
+    // a channel the Map shows by default. Its own spot in the south, far from Yerevan where the other specs (and the fixtures' default
+    // 40.18 / 44.51) put their customers: a customer left in the same database at the default spot grouped with this one into a cluster
+    // icon, so the map had no single pin to tap (nightly, 2026-12). Far from all others, it stands alone in the map fitted to every pin.
+    const k = Date.now() % 500;
+    await fixtures.createCustomer({ name: `SB Map ${Date.now()}`, created_by: admin.id, sales_channel: "SM YVN", erp_customer_id: `SB-${Date.now()}`, lat: 39.2 + k * 0.0004, lng: 46.3 + k * 0.0004 });
     await loginViaUi(page, admin.email);
     await page.goto("/#/map");
 
