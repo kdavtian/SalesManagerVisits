@@ -11,6 +11,7 @@ import { plannedToast } from "./customer/channelMove.js";
 import { escapeHtml, formatAmd, formatDateTime, groupDigits, labelColon, showToast, noCostNoteHtml } from "../util.js";
 import { refreshAllBadgesFromServer } from "../badges.js";
 import { promoTagHtml } from "../promoTag.js";
+import { lateNoteText } from "../cashPlaceChip.js";
 import { approvalToast } from "../orderReturnSummary.js";
 import { excelLeftOutText } from "../excelLock.js";
 import { proposalComparisonHtml } from "../priceProposalView.js";
@@ -349,6 +350,7 @@ function detailsHtml(r) {
         <section class="card req-section">
           ${d.payment_date ? row(t("req_payment_date"), escapeHtml(formatDateTime(d.payment_date))) : ""}
           ${row(t("req_manager"), escapeHtml([d.manager_name, d.sales_channel].filter(Boolean).join(" · ")))}
+          ${d.late ? `<p class="req-warn" role="note">${escapeHtml(lateNoteText(d.late_rep_name, r.requested_at))}</p>` : ""}
           ${d.in_handoff ? `<p class="req-warn" role="note">${escapeHtml(t("req_in_handoff"))}</p>` : ""}
         </section>`;
     case "cashflow": {

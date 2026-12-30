@@ -124,10 +124,12 @@ export async function autoCompleteOrderTasksNoOrder({ customerId, actorId, reaso
 
 // A check-in recorded which brands the shop has (the "products at this shop" chips or the available products): closes the
 // customer's open "check products" task. (No automatic kind behind it: the type exists only as a person's task.)
-export async function autoCompleteProductCheckTasks({ customerId, actorId }) {
+// onlyAssignee: a late visit of the customer's former rep (money/lateMoney.js) closes only his own task, not the present rep's.
+export async function autoCompleteProductCheckTasks({ customerId, actorId, onlyAssignee = null }) {
   return closeTasks(null, "check_products", {
     customerId,
     actorId,
+    onlyAssignee,
     note: "Ավտոմատ՝ այցի ժամանակ ապրանքները ստուգվել են",
     body: "այցի ժամանակ ապրանքները ստուգվել են",
   });

@@ -2,7 +2,7 @@ import { mountVoiceRecorder, voiceFileName } from "../voiceRecorder.js";
 import { api, isNoSignal } from "../api.js";
 import { renderPotentialCard } from "../potential.js";
 import { showToast, escapeHtml, formatDateDMY, getCurrentPosition, locationErrorHint, compressImage, rotateImageBlob, formatDistance, haversineMeters, creditedDistanceMeters, activateDialog } from "../util.js";
-import { enqueueCheckin, fileBytes } from "../offlineQueue.js";
+import { enqueueCheckin, fileBytes, isRefusedMoney, keepRefused } from "../offlineQueue.js";
 import { openFileViewer } from "../fileViewer.js";
 import { openSyncQueueSheet } from "../syncQueueSheet.js";
 import { openOrderMenu } from "../orderMenu.js";
@@ -1165,7 +1165,9 @@ export async function renderCheckin(root, navigate, customerId) {
       const checkin = await api.createCheckin(formData);
       showResult(checkin);
     } catch (err) {
-      if (isNoSignal(err)) {
+      // refused because the customer is no longer his, with money on it: kept on the phone too, with the reason
+      const refused = isRefusedMoney(err, amountCollected);
+      if (isNoSignal(err) || refused) {
         // No signal, no answer in 30 s, the server busy for a moment (502/503/504) or an update required -- queue it instead of losing the visit.
         // Raw Blobs, not base64 -- offlineQueue.js's IndexedDB store
         // handles Blobs natively, no data-URL round trip needed.
@@ -1193,6 +1195,7 @@ export async function renderCheckin(root, navigate, customerId) {
           customerSignature: signatureBlob,
           repSignature: signatureBlob ? ownSignaturePending : null,
           paymentSlipPhotos: slipBlobs,
+          ...(refused ? keepRefused(err) : {}),
         }).then(
           () => true,
           (queueErr) => {
@@ -1204,7 +1207,7 @@ export async function renderCheckin(root, navigate, customerId) {
             return false;
           }
         );
-        if (await queued) showQueued();
+        if (await queued) showQueued(refused);
       } else {
         errorEl.textContent = err.message;
         errorEl.hidden = false;
@@ -1272,15 +1275,15 @@ export async function renderCheckin(root, navigate, customerId) {
     });
   }
 
-  function showQueued() {
+  function showQueued(refused = false) {
     form.removeAttribute("aria-busy");
     form.hidden = true;
     resultEl.hidden = false;
     resultEl.innerHTML = `
       <div class="checkin-result result-warning">
         <div class="result-icon">⇪</div>
-        <h2>${t("saved_on_phone")}</h2>
-        <p>${t("queued_checkin_text")}</p>
+        <h2>${t(refused ? "sync_item_attention" : "saved_on_phone")}</h2>
+        <p>${t(refused ? "sync_refused_not_yours_money" : "queued_checkin_text")}</p>
         <button class="btn btn-block" id="queue-btn">${t("view_waiting")}</button>
         <button class="btn btn-primary btn-block" id="back-to-customer">${t("done")}</button>
       </div>

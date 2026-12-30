@@ -1,5 +1,5 @@
 import { nextStatusFromDocuments, ACCOUNTING_STATUSES, WITHDRAW_WAITING_REQUEST_SQL, hasAccountingDocuments } from "../accountingStatus.js";
-import { mayOpenOrderDocument, ownCustomersSql, ownsCustomerRow } from "../../customers/customerAccess.js";
+import { CUSTOMER_NOT_ASSIGNED, mayOpenOrderDocument, mayReachCustomerRow, ownCustomersSql, ownsCustomerRow } from "../../customers/customerAccess.js";
 import { repOfCustomer } from "../../customers/owner.js";
 import { addOrderSearch, productMatchesSql } from "../orderSearch.js";
 import { listExcelOnlyOrders } from "../excelOnlyOrders.js";
@@ -257,9 +257,12 @@ export async function createOrderHandler(req, res) {
   // priority if a caller somehow sent both.
   if (discountAmd > 0) discountPct = 0;
 
-  const { rows: customerRows } = await pool.query("SELECT id, name, erp_customer_id, customer_tier, closed_at, created_by FROM customers WHERE id = $1", [customerId]);
+  const { rows: customerRows } = await pool.query("SELECT id, name, erp_customer_id, customer_tier, closed_at, created_by, assigned_manager_id, sales_channel, checkin_for_all FROM customers WHERE id = $1", [customerId]);
   const customer = customerRows[0];
   if (!customer) return res.status(404).json({ error: "Customer not found" });
+  // A rep orders only for a customer he reaches, as at a check-in (plan D1c (d)). A KAD OS account is already held to its own customer.
+  // After the client_ref check above: a resend of an order that was saved still gets it back when the customer has moved since.
+  if (!partner && !(await mayReachCustomerRow(req.user, customer))) return res.status(403).json(CUSTOMER_NOT_ASSIGNED);
   // A closed customer takes no new orders (customerLifecycle.js); reopening it is one tap for the admin. After the client_ref check above,
   // so an offline resend of an order saved before the close still gets that order back.
   if (customer.closed_at) return res.status(409).json(CUSTOMER_CLOSED_ERROR);
@@ -500,8 +503,8 @@ ordersRouter.post("/price-check", async (req, res) => {
   const { customer_id, items, discount_pct, discount_amd } = req.body ?? {};
   const customerId = Number(customer_id);
   if (!Number.isInteger(customerId) || !Array.isArray(items) || !items.length) return res.status(400).json({ error: "customer_id and items are required" });
-  const { rows } = await pool.query("SELECT id, customer_tier FROM customers WHERE id = $1", [customerId]);
-  if (!rows[0]) return res.status(404).json({ error: "Customer not found" });
+  const { rows } = await pool.query("SELECT id, customer_tier, assigned_manager_id, sales_channel, checkin_for_all FROM customers WHERE id = $1", [customerId]);
+  if (!rows[0] || !(await mayReachCustomerRow(req.user, rows[0]))) return res.status(404).json({ error: "Customer not found" });
   let lines;
   try {
     lines = await buildOrderLines(items, { customerId, tier: rows[0].customer_tier, canSetPrices: canConfirmOrders(req.user.role) });
@@ -850,7 +853,8 @@ ordersRouter.get("/:id", async (req, res) => {
 // the dedicated "assign ERP ID" sheet on the customer page.
 ordersRouter.post("/:id/submit", async (req, res) => {
   const { rows } = await pool.query(
-    `SELECT o.*, c.erp_customer_id, c.created_by AS customer_created_by, c.name AS customer_name, c.closed_at AS customer_closed_at
+    `SELECT o.*, c.erp_customer_id, c.created_by AS customer_created_by, c.name AS customer_name, c.closed_at AS customer_closed_at,
+            c.assigned_manager_id, c.sales_channel, c.checkin_for_all
      FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = $1`,
     [req.params.id]
   );
@@ -878,6 +882,8 @@ ordersRouter.post("/:id/submit", async (req, res) => {
     if (!canAssignErpCustomerId(req.user.role, order.customer_created_by, req.user.id)) {
       return res.status(403).json({ error: "Not allowed to assign an ERP customer ID to this customer" });
     }
+    // his own order goes on after the customer moved, but the code is the customer's: only its rep or the office gives it (plan D1c (d))
+    if (!(await mayReachCustomerRow(req.user, order))) return res.status(403).json(CUSTOMER_NOT_ASSIGNED);
     // the same rule, Bronze step-up and log as every code the app gives (customers/erpCode.js, plan X3b); a taken code answers 409
     // erp_id_taken with a fresh suggestion (only while the Excel is stopped) instead of the database error it used to be
     const given = await giveErpCode(pool, {

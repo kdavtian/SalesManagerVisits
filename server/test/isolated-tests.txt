@@ -112,6 +112,10 @@ test/integration/ownerByChannel.test.js
 test/integration/ownerReaders.test.js
 # plan step D1c3: the same switch (payment / delivery snapshots, anti-fraud, the give-from-tomorrow default)
 test/integration/ownerSnapshots.test.js
+# plan step D1c4, item (d): the same switch, on and off (a rep refused on another rep's customer on every route)
+test/integration/customerReach.test.js
+# plan step D1c4 (reach): the same switch, on and off (money sent after the customer moved)
+test/integration/lateMoney.test.js
 # December's desks: counts every old payment row of the database
 test/integration/deskRepair.test.js
 # cash expenses in Cashflow: sets the company-wide "Excel stopped" setting

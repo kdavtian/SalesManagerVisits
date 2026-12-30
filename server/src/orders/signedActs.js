@@ -57,11 +57,11 @@ export async function signaturePng(relativePath) {
 // One signed PDF per order. Returns [{ id, order_id, order_code }] (the customer_files rows made).
 // paymentAmd: money collected at the same visit (owner, 2026-10-27: payment and delivery on one blank, all four amounts filled). It is written
 // on the first act; with several orders each act starts from the balance the previous one left.
-export async function createSignedActs({ orderIds, customerId, checkinId = null, customerSignaturePath, signerId, signedAt = new Date(), paymentAmd = null, excludePaymentIds = [], db = pool }) {
+export async function createSignedActs({ orderIds, customerId, checkinId = null, customerSignaturePath, signerId, signedAt = new Date(), paymentAmd = null, excludePaymentIds = [], hideBalance = false, db = pool }) {
   const { orders, blank } = await loadBlankOrders(orderIds, db);
   if (!orders.length) return [];
   // excludePaymentIds: the payment of THIS delivery (deliveryCollection.js) already exists -- left out, or the act would subtract it twice
-  let balance = await balanceBeforeVisit(db, customerId, { excludeOrderIds: orders.map((o) => o.id), excludePaymentIds, checkinId });
+  let balance = hideBalance ? null : await balanceBeforeVisit(db, customerId, { excludeOrderIds: orders.map((o) => o.id), excludePaymentIds, checkinId });
   const { pdf_warning: warning } = await getDocumentTexts(db);
   const { rows: signerRows } = await db.query("SELECT name, name_hy, signature_path FROM users WHERE id = $1", [signerId]);
   const signer = signerRows[0] ?? {};
@@ -92,8 +92,9 @@ export async function createSignedActs({ orderIds, customerId, checkinId = null,
 }
 
 // The payment slip of money collected at a visit without a delivery (owner, 2026-10-27): ready to look at, save as an image and share,
+// hideBalance: the customer is another rep's by now (money/lateMoney.js) -- the paper this rep opens must not print its debt.
 // signed by the customer the same way as the act. Kept as a customer document (kind payment_slip) linked to the payment and the visit.
-export async function createPaymentSlip({ paymentId, customerId, checkinId = null, amountAmd, paidAt = new Date(), customerSignaturePath = null, signerId, db = pool }) {
+export async function createPaymentSlip({ paymentId, customerId, checkinId = null, amountAmd, paidAt = new Date(), customerSignaturePath = null, signerId, hideBalance = false, db = pool }) {
   const [{ rows: [c] }, { rows: [signer] }] = await Promise.all([
     db.query("SELECT name, erp_customer_id, tin, legal_name, address, phone FROM customers WHERE id = $1", [customerId]),
     db.query("SELECT name, name_hy, phone, signature_path FROM users WHERE id = $1", [signerId]),
@@ -106,7 +107,7 @@ export async function createPaymentSlip({ paymentId, customerId, checkinId = nul
       number: paymentId ? `P-${paymentId}` : "",
       paidAt,
       amountAmd: Number(amountAmd),
-      previousDebtAmd: await balanceBeforeVisit(db, customerId, { excludePaymentIds: [paymentId], checkinId }),
+      previousDebtAmd: hideBalance ? null : await balanceBeforeVisit(db, customerId, { excludePaymentIds: [paymentId], checkinId }),
       customer: c ?? {},
       rep: { name: signerName, phone: signer?.phone, officePhone: OFFICE_PHONE },
       signatures: customerPng || repPng ? { signerName, rep: repPng, customer: customerPng, signedAt: customerPng ? paidAt : null } : null,

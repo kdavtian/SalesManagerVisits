@@ -7,10 +7,18 @@
 // prospect exception.
 import { pool } from "../db/pool.js";
 import { seesAllActivity } from "../shared/roles.js";
+import { plainId } from "../shared/ids.js";
 import { accessScope, mineScope, scopeSql, ownSql } from "./owner.js";
 import { ownsRow, reachesRow } from "./ownerRules.js";
 
 export { accessScope };
+
+/**
+ * The answer to a write a rep may not make because the customer is not (or no longer) his. 403 + this code, not 404: a visit, order or
+ * payment waiting in the phone's offline queue then stays there as "needs attention" with the reason (client offlineQueue.js, core.js),
+ * so money already collected is not lost. A refused READ answers 404 "Customer not found" (its existence is not revealed).
+ */
+export const CUSTOMER_NOT_ASSIGNED = { error: "This customer is not assigned to you", code: "customer_not_assigned" };
 
 /** The rule on a customer row that carries assigned_manager_id, sales_channel and checkin_for_all. */
 export async function mayReachCustomerRow(user, customer, db = pool) {
@@ -24,10 +32,14 @@ export async function ownsCustomerRow(user, customer, db = pool) {
   return ownsRow(await accessScope(user, db), customer);
 }
 
-/** "ok" | "missing" (no such customer) | "denied". Callers answer "denied" with 404 (the card does: existence not revealed) or 403. */
+/**
+ * "ok" | "missing" (no such customer, or not a plain id) | "denied". Only "ok" may go on: the query after the check gets the id as it was
+ * sent, and what this check cannot read Postgres may ("1_2" is customer 12 there; shared/ids.js). Callers answer the rest with 404 (the
+ * card does: existence not revealed) or 403.
+ */
 export async function customerAccess(user, customerId, db = pool) {
-  const id = Number(customerId);
-  if (!Number.isInteger(id)) return "missing";
+  const id = plainId(customerId);
+  if (!id) return "missing";
   if (seesAllActivity(user.role)) return "ok";
   const { rows: [c] } = await db.query("SELECT assigned_manager_id, sales_channel, checkin_for_all FROM customers WHERE id = $1", [id]);
   if (!c) return "missing";

@@ -33,6 +33,9 @@ import { afterLedgerChange } from "../ledgerIncome.js";
 import { CorrectionError, correctOwnAmount, ownAmountBlock, OWN_AMOUNT_SELECT } from "../handoffCorrections.js";
 import { cashDesk, HISTORY_MAX, HISTORY_PAGE, maySeeDesk } from "../cashDesk.js";
 import { holderCondition, holderOrderBy, holderTotalsSql, ownPaymentsSql, wallets } from "../wallets.js";
+import { CUSTOMER_NOT_ASSIGNED } from "../../customers/customerAccess.js";
+import { plainId } from "../../shared/ids.js";
+import { latePaymentFor, lateMoneyLine, repStanding, sendPushes, settleRefusal, takeOfficePayment, tellMoneyRefused } from "../lateMoney.js";
 import { canSeeHandoff } from "./cashHandoffs.js";
 import { hyName } from "../../team/peopleNames.js";
 
@@ -134,8 +137,9 @@ async function findLikelyDuplicate({ customerId, amount, salesManagerId, payment
 // below): whoever the money came from/through is the first custodian in the
 // cash chain (migrations/059), including a director who logged a collection
 // themselves. Everything after that is moved only by routes/cashHandoffs.js.
+// standing: lateMoney.js repStanding, when a rep records it himself (a customer that is not his now is marked for the approver).
 // holderId: who physically has the notes when it is not the credited rep -- the driver for money paid at delivery (plan 1.5).
-export async function insertPayment({ customer, amount, paymentDate, salesManagerId, manager, note, createdBy, clientRef, holderId = null, db = pool }) {
+export async function insertPayment({ customer, amount, paymentDate, salesManagerId, manager, note, createdBy, clientRef, holderId = null, standing = null, db = pool }) {
   const salesChannel = manager.role === "sales_manager" ? manager.position || null : null;
 
   // NOTE: payments has no order_id column -- migrations/050 added one, then
@@ -149,8 +153,8 @@ export async function insertPayment({ customer, amount, paymentDate, salesManage
     `INSERT INTO payments
        (customer_id, customer_name_snapshot, erp_customer_id_snapshot, amount_amd, payment_date,
         sales_manager_id, sales_manager_name_snapshot, sales_channel, note, status, created_by, client_ref,
-        current_holder_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $11, COALESCE($12::int, $6))
+        current_holder_id, late, late_rep_name)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $11, COALESCE($12::int, $6), $13, $14)
      ON CONFLICT (created_by, client_ref) WHERE client_ref IS NOT NULL DO NOTHING
      RETURNING id`,
     [
@@ -166,6 +170,8 @@ export async function insertPayment({ customer, amount, paymentDate, salesManage
       createdBy,
       clientRef || null,
       holderId,
+      Boolean(standing?.late),
+      standing?.repName ?? null,
     ]
   );
 
@@ -197,6 +203,7 @@ export async function insertPayment({ customer, amount, paymentDate, salesManage
       `Հաճախորդ՝ ${customer.name}${customer.erp_customer_id ? ` · ID ${customer.erp_customer_id}` : ""}`,
       `Գումար՝ ${amdText(amount)}`,
       `Մենեջեր՝ ${await hyName(manager.name)}${salesChannel ? ` · ${salesChannel}` : ""}`,
+      await lateMoneyLine(standing, db),
     ],
   });
 
@@ -216,8 +223,11 @@ function proofUpload(req, res, next) {
   ])(req, res, (err) => (err ? res.status(400).json({ error: err.message }) : next()));
 }
 
+class NotHisCustomer extends Error {}
+
 paymentsRouter.post("/", proofUpload, async (req, res) => {
-  const { customer_id, payment_date, note, sales_manager_id, client_ref } = req.body ?? {};
+  const { payment_date, note, sales_manager_id, client_ref } = req.body ?? {};
+  const customer_id = plainId(req.body?.customer_id); // sent twice, an object, "1_2": no customer (400), not a database error
   // the phone's queued payment sends "amount" (offlineQueue.js paymentForm), the JSON request amount_amd
   const amount_amd = req.body?.amount_amd ?? req.body?.amount;
   // multipart sends every field as text
@@ -276,7 +286,7 @@ paymentsRouter.post("/", proofUpload, async (req, res) => {
   }
 
   const { rows: customerRows } = await pool.query(
-    "SELECT id, name, erp_customer_id FROM customers WHERE id = $1",
+    "SELECT id, name, erp_customer_id, assigned_manager_id, sales_channel, checkin_for_all FROM customers WHERE id = $1",
     [customer_id]
   );
   const customer = customerRows[0];
@@ -284,6 +294,11 @@ paymentsRouter.post("/", proofUpload, async (req, res) => {
     dropFiles();
     return res.status(400).json({ error: "Customer not found" });
   }
+
+  // A rep records money for a customer he reaches, or that was his on the payment's day (../lateMoney.js, the one rule).
+  // Refused: the payment stays on the phone with the reason (offlineQueue.js) and the office is told once.
+  const standing = await repStanding(req.user, customer, paymentDateObj);
+  const item = { user: req.user, customer, amount, day: paymentDateObj, clientRef: client_ref };
 
   // findLikelyDuplicate() below is a plain SELECT -- on its own, two
   // near-simultaneous submissions of the same customer/manager/amount
@@ -300,6 +315,9 @@ paymentsRouter.post("/", proofUpload, async (req, res) => {
   // contends for this lock at all.
   const client = await pool.connect();
   let paymentId;
+  let refused = false;
+  let officeRecorded = false;
+  let pushes = [];
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", [
@@ -316,11 +334,21 @@ paymentsRouter.post("/", proofUpload, async (req, res) => {
         // the already-created payment instead of creating a second one.
         await client.query("COMMIT");
         dropFiles();
-        return res.status(201).json(await loadPaymentRow(existing[0].id));
+        return res.status(201).json(latePaymentFor(seesAllPayments(req.user.role), await loadPaymentRow(existing[0].id)));
       }
     }
 
-    if (!confirm_duplicate) {
+    // after the client_ref check: a resend of a payment that was saved still gets it back when the customer has moved since
+    // refused earlier and told to the office: it may have recorded this money by hand since. Then that payment is the answer (the phone's item
+    // is done), whether he may record now or not, and whatever confirm_duplicate says
+    const office = await takeOfficePayment(client, item);
+    if (office) {
+      officeRecorded = true;
+      paymentId = office.paymentId;
+      pushes = office.sent;
+    } else if (!standing) throw new NotHisCustomer();
+
+    if (!officeRecorded && !confirm_duplicate) {
       const duplicate = await findLikelyDuplicate({
         customerId: customer.id,
         amount,
@@ -339,7 +367,7 @@ paymentsRouter.post("/", proofUpload, async (req, res) => {
       }
     }
 
-    paymentId = await insertPayment({
+    paymentId ??= await insertPayment({
       customer,
       amount,
       paymentDate: paymentDateObj.toISOString(),
@@ -348,9 +376,12 @@ paymentsRouter.post("/", proofUpload, async (req, res) => {
       note,
       createdBy: req.user.id,
       clientRef: client_ref,
+      standing,
       db: client,
     });
-    if (withProof) await client.query("UPDATE payments SET customer_confirmation = $2 WHERE id = $1", [paymentId, confirmation]);
+    if (!officeRecorded) pushes = await settleRefusal(client, item, paymentId);
+    // (the office's own payment gets the customer's proof the phone kept, never "none" over what it has)
+    if (withProof && !(officeRecorded && confirmation === "none")) await client.query("UPDATE payments SET customer_confirmation = $2 WHERE id = $1", [paymentId, confirmation]);
     // the paper slip(s): customer documents of the payment (Files > Documents, the Payment slips filter), as at a check-in
     for (const file of slipFiles) {
       await client.query(
@@ -362,10 +393,16 @@ paymentsRouter.post("/", proofUpload, async (req, res) => {
   } catch (err) {
     await client.query("ROLLBACK");
     dropFiles();
-    throw err;
+    if (!(err instanceof NotHisCustomer)) throw err;
+    refused = true;
   } finally {
     client.release();
   }
+  if (refused) {
+    await tellMoneyRefused({ ...item, source: "payment" });
+    return res.status(403).json(CUSTOMER_NOT_ASSIGNED);
+  }
+  sendPushes(pushes);
   for (const file of slipFiles) warmUploadCopies(uploadDirPath, file.filename, file.mimetype);
   if (repSignature) {
     const { rows: own } = await pool.query("SELECT signature_path FROM users WHERE id = $1", [req.user.id]);
@@ -375,7 +412,7 @@ paymentsRouter.post("/", proofUpload, async (req, res) => {
   // signed on the phone: the payment slip PDF, signed by the customer (the same document as a check-in payment makes)
   if (customerSignature) {
     try {
-      await createPaymentSlip({ paymentId, customerId: customer.id, amountAmd: amount, paidAt: paymentDateObj, customerSignaturePath: customerSignature.filename, signerId: req.user.id });
+      await createPaymentSlip({ paymentId, customerId: customer.id, amountAmd: amount, paidAt: paymentDateObj, customerSignaturePath: customerSignature.filename, signerId: req.user.id, hideBalance: standing?.late !== false });
     } catch (err) {
       console.error("Payment slip PDF failed:", err);
     }
@@ -392,8 +429,8 @@ paymentsRouter.post("/", proofUpload, async (req, res) => {
       console.error("Own payment approval failed (stays pending):", err.message);
     }
   }
-  const payment = await loadPaymentRow(paymentId);
-  res.status(201).json(payment);
+  const payment = latePaymentFor(seesAllPayments(req.user.role), await loadPaymentRow(paymentId));
+  res.status(201).json(officeRecorded ? { ...payment, office_recorded: true } : payment);
 
   // A recorded payment closes the customer's "collect the debt" task (taskAutoComplete.js).
   autoCompleteCollectionTasks({ customerId: customer.id, actorId: req.user.id, amountAmd: amount }).catch((err) => console.error("Task auto-complete failed:", err.message));
@@ -560,7 +597,8 @@ paymentsRouter.get("/", async (req, res) => {
     row.can_approve = !approvalBlock(row, req.user, { accountantDirect });
     addCashPlace(row); // where the cash is now: the one mark every screen draws
   }
-  res.json({ rows: rows.slice(0, PAGE_SIZE), has_more: rows.length > PAGE_SIZE, ...(totals ? { totals: totals.rows } : {}) });
+  const seesAll = seesAllPayments(req.user.role);
+  res.json({ rows: rows.slice(0, PAGE_SIZE).map((p) => latePaymentFor(seesAll, p)), has_more: rows.length > PAGE_SIZE, ...(totals ? { totals: totals.rows } : {}) });
 });
 
 // How many wait on each tab of the Recording page: delivered orders, payments and expenses not in the books yet.
@@ -593,7 +631,7 @@ paymentsRouter.get("/:id", async (req, res) => {
   }
   // Reject / Reopen are offered only where the server accepts them (cashRoute.js cashDecisionBlock: counted cash -> admin / CEO)
   const recording = await recordingOf(pool, payment, canRecordPayments(req.user.role));
-  res.json({ ...payment, ...recording, history, can_open_handoff, can_approve, can_reject: mayRejectPayment(payment, req.user), can_reopen: mayReopenPayment(payment, req.user), can_correct_amount: !ownAmountBlock(payment, req.user) });
+  res.json({ ...latePaymentFor(seesAllPayments(req.user.role), payment), ...recording, history, can_open_handoff, can_approve, can_reject: mayRejectPayment(payment, req.user), can_reopen: mayReopenPayment(payment, req.user), can_correct_amount: !ownAmountBlock(payment, req.user) });
 });
 
 // --- The Approve button and the cash route ---

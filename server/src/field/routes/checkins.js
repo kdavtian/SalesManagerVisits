@@ -3,7 +3,8 @@ import fs from "node:fs";
 import { shelfCatalogue, cleanCompetitorPrices } from "../competitorBrands.js";
 import { parseCapturedAt } from "../../utils/capturedAt.js";
 import path from "node:path";
-import { pool } from "../../db/pool.js";
+import { inTransaction, pool } from "../../db/pool.js";
+import { plainId } from "../../shared/ids.js";
 import { requireAuth, requireAdmin } from "../../middleware/auth.js";
 import { checkinUpload, uploadDirPath, VOICE_FIELD, sniffAudio } from "../../shared/upload.js";
 import { scheduleTranscription, VOICE_NOTES_JSON_SQL, MAX_VOICE_SECONDS } from "../voiceNotes.js";
@@ -12,7 +13,8 @@ import { screenPathFor, thumbnailPathFor, removeThumbnail, warmUploadCopies } fr
 import { haversineMeters, creditedDistanceMeters } from "../../utils/geo.js";
 import { getCheckinRadiusMeters, getCheckinAllowanceEnabled } from "../../shared/settings.js";
 import { seesAllActivity } from "../../shared/roles.js";
-import { customerAccess, mayReachCustomerRow } from "../../customers/customerAccess.js";
+import { repStanding, sendPushes, settleRefusal, takeOfficePayment, tellMoneyRefused } from "../../money/lateMoney.js";
+import { CUSTOMER_NOT_ASSIGNED, customerAccess, mayReachCustomerRow } from "../../customers/customerAccess.js";
 import { FIELD_REP_ROLE } from "../visitCount.js";
 import { periodTimestampCondition, PERIOD_KEYS } from "../../utils/periodWindows.js";
 import { notifyTelegram, escapeHtml } from "../../shared/telegram.js";
@@ -46,8 +48,9 @@ checkinsRouter.post("/far-attempt", express.json(), async (req, res) => {
   const lat = Number(req.body?.lat);
   const lng = Number(req.body?.lng);
   if (!Number.isInteger(customerId) || !Number.isFinite(lat) || !Number.isFinite(lng)) return res.status(400).json({ error: "customer_id, lat and lng are required" });
-  const { rows } = await pool.query("SELECT lat, lng FROM customers WHERE id = $1", [customerId]);
+  const { rows } = await pool.query("SELECT lat, lng, assigned_manager_id, sales_channel, checkin_for_all FROM customers WHERE id = $1", [customerId]);
   if (!rows[0]) return res.status(404).json({ error: "Customer not found" });
+  if (!(await mayReachCustomerRow(req.user, rows[0]))) return res.status(403).json(CUSTOMER_NOT_ASSIGNED); // it feeds the Pin review
   const distance = haversineMeters(lat, lng, rows[0].lat, rows[0].lng);
   if (!(creditedDistanceMeters(distance, parseAccuracy(req.body?.accuracy_m)) > (await getCheckinRadiusMeters()))) return res.status(204).end(); // not far: nothing to record
   await pool.query(
@@ -77,7 +80,7 @@ checkinsRouter.get("/deliverable-orders", async (req, res) => {
   const customerId = Number(req.query.customer_id);
   if (!Number.isInteger(customerId) || customerId <= 0) return res.status(400).json({ error: "customer_id is required" });
   // a rep: only a customer he reaches (customerAccess.js), like the card itself -- someone else's answers 404
-  if ((await customerAccess(req.user, customerId)) === "denied") return res.status(404).json({ error: "Customer not found" });
+  if ((await customerAccess(req.user, customerId)) !== "ok") return res.status(404).json({ error: "Customer not found" });
   res.json(await deliverableOrders(customerId));
 });
 
@@ -232,7 +235,7 @@ checkinsRouter.post("/", (req, res, next) => {
   });
 }, async (req, res) => {
   const { customer_id, lat, lng, note, brand_status, competitor_prices, outcomes, amount_collected_amd, available_products, client_ref, captured_at, accuracy_m, delivered_order_ids, no_order_reason, voice_duration_s, expected_volume_l, photo_types } = req.body ?? {};
-  const customerId = Number(customer_id);
+  const customerId = plainId(customer_id);
   const latNum = Number(lat);
   const lngNum = Number(lng);
   const { values: outcomeValues, legacy: legacyOutcome } = parseOutcomes(outcomes);
@@ -353,13 +356,30 @@ checkinsRouter.post("/", (req, res, next) => {
     files.forEach((f) => fs.unlink(f.path, () => {}));
     return res.status(404).json({ error: "Customer not found" });
   }
+  // A check-in the phone's queue sends later carries the moment of Save. Only a believable queued save counts: a capture time that parses, is
+  // not older than a week (parseCapturedAt) and lies at least QUEUED_MIN_AGE_MS in the past.
+  const capturedMs = parseCapturedAt(captured_at) ? Date.parse(parseCapturedAt(captured_at)) : null;
+  const queuedSave = capturedMs !== null && capturedMs <= Date.now() - QUEUED_MIN_AGE_MS;
+  // The day of the visit: its own moment from the queue, now for a live one (a time that is not believable is no day).
+  const visitAt = capturedMs !== null ? new Date(capturedMs) : captured_at ? null : new Date();
   // A rep checks in (and so records money and marks orders delivered) only at a customer he reaches: his own and the offices
-  // (customerAccess.js, the card's rule). 403, not 404: an offline-queued visit refused this way stays on the phone as "needs attention"
-  // (offlineQueue.js) instead of being dropped, so collected money is never silently lost.
-  if (!(await mayReachCustomerRow(req.user, customer))) {
+  // (customerAccess.js, the card's rule) -- or one that was his on the day of the visit, live or sent later (money/lateMoney.js, the rule
+  // his payments follow). 403, not 404: a queued visit refused this way stays on the phone as "needs attention" (offlineQueue.js) instead
+  // of being dropped; with money on it the office is told too.
+  const standing = await repStanding(req.user, customer, visitAt);
+  const moneyItem = amountCollected == null ? null : { user: req.user, customer, amount: amountCollected, day: visitAt ?? new Date(), clientRef: client_ref };
+  if (!standing) {
     files.forEach((f) => fs.unlink(f.path, () => {}));
-    return res.status(403).json({ error: "This customer is not assigned to you", code: "customer_not_assigned" });
+    let office = null;
+    if (moneyItem) {
+      // sent again after the office recorded the money: only the visit is refused now, and the phone says so
+      office = await inTransaction((db) => takeOfficePayment(db, moneyItem));
+      if (office) sendPushes(office.sent);
+      else await tellMoneyRefused({ ...moneyItem, source: "checkin" });
+    }
+    return res.status(403).json(office ? { ...CUSTOMER_NOT_ASSIGNED, money_recorded: true } : CUSTOMER_NOT_ASSIGNED);
   }
+  const { late } = standing;
 
   // Check-in allowance (Settings, can be switched off): a sales manager must be within this many meters of the customer's pin,
   // otherwise the check-in is refused. Management roles (director, admin, CEO...) check in from anywhere;
@@ -383,8 +403,6 @@ checkinsRouter.post("/", (req, res, next) => {
   // Only a believable queued save counts: a capture time that parses, is not older than a week (parseCapturedAt) and lies at least
   // QUEUED_MIN_AGE_MS in the past -- a live save from the check-in screen sends none, and "captured_at=now" or garbage typed by hand
   // cannot switch the distance refusal off (independent review, 2026-11-28).
-  const capturedMs = parseCapturedAt(captured_at) ? Date.parse(parseCapturedAt(captured_at)) : null;
-  const queuedSave = capturedMs !== null && capturedMs <= Date.now() - QUEUED_MIN_AGE_MS;
   if (tooFar && !queuedSave && req.user.role === FIELD_REP_ROLE && (await getCheckinAllowanceEnabled())) {
     files.forEach((f) => fs.unlink(f.path, () => {}));
     return res.status(422).json({
@@ -402,7 +420,12 @@ checkinsRouter.post("/", (req, res, next) => {
 
   // "Products delivered" (stored as customer_unavailable): the orders the rep picked move to Delivered together with the check-in.
   // Picking is optional -- goods can be handed over without a confirmed / packed order in the system.
-  const deliveredIds = outcomeValues.includes("customer_unavailable") ? parseDeliveredOrderIds(delivered_order_ids) : [];
+  let deliveredIds = outcomeValues.includes("customer_unavailable") ? parseDeliveredOrderIds(delivered_order_ids) : [];
+  // a late visit of the customer's former rep: only orders that were there while it was his, never the new rep's later ones
+  if (late && deliveredIds.length) {
+    const before = standing.until instanceof Date && standing.until < visitAt ? standing.until : visitAt;
+    deliveredIds = (await pool.query("SELECT id FROM orders WHERE id = ANY($1) AND customer_id = $2 AND created_at <= $3", [deliveredIds, customerId, before])).rows.map((o) => o.id);
+  }
 
   const client = await pool.connect();
   let checkin;
@@ -410,6 +433,7 @@ checkinsRouter.post("/", (req, res, next) => {
   let deliveredOrders = [];
   let signatureSavedPath = null;
   let paymentId = null;
+  let moneyPushes = [];
   const blankFileIds = [];
   let voiceNoteId = null;
   try {
@@ -491,7 +515,10 @@ checkinsRouter.post("/", (req, res, next) => {
         // workflow so an accountant sees and reconciles it the same way
         // as a manually-submitted payment, instead of it sitting invisibly
         // on amount_collected_amd where only checkin/activity views show it.
-        paymentId = await insertPayment({
+        // refused earlier and recorded by the office since: that payment is this money (money/lateMoney.js)
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", [`payment-dup:${customer.id}:${req.user.id}:${amountCollected}`]);
+        const office = await takeOfficePayment(client, moneyItem);
+        paymentId = office?.paymentId ?? await insertPayment({
           customer,
           amount: amountCollected,
           paymentDate: checkin.timestamp,
@@ -500,9 +527,11 @@ checkinsRouter.post("/", (req, res, next) => {
           note: null,
           createdBy: req.user.id,
           clientRef: `checkin-${checkin.id}`,
+          standing,
           db: client,
         });
-        if (paymentId) await client.query("UPDATE payments SET customer_confirmation = $2 WHERE id = $1", [paymentId, confirmation]);
+        moneyPushes = office ? office.sent : await settleRefusal(client, moneyItem, paymentId);
+        if (paymentId && !(office && confirmation === "none")) await client.query("UPDATE payments SET customer_confirmation = $2 WHERE id = $1", [paymentId, confirmation]);
         // The paper slip(s): customer documents of the payment (Files > Documents, the Payment slips filter).
         for (const file of slipFiles) {
           await client.query(
@@ -545,6 +574,8 @@ checkinsRouter.post("/", (req, res, next) => {
     client.release();
   }
 
+  sendPushes(moneyPushes);
+
   // The rep's own signature first (when it was not on their profile yet), so the very first signed act already carries it.
   let repSignatureSaved = false;
   if (repSignature) {
@@ -565,7 +596,7 @@ checkinsRouter.post("/", (req, res, next) => {
   if (signatureSavedPath && deliveredOrders.length) {
     try {
       // Money collected at the same visit goes on the act too: previous balance, order, payment, current balance (owner, 2026-10-27).
-      signedActs = await createSignedActs({ orderIds: deliveredOrders.map((o) => o.id), customerId, checkinId: checkin.id, customerSignaturePath: signatureSavedPath, signerId: req.user.id, paymentAmd: amountCollected });
+      signedActs = await createSignedActs({ orderIds: deliveredOrders.map((o) => o.id), customerId, checkinId: checkin.id, customerSignaturePath: signatureSavedPath, signerId: req.user.id, paymentAmd: amountCollected, excludePaymentIds: paymentId ? [paymentId] : [], hideBalance: late });
     } catch (err) {
       signedActError = true;
       console.error("Signed act PDF failed:", err);
@@ -577,7 +608,7 @@ checkinsRouter.post("/", (req, res, next) => {
   // (A photographed paper slip without an electronic signature is the slip itself: no second, unsigned one is made.)
   if (amountCollected != null && !deliveredOrders.length && !(slipFiles.length && !signatureSavedPath)) {
     try {
-      paymentSlip = await createPaymentSlip({ paymentId, customerId, checkinId: checkin.id, amountAmd: amountCollected, paidAt: new Date(checkin.timestamp), customerSignaturePath: signatureSavedPath, signerId: req.user.id });
+      paymentSlip = await createPaymentSlip({ paymentId, customerId, checkinId: checkin.id, amountAmd: amountCollected, paidAt: new Date(checkin.timestamp), customerSignaturePath: signatureSavedPath, signerId: req.user.id, hideBalance: late });
     } catch (err) {
       paymentSlipError = true;
       console.error("Payment slip PDF failed:", err);
@@ -622,7 +653,7 @@ checkinsRouter.post("/", (req, res, next) => {
 
   // Recording what the shop has (brand chips / available products) closes the customer's "check products" task.
   if (atCustomer && (brandStatusValue || (Array.isArray(availableProductsValue) && availableProductsValue.length))) {
-    autoCompleteProductCheckTasks({ customerId, actorId: req.user.id }).catch((err) => console.error("Task auto-complete failed:", err.message));
+    autoCompleteProductCheckTasks({ customerId, actorId: req.user.id, onlyAssignee: late ? req.user.id : null }).catch((err) => console.error("Task auto-complete failed:", err.message));
   }
 
   if (amountCollected != null && amountCollected >= LARGE_PAYMENT_THRESHOLD_AMD) {

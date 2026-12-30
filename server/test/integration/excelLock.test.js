@@ -45,6 +45,7 @@ const patch = (id, body, cookie = adminCookie) => apiRequest(`/api/products/${id
 // what must not move when a request is refused (updated_at and manually_edited_at included)
 const stored = (row) => JSON.stringify(row);
 
+let repId;
 test.before(async () => {
   await startTestServer();
   saved = (await pool.query("SELECT excel_sync_switches, tier_prices_from_excel, retail_from_excel FROM app_settings WHERE id = 1")).rows[0];
@@ -54,6 +55,7 @@ test.before(async () => {
   adminCookie = await loginAs(admin.email);
   for (const role of ["ceo", "sales_manager", "sales_director", "accountant", "operations_director"]) {
     const user = await createUser(role);
+    if (role === "sales_manager") repId = user.id;
     cookies[role] = await loginAs(user.email);
     cookies[`${role}_id`] = user.id;
   }
@@ -373,9 +375,10 @@ test("purchase price alert: the suggested Silver price cannot be applied while E
 });
 
 // ---- customers ---------------------------------------------------------------------------------------------------------------------------
+// the rep's own: he asks for changes only on his customers (plan D1c (d))
 async function makeCustomer({ tier = "bronze", erpTier = "bronze", linked = true } = {}) {
   seq += 1;
-  const c = await createCustomer({ name: `${RUN} Shop ${seq}`, created_by: admin.id, erp_customer_id: linked ? `${RUN}C${seq}` : null });
+  const c = await createCustomer({ name: `${RUN} Shop ${seq}`, created_by: admin.id, assigned_manager_id: repId, erp_customer_id: linked ? `${RUN}C${seq}` : null });
   await pool.query("UPDATE customers SET customer_tier = $2, erp_tier = $3 WHERE id = $1", [c.id, tier, linked ? erpTier : null]);
   return c;
 }

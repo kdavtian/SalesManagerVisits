@@ -351,6 +351,18 @@ export function getLastSyncedAt() {
   return raw ? Number(raw) : null;
 }
 
+/** The entry carries money the rep has collected: a payment, or a visit with "payment collected". */
+export const hasMoney = (entry) => entry.type === "payment" || entry.amountCollected != null;
+// the customer went to another rep while collected money waited here: say that it is not recorded and who can record it
+const moneyNotYours = (entry, err) => err.body?.code === "customer_not_assigned" && hasMoney(entry);
+
+/** Money refused while ONLINE because the customer is not (any more) his: the screen keeps it here (keepRefused), or closing the form would lose it. */
+export const isRefusedMoney = (err, amount) => err?.body?.code === "customer_not_assigned" && Number(amount) > 0;
+/** What a save the server has already refused is queued with: shown as "needs attention" at once, sent again only by "Retry now". */
+export const keepRefused = (err) => ({
+  attempts: NEEDS_ATTENTION_THRESHOLD, needsAttention: true, lastError: t("sync_refused_not_yours_money"), lastStatus: err.status, lastCode: err.body?.code ?? null,
+});
+
 // The server looked at an entry and refused it (a 4xx other than the device-wide 401/423/426/429). It is NEVER deleted by the phone (Phase 0
 // item 0.1, owner 2026-11-28: a visit refused as "too far", a customer not found or a bad photo used to vanish without a word): it is marked
 // "needs attention" with the server's reason, stays in the waiting-to-send sheet, and the rep retries it or discards it there. 403/409 can be
@@ -367,9 +379,9 @@ async function markRefused(entry, err) {
     attempts,
     needsAttention: retryable ? attempts >= NEEDS_ATTENTION_THRESHOLD : true,
     // the server's reason as the rep reads it (core.js already words the known refusals in their language); "not found" in their words too
-    lastError: err.status === 404 ? t("sync_refused_not_found") : duplicateWarning ? t("sync_duplicate_payment") : err.message || `HTTP ${err.status}`,
+    lastError: err.status === 404 ? t("sync_refused_not_found") : moneyNotYours(entry, err) ? t(err.body.money_recorded ? "sync_refused_money_recorded" : "sync_refused_not_yours_money") : duplicateWarning ? t("sync_duplicate_payment") : err.message || `HTTP ${err.status}`,
     lastStatus: err.status,
-    lastCode: duplicateWarning ? "duplicate_warning" : err.body?.code ?? null,
+    lastCode: duplicateWarning ? "duplicate_warning" : err.body?.money_recorded ? "money_recorded" : err.body?.code ?? null,
   };
   memoryQueue = [...memoryQueue.slice(0, idx), updated, ...memoryQueue.slice(idx + 1)];
   await persistEntry(updated);

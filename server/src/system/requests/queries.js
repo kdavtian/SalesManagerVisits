@@ -289,7 +289,7 @@ const LOADERS = {
       amount_amd: Math.round(Number(p.amount_amd)),
       note: p.note,
       facts: p.status === "pending" ? await paymentFacts(db, p) : {},
-      details: { payment_date: p.payment_date, manager_name: p.sales_manager_name_snapshot, sales_channel: p.sales_channel, in_handoff: Boolean(p.pending_handoff_id) },
+      details: { payment_date: p.payment_date, manager_name: p.sales_manager_name_snapshot, sales_channel: p.sales_channel, in_handoff: Boolean(p.pending_handoff_id), late: p.late, late_rep_name: p.late_rep_name },
       source_url: `/#/payments/${p.id}`,
     };
   },

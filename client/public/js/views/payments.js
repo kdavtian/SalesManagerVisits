@@ -2,7 +2,7 @@ import { api, isNoSignal } from "../api.js";
 import { escapeHtml, formatAmd, formatDateTime, activateDialog, channelDisplayLabel, customerNameLinkHtml, activateCustomerNameLinks, leaveSheetTo, labelColon, formatDateDMY, compressImage, showToast, noCustomersFoundText, bindAmdInput } from "../util.js";
 import { openSignaturePad, ensureOwnSignature, clearPendingOwnSignature } from "../signaturePad.js";
 import { customerSignStatement } from "../signStatement.js";
-import { enqueuePayment, paymentForm, fileBytes } from "../offlineQueue.js";
+import { enqueuePayment, paymentForm, fileBytes, isRefusedMoney, keepRefused } from "../offlineQueue.js";
 
 // the same camera as the check-in's photo buttons (checkin.js)
 const CAMERA_ICON = `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -14,7 +14,7 @@ import { periodDates, periodKeyLabel } from "../periodButtons.js";
 import { hasText, t } from "../i18n.js";
 import { state } from "../state.js";
 import { CASH_PLACES } from "../shared/cashPlace.js";
-import { cashPlaceChipHtml, cashPlaceText, withName } from "../cashPlaceChip.js";
+import { cashPlaceChipHtml, cashPlaceText, lateNoteText, withName } from "../cashPlaceChip.js";
 import { canRecordPayments, canReviewPayments, correctsCashHandoffs, canSubmitPaymentsForOthers, seesAllPayments, canDeletePayments, validHandoffRecipientRoles } from "../shared/roles.js";
 import { cashRowHtml } from "../cashRow.js";
 import { moneyTabsHtml, setMoneyCount, wireMoneyTabs } from "../moneyPages.js";
@@ -108,6 +108,11 @@ function placeBadgeHtml(p) {
 const BACKDATED_FROM_DAYS = 3;
 function backdatedBadgeHtml(p) {
   return p.days_back >= BACKDATED_FROM_DAYS ? ` <span class="badge badge-warning">${t("pay_backdated").replace("{n}", p.days_back)}</span>` : "";
+}
+
+// The customer is not the collector's now (server money/lateMoney.js); the payment's sheet and its request card say whose it is.
+function lateBadgeHtml(p) {
+  return p.late ? ` <span class="badge badge-warning">${t("pay_late")}</span>` : "";
 }
 
 function confirmationBadgeHtml(p) {
@@ -601,7 +606,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
   // Rejected it would only repeat the filter on every row. The old badge of an older server is still hidden under its own filter.
   const statusChipShown = (p) => (p.cash_place ? !(activeFilter === "rejected" && p.cash_place.place === "rejected") : !(activeFilter && activeFilter === p.status));
   function paymentRowHtml(p) {
-    const chips = `${statusChipShown(p) ? placeBadgeHtml(p) : ""}${recordBadgeHtml(p)}${confirmationBadgeHtml(p)}${backdatedBadgeHtml(p)}`;
+    const chips = `${statusChipShown(p) ? placeBadgeHtml(p) : ""}${recordBadgeHtml(p)}${confirmationBadgeHtml(p)}${backdatedBadgeHtml(p)}${lateBadgeHtml(p)}`;
     const approve = canApprove(p) && !selectMode ? `<button type="button" class="btn btn-primary btn-sm payment-approve-btn" data-approve-id="${p.id}">${t("approve")}</button>` : "";
     const on = selected.has(p.id);
     return `
@@ -650,7 +655,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
       ${cell(clockOf(p.payment_date), "")}
       ${cell(`<strong>${escapeHtml(p.customer_name_snapshot)}</strong>`, p.erp_customer_id_snapshot ? `ID ${escapeHtml(p.erp_customer_id_snapshot)}` : "", "dtl-name")}
       ${cell(escapeHtml(p.sales_manager_name_snapshot || ""), "")}
-      ${cell(`<span class="pay-desk-chips">${statusChipShown(p) ? placeBadgeHtml(p) : ""}${confirmationBadgeHtml(p)}${backdatedBadgeHtml(p)}</span>`, "")}
+      ${cell(`<span class="pay-desk-chips">${statusChipShown(p) ? placeBadgeHtml(p) : ""}${confirmationBadgeHtml(p)}${backdatedBadgeHtml(p)}${lateBadgeHtml(p)}</span>`, "")}
       ${cell(record || `<span class="muted">&mdash;</span>`, "")}
       ${cell(`<strong class="text-amount">${formatAmd(Number(p.amount_amd))}</strong>`, "", "dtl-end")}
       <div class="dtl-cell dtl-end">${canApprove(p) && !selectMode ? `<button type="button" class="btn btn-primary btn-sm payment-approve-btn" data-approve-id="${p.id}">${t("approve")}</button>` : ""}</div>
@@ -818,6 +823,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     if (!rows.length) return;
     const unconfirmed = rows.filter((p) => p.customer_confirmation === "none").length;
     const backdated = rows.filter((p) => Number(p.days_back) > 0).length;
+    const late = rows.filter((p) => p.late).length;
     const warn = (n, key) => (n ? `<li>${t(key).replace("{n}", String(n))}</li>` : "");
     const overlay = document.createElement("div");
     overlay.className = "sheet-overlay";
@@ -829,7 +835,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
         <div class="handover-sheet-days">${groupByDay(rows)
           .map((d) => `<div class="handover-sheet-day"><span>${escapeHtml(d.label)}</span><span class="muted">${d.rows.length}</span><span class="text-amount">${formatAmd(sumAmd(d.rows))}</span></div>`)
           .join("")}</div>
-        ${unconfirmed || backdated ? `<ul class="pay-approve-warnings">${warn(unconfirmed, "pay_warn_unconfirmed")}${warn(backdated, "pay_warn_backdated")}</ul>` : ""}
+        ${unconfirmed || backdated || late ? `<ul class="pay-approve-warnings">${warn(unconfirmed, "pay_warn_unconfirmed")}${warn(backdated, "pay_warn_backdated")}${warn(late, "pay_warn_late")}</ul>` : ""}
         ${skipped ? `<p class="muted">${t("pay_approve_skipped").replace("{n}", String(skipped))}</p>` : ""}
         <p class="form-error" id="payments-approve-error" hidden></p>
         <div class="sheet-actions">
@@ -992,7 +998,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
     function renderDetail(p) {
       overlay.querySelector(".sheet").innerHTML = `
         <h2>${t("payment_detail_title")}</h2>
-        <p>${placeBadgeHtml(p)}${recordBadgeHtml(p)}${confirmationBadgeHtml(p)}${backdatedBadgeHtml(p)}</p>
+        <p>${placeBadgeHtml(p)}${recordBadgeHtml(p)}${confirmationBadgeHtml(p)}${backdatedBadgeHtml(p)}${lateBadgeHtml(p)}</p>
         <div class="card-list" style="margin:12px 0;">
           <div class="order-line-row">
             <div class="order-line-top">${customerNameLinkHtml(p.customer_name_snapshot, p.customer_id, "span", "order-line-name")}<strong class="text-amount">${formatAmd(Number(p.amount_amd))}</strong></div>
@@ -1000,6 +1006,7 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
           </div>
         </div>
         <p class="muted">${t("payment_manager_label")}${labelColon()}${escapeHtml(p.sales_manager_name_snapshot)}</p>
+        ${p.late && canReview ? `<p class="req-warn" role="note">${escapeHtml(lateNoteText(p.late_rep_name, p.created_at))}</p>` : ""}
         ${
           // under the mark: the approval state in words (a reopened payment at the office still waits for approval) and who holds
           // the notes right now (the mark of a hand-over names the receiver, "At the office" names nobody)
@@ -1603,12 +1610,14 @@ export function renderPayments(root, navigate, focusPaymentId, initialQuery) {
           return;
         }
         // no signal: the payment waits on the phone (with its photos and signature) and is sent when the signal is back
-        if (isNoSignal(err)) {
+        // refused because the customer is no longer his: the money is kept there too, with the reason, or closing this sheet would lose it
+        const refused = isRefusedMoney(err, entry.amount);
+        if (isNoSignal(err) || refused) {
           try {
             // no signal: "record anyway" as always (the background send cannot ask); a slow answer / 502 / update: the rep's own choice,
             // and a duplicate warning then waits in the waiting-to-send sheet with "Record anyway" (offlineQueue.js)
-            await enqueuePayment({ ...entry, confirmDuplicate: err instanceof TypeError ? true : confirmDuplicate });
-            showToast(t("pay_saved_offline"));
+            await enqueuePayment({ ...entry, confirmDuplicate: err instanceof TypeError ? true : confirmDuplicate, ...(refused ? keepRefused(err) : {}) });
+            showToast(t(refused ? "money_refused_kept" : "pay_saved_offline"), refused ? { ms: 8000 } : undefined);
             done();
           } catch (queueErr) {
             showError(queueErr.message);

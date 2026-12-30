@@ -298,6 +298,9 @@ export async function doRequest(path, options) {
         ? t("order_short_stock_error").replace("{items}", body.products.map((p) => `${p.name} (${t("order_short_stock_item").replace("{wanted}", p.wanted).replace("{left}", p.available)})`).join(", "))
         : body?.code === "customer_closed"
         ? t("customer_closed_error")
+        : body?.code === "customer_not_assigned"
+        ? // a rep's write for a customer that is not (or no longer) his (server: customers/customerAccess.js)
+          t("customer_not_assigned_error")
         : body?.code === "db_unavailable"
         ? t("server_busy_error")
         : body?.code === "excel_switch_off"

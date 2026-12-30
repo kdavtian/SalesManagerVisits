@@ -49,6 +49,8 @@ export const NOTIFICATION_GROUPS = [
     key: "money",
     types: [
       { type: "payment_submitted", roles: ["admin", "accountant"] },
+      // money a rep sent for a customer that is not his was not recorded, and what became of it (money/lateMoney.js); the rep: the office recorded it
+      { type: "money_refused", roles: ["sales_director", "sales_manager", "accountant"] },
       // cash custody chain (migration 059): the receiver is asked to count and confirm, the sender learns the outcome
       { type: "cash_handoff_submitted", mandatory: true, roles: ["admin", "ceo", "operations_director", "sales_director", "accountant"] },
       // switchable (owner, 2026-11-29): only the hand-over waiting for MY count is locked; its outcome may be push-silenced (inbox still gets it)

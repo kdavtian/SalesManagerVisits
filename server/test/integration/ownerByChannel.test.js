@@ -442,7 +442,8 @@ test("switch on: customer social -- only the rep by channel edits, the card's ma
   // rep B made a card that is in rep A's channel
   const made = await createCustomer({ name: `ITOWN social ${stamp}`, sales_channel: CA, created_by: users.repB.id, assigned_manager_id: users.admin.id });
   await setLive(false);
-  assert.equal((await call("repB", `/api/customer-social/${made.id}`, "PATCH", { instagram: "itown_off" })).status, 200, "off: as before (the card's maker)");
+  // off: the maker of a card that is another person's customer edited it before; since plan D1c4 (reach) he must reach the customer
+  assert.equal((await call("repB", `/api/customer-social/${made.id}`, "PATCH", { instagram: "itown_off" })).status, 404, "off: he does not reach it");
   await setLive(true);
   const patch = await call("repB", `/api/customer-social/${made.id}`, "PATCH", { instagram: "itown_on" });
   assert.equal(patch.status, 404, "on: not his channel, so not reached");
