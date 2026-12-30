@@ -15,6 +15,7 @@ import { scheduleAiCheck, checkFileWithAi, getAiCheckSettings, isAiConfigured } 
 import express from "express";
 import rateLimit from "express-rate-limit";
 import { pdfPreviewPath, pdfBufferPreview } from "../../shared/pdfPreview.js";
+import { CUSTOMER_NOT_ASSIGNED, customerAccess } from "../customerAccess.js";
 import { FILE_KINDS, FILE_COLUMNS, visibleFilesCondition, canDeleteFile, canRotateFile, parseOrderIds } from "../customerFiles.js";
 
 export const filesRouter = Router();
@@ -219,6 +220,14 @@ filesRouter.post("/customer/:customerId", (req, res, next) => {
     if (own.length !== orderIds.length) {
       discard();
       return res.status(400).json({ error: "An order does not belong to this customer" });
+    }
+  }
+  // A rep adds papers only to a customer he reaches, or to orders he placed himself (the customer may have moved to another rep since).
+  if ((await customerAccess(req.user, customerId)) !== "ok") {
+    const { rows: mine } = orderIds.length ? await pool.query("SELECT id FROM orders WHERE id = ANY($1) AND user_id = $2", [orderIds, req.user.id]) : { rows: [] };
+    if (!orderIds.length || mine.length !== orderIds.length) {
+      discard();
+      return res.status(403).json(CUSTOMER_NOT_ASSIGNED);
     }
   }
   const { rows } = await pool.query(

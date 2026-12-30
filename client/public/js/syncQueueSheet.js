@@ -5,9 +5,12 @@
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { activateDialog, escapeHtml, formatAmd, formatDateTime } from "./util.js";
-import { getQueue, onQueueChange, flushQueue, discardEntry, getLastSyncedAt, confirmDuplicateEntry } from "./offlineQueue.js";
+import { getQueue, onQueueChange, flushQueue, discardEntry, getLastSyncedAt, confirmDuplicateEntry, hasMoney } from "./offlineQueue.js";
 
 let openSheet = null;
+
+// refused money must not be thrown away (a duplicate warning is another matter: there discarding is often right)
+const moneyAtRisk = (e) => e.needsAttention && hasMoney(e) && !["duplicate_warning", "money_recorded"].includes(e.lastCode);
 
 export function openSyncQueueSheet() {
   if (openSheet) return;
@@ -40,7 +43,7 @@ export function openSyncQueueSheet() {
       ? `<span class="badge badge-danger">${t("sync_item_attention")}</span>`
       : `<span class="badge badge-neutral">${t(navigator.onLine ? "sync_item_sending" : "sync_item_waiting")}</span>`;
     const detail = stuck && entry.lastError ? `<span class="sync-queue-error">${escapeHtml(entry.lastError)}</span>` : "";
-    const amount = isOrder && entry.totalAmd ? ` · ${formatAmd(entry.totalAmd)}` : isPayment && entry.amount ? ` · ${formatAmd(entry.amount)}` : isCount ? ` · ${entry.qty}` : "";
+    const amount = isOrder && entry.totalAmd ? ` · ${formatAmd(entry.totalAmd)}` : isPayment && entry.amount ? ` · ${formatAmd(entry.amount)}` : entry.amountCollected != null ? ` · ${formatAmd(entry.amountCollected)}` : isCount ? ` · ${entry.qty}` : "";
     const discard = stuck
       ? `<button type="button" class="btn sync-queue-discard ${armedDiscard === entry.id ? "sync-queue-discard-armed" : ""}" data-discard="${escapeHtml(entry.id)}">${t(armedDiscard === entry.id ? "sync_discard_confirm" : "sync_discard")}</button>`
       : "";
@@ -72,7 +75,7 @@ export function openSyncQueueSheet() {
       <button type="button" class="icon-btn sheet-close-x" data-action="close" aria-label="${t("close")}">${icons.close}</button>
       <h2>${t("sync_sheet_title")}</h2>
       <p class="muted">${t(navigator.onLine ? "sync_sheet_online_hint" : "sync_sheet_offline_hint")}${last ? ` · ${t("sync_sheet_last")} ${escapeHtml(formatDateTime(new Date(last).toISOString()))}` : ""}</p>
-      ${queue.some((e) => e.needsAttention) ? `<p class="sync-queue-refused-hint" role="status">${t("sync_refused_hint")}</p>` : ""}
+      ${queue.some((e) => e.needsAttention) ? `<p class="sync-queue-refused-hint" role="status">${t(queue.some(moneyAtRisk) ? "sync_refused_hint_money" : "sync_refused_hint")}</p>` : ""}
       <div class="sync-queue-list">${queue.map(itemHtml).join("")}</div>
       <div class="sheet-actions">
         <button type="button" class="btn btn-primary" data-action="retry" ${retrying ? "disabled" : ""}>${t(retrying ? "sync_retrying" : "sync_retry_now")}</button>

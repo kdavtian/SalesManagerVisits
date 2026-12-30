@@ -13,8 +13,7 @@ import { supersedePending } from "../pendingEdits.js";
 import { excelLockedBody, excelLockedChanges, getExcelSwitches } from "../../erp/excelSwitches.js";
 import { checkErpCode, logErpCodeChange } from "../erpCode.js";
 import { submitWaitingDrafts } from "../../orders/draftSubmit.js";
-import { accessScope } from "../customerAccess.js";
-import { ownsRow } from "../ownerRules.js";
+import { CUSTOMER_NOT_ASSIGNED, customerAccess, mayReachCustomerRow, ownsCustomerRow } from "../customerAccess.js";
 import { channelStartAsked, assignedRepProblem } from "../channelChangeRequest.js";
 import { planCustomerChange } from "../../team/channelMovePlans.js";
 
@@ -33,9 +32,9 @@ editRequestsRouter.use(requireAuth);
 
 // Pin corrections (lat + lng only) are applied at once -- nobody should have to wait for approval to fix
 // a wrong pin, and with the check-in allowance a wrong pin blocks a rep from checking in. A sales manager
-// may correct the pin of their OWN customers (assigned to them or created by them; once owner_live is on (plan D1c, owner 2026-12-24)
-// only the customers the owner rule gives them, customerAccess.js: the channels they hold); management roles any customer. Everything
-// else (and a rep's request for someone else's customer) still waits for review.
+// may correct the pin of their OWN customers (customerAccess.js: the assigned rep, by channel once owner_live is on); management roles any
+// customer. Everything else still waits for review. A rep's request for someone else's customer is refused (POST / below, plan D1c (d)),
+// also when he once created it: its card does not open for him either.
 async function canAutoApprovePin(user, customer, filtered) {
   const keys = Object.keys(filtered);
   if (keys.length !== 2 || filtered.lat === undefined || filtered.lng === undefined) return false;
@@ -43,8 +42,7 @@ async function canAutoApprovePin(user, customer, filtered) {
   if (customer.checkin_for_all) return false; // the office pin is not a rep's to move
   if (movesAnyPinAtOnce(user.role)) return true;
   if (user.role !== "sales_manager") return false;
-  const scope = await accessScope(user);
-  return ownsRow(scope, customer) || (!scope.live && customer.created_by === user.id);
+  return ownsCustomerRow(user, customer);
 }
 
 // An approved request's changes written to the customer (the reviewer's Approve, and a reviewer's own change): the same fields and
@@ -145,10 +143,11 @@ editRequestsRouter.post("/", async (req, res) => {
   }
 
   const { rows: customerRows } = await pool.query(
-    "SELECT id, lat, lng, created_by, assigned_manager_id, sales_channel, checkin_for_all FROM customers WHERE id = $1",
+    "SELECT id, lat, lng, assigned_manager_id, sales_channel, checkin_for_all FROM customers WHERE id = $1",
     [customerId]
   );
   if (!customerRows[0]) return res.status(404).json({ error: "Customer not found" });
+  if (!(await mayReachCustomerRow(req.user, customerRows[0]))) return res.status(403).json(CUSTOMER_NOT_ASSIGNED);
   const repProblem = await assignedRepProblem(pool, filtered.assigned_manager_id, customerRows[0].assigned_manager_id);
   if (repProblem) return res.status(400).json({ error: repProblem });
 
@@ -248,6 +247,7 @@ editRequestsRouter.get("/", async (req, res) => {
     if (!customer_id) {
       return res.status(403).json({ error: "customer_id is required" });
     }
+    if ((await customerAccess(req.user, customer_id)) !== "ok") return res.status(404).json({ error: "Customer not found" });
     status = "pending";
   }
 

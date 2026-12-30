@@ -26,6 +26,7 @@
   data would change other files' counts and slow them down.
 - `ownerByChannel.test.js` (plan step D1c1) and `ownerSnapshots.test.js` (D1c3): switch `app_settings.channel_owner_live`, the one setting that decides whose customers every
   sales manager sees; another file's rep would see a different list while it is on.
+- `customerReach.test.js` and `lateMoney.test.js` (plan step D1c4, item (d)): switch the same `channel_owner_live` on and off.
 - `ownerReaders.test.js` (plan step D1c2): switches the same `channel_owner_live` and runs the whole-database jobs (debt and reorder tasks,
   Vaghinak's data chaser, the data scorecard) whose counts it checks exactly.
 

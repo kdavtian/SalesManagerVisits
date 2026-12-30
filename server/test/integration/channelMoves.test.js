@@ -452,7 +452,8 @@ test("the assigned rep of a change is an active user or nobody: anything else is
   assert.equal((await call("director", `/api/customers/${y.id}`, "PATCH", { region: "Kotayk", assigned_manager_id: gone.id })).status, 200);
   // proposed while he worked here, approved after he left: refused, the request waits
   await pool.query("UPDATE users SET status = 'active' WHERE id = $1", [gone.id]);
-  const req = (await call("repA", "/api/edit-requests", "POST", { customer_id: x.id, changes: { assigned_manager_id: gone.id } })).data;
+  const z = await customer(a.code); // rep A's own: a rep proposes changes only for a customer he reaches (plan D1c4 reach; x is nobody's by now)
+  const req = (await call("repA", "/api/edit-requests", "POST", { customer_id: z.id, changes: { assigned_manager_id: gone.id } })).data;
   await pool.query("UPDATE users SET status = 'paused' WHERE id = $1", [gone.id]);
   assert.equal((await call("director", `/api/edit-requests/${req.id}`, "PATCH", { action: "approve" })).status, 400);
   assert.equal((await pool.query("SELECT status FROM customer_edit_requests WHERE id = $1", [req.id])).rows[0].status, "pending");

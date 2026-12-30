@@ -618,7 +618,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
                   .map(
                     (p) => `<label class="handoff-pick-row">
                       <input type="checkbox" data-pick="${p.id}" ${!inIt || inIt.has(p.id) ? "checked" : ""} />
-                      <span class="handoff-pick-main"><strong>${escapeHtml(p.customer_name_snapshot || "")}</strong>${p.erp_customer_id_snapshot ? `<span class="muted">ID ${escapeHtml(p.erp_customer_id_snapshot)}</span>` : ""}</span>
+                      <span class="handoff-pick-main"><strong>${escapeHtml(p.customer_name_snapshot || "")}</strong>${p.erp_customer_id_snapshot ? `<span class="muted">ID ${escapeHtml(p.erp_customer_id_snapshot)}</span>` : ""}${p.late ? `<span class="badge badge-warning">${t("pay_late")}</span>` : ""}</span>
                       <span class="text-amount">${formatAmd(Number(p.amount_amd))}</span>
                     </label>`
                   )
@@ -791,6 +791,7 @@ export async function renderCashHandoffs(root, navigate, focusHandoffId, { hando
             <span class="order-line-meta">${escapeHtml(
               p.sales_manager_name_snapshot
             )} · ${formatDateTime(p.payment_date)}</span>
+            ${p.late ? `<span class="badge badge-warning">${t("pay_late")}</span>` : ""}
             ${canCorrect && p.status !== "rejected" ? `<button type="button" class="link-btn hc-open" data-correct="${p.id}" aria-expanded="false">${t("hc_open")}</button>` : ""}
           </div>`
           )

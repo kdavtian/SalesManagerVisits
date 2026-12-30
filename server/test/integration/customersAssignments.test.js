@@ -170,7 +170,7 @@ test("POST /api/customers: an ERP id already assigned to ANOTHER sales manager s
 
 // --- Pin corrections are auto-approved ------------------------------------------
 
-test("POST /api/edit-requests: a rep's pin correction on their OWN customer is applied at once; someone else's customer stays pending", async () => {
+test("POST /api/edit-requests: a rep's pin correction on their OWN customer is applied at once; someone else's customer is refused", async () => {
   const mineC = await createCustomer({ created_by: users.sales_director.id, assigned_manager_id: users.sales_manager.id });
   const next = { lat: YEREVAN.lat + 0.01, lng: YEREVAN.lng + 0.01 };
   const res = await apiRequest("/api/edit-requests", { method: "POST", cookie: cookies.sales_manager, body: { customer_id: mineC.id, changes: next } });
@@ -183,8 +183,10 @@ test("POST /api/edit-requests: a rep's pin correction on their OWN customer is a
 
   const otherRep = await createUser("sales_manager");
   const theirs = await createCustomer({ created_by: otherRep.id, assigned_manager_id: otherRep.id });
-  const pending = await apiRequest("/api/edit-requests", { method: "POST", cookie: cookies.sales_manager, body: { customer_id: theirs.id, changes: next } });
-  assert.equal(pending.data.status, "pending");
+  // refused since plan D1c (d) (owner, 2026-12-28); before, such a request waited for review
+  const refused = await apiRequest("/api/edit-requests", { method: "POST", cookie: cookies.sales_manager, body: { customer_id: theirs.id, changes: next } });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.data.code, "customer_not_assigned");
   const unchanged = await pool.query("SELECT lat FROM customers WHERE id = $1", [theirs.id]);
   assert.notEqual(unchanged.rows[0].lat, next.lat);
 

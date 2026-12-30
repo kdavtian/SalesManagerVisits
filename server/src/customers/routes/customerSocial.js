@@ -89,8 +89,8 @@ async function loadCustomer(id) {
   return rows[0];
 }
 
-// management and the customer's own rep (customerAccess.js); while owner_live is off also whoever made the card, as before D1c. Once it is
-// on the channel alone decides: a rep who made a card that is now in someone else's channel no longer edits it (review 2026-12-24).
+// management and the customer's own rep (customerAccess.js). An office every rep reaches: while owner_live is off also whoever made its card;
+// once it is on the channel alone decides (review 2026-12-24). A customer he does not reach never gets here (404 below).
 async function canEditSocial(user, customer) {
   if (seesAllActivity(user.role)) return true;
   const scope = await accessScope(user);
@@ -113,9 +113,8 @@ customerSocialRouter.get("/:id", async (req, res) => {
 
 customerSocialRouter.patch("/:id", async (req, res) => {
   const customer = await loadCustomer(req.params.id);
-  if (!customer) return res.status(404).json({ error: "Customer not found" });
-  // owner_live on: a customer the rep does not reach does not exist for him (404, like the GET and the card)
-  if ((await accessScope(req.user)).live && !(await mayReachCustomerRow(req.user, customer))) return res.status(404).json({ error: "Customer not found" });
+  // a customer the rep does not reach does not exist for him (404, like the GET and the card), also when he once made its card
+  if (!customer || !(await mayReachCustomerRow(req.user, customer))) return res.status(404).json({ error: "Customer not found" });
   if (!(await canEditSocial(req.user, customer))) {
     return res.status(403).json({ error: "Not allowed to edit this customer's social profiles" });
   }

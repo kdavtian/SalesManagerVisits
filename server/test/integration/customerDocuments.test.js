@@ -79,7 +79,10 @@ test("the inbox filters by type, by 'not linked' and by rep; a rep only gets his
   const { rep, other } = users;
   const customer = await createCustomer({ created_by: rep.id, assigned_manager_id: rep.id });
   const a = await add(customer.id, await login("rep"), { kind: "payment_slip" });
+  // the other rep's paper is from when the customer was his (a rep adds papers only to his own customers, plan D1c (d))
+  await pool.query("UPDATE customers SET assigned_manager_id = $2 WHERE id = $1", [customer.id, other.id]);
   const b = await add(customer.id, await login("other"), { kind: "order_blank" });
+  await pool.query("UPDATE customers SET assigned_manager_id = $2 WHERE id = $1", [customer.id, rep.id]);
   const cookie = await login("accountant");
   const all = await apiRequest(`/api/files?customer_id=${customer.id}`, { cookie });
   assert.deepEqual(all.data.rows.map((r) => r.id).sort(), [a.data.id, b.data.id].sort());

@@ -61,7 +61,7 @@ customersRouter.use(requireAuth);
 // (checkin_for_all) stay open. Someone else's customer answers 404, so its existence is not revealed.
 // The rule itself is customers/customerAccess.js, shared with check-ins, social profiles and order documents.
 customersRouter.param("id", async (req, res, next, id) => {
-  if ((await customerAccess(req.user, id)) !== "denied") return next();
+  if ((await customerAccess(req.user, id)) === "ok") return next(); // never "not denied": an id only Postgres can read ("1_2") is no id
   return res.status(404).json({ error: "Customer not found" });
 });
 

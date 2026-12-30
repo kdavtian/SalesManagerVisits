@@ -12,6 +12,7 @@
 import { Router } from "express";
 import { requireAuth } from "../../middleware/auth.js";
 import { canManagePartnerDocuments, canViewPartnerDocuments } from "../../shared/roles.js";
+import { customerAccess } from "../../customers/customerAccess.js";
 import {
   listForStaff, loadDocument, presentDocument, versionsOf, createAgreement, agreementCandidates, agreementContent, cancelDocument,
   replaceDocument, answerDispute, isKadOsCustomer, currentAgreement,
@@ -49,6 +50,8 @@ signDocumentsRouter.get("/agreement-candidates", async (req, res) => {
 signDocumentsRouter.get("/customer/:customerId", async (req, res) => {
   const customerId = idOf(req.params.customerId);
   if (!customerId) return res.status(400).json({ error: "Invalid customer id" });
+  // a rep: only a customer he reaches, like the card this list is on
+  if ((await customerAccess(req.user, customerId)) !== "ok") return res.status(404).json({ error: "Customer not found" });
   const [list, linked, agreement] = await Promise.all([listForStaff({ customerId, state: "all", limit: 50 }), isKadOsCustomer(customerId), currentAgreement(customerId)]);
   res.json({ documents: list.documents, has_more: list.has_more, kad_os_linked: linked, agreement });
 });
@@ -61,7 +64,8 @@ signDocumentsRouter.post("/agreement", guarded(async (req, res) => {
 }));
 
 async function found(req, res) {
-  const doc = await loadDocument(idOf(req.params.id));
+  let doc = await loadDocument(idOf(req.params.id));
+  if (doc && (await customerAccess(req.user, doc.customer_id)) !== "ok") doc = null; // someone else's customer: as if it did not exist
   if (!doc) res.status(404).json({ error: "Document not found", code: "not_found" });
   return doc;
 }

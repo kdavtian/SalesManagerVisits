@@ -373,9 +373,26 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       - [x] (h) Historical rule for snapshots (D1c3): a past payment / delivery is credited by the dated periods only (migration 282
             `customer_rep_was_on`: the channel row and the staff member's employment on that day, no current active / status flags), so
             a rep paused or a channel closed since keeps his past days; nobody then -> the assigned rep.
-      - [ ] (d) Owner 2026-12-28, "later, with D1c4": `POST /api/orders`, `POST /api/payments`, `/api/wishes` and `POST /api/edit-requests`
-            take any customer id with no reach check (a rep could act on another rep's customer by changing the id; no screen offers
-            it). Add the `customerAccess(req.user, id) === "ok"` check that check-ins use.
+      - [x] (d) Owner 2026-12-28, "later, with D1c4": `POST /api/orders`, `POST /api/payments`, `/api/wishes` and `POST /api/edit-requests`
+            took any customer id with no reach check (a rep could act on another rep's customer by changing the id). Done (D1c4 reach),
+            switch off and on: the check-in rule (`customerAccess.js`), a refused write = 403 `customer_not_assigned`, a refused read =
+            404; the check comes after `client_ref`, so a resend of what was saved still returns it. Same pattern fixed too: adding a
+            customer document (his own orders' papers stay possible), the far-attempt report, the price check, reading wishes and pending
+            edit requests, the documents for signature. An id is plain digits or it is refused (`shared/ids.js`: Postgres reads "1_2" as
+            12, JavaScript does not; the card opened that way), a rep's own older order may no longer give the customer its Excel code, and
+            the maker of a card no longer edits its social pages once it is another rep's. `customerReach.test.js`.
+            Money, owner's decision 2026-12-30 (`money/lateMoney.js`, one rule `repStanding`): a payment for a customer who is not the
+            rep's now is taken only if he was that customer's rep on the payment day, at most 7 days back (a visit: on the visit's day). It
+            waits for approval and is marked where it is approved, with whose customer it is and when it was entered. Everything else is
+            refused and stays on the phone; the accountants and the sales director are told once (with the audit line, one transaction; 20 a
+            day per rep). Sent again later: if the office recorded that money since (same customer, rep and amount), that payment is the
+            answer; if not and the rule now allows it, it is taken and they hear that it is settled. Owner by channel off: by the assigned
+            rep's history, kept since migration 284 (earlier changes are not known). Decided against, same day: his own order or a debt task
+            as further grounds, and a "record payment" button on a debt task for a covering rep -- the office records such money.
+            `lateMoney.test.js`.
+            Left as they are: the weekly visit rules and day plans (`PUT /api/visit-plans/rules/:day`, `POST /api/visit-plans`) take any
+            customer id (they return no customer data, and area plans hold other reps' customers by design); a check needs a rule for
+            plans that already hold a moved customer.
       - [ ] (e) The rep name shown on lists follows the rule before the switch: `money/legacyBalances.js`, `debtBalances`
             `assigned_manager_name`, `orders/creditLimitSuggest.js`, `customers/pinReview.js`, `reports/market/shelfShare.js`, the ERP-id
             duplicate message in `customers/routes/customers.js` (D1c4).
@@ -603,4 +620,5 @@ Owner decisions (2026-12-24):
 - 2026-12-28 D1c3 rep on that day: payment and delivery snapshots (delivery cash, bank payments by line / by hand / customer changed, replacement order owner) and anti-fraud (cash gap, customer complaint) take the rep who held the customer's channel on the payment / delivery day by the dated periods (migration 282, item (h)) when owner by channel is on (off unchanged), a payment counts in the cash gap only for its own rep, and a held channel given without a day starts tomorrow (plan item (a)), PR #871, 1.731.0
 - 2026-12-28 X4 follow-up (owner): products not counted by the opening month's last working day are counted in the next month's first 7 working days ("Left from January") and applied as opening counts; the last-day recount uses the same window; late offline and Sunday counts close and apply; February plans none of them twice (Excel stopped only), PR #867, 1.727.0
 - 2026-12-28 D1c2 readers that act for a customer's rep read the owner rule (one helper `repOfCustomerSql`, joined once per query: 3.8 s -> 30 ms on 20k customers): debt and reorder tasks, data chaser, funnel, KAD OS order / cancel / wish / overdue-document notices and tasks, the KAD OS contact, a new customer's route plan, market-gap tasks, the "no owner" checks; off = as before, PR #868, no client change
+- 2026-12-29 D1c4 reach (plan item (d)): a rep is refused on another rep's customer on every write and read that takes a customer id (orders, payments, wishes, edit requests, customer documents, far attempts, price check, documents for signature), owner by channel on or off; money is taken for a customer who is not his now only if he was its rep on the payment day (7 days back; owner 2026-12-30) and marked for the approver, other refused money is told to the office once and never recorded twice (migration 284); an id like "1_2" no longer opens a card; other roles, offices, own older orders and resends unchanged, 1.736.0, PR #876
 - 2026-12-30 D1c4 moves: a customer move or merge out of a held channel starts tomorrow (planned, applied just after midnight with the chosen day in the history, seen and cancelled on Channels & reps and the customer card; migration 283), and open automatic tasks follow the customer's rep while owner by channel is on and when the switch is turned, PR #874, 1.735.0

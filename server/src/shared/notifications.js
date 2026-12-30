@@ -13,22 +13,25 @@ import { notifyUser as sendPush } from "./push.js";
 
 // push (optional): what the phone alert says when it differs from the inbox row (a bundle that holds kinds the person switched off, see
 // erp/syncNotifier.js); null = no push at all. Left out = the push says the same as the inbox row.
-export async function notifyUser(userId, type, { title, body, url, push } = {}) {
-  let rows;
+export async function notifyUser(userId, type, message = {}) {
+  const id = await recordNotification(pool, userId, type, message);
+  if (id) await pushNotification(userId, type, message, id);
+}
+
+// The two halves of it, for a caller whose notice must be saved together with something else (money/lateMoney.js): the inbox row inside its
+// transaction, the push after the commit. -> the row's id, or null: the person was deleted meanwhile, nobody left to notify -- not an error
+// (callers fire notifyUser() without awaiting it, so a foreign-key failure used to surface as an unhandledRejection after a test's cleanup).
+export async function recordNotification(db, userId, type, { title, body, url } = {}) {
   try {
-    ({ rows } = await pool.query(
-      `INSERT INTO notifications (user_id, type, title, body, url) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-      [userId, type, title, body, url ?? null]
-    ));
+    const { rows } = await db.query("INSERT INTO notifications (user_id, type, title, body, url) SELECT id, $2, $3, $4, $5 FROM users WHERE id = $1 RETURNING id", [userId, type, title, body, url ?? null]);
+    return rows[0]?.id ?? null;
   } catch (err) {
-    // 23503 = foreign_key_violation: the user was deleted between the trigger
-    // and this insert (callers fire notifyUser() without awaiting it, so this
-    // used to surface as an unhandledRejection, e.g. in CI after a test's
-    // cleanup). Nobody left to notify -- not an error.
-    if (err.code === "23503") return;
+    if (err.code === "23503" && db === pool) return null; // deleted between the two
     throw err;
   }
+}
 
+export async function pushNotification(userId, type, { title, body, url, push } = {}, id) {
   // Awaited and caught here, not left to run unattached -- most callers
   // (order/payment/plan notification fan-outs) call notifyUser() itself
   // without awaiting it, inside a try/catch that only guards synchronous
@@ -42,7 +45,7 @@ export async function notifyUser(userId, type, { title, body, url, push } = {}) 
   // throws normally, since that's a genuine failure the caller should see.
   try {
     if (push === null || !(await isNotificationEnabled(userId, type))) return;
-    await sendPush(userId, push ?? { title, body, url }, rows[0].id);
+    await sendPush(userId, push ?? { title, body, url }, id);
   } catch (err) {
     console.error(`Push delivery failed for user ${userId}:`, err);
   }

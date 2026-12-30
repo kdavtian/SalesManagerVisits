@@ -51,6 +51,14 @@ async function order(cookie, customerId, productId) {
   trackOrder(res.data.id);
   return res.data;
 }
+// an order the other rep placed while the customer was still his (a rep orders only for his own customers, plan D1c (d))
+async function orderBeforeMove(customerId, productId) {
+  const { rows: [c] } = await pool.query("SELECT assigned_manager_id FROM customers WHERE id = $1", [customerId]);
+  await pool.query("UPDATE customers SET assigned_manager_id = $2 WHERE id = $1", [customerId, U.otherRep.id]);
+  const placed = await order(C.otherRep, customerId, productId);
+  await pool.query("UPDATE customers SET assigned_manager_id = $2 WHERE id = $1", [customerId, c.assigned_manager_id]);
+  return placed;
+}
 const give = (cookie, customerId, body) => apiRequest(`/api/customers/${customerId}/erp-code`, { method: "POST", cookie, body });
 
 test("the next free code: max + 1 over 5-digit codes of customers, the Excel's list and its order history (trimmed); skips 10000 and the office code", async () => {
@@ -242,8 +250,8 @@ test("L3: the accountant gives the code: every waiting draft goes (over the limi
   const paused = await createUser("accountant");
   await pool.query("UPDATE users SET status = 'paused' WHERE id = $1", [paused.id]);
   const a = await order(C.rep, customer.id, inStock.id);
-  const b = await order(C.otherRep, customer.id, gone.id);
-  const a2 = await order(C.otherRep, customer.id, inStock.id); // otherRep's: 800 more = over the 1000 limit when it goes
+  const b = await orderBeforeMove(customer.id, gone.id);
+  const a2 = await orderBeforeMove(customer.id, inStock.id); // otherRep's: 800 more = over the 1000 limit when it goes
   assert.deepEqual([a.status, b.status, a2.status], ["draft", "draft", "draft"]);
   // a draft that was submitted once and sent back, and one with a draft reason, are not "waiting for the code"
   const c = await order(C.rep, customer.id, inStock.id);
@@ -291,7 +299,7 @@ test("X3b-final 1: the CEO gives a code: a rep's draft is NOT submitted (the CEO
   const { rep, otherRep } = U;
   const customer = await createCustomer({ created_by: otherRep.id, assigned_manager_id: otherRep.id });
   const product = await createProduct({ unit_price_amd: 700 });
-  const d = await order(C.otherRep, customer.id, product.id);
+  const d = await orderBeforeMove(customer.id, product.id);
   const given = await give(C.ceo, customer.id, { erp_customer_id: "10602" });
   assert.equal(given.status, 200, JSON.stringify(given.data));
   assert.equal(given.data.erp_customer_id, "10602", "the code itself is given");
@@ -313,7 +321,7 @@ test("X3b-final 1: a rep giving the code at their own Submit sends only their ow
   const product = await createProduct({ unit_price_amd: 600 });
   const first = await order(C.rep, customer.id, product.id);
   const second = await order(C.rep, customer.id, product.id);
-  const theirs = await order(C.otherRep, customer.id, product.id);
+  const theirs = await orderBeforeMove(customer.id, product.id);
   const res = await apiRequest(`/api/orders/${first.id}/submit`, { method: "POST", cookie: C.rep, body: { erp_customer_id: "10603" } });
   assert.equal(res.status, 200, JSON.stringify(res.data));
   const byId = Object.fromEntries(res.data.other_drafts.map((x) => [x.id, x]));

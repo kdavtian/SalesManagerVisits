@@ -122,6 +122,7 @@ test("POST /api/checkins/far-attempt records where a refused rep stood (once per
   assert.equal(rows[0].accuracy_m, 12);
   // a second rep stands at the same spot -> flagged
   const cookie2 = await loginAs(rep2.email);
+  await pool.query("UPDATE customers SET assigned_manager_id = $2 WHERE id = $1", [c.id, rep2.id]); // the customer is his now (plan D1c (d))
   await apiRequest("/api/checkins/far-attempt", { method: "POST", cookie: cookie2, body: { ...body, lat: 40.25061, lng: 44.50851 } });
   const flagged = (await apiRequest("/api/pin-review", { cookie: directorCookie })).data.find((r) => r.customer_id === c.id);
   assert.ok(flagged);
