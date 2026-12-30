@@ -260,8 +260,45 @@ for (const live of [false, true]) {
     const heard = (await told(c)).filter((x) => x.user_id === users.repA.id);
     assert.equal(heard.length, 1, "the rep is told once why his item is gone");
     assert.match(heard[0].body, new RegExp(users.accountant.name));
+    assert.ok(heard[0].body.includes(today.split("-").reverse().join("-")), "and the day of the office's payment");
     // the next money of the same amount is another payment
     assert.equal((await pay("repA", c.id, today, { amount_amd: 51000 })).data.office_recorded, undefined);
+    assert.equal((await paymentsOf(c)).length, 2);
+  });
+
+  suite("the office deletes or rejects the payment it recorded: it is no answer any more, the money is not lost", async () => {
+    for (const gone of ["DELETE FROM payments WHERE id = $1", "UPDATE payments SET status = 'rejected' WHERE id = $1"]) {
+      const c = await movedShop(live, 3);
+      const clientRef = ref();
+      const captured = new Date(Date.now() - 60000).toISOString();
+      const send = () => visit("repA", c.id, { amount: 71000, clientRef, captured });
+      assert.equal((await send()).status, 403);
+      const office = await pay("accountant", c.id, today, { amount_amd: 71000, sales_manager_id: users.repA.id });
+      assert.equal((await send()).data.money_recorded, true);
+      await pool.query(gone, [office.data.id]);
+      const still = await send();
+      assert.deepEqual([still.status, still.data.money_recorded], [403, undefined], "the phone must not say it may be discarded");
+      await giveBack(live, c);
+      assert.equal((await send()).status, 201);
+      const kept = (await pool.query("SELECT id, amount_amd::float8 AS amount FROM payments WHERE customer_id = $1 AND status <> 'rejected'", [c.id])).rows;
+      assert.deepEqual(kept.map((p) => p.amount), [71000], "the visit is saved with its money");
+      assert.notEqual(kept[0].id, office.data.id);
+      trackPayment(kept[0].id);
+      assert.equal((await settled(c)).at(-1).source, "phone");
+    }
+  });
+
+  suite("cash a driver took at a delivery is other money, not the answer", async () => {
+    const c = await movedShop(live, 3);
+    const clientRef = ref();
+    const send = () => pay("repA", c.id, ago(1), { amount_amd: 72000, client_ref: clientRef });
+    assert.equal((await send()).status, 403);
+    await giveBack(live, c);
+    const driver = await pay("accountant", c.id, today, { amount_amd: 72000, sales_manager_id: users.repA.id, client_ref: `pod-9${stamp}${(n += 1)}` });
+    assert.equal(driver.status, 201);
+    const mine = await send();
+    assert.deepEqual([mine.status, mine.data.office_recorded], [201, undefined]);
+    assert.notEqual(mine.data.id, driver.data.id);
     assert.equal((await paymentsOf(c)).length, 2);
   });
 

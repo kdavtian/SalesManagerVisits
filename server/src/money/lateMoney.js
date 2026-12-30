@@ -65,6 +65,11 @@ export const latePaymentFor = (seesAll, row) => (!row?.late || seesAll ? row : {
 // One item of the phone = its client_ref (the same on every retry); without one, the rep, customer, amount and day.
 const itemKey = ({ user, customer, amount, day, clientRef }) => `${user.id}:${clientRef ? String(clientRef).slice(0, 200) : `${customer.id}:${amount}:${snapshotDay(day)}`}`;
 const lineOf = async (db, action, key) => (await db.query("SELECT at, after FROM audit_log WHERE action = $1 AND entity_id = $2 ORDER BY id LIMIT 1", [action, key])).rows[0] ?? null;
+// The payment that settled the item, while it still counts: one the office deleted or rejected since is no answer (the money would be lost).
+const settledBy = async (db, key) =>
+  (await db.query(
+    `SELECT p.id FROM audit_log s JOIN payments p ON p.id = (s.after->>'payment_id')::int AND p.status <> 'rejected'
+      WHERE s.action = 'money_settled' AND s.entity_id = $1 ORDER BY s.id DESC LIMIT 1`, [key])).rows[0]?.id ?? null;
 const lockItem = (db, key) => db.query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", [`money-refused:${key}`]);
 
 // The rows are written with the caller's transaction; the pushes go out after it (sendPushes).
@@ -106,7 +111,7 @@ export async function tellMoneyRefused(item) {
 
 /**
  * An item that was refused comes again: has the office recorded that money since? A payment of the same customer, rep and amount, whatever
- * its date, entered by somebody else after the refusal, not rejected, and not already the answer to another refused item.
+ * its date, entered by somebody else after the refusal, not rejected, not a driver's delivery cash, and not already the answer to another refused item.
  * -> { paymentId, sent } (linked, the rep is told; sendPushes(sent) after the commit) or null (not refused before, or not recorded).
  * Inside the caller's transaction. It takes the lock equal payments share (payment-dup, as routes/payments.js and checkins.js), so of two
  * items sent at the same moment only one gets the office's payment.
@@ -118,11 +123,12 @@ export async function takeOfficePayment(db, item) {
   if (!refusal) return null;
   await db.query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", [`payment-dup:${customer.id}:${user.id}:${amount}`]);
   await lockItem(db, key);
-  const before = await lineOf(db, "money_settled", key);
-  if (before) return { paymentId: before.after.payment_id, sent: [] };
+  const before = await settledBy(db, key);
+  if (before) return { paymentId: before, sent: [] };
   const { rows: [p] } = await db.query(
-    `SELECT p.id, u.name AS by FROM payments p JOIN users u ON u.id = p.created_by
+    `SELECT p.id, u.name AS by, to_char(p.payment_date AT TIME ZONE 'Asia/Yerevan', 'DD-MM-YYYY') AS day FROM payments p JOIN users u ON u.id = p.created_by
       WHERE p.customer_id = $1 AND p.sales_manager_id = $2 AND round(p.amount_amd) = round($3::numeric) AND p.status <> 'rejected' AND p.created_by <> $2 AND p.created_at >= $4
+        AND COALESCE(p.client_ref, '') NOT LIKE 'pod-%' -- cash a driver took at a delivery is other money
         AND NOT EXISTS (SELECT 1 FROM audit_log s WHERE s.action = 'money_settled' AND (s.after->>'payment_id')::int = p.id)
       ORDER BY p.id LIMIT 1`,
     [customer.id, user.id, amount, refusal.at]
@@ -131,7 +137,7 @@ export async function takeOfficePayment(db, item) {
   await writeSettled(db, item, key, p.id, "office");
   const sent = await tellPeople(db, [user.id], {
     title: "Գումարն արդեն գրանցված է",
-    body: bullets([customerLine(customer), `Գումար՝ ${amd(amount)}`, `Գրանցել է՝ ${await hyName(p.by, db)}`, "Հեռախոսում սպասող տողն այլևս պետք չէ"]),
+    body: bullets([customerLine(customer), `Գումար՝ ${amd(amount)}`, `Վճարման օր՝ ${p.day}`, `Գրանցել է՝ ${await hyName(p.by, db)}`, "Հեռախոսում սպասող տողն այլևս պետք չէ"]),
     url: `/#/payments/${p.id}`,
   });
   return { paymentId: p.id, sent };
@@ -142,7 +148,7 @@ const writeSettled = (db, { user, customer, amount }, key, paymentId, by) =>
 /** An item that was refused before is recorded from the phone after all: the people who were told hear that it is settled. -> sent */
 export async function settleRefusal(db, item, paymentId) {
   const key = itemKey(item);
-  if (!paymentId || !(await lineOf(db, "money_refused", key)) || (await lineOf(db, "money_settled", key))) return [];
+  if (!paymentId || !(await lineOf(db, "money_refused", key)) || (await settledBy(db, key))) return [];
   await writeSettled(db, item, key, paymentId, "phone");
   return tellPeople(db, await officeIds(db), {
     title: "Չգրանցված գումարն արդեն գրանցվեց",
