@@ -108,13 +108,15 @@ export async function tellMoneyRefused(item) {
  * An item that was refused comes again: has the office recorded that money since? A payment of the same customer, rep and amount, whatever
  * its date, entered by somebody else after the refusal, not rejected, and not already the answer to another refused item.
  * -> { paymentId, sent } (linked, the rep is told; sendPushes(sent) after the commit) or null (not refused before, or not recorded).
- * Inside the caller's transaction, which holds the lock two equal payments share (routes/payments.js payment-dup).
+ * Inside the caller's transaction. It takes the lock equal payments share (payment-dup, as routes/payments.js and checkins.js), so of two
+ * items sent at the same moment only one gets the office's payment.
  */
 export async function takeOfficePayment(db, item) {
   const { user, customer, amount } = item;
   const key = itemKey(item);
   const refusal = await lineOf(db, "money_refused", key);
   if (!refusal) return null;
+  await db.query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", [`payment-dup:${customer.id}:${user.id}:${amount}`]);
   await lockItem(db, key);
   const before = await lineOf(db, "money_settled", key);
   if (before) return { paymentId: before.after.payment_id, sent: [] };

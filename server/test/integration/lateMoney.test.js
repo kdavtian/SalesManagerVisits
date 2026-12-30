@@ -9,7 +9,7 @@ import { startTestServer, stopTestServer, cleanupAll, createUser, createCustomer
 import { pool, inTransaction } from "../../src/db/pool.js";
 import { setOwnerLiveForTests } from "../../src/customers/owner.js";
 import { setCustomerChannel } from "../../src/customers/channelHistory.js";
-import { LATE_DAYS, NOTICES_A_DAY } from "../../src/money/lateMoney.js";
+import { LATE_DAYS, NOTICES_A_DAY, takeOfficePayment } from "../../src/money/lateMoney.js";
 import { yerevanToday } from "../../src/utils/yerevanDate.js";
 import { addDays } from "../../src/utils/periodWindows.js";
 
@@ -314,6 +314,33 @@ for (const live of [false, true]) {
     assert.equal((await told(c)).length, 3, "two told of the refusal, the rep of what became of it");
   });
 }
+
+test("two refused items of one amount sent again at the same moment: the office's one payment answers only one of them", async () => {
+  await setOwnerLiveForTests(false);
+  const c = await movedShop(false, 3);
+  const amount = 91000 + (n += 1);
+  const items = [ref(), ref()].map((clientRef) => ({ user: { ...users.repA, name: "ITLATE repA" }, customer: c, amount, day: today, clientRef }));
+  for (const it of items) assert.equal((await pay("repA", c.id, today, { amount_amd: amount, client_ref: it.clientRef })).status, 403);
+  const office = await pay("accountant", c.id, today, { amount_amd: amount, sales_manager_id: users.repA.id });
+  assert.equal(office.status, 201);
+  const [one, two] = [await pool.connect(), await pool.connect()];
+  try {
+    await one.query("BEGIN");
+    await two.query("BEGIN");
+    assert.equal((await takeOfficePayment(one, items[0])).paymentId, office.data.id);
+    // the second item asks before the first is committed: it waits for it, and then finds the payment taken
+    const second = takeOfficePayment(two, items[1]);
+    await new Promise((done) => setTimeout(done, 300));
+    await one.query("COMMIT");
+    assert.equal(await second, null);
+    await two.query("COMMIT");
+  } finally {
+    for (const db of [one, two]) {
+      await db.query("ROLLBACK").catch(() => {});
+      db.release();
+    }
+  }
+});
 
 test("the hand-over day: a live visit with money, and one sent seconds after Save, are taken like the queued one", async () => {
   await setOwnerLiveForTests(false);
