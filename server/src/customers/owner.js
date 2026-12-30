@@ -190,9 +190,10 @@ export async function repExprSql(alias, params, db = pool) {
  * customer_rep_on call per row (~0.2 ms each: 20,000 customers 3.8 s against 30 ms). `day` "YYYY-MM-DD" (default today in Yerevan):
  * today reads customers.sales_channel (what visibility reads; migration 263's trigger keeps it equal to the history), another day the
  * customer's channel on that day (customer_channel_on). `as` names the join (unique within the query). Pushes the day onto `params` when on.
+ * `live`: the switch as the caller read it in its own transaction (while it is being switched the kept value is still the old one).
  */
-export async function repOfCustomerSql(alias, params, { day = null, as = "rep_h", db = pool } = {}) {
-  if (!(await ownerLive(db))) return { join: "", idExpr: `${alias}.assigned_manager_id` };
+export async function repOfCustomerSql(alias, params, { day = null, as = "rep_h", db = pool, live = null } = {}) {
+  if (!(live ?? (await ownerLive(db)))) return { join: "", idExpr: `${alias}.assigned_manager_id` };
   const today = yerevanToday();
   params.push(day ?? today);
   const n = params.length;

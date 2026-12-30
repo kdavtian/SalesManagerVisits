@@ -145,7 +145,7 @@ export async function createGapTasks({ customerIds, lineCode = null, user, isReq
         continue;
       }
       await client.query(
-        `INSERT INTO tasks (title, creator_id, assignee_id, customer_id, due_date, due_is_next_visit, is_request) VALUES ($1, $2, $3, $4, $5, true, $6)`,
+        `INSERT INTO tasks (title, creator_id, assignee_id, customer_id, due_date, due_is_next_visit, is_request, follows_rep) VALUES ($1, $2, $3, $4, $5, true, $6, true)`,
         [title, user.id, s.rep_id, s.id, dueDate, isRequest]
       );
       if (!made.has(s.rep_id)) made.set(s.rep_id, []);
@@ -161,7 +161,9 @@ export async function createGapTasks({ customerIds, lineCode = null, user, isReq
   }
   for (const [repId, shopNames] of made) {
     if (repId === user.id) continue;
-    notifyUser(repId, "task_assigned", { title: `Նոր առաջադրանքներ՝ ${title} (${shopNames.length})`, body: bulletNames(shopNames), url: "/#/tasks" }).catch((err) =>
+    // awaited, as every other task maker does: "done" means the reps' inboxes have it (a message still on its way could land after the rep's
+    // tasks had already been handed on)
+    await notifyUser(repId, "task_assigned", { title: `Նոր առաջադրանքներ՝ ${title} (${shopNames.length})`, body: bulletNames(shopNames), url: "/#/tasks" }).catch((err) =>
       console.error("Gap task notification failed:", err.message)
     );
   }

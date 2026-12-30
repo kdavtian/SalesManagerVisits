@@ -29,11 +29,12 @@ export function cleanName(raw) {
 
 /**
  * May this person move customers to another channel from this day? Moving from today is open to everyone who arranges channels; a day
- * before today only to admin, CEO and sales director, and only with a reason (it is logged with every customer's move).
+ * before today only to admin, CEO and sales director, and only with a reason (it is logged with every customer's move). latest: the last
+ * day it may start (default today; the routes allow tomorrow: such a move is planned, channelMovePlans.js).
  * -> null | "bad_date" | "future_date" | "backdate_not_allowed" | "reason_required"
  */
-export function customerMoveProblem({ from, today, role, reason }) {
-  const problem = fromDateProblem(from, today);
+export function customerMoveProblem({ from, today, role, reason, latest = today }) {
+  const problem = fromDateProblem(from, latest);
   if (problem) return problem;
   if (from < today) {
     if (!canBackdateChannelMove(role)) return "backdate_not_allowed";
@@ -43,10 +44,11 @@ export function customerMoveProblem({ from, today, role, reason }) {
 }
 
 // What keeps a channel from being removed: anything that ever used it (owner 2026-12-23: "Delete only if never used"). staff = a Staff
-// person's channel / commission lists, logins = a sales rep's "Sales channel", edit_requests = a pending card edit proposing it.
-export const USAGE_KEYS = ["customers", "history", "reps", "payments", "routes", "plans", "excel", "staff", "logins", "edit_requests"];
+// person's channel / commission lists, logins = a sales rep's "Sales channel", edit_requests = a pending card edit proposing it, moves = a planned
+// move or merge that names it.
+export const USAGE_KEYS = ["customers", "history", "reps", "payments", "routes", "plans", "excel", "staff", "logins", "edit_requests", "moves"];
 
-/** Never used = every count is 0. usage: { customers, history, reps, payments, routes, plans, excel, staff, logins, edit_requests } */
+/** Never used = every count is 0. usage: { customers, history, reps, payments, routes, plans, excel, staff, logins, edit_requests, moves } */
 export function isUnused(usage) {
   return USAGE_KEYS.every((k) => !Number(usage?.[k]));
 }
@@ -101,3 +103,12 @@ export const dayAfter = (ymd) => new Date(Date.parse(`${ymd}T00:00:00Z`) + 86400
 
 /** The later of two YYYY-MM-DD days (null counts as earliest). */
 export const laterDay = (a, b) => (!a ? b : !b ? a : a > b ? a : b);
+
+/**
+ * The day a customer's channel changed on its card (or by an approved edit request) starts: "today" and "tomorrow" as asked, else the
+ * default ({ today, day } of channelMovePlans.js defaultCustomerDay).
+ */
+export function cardChangeDay(when, { today, day }) {
+  if (when === "today") return today;
+  return when === "tomorrow" ? dayAfter(today) : day;
+}

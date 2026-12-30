@@ -15,10 +15,12 @@ import { checkErpCode, logErpCodeChange } from "../erpCode.js";
 import { submitWaitingDrafts } from "../../orders/draftSubmit.js";
 import { accessScope } from "../customerAccess.js";
 import { ownsRow } from "../ownerRules.js";
+import { channelStartAsked, assignedRepProblem } from "../channelChangeRequest.js";
+import { planCustomerChange } from "../../team/channelMovePlans.js";
 
 // A proposed ERP code that fails the check every code the app saves goes through (customers/erpCode.js: 5 digits or known to the Excel,
 // never 10000): the approval is refused with that answer and nothing is saved (plan X3b, review X3b-final 2).
-class ErpCodeRefused extends Error {
+class ChangeRefused extends Error {
   constructor(result) {
     super(result.body.error);
     this.result = result;
@@ -47,8 +49,10 @@ async function canAutoApprovePin(user, customer, filtered) {
 
 // An approved request's changes written to the customer (the reviewer's Approve, and a reviewer's own change): the same fields and
 // rules as before, in the caller's transaction.
-// -> { newErpLink } (the customer had no ERP code and now has one: its waiting drafts are submitted after the commit). Throws ErpCodeRefused.
-async function applyRequestChanges(client, request, reviewerId) {
+// Another sales channel starts tomorrow when somebody holds the present one today, as on the card (channelWhen "today" = at once): it is
+// planned (channelMove), with the assigned rep proposed next to it, and the rest is written now.
+// -> { newErpLink, channelMove } (newErpLink: the customer had no ERP code and now has one: its waiting drafts are submitted after the commit). Throws ChangeRefused.
+async function applyRequestChanges(client, request, reviewerId, channelWhen) {
   const updates = [];
   const params = [];
   const changedFields = [];
@@ -61,15 +65,27 @@ async function applyRequestChanges(client, request, reviewerId) {
     erpAfter = String(request.changes.erp_customer_id ?? "").trim() || null;
     if (erpAfter && erpAfter !== String(erpBefore ?? "").trim()) {
       const checked = await checkErpCode(client, erpAfter);
-      if (!checked.ok) throw new ErpCodeRefused(checked);
+      if (!checked.ok) throw new ChangeRefused(checked);
     }
     request = { ...request, changes: { ...request.changes, erp_customer_id: erpAfter } };
   }
   // a proposed region / subregion is matched against the Armenian places like a direct edit (places.js)
   const { rows: currentPlaces } = await client.query("SELECT region, subregion FROM customers WHERE id = $1", [request.customer_id]);
   const placeOutcome = normalizeIncomingPlaces({ region: request.changes.region, subregion: request.changes.subregion }, currentPlaces[0] ?? {});
+  if (request.changes.assigned_manager_id !== undefined) {
+    // proposed days ago: the person may have left since
+    const { rows: [cur] } = await client.query("SELECT assigned_manager_id FROM customers WHERE id = $1", [request.customer_id]);
+    const problem = await assignedRepProblem(client, request.changes.assigned_manager_id, cur?.assigned_manager_id);
+    if (problem) throw new ChangeRefused({ status: 400, body: { error: problem } });
+  }
+  let channelMove = null;
+  if (request.changes.sales_channel !== undefined) {
+    ({ planned: channelMove } = await planCustomerChange(client, {
+      customerId: request.customer_id, code: request.changes.sales_channel, managerId: request.changes.assigned_manager_id, when: channelWhen, source: "edit_request", actor: { id: reviewerId }, exceptRequest: request.id,
+    }));
+  }
   for (const [field, value] of Object.entries(request.changes)) {
-    if (!EDITABLE_FIELDS.includes(field)) continue;
+    if (!EDITABLE_FIELDS.includes(field) || (channelMove && (field === "sales_channel" || field === "assigned_manager_id"))) continue;
     // an emptied frequency = back to the default of the customer's type (migration 162)
     if (field === "visit_frequency_days" && (value === null || value === "" || value === 0)) {
       updates.push("visit_frequency_manual = false");
@@ -91,7 +107,7 @@ async function applyRequestChanges(client, request, reviewerId) {
   }
   const erpChanged = erpAfter !== undefined && erpAfter !== (erpBefore || null);
   if (erpChanged) await logErpCodeChange(client, { customerId: request.customer_id, oldCode: erpBefore, newCode: erpAfter, source: "customer_edit", userId: reviewerId });
-  return { newErpLink: erpChanged && !String(erpBefore ?? "").trim() && Boolean(erpAfter) };
+  return { newErpLink: erpChanged && !String(erpBefore ?? "").trim() && Boolean(erpAfter), channelMove };
 }
 
 // The "from Excel" lock (erp/excelSwitches.js): the proposed fields the Excel sync is in charge of and that differ from the card.
@@ -111,6 +127,8 @@ async function cardNow(customerId, changes) {
 
 editRequestsRouter.post("/", async (req, res) => {
   const { customer_id, changes, note } = req.body ?? {};
+  const { when: channelWhen, error: whenProblem } = channelStartAsked(req);
+  if (whenProblem) return res.status(400).json({ error: whenProblem });
   const customerId = Number(customer_id);
 
   if (!customerId || !changes || typeof changes !== "object" || Array.isArray(changes)) {
@@ -131,6 +149,8 @@ editRequestsRouter.post("/", async (req, res) => {
     [customerId]
   );
   if (!customerRows[0]) return res.status(404).json({ error: "Customer not found" });
+  const repProblem = await assignedRepProblem(pool, filtered.assigned_manager_id, customerRows[0].assigned_manager_id);
+  if (repProblem) return res.status(400).json({ error: repProblem });
 
   const lockedChanges = await lockedByExcel(pool, customerId, filtered);
   if (lockedChanges.length) return res.status(409).json(excelLockedBody(lockedChanges));
@@ -187,13 +207,13 @@ editRequestsRouter.post("/", async (req, res) => {
          RETURNING *`,
         [customerId, req.user.id, JSON.stringify(filtered), note ?? null]
       );
-      const { newErpLink } = await applyRequestChanges(client, rows[0], req.user.id);
+      const { newErpLink, channelMove } = await applyRequestChanges(client, rows[0], req.user.id, channelWhen);
       await client.query("COMMIT");
       const submitted_drafts = newErpLink ? await submitWaitingDrafts(customerId, req.user) : undefined;
-      return res.status(201).json({ ...rows[0], self_approved: true, ...(submitted_drafts ? { submitted_drafts } : {}) });
+      return res.status(201).json({ ...rows[0], self_approved: true, ...(channelMove ? { channel_move: channelMove } : {}), ...(submitted_drafts ? { submitted_drafts } : {}) });
     } catch (err) {
       await client.query("ROLLBACK");
-      if (err instanceof ErpCodeRefused) return res.status(err.result.status).json(err.result.body);
+      if (err instanceof ChangeRefused) return res.status(err.result.status).json(err.result.body);
       releaseErr = err;
       throw err;
     } finally {
@@ -276,6 +296,8 @@ editRequestsRouter.get("/", async (req, res) => {
 editRequestsRouter.patch("/:id", async (req, res) => {
   if (!canReviewCustomerEdits(req.user.role)) return res.status(403).json({ error: "Only the sales director, the CEO or an admin can review customer edits" });
   const { action, note } = req.body ?? {};
+  const { when: channelWhen, error: whenProblem } = channelStartAsked(req);
+  if (whenProblem) return res.status(400).json({ error: whenProblem });
   if (!["approve", "reject"].includes(action)) {
     return res.status(400).json({ error: "action must be 'approve' or 'reject'" });
   }
@@ -311,6 +333,7 @@ editRequestsRouter.patch("/:id", async (req, res) => {
     // approval is refused (the request stays pending: reject it, or turn the switch off).
     let leftOut = [];
     let newErpLink = false;
+    let channelMove = null;
     if (action === "approve") {
       leftOut = await lockedByExcel(client, request.customer_id, request.changes ?? {});
       const rest = Object.keys(request.changes ?? {}).filter((f) => EDITABLE_FIELDS.includes(f) && !leftOut.includes(f));
@@ -320,7 +343,7 @@ editRequestsRouter.patch("/:id", async (req, res) => {
       }
       const applied = { ...request.changes };
       for (const f of leftOut) delete applied[f];
-      ({ newErpLink } = await applyRequestChanges(client, { ...request, changes: applied }, req.user.id));
+      ({ newErpLink, channelMove } = await applyRequestChanges(client, { ...request, changes: applied }, req.user.id, channelWhen));
     }
     const leftOutNote = leftOut.length ? `Not applied, comes from Excel: ${leftOut.join(", ")}` : null;
 
@@ -335,12 +358,12 @@ editRequestsRouter.patch("/:id", async (req, res) => {
     await client.query("COMMIT");
     // a first ERP code: the customer's waiting drafts go now, under the approver's normal submit rights (draftSubmit.js)
     const submitted_drafts = newErpLink ? await submitWaitingDrafts(request.customer_id, req.user) : undefined;
-    const body = leftOut.length ? { ...updated[0], excel_left_out: leftOut } : updated[0];
+    const body = { ...updated[0], ...(leftOut.length ? { excel_left_out: leftOut } : {}), ...(channelMove ? { channel_move: channelMove } : {}) };
     res.json(submitted_drafts ? { ...body, submitted_drafts } : body);
     notifyDecisionOf("customer_edit", updated[0].id, { deciderId: req.user.id, approved: action === "approve", reason });
   } catch (err) {
     await client.query("ROLLBACK");
-    if (err instanceof ErpCodeRefused) return res.status(err.result.status).json(err.result.body);
+    if (err instanceof ChangeRefused) return res.status(err.result.status).json(err.result.body);
     releaseErr = err;
     throw err;
   } finally {

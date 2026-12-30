@@ -41,6 +41,7 @@ import { recordStockDay } from "../products/stockHistory.js";
 import { checkPriceDrops } from "../reports/market/priceAlerts.js";
 import { checkMonthlyMarketReport } from "../reports/market/monthlyReport.js";
 import { syncChannelOwnersJob } from "../team/channelOwners.js";
+import { runCustomerMoves } from "../team/channelMovesDue.js";
 import { checkMonthlyOverhead } from "../products/overheadFromLedger.js";
 
 const MINUTE = 60 * 1000;
@@ -95,9 +96,12 @@ export const JOBS = [
   { name: "cost-overhead-ledger", everyMs: HOUR, run: (now) => checkMonthlyOverhead(now) },
   { name: "overdue-visit-reminders", everyMs: 2 * HOUR, run: () => checkOverdueReminders(), ...needsPush },
   // a finished day's weekly-route-rule customers are frozen for pay (from 23:30), so a later rule change does not rewrite it (plannedCustomers.js)
+  { name: "weekly-plan-freeze", everyMs: 15 * MINUTE, run: (now) => freezeFinishedDays(now) },
+  // customer moves and channel merges planned for today, just after midnight; then open automatic tasks follow the customers' reps while
+  // owner by channel is on (team/channelMovesDue.js, team/autoTaskHandover.js)
+  { name: "customer-moves", everyMs: MINUTE, run: (now) => runCustomerMoves(now) },
   // a Staff channel row that starts or ends today changes the channel's owner without anybody saving (team/channelOwners.js)
   { name: "channel-owners-sync", everyMs: HOUR, run: () => syncChannelOwnersJob() },
-  { name: "weekly-plan-freeze", everyMs: 15 * MINUTE, run: (now) => freezeFinishedDays(now) },
   // a pay rule that starts on a later day becomes the person's rule of today without anybody saving (money/payRules.js)
   { name: "staff-pay-rule-today", everyMs: HOUR, run: () => syncTodayRule(undefined, null, undefined, { recentDays: 3 }) },
 ];

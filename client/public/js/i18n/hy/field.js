@@ -243,6 +243,8 @@ export const hyField = {
     task_customer: "Հաճախորդ",
     task_assigned_to: "Ում",
     task_created_by: "Տվել է",
+    task_handed_over: "{a}՝ {from} → {to}։ Հաճախորդի ներկայացուցիչը փոխվել է։",
+    task_handed_no_rep: "{a}՝ {from} → {to}։ Հաճախորդն այժմ ներկայացուցիչ չունի։",
     task_choose_person: "Ընտրեք մարդուն",
     task_deadline_next_visit: "Հաջորդ այց",
     task_deadline_date: "Կոնկրետ ամսաթիվ",

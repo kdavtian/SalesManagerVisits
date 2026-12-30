@@ -351,9 +351,17 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       - [x] (a) A channel given or moved in the middle of a day moved that whole day's planned customers and pay to the new holder and
             refused the old rep's check-ins of the day. Done (D1c3): a give without a day defaults to TOMORROW when the channel has a
             holder today (today when it has none, else today would belong to nobody), on Channels & reps and in Staff "Channels & clients".
-      - [ ] (a) follow-up, D1c4: a give explicitly dated today still moves the whole day to the new holder, and so does a customer move or
-            merge (they cannot be dated in the future: `customers.sales_channel` is today's channel). Either refuse / warn for "today" on
-            a held channel, or let pay and check-ins credit the person who held the channel at check-in time.
+      - [x] (a) follow-up (D1c4 "moves"): a customer move or a merge out of a channel somebody holds today starts TOMORROW by default. It is
+            kept in `channel_moves` / `channel_move_customers` (migration 283, `team/channelMovePlans.js`) and applied by the job
+            `customer-moves` just after Yerevan midnight (`team/channelMovesDue.js`) with the chosen day in the history, however late it
+            runs. Covers Channels & reps move and merge, the channel on the customer card (with the assigned rep named in the same save)
+            and approved edit requests. At once: a channel nobody holds, "today" chosen, a reasoned earlier day, a card's first channel
+            corrected the day it was given, "Take Excel's" (a correction), and an assigned rep changed alone (the bulk "Assign rep": no
+            channel changes). Seen and cancelled on Channels & reps and on the card. A newer change of the customer drops its plan; a
+            renamed or merged target is followed; a closed one = not moved, said on the screen. A give or move explicitly dated today
+            still moves the whole day: it is the arranger's choice, and the form says so.
+            Phones older than the version that ships it (`SHOWS_CHANNEL_MOVES_SINCE`, `customers/channelChangeRequest.js`) change the
+            card's channel at once, as before. A plan that fails, or whose chosen rep could not be applied, tells who decided it.
       - [ ] (b) The remaining readers of `assigned_manager_id` as "the rep" move to the rule. Done in D1c2: `field/autoRoutePlan.js`,
             `reports/market/gaps.js`, `orders/appOrders.js` (the KAD OS rep contact), `team/vaghinak/chasers.js` + `funnel.js`,
             `money/debtCollectionTasks.js`, `orders/productWishes.js`, `orders/routes/partner.js`, the order notification in
@@ -371,10 +379,15 @@ Extra costs are typed on the purchase (each with amount, currency and a distribu
       - [ ] (e) The rep name shown on lists follows the rule before the switch: `money/legacyBalances.js`, `debtBalances`
             `assigned_manager_name`, `orders/creditLimitSuggest.js`, `customers/pinReview.js`, `reports/market/shelfShare.js`, the ERP-id
             duplicate message in `customers/routes/customers.js` (D1c4).
-      - [ ] (f) Open automatic tasks (debt collection, reorder, unsigned documents, gap tasks; one open per customer and kind, index
-            `tasks_auto_open_customer_idx`) stay with the old rep when the switch goes on or a channel is given / moved, and the new rep
-            never gets one: when the switch turns on and on every give / move, hand the open automatic tasks of those customers to the
-            new rep (review of D1c2).
+      - [x] (f) Open automatic tasks follow the rep (D1c4 "moves", `team/autoTaskHandover.js`): while the switch is on, the job
+            `customer-moves` brings every open debt, reorder, unsigned-document, missing-data, sales-step and market-gap task to the
+            customer's rep within a minute of any give, move, merge or Staff change; turning the switch on or off does it at once. One
+            message per person; the task's sheet says from whom to whom (`task_handovers`). No rep = the sales director, until a rep
+            comes. Switch off = nothing moves, as before. Not touched: people's own tasks, and an automatic one a manager gave to
+            somebody by hand, one by one or when a rep is paused (`tasks.follows_rep = false`).
+      - [ ] (i) Automatic tasks given by hand BEFORE migration 283: the ones given one by one are recognised by the message the giver sent
+            (backfilled); those handed over when a rep was paused or switched off left no trace and follow the rep like the rest. Before
+            the switch goes on, look at the open automatic tasks whose person is not the customer's rep and hand again those that must stay.
       - [ ] (g) Tell the owner before switching on: a PAUSED rep owns nothing, so all customers of his channel show as "no owner" and
             the sales director gets one "assign an owner" task for them (by design of the rule).
   - [ ] **D1d** Reports, the pivot and the payments snapshot take the channel that owned the customer on the document's date.
@@ -590,3 +603,4 @@ Owner decisions (2026-12-24):
 - 2026-12-28 D1c3 rep on that day: payment and delivery snapshots (delivery cash, bank payments by line / by hand / customer changed, replacement order owner) and anti-fraud (cash gap, customer complaint) take the rep who held the customer's channel on the payment / delivery day by the dated periods (migration 282, item (h)) when owner by channel is on (off unchanged), a payment counts in the cash gap only for its own rep, and a held channel given without a day starts tomorrow (plan item (a)), PR #871, 1.731.0
 - 2026-12-28 X4 follow-up (owner): products not counted by the opening month's last working day are counted in the next month's first 7 working days ("Left from January") and applied as opening counts; the last-day recount uses the same window; late offline and Sunday counts close and apply; February plans none of them twice (Excel stopped only), PR #867, 1.727.0
 - 2026-12-28 D1c2 readers that act for a customer's rep read the owner rule (one helper `repOfCustomerSql`, joined once per query: 3.8 s -> 30 ms on 20k customers): debt and reorder tasks, data chaser, funnel, KAD OS order / cancel / wish / overdue-document notices and tasks, the KAD OS contact, a new customer's route plan, market-gap tasks, the "no owner" checks; off = as before, PR #868, no client change
+- 2026-12-30 D1c4 moves: a customer move or merge out of a held channel starts tomorrow (planned, applied just after midnight with the chosen day in the history, seen and cancelled on Channels & reps and the customer card; migration 283), and open automatic tasks follow the customer's rep while owner by channel is on and when the switch is turned, PR #874, 1.735.0

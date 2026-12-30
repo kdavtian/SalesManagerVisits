@@ -2,6 +2,7 @@
 import { api } from "../../api.js";
 import { dockSheet } from "../../dockSheet.js";
 import { REGION_LIST, salesChannelOptionsHtml, YEREVAN_DISTRICTS, activateCombobox, activateDialog, escapeHtml, formatAmd, formatDateTime, regionLabelHy, showToast, subregionLabelHy, erpCustomerMatches, channelDisplayLabel, openInfoPopup } from "../../util.js";
+import { channelStartHtml, wireChannelStart, plannedToast } from "./channelMove.js";
 import { draftsOutcome } from "../../erpCodeSheet.js";
 import { placeNoticeText, wirePlaceInput } from "../../places.js";
 import { t } from "../../i18n.js";
@@ -60,6 +61,7 @@ export async function openAccountSettingsSheet(customer, onDone) {
                    ${salesChannelOptionsHtml(customer.sales_channel, t("select_placeholder"))}
                  </select>
                </label>
+               ${channelStartHtml(customer)}
                <label>${t("assigned_manager")}
                  <select name="assigned_manager_id" id="reassign-manager">
                    <option value="">${t("unassigned")}</option>
@@ -74,7 +76,8 @@ export async function openAccountSettingsSheet(customer, onDone) {
                  <select name="sales_channel">
                    ${salesChannelOptionsHtml(customer.sales_channel, t("select_placeholder"))}
                  </select>
-               </label>`
+               </label>
+               ${channelStartHtml(customer)}`
             : ""
         }
         ${
@@ -281,6 +284,7 @@ export async function openAccountSettingsSheet(customer, onDone) {
   }
 
   const form = overlay.querySelector("#account-settings-form");
+  const channelStart = wireChannelStart(form); // -> { sales_channel_when } once another channel is chosen
   const errorEl = overlay.querySelector("#account-settings-error");
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -308,6 +312,7 @@ export async function openAccountSettingsSheet(customer, onDone) {
           region: data.get("region") || null,
           subregion: data.get("subregion") || null,
           sales_channel: data.get("sales_channel") || null,
+          ...channelStart(),
           assigned_manager_id: data.get("assigned_manager_id") ? Number(data.get("assigned_manager_id")) : null,
         }),
       });
@@ -315,7 +320,7 @@ export async function openAccountSettingsSheet(customer, onDone) {
     if (showChannelOnly) {
       sections.push({
         label: t("sales_channel"),
-        promise: api.updateCustomer(customer.id, { sales_channel: data.get("sales_channel") || null }),
+        promise: api.updateCustomer(customer.id, { sales_channel: data.get("sales_channel") || null, ...channelStart() }),
       });
     }
     if (showErp) {
@@ -372,6 +377,7 @@ export async function openAccountSettingsSheet(customer, onDone) {
     // what the server did with the typed region / subregion (spelling corrected, or not in the list of places and sent for review)
     const placeText = placeNoticeText(results.map((r) => (r.status === "fulfilled" ? r.value?.place_notice : null)).find(Boolean));
     if (placeText) showToast(placeText, { ms: 6500 });
+    plannedToast(results.map((r) => (r.status === "fulfilled" ? r.value?.channel_move : null)).find(Boolean));
 
     if (failures.length) {
       errorEl.textContent = failures.join(" · ");

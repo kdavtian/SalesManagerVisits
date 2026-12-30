@@ -73,6 +73,8 @@ export const customersApi = {
     await patchCachedCustomer(id, updated && typeof updated === "object" && !Array.isArray(updated) ? updated : data);
     return normalizeCustomer(updated);
   },
+  // the planned change of the customer's sales channel (channel_move of the card) is called off
+  cancelCustomerChannelMove: (id) => request(`/customers/${id}/channel-move`, { method: "DELETE" }),
   // Close / reopen (customerLifecycle.js): a closed customer leaves the lists and the map, so the cached lists drop it / reload.
   closeCustomer: async (id, reason) => {
     const result = await json(`/customers/${id}/close`, "POST", { reason });

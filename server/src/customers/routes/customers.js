@@ -9,7 +9,9 @@ import { ownsRow } from "../ownerRules.js";
 import { repFilterSql, repJoinSql, ownerLive, myChannelKeys, myChannelCodes } from "../owner.js";
 import { statementCustomer } from "../statementCustomer.js";
 import { sameChannelKey } from "../channelHistoryRules.js";
-import { pool } from "../../db/pool.js";
+import { channelStartAsked, assignedRepProblem } from "../channelChangeRequest.js";
+import { planCustomerChange, planOfCustomer, defaultCustomerDay, cancelCustomerPlan } from "../../team/channelMovePlans.js";
+import { pool, inTransaction } from "../../db/pool.js";
 import { placeNewCustomer } from "../../field/autoRoutePlan.js";
 import { CHECKIN_ORDER_LINKS_SQL, DELIVERY_DUE_SQL } from "../../field/checkinDelivery.js";
 import { yerevanToday, yerevanDateOf } from "../../utils/yerevanDate.js";
@@ -959,6 +961,10 @@ customersRouter.get("/:id", async (req, res) => {
   customer.excel_locked = excelLockedFields("customer", customer, await getExcelSwitches());
   // how this direction's debt is collected (sales_channels.debt_mode): "visit", "call" (OEM, CVO, PCO, SM B2B) or "none" (KF, CAS: never chased)
   customer.debt_mode = rulesOf(customer.sales_channel).debt_mode;
+  // a channel change that waits for its day, and whether a change made now would wait (team/channelMovePlans.js)
+  const [channelMove, channelDay] = await Promise.all([planOfCustomer(pool, customer.id), defaultCustomerDay(pool, customer.id)]);
+  customer.channel_move = channelMove;
+  customer.channel_change_starts = channelDay && channelDay.day > channelDay.today ? "tomorrow" : "today";
 
   // Estimated, not authoritative: the real debt figure only ever comes from
   // the next ERP sync. This just reflects payments the app already knows
@@ -1118,7 +1124,7 @@ customersRouter.patch("/:id", async (req, res) => {
   const onlyChannelField = fieldsPresent.length === 1 && fieldsPresent[0] === "sales_channel";
 
   const { rows: currentRows } = await pool.query(
-    "SELECT created_by, erp_customer_id, erp_tier, customer_tier, name, lat, lng, region, subregion, sales_channel FROM customers WHERE id = $1",
+    "SELECT created_by, erp_customer_id, erp_tier, customer_tier, name, lat, lng, region, subregion, sales_channel, assigned_manager_id FROM customers WHERE id = $1",
     [req.params.id]
   );
   const current = currentRows[0];
@@ -1129,6 +1135,10 @@ customersRouter.patch("/:id", async (req, res) => {
   if (req.body?.sales_channel !== undefined && req.body.sales_channel !== current.sales_channel && !(await isKnownChannel(req.body.sales_channel))) {
     return res.status(400).json({ error: "Unknown sales direction", code: "unknown_sales_channel" });
   }
+
+  const { when: channelWhen, error: whenProblem } = channelStartAsked(req);
+  const askedProblem = whenProblem ?? (await assignedRepProblem(pool, req.body?.assigned_manager_id, current.assigned_manager_id));
+  if (askedProblem) return res.status(400).json({ error: askedProblem });
 
   if (onlyErpField) {
     // Linking to ERP has its own ownership-based rule (see
@@ -1253,9 +1263,14 @@ customersRouter.patch("/:id", async (req, res) => {
   if ("region" in placeOutcome.values) fieldsToApply.region = placeOutcome.values.region;
   if ("subregion" in placeOutcome.values) fieldsToApply.subregion = placeOutcome.values.subregion;
 
+  // Another channel starts TOMORROW when somebody holds the present one today (plan D1c4; sales_channel_when: "today" = at once): it is
+  // planned and applied just after midnight, with the assigned rep named next to it (team/channelMovePlans.js). Decided inside the
+  // transaction, so these two are written there.
+  const channelAsked = fieldsToApply.sales_channel !== undefined;
+  const decidedLater = channelAsked ? ["assigned_manager_id", "sales_channel"].filter((f) => fieldsToApply[f] !== undefined) : [];
   const updates = [];
   const params = [];
-  const changedFields = [];
+  const changedFields = [...decidedLater];
   // An emptied "Visit every N days" brings the customer back to the default of its type (Settings > Sales & customers).
   if (fieldsToApply.visit_frequency_days === null || fieldsToApply.visit_frequency_days === "" || fieldsToApply.visit_frequency_days === 0) {
     delete fieldsToApply.visit_frequency_days;
@@ -1264,22 +1279,34 @@ customersRouter.patch("/:id", async (req, res) => {
   }
 
   for (const field of EDITABLE_FIELDS) {
+    if (decidedLater.includes(field)) continue;
     if (fieldsToApply[field] !== undefined) {
       params.push(field === "phone" ? normalizePhoneForStorage(fieldsToApply[field]) : fieldsToApply[field]);
       updates.push(`${field} = $${params.length}`);
       changedFields.push(field);
     }
   }
-  if (!updates.length) {
+  if (!updates.length && !channelAsked) {
     return res.status(400).json({ error: "No editable fields provided" });
   }
 
-  params.push(req.params.id);
   let rows;
+  let channelMove = null;
   // the update, the Bronze step-up's audit line and the ERP code's log line are one transaction (X3b review L2)
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    if (channelAsked) {
+      ({ planned: channelMove } = await planCustomerChange(client, {
+        customerId: Number(req.params.id), code: fieldsToApply.sales_channel, managerId: fieldsToApply.assigned_manager_id, when: channelWhen, source: "customer_card", actor: req.user,
+      }));
+      for (const field of channelMove ? [] : decidedLater) {
+        params.push(fieldsToApply[field]);
+        updates.push(`${field} = $${params.length}`);
+      }
+      if (!updates.length) updates.push("sales_channel = sales_channel"); // nothing else to write: the row as it is
+    }
+    params.push(req.params.id);
     // the acting user for the channel history (migration 264): a transaction-local setting the customers trigger reads
     params.push(String(req.user.id));
     ({ rows } = await client.query(
@@ -1360,7 +1387,18 @@ customersRouter.patch("/:id", async (req, res) => {
 
   // a first code: the drafts that waited for it go now, under the normal submit rights of the person saving (draftSubmit.js)
   const submitted_drafts = isNewErpLink ? await submitWaitingDrafts(Number(req.params.id), req.user) : undefined;
-  res.json({ ...rows[0], place_notice: placeNotice(placeOutcome), ...(submitted_drafts ? { submitted_drafts } : {}) });
+  res.json({ ...rows[0], place_notice: placeNotice(placeOutcome), ...(channelMove ? { channel_move: channelMove } : {}), ...(submitted_drafts ? { submitted_drafts } : {}) });
+});
+
+// The planned channel change of this customer (channel_move of the card) is called off: by whoever moves customers between reps or
+// arranges channels, or by the person who planned it (roles.js cancelsChannelMove). A planned merge is cancelled on Channels & reps.
+customersRouter.delete("/:id/channel-move", async (req, res) => {
+  const { rows: [c] } = Number.isInteger(Number(req.params.id)) ? await pool.query("SELECT id FROM customers WHERE id = $1", [Number(req.params.id)]) : { rows: [] };
+  if (!c) return res.status(404).json({ error: "Customer not found" });
+  const out = await inTransaction((db) => cancelCustomerPlan(db, c.id, req.user));
+  if (out.error === "not_yours") return res.status(403).json({ error: "Only the person who planned it or management can cancel it", code: out.error });
+  if (out.error) return res.status(409).json({ error: "This move is no longer waiting: it was applied, cancelled or replaced", code: out.error });
+  res.json(out);
 });
 
 // Close / reopen (owner, 2026-11-15): the place stopped working with us, but its payments and history stay (it cannot be deleted).

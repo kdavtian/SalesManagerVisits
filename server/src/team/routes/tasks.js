@@ -9,6 +9,7 @@ import { notifyUser } from "../../shared/notifications.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
 import { assigneeSql, assigneeAllowed } from "../taskAssignees.js";
 import { subordinatesSql } from "../taskAssignees.js";
+import { followsAfterHandPick, lastHandover } from "../autoTaskHandover.js";
 import { hyName } from "../../team/peopleNames.js";
 export { subordinatesSql } from "../taskAssignees.js";
 
@@ -174,7 +175,7 @@ tasksRouter.get("/:id", async (req, res, next) => {
       [task.customer_id]
     ));
   }
-  res.json({ ...task, calls, today: yerevanToday() });
+  res.json({ ...task, calls, handed_over: await lastHandover(task.id), today: yerevanToday() });
 });
 
 const ORDER_NEEDS_ERP = "A make-order task needs a customer that is in the ERP (not a draft-only customer)";
@@ -289,6 +290,9 @@ tasksRouter.patch("/:id", async (req, res) => {
     add("assignee_id", Number(assignee_id));
     add("deadline_reminder_sent_on", null);
     newAssignee = Number(assignee_id);
+    // an automatic task given to somebody by hand stays with that person when the customer's rep changes (autoTaskHandover.js)
+    const follows = await followsAfterHandPick(task, newAssignee);
+    if (follows !== undefined) add("follows_rep", follows);
   }
   if (customer_id !== undefined) {
     if (customer_id === null || customer_id === "") add("customer_id", null);

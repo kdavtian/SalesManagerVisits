@@ -3,12 +3,16 @@
 //   GET    /api/channels                       the cards, the "Excel still uses OLD" warnings, the people a channel can be given to
 //   GET    /api/channels/:id/customers         the channel's customers today (Move customers): { customers (first 3,000), total, limit }
 //   POST   /api/channels/:id/rename            { code, name? }         the code changes everywhere the app keeps it
-//   POST   /api/channels/:id/merge             { into_id, from, reason? }
+//   POST   /api/channels/:id/merge             { into_id, from?, reason? }   from: see move-customers
 //   POST   /api/channels/:id/give              { staff_id, from, reason? }  the holder on that day ends the day before; a day before
 //                                                                      today needs a reason (any arranger: Staff lets the accountant too);
 //                                                                      no "from" = TOMORROW when somebody holds it today (owner 2026-12-28,
 //                                                                      plan D1c3 (a): he keeps today's visits, plan and pay), else today
-//   POST   /api/channels/:id/move-customers    { customer_ids | all: true, to_id, from, reason? }
+//   POST   /api/channels/:id/move-customers    { customer_ids | all: true, to_id, from?, reason? }   no "from" = TOMORROW when somebody
+//                                                                      holds the channel today, else today (plan D1c4); today = at once;
+//                                                                      tomorrow = planned: { planned: { id, from_date } }, applied after
+//                                                                      midnight (../channelMovePlans.js, ../channelMovesDue.js)
+//   DELETE /api/channels/moves/:id             cancel a planned move or merge (409 move_not_pending once applied)
 //   PATCH  /api/channels/:id                   { active, confirm? }    close / reopen
 //   DELETE /api/channels/:id                   only a channel nothing ever used
 //   GET    /api/channels/owner-preview         admin, CEO (plan D1c): whose customers change rep when "owner by channel" goes on, and if it is on
@@ -19,11 +23,13 @@ import { Router } from "express";
 import { requireAuth } from "../../middleware/auth.js";
 import { pool, inTransaction } from "../../db/pool.js";
 import { canArrangeChannels, canSwitchChannelOwner } from "../../shared/roles.js";
-import { ownerLive, ownerPreview, setOwnerLive, forgetOwnerLive } from "../../customers/owner.js";
+import { ownerLive, ownerPreview } from "../../customers/owner.js";
 import { OWNER_LIVE_READY } from "../../customers/ownerRules.js";
 import { yerevanToday } from "../../utils/yerevanDate.js";
-import { customerMoveProblem, pastReasonProblem } from "../channelArrangeRules.js";
-import { channelCards, channelCustomers, renameChannel, mergeChannel, giveChannel, defaultGiveDay, moveCustomers, removeChannel, setChannelActive } from "../channelArrange.js";
+import { customerMoveProblem, dayAfter, pastReasonProblem } from "../channelArrangeRules.js";
+import { channelCards, channelCustomers, renameChannel, mergeChannel, giveChannel, moveCustomers, removeChannel, setChannelActive } from "../channelArrange.js";
+import { defaultStartDay, cancelPlan } from "../channelMovePlans.js";
+import { switchOwnerLive } from "../autoTaskHandover.js";
 
 export const channelsRouter = Router();
 channelsRouter.use(requireAuth);
@@ -49,7 +55,8 @@ const ERRORS = {
   name_required: [400, "A name of 1-60 characters is required"],
   nothing: [400, "Nothing to change"],
   bad_date: [400, "Bad date"],
-  future_date: [400, "The day cannot be in the future"],
+  future_date: [400, "Customers can move from tomorrow at the latest"],
+  move_not_pending: [409, "This move is no longer waiting: it was applied, cancelled or replaced"],
   backdate_not_allowed: [403, "Only the admin, the CEO or the sales director can move customers from a day before today"],
   reason_required: [400, "Write why: a change from a day before today needs a reason"],
   already: [409, "This person already has this channel on these days"],
@@ -71,9 +78,13 @@ const idOf = (v) => {
   const n = Number(v);
   return Number.isInteger(n) && n > 0 && n <= 2147483647 ? n : null;
 };
-// "from" missing = today (a customer move / merge cannot start in the future: customers.sales_channel is today's channel), or the
-// given default (a give: channelArrange.js defaultGiveDay)
-const fromOf = (body, missing = yerevanToday()) => (body?.from === undefined || body?.from === null || body?.from === "" ? missing : String(body.from));
+// "from" missing = tomorrow when somebody holds the channel today, else today (channelMovePlans.js defaultStartDay)
+const fromOf = async (body, channelId) => (body?.from === undefined || body?.from === null || body?.from === "" ? defaultStartDay(pool, channelId) : String(body.from));
+// a move or a merge of customers: a day before today by right and reason, today, or tomorrow (planned)
+function moveProblem(req, from) {
+  const today = yerevanToday();
+  return customerMoveProblem({ from, today, latest: dayAfter(today), role: req.user.role, reason: req.body?.reason });
+}
 
 channelsRouter.get("/", async (req, res) => {
   res.json(await channelCards(pool));
@@ -93,9 +104,13 @@ channelsRouter.post("/owner-live", async (req, res) => {
   if (req.body.on && !OWNER_LIVE_READY) {
     return res.status(409).json({ error: "Owner by channel can be switched on after tasks, notifications and payments follow the channel rule", code: "owner_live_not_ready" });
   }
-  const out = await inTransaction((client) => setOwnerLive(client, req.body.on, req.user));
-  forgetOwnerLive(); // again after the commit: a request in between may have read the old value
-  res.json(out);
+  const { live, changed } = await switchOwnerLive(req.body.on, req.user); // the open automatic tasks follow (../autoTaskHandover.js)
+  res.json({ live, changed });
+});
+
+channelsRouter.delete("/moves/:id", async (req, res) => {
+  const id = idOf(req.params.id);
+  send(res, id ? await inTransaction((db) => cancelPlan(db, id, req.user)) : { error: "move_not_pending" });
 });
 
 channelsRouter.get("/:id/customers", async (req, res) => {
@@ -116,8 +131,8 @@ channelsRouter.post("/:id/merge", async (req, res) => {
   const intoId = idOf(req.body?.into_id);
   if (!id) return send(res, { error: "not_found" });
   if (!intoId) return send(res, { error: "target_not_found" });
-  const from = fromOf(req.body);
-  const problem = customerMoveProblem({ from, today: yerevanToday(), role: req.user.role, reason: req.body?.reason });
+  const from = await fromOf(req.body, id);
+  const problem = moveProblem(req, from);
   if (problem) return send(res, { error: problem });
   send(res, await mergeChannel({ id, intoId, from, reason: req.body?.reason, actor: req.user }));
 });
@@ -127,7 +142,7 @@ channelsRouter.post("/:id/give", async (req, res) => {
   const staffId = idOf(req.body?.staff_id);
   if (!id) return send(res, { error: "not_found" });
   if (!staffId) return send(res, { error: "staff_not_found" });
-  const from = fromOf(req.body, await defaultGiveDay(pool, id));
+  const from = await fromOf(req.body, id);
   const problem = pastReasonProblem(from, yerevanToday(), req.body?.reason);
   if (problem) return send(res, { error: problem });
   send(res, await giveChannel({ id, staffId, from, reason: req.body?.reason, actor: req.user }), 201);
@@ -144,8 +159,8 @@ channelsRouter.post("/:id/move-customers", async (req, res) => {
   const customerIds = list.map(idOf);
   const bad = list.find((_, i) => customerIds[i] === null);
   if (bad !== undefined) return send(res, { error: "customer_not_found", customer_id: bad });
-  const from = fromOf(req.body);
-  const problem = customerMoveProblem({ from, today: yerevanToday(), role: req.user.role, reason: req.body?.reason });
+  const from = await fromOf(req.body, id);
+  const problem = moveProblem(req, from);
   if (problem) return send(res, { error: problem });
   send(res, await moveCustomers({ id, customerIds, all, toId, from, reason: req.body?.reason, actor: req.user }));
 });

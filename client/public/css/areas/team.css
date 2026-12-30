@@ -382,6 +382,9 @@
 .chr-closed > .st-list { margin-top: 6px; }
 .chr-warn { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 10px 12px; border-radius: 12px; overflow-wrap: anywhere;
   border: 1px solid var(--warning); background: color-mix(in srgb, var(--warning) 12%, var(--bg-card)); }
+/* a move or merge that waits for tomorrow (plan D1c4), with its Cancel */
+.chr-plan { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px; overflow-wrap: anywhere; border: 1px solid var(--border); background: var(--bg-card); }
+.chr-plan .btn { min-height: 44px; align-self: flex-start; white-space: normal; }
 .chr-sort { padding: 4px 12px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; }
 .chr-sort-counts { display: flex; flex-wrap: wrap; gap: 4px; }
 .chr-pill { padding: 2px 8px; border-radius: 10px; font-size: 0.76rem; background: var(--bg-card-pressed); }
